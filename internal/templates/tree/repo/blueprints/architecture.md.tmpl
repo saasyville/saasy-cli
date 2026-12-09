@@ -1,0 +1,23 @@
+# {{.Repo}} architecture
+
+*Last updated {{.Date}}.*
+
+What exists in this repository and why. Nothing a reader could infer from the code in ten minutes; everything they would get wrong without being told.
+
+## What this repo is
+
+## How it is built, run, and tested
+
+The commands, the test tiers, and what a Builder's session cannot run are in the repository's root `AGENTS.md`, and what the gate runs in `.saasy/gate.toml`. Here, only what a reader would get wrong without being told.
+
+## Layout
+
+## Conventions the code depends on
+
+## Risk areas
+
+The paths whose changes are boundary or core are listed in `.saasy/risk-areas.toml`. Here, as prose: when a change to a file listed under `core` rises to boundary, and what each part decides.
+
+## Boundaries
+
+What this repo owns, what it must not touch, and which repos depend on it (see `contracts.md`).

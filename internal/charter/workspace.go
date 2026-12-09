@@ -1,0 +1,636 @@
+package charter
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/policy"
+	"github.com/saasyville/saasy-cli/internal/safefs"
+	"github.com/saasyville/saasy-cli/internal/skill"
+	"github.com/saasyville/saasy-cli/internal/subagent"
+	"github.com/saasyville/saasy-cli/internal/templates"
+	"github.com/saasyville/saasy-cli/internal/vcs"
+	"golang.org/x/sys/unix"
+)
+
+// The Architect's session runs in the project's workspace, and what it is
+// told and allowed comes from the charter, so that it is the same on every
+// machine and only the Chief changes it. saasy writes three files there from
+// the charter's commit: AGENTS.md, the instructions; CLAUDE.md, whose whole
+// content imports them, which is how the vendor reads AGENTS.md once any
+// CLAUDE.md exists; and the vendor's settings, rendered from the charter's
+// template with what is this machine's own (the paths, the grants, which the
+// built-in names none of) and held to the floor
+// (policy.CheckArchitectSettings) before anything is written. The charter
+// holds the project's own version of the first and the third under
+// architect/; the binary's is used where it has none. After the
+// instructions, whichever they are, AGENTS.md carries saasy's safety part,
+// rendered from the binary with this machine's paths, and, where the
+// charter's own instructions follow an older version of the built-in ones,
+// a notice of the update (instructions.go). Beside them saasy installs the
+// Architect's skills and the studio's subagents, each subagent with the same
+// safety part after its body.
+//
+// Rendered files are output: the session cannot write them (the floor), and
+// a change is made in the charter, by the Chief. They are written by the
+// commands that change the charter (init, sync, apply) and by project add,
+// never by run.
+
+// importLine is the whole of the workspace's CLAUDE.md.
+const importLine = "@" + policy.WorkspaceInstructions + "\n"
+
+// alwaysLoadedTier is the budgets tier the Architect's instructions are
+// held to: they are in every session's context from its first message.
+const alwaysLoadedTier = "always-loaded"
+
+// architectData is the Data the Architect's files render with on this
+// machine: the paths, the actor of the process that renders (machineData),
+// the grants, the floor, and the built-in defaults arch carries. The home
+// folder is the one the check judges the read floor from.
+func architectData(where place, prefix string, arch Architect) (templates.Data, error) {
+	p := config.Paths{Root: where.root}
+	project := where.project
+	// The machine's other projects are closed to this one's session, whole:
+	// a config that is there and does not load refuses the render, since a
+	// floor without them would be a weaker one than the machine's; a machine
+	// with no config has no projects to close.
+	cfg, err := machineConfig(p)
+	if err != nil {
+		return templates.Data{}, fmt.Errorf("the machine's projects, for the floor: %w", err)
+	}
+	floor, err := policy.ArchitectFloor(p, project, cfg.ProjectNames(), cfg.Credentials(p), where.grants...)
+	if err != nil {
+		return templates.Data{}, err
+	}
+	defaults, err := policy.ArchitectDefaults(arch.DropDefaults, arch.DenyCommands)
+	if err != nil {
+		return templates.Data{}, err
+	}
+	data := machineData(where)
+	data.TicketPrefix, data.Floor, data.Defaults = prefix, floor, defaults
+	return data, nil
+}
+
+// machineData is the part of the Architect's Data that is this machine's
+// alone and reads nothing of the charter: the project, its paths, the actor
+// of the process that renders (config.Actor: the Chief's handle at a
+// terminal, and inside the Architect's session the session's, `architect` on
+// saasy's built-in settings), the home folder, and the grants, the reads not
+// among them. The records the session writes are its own clone: a template
+// that opens .Records to writing opens the clone, and the machine's records
+// are on the floor.
+func machineData(where place) templates.Data {
+	p := config.Paths{Root: where.root}
+	project := where.project
+	return templates.Data{
+		Project: project,
+		Root:    where.root, Studio: p.Studio(project), Workspace: p.Workspace(project),
+		Charter: p.Charter(project), Records: p.ArchitectRecords(project), DaemonRecords: p.Records(project),
+		Chief: config.Actor(), Home: where.home,
+		Grants: grantedFolders(where.grants, false),
+	}
+}
+
+// grantedFolders are the folders of grants as the config names them: the
+// reads where readOnly, the grants that open writes otherwise.
+func grantedFolders(grants []config.Grant, readOnly bool) []string {
+	folders := []string{}
+	for _, g := range grants {
+		if g.ReadOnly == readOnly {
+			folders = append(folders, g.Folder)
+		}
+	}
+	return folders
+}
+
+// safetyPart is saasy's safety part as this machine renders it for the
+// project, from the binary alone and with this machine's paths: the one
+// render the workspace's AGENTS.md and every subagent saasy installs carry,
+// so that the texts are the same.
+func safetyPart(where place) ([]byte, error) {
+	return templates.Safety(machineData(where))
+}
+
+// workspaceFiles are the three files as they would be written on this
+// machine from the charter's files: AGENTS.md, CLAUDE.md, and the settings,
+// each checked. files are the charter's files by path (a commit's, or the
+// folder's).
+type workspaceFiles struct {
+	instructions, settings []byte
+	// safety is the safety part AGENTS.md carries after the instructions,
+	// which each subagent saasy installs carries after its body.
+	safety []byte
+	// fromCharter says for each whether the charter supplied it.
+	instructionsFromCharter, settingsFromCharter bool
+	// unexamined are the paths the check of the settings could not look at
+	// from here, each compared as written alone (policy.CheckArchitectSettings).
+	unexamined []string
+	// leftOut are the groups of saasy's defaults the charter keeps and the
+	// settings do not carry whole (policy.DefaultsLeftOut): a note.
+	leftOut []string
+}
+
+// renderWorkspace renders and checks the Architect's files, with the
+// defaults arch carries. Each problem names the charter file it is with, as
+// checkOverrides does, and is written out here, where they are collected
+// (writtenOut): WriteWorkspace and WorkspaceDiffers print them as they are,
+// and the template engine's error and the budgets' parse error quote the
+// file's text raw.
+func renderWorkspace(where place, prefix string, arch Architect, set templates.Set, files map[string][]byte) (out workspaceFiles, problems []string) {
+	defer func() { problems = writtenOut(problems) }()
+	data, err := architectData(where, prefix, arch)
+	if err != nil {
+		return out, []string{fmt.Sprintf("the Architect's files cannot be rendered on this machine: %v", err)}
+	}
+	raw, own := files[ArchitectInstructions]
+	if own {
+		out.instructions, out.instructionsFromCharter = raw, true
+		if err := checkInstructions(raw, set); err != nil {
+			problems = append(problems, fmt.Sprintf("%s cannot be used: %v", ArchitectInstructions, err))
+		}
+	} else if out.instructions, err = BuiltinInstructions(where.project); err != nil {
+		problems = append(problems, fmt.Sprintf("the built-in %s does not render: %v", policy.WorkspaceInstructions, err))
+	}
+	// After the instructions, whichever they are, the safety part and the
+	// notice of an update that waits: both from the binary, whatever the
+	// charter holds, and neither held to the tier the charter's file is.
+	safety, err := safetyPart(where)
+	if err != nil {
+		problems = append(problems, fmt.Sprintf("the safety part of %s does not render: %v", policy.WorkspaceInstructions, err))
+	}
+	out.safety = safety
+	standing, err := standingOf(own, arch)
+	if err != nil {
+		problems = append(problems, fmt.Sprintf("the version of saasy's built-in instructions cannot be read: %v", err))
+	}
+	out.instructions = instructionsFile(out.instructions, safety, []byte(standing.notice()))
+	raw, own = files[ArchitectSettings]
+	if own {
+		out.settingsFromCharter = true
+		if !utf8.Valid(raw) {
+			return out, append(problems, ArchitectSettings+" cannot be used: it is not UTF-8 text")
+		}
+	} else if raw, _, err = templates.Read(templates.Set{}, "workspace/claudecode/settings.json"+templates.Suffix); err != nil {
+		return out, append(problems, err.Error())
+	}
+	out.settings, err = renderSettings(raw, data)
+	if err == nil {
+		out.unexamined, err = policy.CheckArchitectSettings(out.settings, data.Floor, data.Home)
+	}
+	if err == nil {
+		out.leftOut, err = policy.DefaultsLeftOut(out.settings, arch.DropDefaults)
+	}
+	if err != nil {
+		name := "the built-in settings template"
+		if own {
+			name = ArchitectSettings
+		}
+		problems = append(problems, fmt.Sprintf("%s cannot be used: %v", name, err))
+	}
+	return out, problems
+}
+
+// renderSettings renders a settings template's text with data. The text is
+// the charter's or the binary's; it is rendered as a template of that name
+// so that an error names it.
+func renderSettings(raw []byte, data templates.Data) ([]byte, error) {
+	return templates.RenderText(ArchitectSettings, raw, data)
+}
+
+// checkInstructions holds the charter's AGENTS.md to what the session loads:
+// text, not empty, and within the always-loaded budget of the charter's
+// budgets, since it is in every session's context. The file alone is held to
+// the budget: the safety part and the notice saasy renders after it are not
+// counted.
+func checkInstructions(raw []byte, set templates.Set) error {
+	if !utf8.Valid(raw) {
+		return errors.New("it is not UTF-8 text")
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return errors.New("it is empty, and the Architect's session would start with no instructions")
+	}
+	budgetsRaw, _, err := templates.Read(set, templates.BudgetsFile)
+	if err != nil {
+		return err
+	}
+	budgets, err := templates.ParseBudgets(budgetsRaw)
+	if err != nil {
+		return fmt.Errorf("the budgets it is held to do not parse: %w", err)
+	}
+	for _, tier := range budgets.Tiers {
+		if tier.Name != alwaysLoadedTier {
+			continue
+		}
+		if lines := bytes.Count(raw, []byte("\n")) + boolToInt(!bytes.HasSuffix(raw, []byte("\n"))); lines > tier.Lines {
+			return fmt.Errorf("it is %d lines, and the %s tier of the budgets allows %d: it is in every session's context from the first message", lines, alwaysLoadedTier, tier.Lines)
+		}
+		return nil
+	}
+	return fmt.Errorf("the budgets have no %s tier to hold it to", alwaysLoadedTier)
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// render reads the Architect's two files at the commit and renders the
+// workspace from them on this machine (renderWorkspace).
+func (ch *Charter) render(ctx context.Context) (workspaceFiles, []string, error) {
+	files := map[string][]byte{}
+	for _, path := range []string{ArchitectInstructions, ArchitectSettings} {
+		raw, found, err := ch.ReadFile(ctx, path, maxFile)
+		if err != nil {
+			return workspaceFiles{}, nil, fmt.Errorf("the charter of project %s: %s: %w", ch.Project, path, err)
+		}
+		if found {
+			files[path] = raw
+		}
+	}
+	rendered, problems := renderWorkspace(ch.where, ch.TicketPrefix, ch.Architect, ch.Templates, files)
+	return rendered, problems, nil
+}
+
+// Settings are the workspace's settings file as the charter's commit renders
+// it on this machine, held to the floor: the bytes WriteWorkspace writes and
+// WorkspaceDiffers compares, which `saasy architect` and `saasy pin set
+// --untested` prove the harness loads whole.
+func (ch *Charter) Settings(ctx context.Context) ([]byte, error) {
+	rendered, problems, err := ch.render(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 {
+		return nil, &CheckError{Project: ch.Project, What: "its commit " + short(ch.Commit) + ", for the workspace", Problems: problems, Fix: "Nothing was started."}
+	}
+	return rendered.settings, nil
+}
+
+// WorkspaceResult says what WriteWorkspace wrote.
+type WorkspaceResult struct {
+	// Written are the files written, by their paths.
+	Written []string `json:"written"`
+	// FromCharter names the files the charter supplied its own version of,
+	// by their paths in the charter.
+	FromCharter []string `json:"from_charter"`
+	// Skills is what installing the Architect's skills did; SkillsWarning
+	// says why they were not installed, when a skill in the studio was
+	// refused. The three files are written either way: a skill the session
+	// drafted wrong must not stop the charter's commands.
+	Skills        *skill.InstallResult `json:"skills,omitempty"`
+	SkillsWarning string               `json:"skills_warning,omitempty"`
+	// Subagents is what installing the studio's subagents did;
+	// SubagentsWarning says why none was installed, when the studio's were
+	// refused or the install could not be made (SubagentsWarning). The three
+	// files are written either way.
+	Subagents        *subagent.InstallResult `json:"subagents,omitempty"`
+	SubagentsWarning string                  `json:"subagents_warning,omitempty"`
+	// Records is the session's records clone when this call made it;
+	// RecordsWarning says why it could not be made. The files are written
+	// either way, and the session's ticket commands say what to do until the
+	// clone is there.
+	Records        string `json:"records,omitempty"`
+	RecordsWarning string `json:"records_warning,omitempty"`
+}
+
+// WriteWorkspace writes the Architect's three files into the project's
+// workspace from the charter's commit, and installs the Architect's skills
+// and the studio's subagents beside them. Whatever is at a name is taken
+// away first: a link there is replaced, never written through, and the files
+// are written through the workspace opened as a root, so a link planted on
+// the way cannot carry a write elsewhere. Nothing is written when the
+// settings fall below the floor; the check at Open has already refused such
+// a charter, so this is the second look, on the same code.
+func (ch *Charter) WriteWorkspace(ctx context.Context) (*WorkspaceResult, error) {
+	rendered, problems, err := ch.render(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 {
+		return nil, &CheckError{Project: ch.Project, What: "its commit " + short(ch.Commit) + ", for the workspace", Problems: problems, Fix: "Nothing was written into the workspace."}
+	}
+	p := config.Paths{Root: ch.where.root}
+	workspace := p.Workspace(ch.Project)
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	res := &WorkspaceResult{Written: []string{}, FromCharter: []string{}}
+	write := func(name string, content []byte, perm os.FileMode) error {
+		// Whatever is at the name goes: a file, a link, or a folder with
+		// anything in it; RemoveAll works inside the root and follows no link.
+		if err := root.RemoveAll(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s: %w", filepath.Join(workspace, name), err)
+		}
+		if err := safefs.Create(root, name, content, perm); err != nil {
+			return fmt.Errorf("%s: %w", filepath.Join(workspace, name), err)
+		}
+		res.Written = append(res.Written, filepath.Join(workspace, name))
+		return nil
+	}
+	if err := write(policy.WorkspaceInstructions, rendered.instructions, 0o644); err != nil {
+		return nil, err
+	}
+	if err := write(policy.WorkspaceImport, []byte(importLine), 0o644); err != nil {
+		return nil, err
+	}
+	// The vendor's folder must be a plain folder of the workspace: a link
+	// there would put the settings wherever it pointed.
+	settingsDir, err := safefs.OpenDir(root, policy.WorkspaceSettingsDir, true)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w; the vendor's settings folder must be a plain folder", filepath.Join(workspace, policy.WorkspaceSettingsDir), err)
+	}
+	defer settingsDir.Close()
+	settingsName := filepath.Base(policy.WorkspaceSettings)
+	if err := settingsDir.RemoveAll(settingsName); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(workspace, policy.WorkspaceSettings), err)
+	}
+	if err := safefs.Create(settingsDir, settingsName, rendered.settings, 0o600); err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(workspace, policy.WorkspaceSettings), err)
+	}
+	res.Written = append(res.Written, filepath.Join(workspace, policy.WorkspaceSettings))
+	if rendered.instructionsFromCharter {
+		res.FromCharter = append(res.FromCharter, ArchitectInstructions)
+	}
+	if rendered.settingsFromCharter {
+		res.FromCharter = append(res.FromCharter, ArchitectSettings)
+	}
+	// The session's records clone, when it is missing: made by the commands
+	// that write the Architect's side, which this is the one place of.
+	cfg, err := machineConfig(p)
+	if err != nil {
+		return nil, fmt.Errorf("the machine's config, for the Architect's records: %w", err)
+	}
+	made, err := ensureArchitectRecords(ctx, p, ch.Project, cfg.Projects[ch.Project].RecordsRemote)
+	switch {
+	case err != nil:
+		res.RecordsWarning = fmt.Sprintf("the Architect's records clone was not made: %v", err)
+	case made:
+		res.Records = p.ArchitectRecords(ch.Project)
+	}
+	// The Architect's skills, the built-in ones and the studio's, so that a
+	// saasy upgraded since the last studio sync has its skills in place. A
+	// skill the studio holds that the parser refuses is the Architect's own
+	// to mend; it is a warning here, as it is for studio sync, and the
+	// workspace's copies stay as they were.
+	skills, err := InstallArchitectSkills(p, ch.Project)
+	if err != nil {
+		res.SkillsWarning = fmt.Sprintf("the Architect's skills were not installed into the workspace: %v", err)
+	} else {
+		res.Skills = skills
+	}
+	// The studio's subagents beside them, each with the safety part AGENTS.md
+	// was just written with. A definition the studio holds that the parser
+	// refuses is the Architect's own to mend, a warning as a skill's is; the
+	// definitions saasy installed before are taken out then.
+	res.Subagents, err = installSubagents(p, ch.Project, rendered.safety)
+	res.SubagentsWarning = SubagentsWarning(res.Subagents, err)
+	return res, nil
+}
+
+// installSubagents installs the project's studio's subagents into its
+// workspace, each with safety after its body (subagent.Install).
+func installSubagents(p config.Paths, project string, safety []byte) (*subagent.InstallResult, error) {
+	return subagent.Install(p.Studio(project), p.Workspace(project), safety)
+}
+
+// InstallSubagents installs the studio's subagents into the workspace, each
+// with the safety part as this machine renders it: `studio sync`'s install,
+// which reads nothing of the charter, as its skills' install does not.
+func (c Clone) InstallSubagents() (*subagent.InstallResult, error) {
+	safety, err := safetyPart(c.here())
+	if err != nil {
+		return nil, fmt.Errorf("the safety part does not render: %w", err)
+	}
+	return installSubagents(config.Paths{Root: c.root}, c.Project, safety)
+}
+
+// SubagentsWarning is what a command says of an install of the studio's
+// subagents that installed none, every name and path in it written out: why
+// the studio's were refused, after which none of saasy's is in the workspace,
+// or what stopped the install. "" when they were installed.
+func SubagentsWarning(res *subagent.InstallResult, err error) string {
+	switch {
+	case err != nil:
+		return cli.WrittenOut("the studio's subagents were not installed into the workspace: " + err.Error())
+	case res != nil && res.Refused != "":
+		return "the studio's subagents were refused, and saasy took every one it had installed out of the workspace: " + res.Refused + ". Mend the definition in the studio's " + config.StudioSubagentsDir + "/ folder, and sync again"
+	}
+	return ""
+}
+
+// machineConfig is the machine's config, or an empty one with no projects when
+// the file is not there; a file that is there and does not load is the error
+// it is, never read as no projects, which would leave the other projects off
+// the floor. It is read as `charter init` reads it, since that command renders
+// the workspace of a project whose config still holds the keys it is about to
+// move into the charter.
+func machineConfig(p config.Paths) (*config.Config, error) {
+	for _, path := range []string{p.Config(), p.OldConfig()} {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			return config.ReadForInit(p)
+		}
+	}
+	return config.Default(), nil
+}
+
+// ensureArchitectRecords makes the project's Architect records clone when it
+// is missing and the machine's records are a repository: cloned from the
+// records folder with no hard links, its one remote that folder, never pushed,
+// and started at the commit the folder knows its origin to hold (recordsRemote
+// names one), since the folder's own branch may hold a claim whose push is not
+// settled. It reports whether it made one. Nothing is done to a clone that is
+// there, whatever it holds: it is the session's.
+//
+// The session can write the project's folder, so nothing here goes by a
+// path a link could redirect while it runs: the architect folder is opened
+// by its name with no link followed and held as a handle; the clone is made
+// in a staging folder under the runs' folder, which the floor closes to the
+// session; and it is moved to its name between the two handles, so neither
+// end is looked up again.
+func ensureArchitectRecords(ctx context.Context, p config.Paths, project, recordsRemote string) (bool, error) {
+	records := p.Records(project)
+	if _, err := os.Lstat(filepath.Join(records, ".git")); err != nil {
+		// No records to clone: a project whose records are not a repository
+		// has no daemon to take from a clone either.
+		return false, nil
+	}
+	archPath := p.Architect(project)
+	if err := os.Mkdir(archPath, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return false, err
+	}
+	archFd, err := unix.Open(archPath, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false, fmt.Errorf("%s is not a plain folder (a link is refused): %w", archPath, err)
+	}
+	defer unix.Close(archFd)
+	cloneName := filepath.Base(p.ArchitectRecords(project))
+	var st unix.Stat_t
+	err = unix.Fstatat(archFd, cloneName, &st, unix.AT_SYMLINK_NOFOLLOW)
+	switch {
+	case err == nil && st.Mode&unix.S_IFMT == unix.S_IFDIR:
+		if err := unix.Fstatat(archFd, cloneName+"/.git", &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+			return false, nil
+		}
+		return false, fmt.Errorf("%s is there and is not a repository; move it away", p.ArchitectRecords(project))
+	case err == nil:
+		return false, fmt.Errorf("%s is there and is not a folder; move it away", p.ArchitectRecords(project))
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, fmt.Errorf("%s: %w", p.ArchitectRecords(project), err)
+	}
+	if err := os.MkdirAll(p.Runs(), 0o755); err != nil {
+		return false, err
+	}
+	staged, err := os.MkdirTemp(p.Runs(), ".architect-records-")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(staged)
+	if err := vcs.CloneNoLocal(ctx, records, staged); err != nil {
+		return false, err
+	}
+	if recordsRemote != "" {
+		folder := vcs.Repo{Dir: records, Name: config.Actor(), Email: config.Actor() + "@" + config.Machine(), Held: true, Origin: recordsRemote}
+		origin, err := folder.OriginHead(ctx)
+		if err != nil {
+			return false, fmt.Errorf("reading what the records folder knows its origin to hold: %w", err)
+		}
+		if origin != "" {
+			if err := vcs.PutBranchAt(ctx, staged, vcs.RecordsBranch, origin); err != nil {
+				return false, err
+			}
+		}
+	}
+	runsFd, err := unix.Open(p.Runs(), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", p.Runs(), err)
+	}
+	defer unix.Close(runsFd)
+	if err := unix.Renameat(runsFd, filepath.Base(staged), archFd, cloneName); err != nil {
+		return false, fmt.Errorf("moving the new clone to %s: %w", p.ArchitectRecords(project), err)
+	}
+	return true, nil
+}
+
+// WorkspaceState is how the workspace stands against the charter's commit on
+// this machine, for status. Differs lists the written files that are not what
+// the commit gives: one that is missing, that is not a plain file, or whose
+// bytes differ, and the vendor's folder when it is not a plain folder.
+// Unreadable lists the files this process was not allowed to open, which it
+// cannot compare: the Architect's own session runs under the vendor's read
+// fence, which covers the settings file saasy writes, so `charter status`
+// run from there is told nothing about it, and says so rather than call it a
+// difference. VendorLocal is the vendor's own local settings file when one is
+// there: not a difference, since saasy never writes it, but named, since the
+// rules it holds are nobody's charter. Unexamined are the paths the check of
+// the settings could not look at from here, the read floor's among them
+// when it runs in that session, each compared with the folders the settings
+// name as written alone. DefaultsLeftOut names each group of saasy's
+// defaults charter.toml keeps that the settings do not carry whole: a note,
+// since a charter's own template may leave a default out.
+//
+// The subagents saasy installed are compared too (subagent.Compare): a
+// definition its manifest lists that is missing, not a plain file, or not
+// what the manifest's fields and body render to with this machine's safety
+// part, and a manifest that is a link, not a plain file, or does not parse,
+// are in Differs. SubagentsRefused is the refusal the last install
+// recorded, and SubagentsUnlisted the files in the agents folder saasy did
+// not write: each named, neither a difference.
+type WorkspaceState struct {
+	Differs           []string
+	Unreadable        []string
+	VendorLocal       string
+	Unexamined        []string
+	DefaultsLeftOut   []string
+	SubagentsRefused  string
+	SubagentsUnlisted []string
+}
+
+// WorkspaceDiffers compares the workspace with the charter's commit, as a
+// sync would write it. The files are read as plain files, since the
+// workspace is the session's folder.
+func (ch *Charter) WorkspaceDiffers(ctx context.Context) (WorkspaceState, error) {
+	var state WorkspaceState
+	rendered, problems, err := ch.render(ctx)
+	if err != nil {
+		return state, err
+	}
+	if len(problems) > 0 {
+		return state, errors.New(strings.Join(problems, "; "))
+	}
+	state.Unexamined, state.DefaultsLeftOut = rendered.unexamined, rendered.leftOut
+	workspace := config.Paths{Root: ch.where.root}.Workspace(ch.Project)
+	for name, want := range map[string][]byte{
+		policy.WorkspaceInstructions: rendered.instructions,
+		policy.WorkspaceImport:       []byte(importLine),
+		policy.WorkspaceSettings:     rendered.settings,
+	} {
+		path := filepath.Join(workspace, filepath.FromSlash(name))
+		got, err := safefs.Read(path, maxFile)
+		switch {
+		case errors.Is(err, fs.ErrPermission):
+			state.Unreadable = append(state.Unreadable, path)
+		case err != nil || !bytes.Equal(got, want):
+			state.Differs = append(state.Differs, path)
+		}
+	}
+	// The vendor's folder as a link would have the settings read from
+	// wherever it points, matching or not; the writer refuses it, and so
+	// does this.
+	settingsDir := filepath.Join(workspace, policy.WorkspaceSettingsDir)
+	if info, err := os.Lstat(settingsDir); err != nil || !info.IsDir() {
+		state.Differs = append(state.Differs, settingsDir)
+	} else {
+		// The subagents, against what saasy's manifest says it installed, never
+		// against the studio, whose unsynced drafts are the Architect's.
+		agents, err := subagent.Compare(workspace, rendered.safety)
+		if err != nil {
+			return state, err
+		}
+		state.Differs = append(state.Differs, agents.Differs...)
+		state.Unreadable = append(state.Unreadable, agents.Unreadable...)
+		state.SubagentsRefused, state.SubagentsUnlisted = agents.Refused, agents.Unlisted
+	}
+	sort.Strings(state.Differs)
+	sort.Strings(state.Unreadable)
+	local := filepath.Join(settingsDir, "settings.local.json")
+	if _, err := os.Lstat(local); err == nil {
+		state.VendorLocal = local
+	}
+	return state, nil
+}
+
+// InstallArchitectSkills writes the Architect's skills into the project's
+// workspace: the built-in ones from the binary and the studio's
+// `skills/architect` and `skills/shared`. The built-in ones are written into a
+// folder made for the call and read from there, so that they are never read
+// from a copy a person could edit; the folder is removed before this returns.
+// The ticket template is not put into the ticket skill here: the Architect's
+// session asks saasy for a template.
+func InstallArchitectSkills(p config.Paths, project string) (*skill.InstallResult, error) {
+	builtin, err := os.MkdirTemp("", "saasy-skills-")
+	if err != nil {
+		return nil, fmt.Errorf("installing the Architect's skills: %w", err)
+	}
+	defer os.RemoveAll(builtin)
+	if err := templates.WriteSkills(builtin, nil); err != nil {
+		return nil, fmt.Errorf("installing the Architect's skills: %w", err)
+	}
+	return skill.Install(p.SkillDirs(builtin, project, config.RoleArchitect), p.Workspace(project), config.WorkspaceSkillsDir)
+}

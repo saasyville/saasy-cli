@@ -1,0 +1,887 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/codehost"
+	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/run"
+	"github.com/saasyville/saasy-cli/internal/ticket"
+	"github.com/saasyville/saasy-cli/internal/vcs"
+)
+
+// The poll of the open pull requests: at each tick, after the Architect's
+// records are taken and before the pick, under the project's pause and the
+// vendor hold too, since a merge is a fact about the host and nothing is
+// launched here. The hosts table is read again from the machine's config.
+// Every task at in_review or changes_requested whose latest run, by its
+// comments and by its newest record in the records' run files alike, names a
+// pull request on its Builder's repository, by the rule `saasy review` holds
+// a ticket's pull request to as well (ticket.LatestPull), is asked of its
+// host, at most once in pollEvery a pull request however many tickets name
+// it, and its answer judged for each of them on its own; and once the host
+// answers its head as the ticket's own branch, the record's, in the pull
+// request's own repository, a merge moves the ticket to done, a close without merging to failed, and the first review after the
+// ticket's mark that requests changes, from an author the host confirms holds
+// write or more, who is not the run's own login, and who is among the
+// Builder's reviewers when the charter names any, moves a ticket at in_review
+// to changes_requested, starting its next round, its rounds raised by one and
+// the runs of its round counted again; a round past the rounds of its
+// Builder that start on their own, unapproved, waits for the Chief instead,
+// the ticket written blocked in the same write. Every other
+// review is passed over; the mark moves to each review read up to and
+// including the one acted on, and not at all while the ticket waits at
+// changes_requested, so that it names the review the round answers
+// (judgeReviews); a mark that names no review of the pull request is cleared
+// (clearMark), at either status. A ticket blocked waiting for the Chief's
+// approval is watched for a merge or a close alone, no review read on it.
+// Each write is made only while the ticket stands where the poll read it,
+// that run still its latest by its comments, and the whole poll, its writes
+// with it, is held to pollBound. A ticket at changes_requested waits there
+// for its round, which claims it from there, or, with the runs of its round
+// at their limit, writes blocked in place of its claim; where the round is
+// refused before its claim, the daemon's log says why, and a person's
+// --status in_review or a close is the way on.
+
+// pollEvery is how often one pull request is asked at most: a tick is a
+// minute, and a review takes longer than that to write.
+const pollEvery = 5 * time.Minute
+
+// pollBound bounds one tick's poll, its requests and its writes to the
+// records alike, so that the tick goes on to the backstop and the lease in
+// time; the pull requests left when it runs out are asked at the next tick.
+// A variable for the tests, as sessionGrace is.
+var pollBound = 2 * time.Minute
+
+// watchedStatuses are where a ticket whose pull request is open stands: a
+// blocked one only while it waits for the Chief's approval (waits).
+var watchedStatuses = []string{ticket.StatusInReview, ticket.StatusChangesRequested, ticket.StatusBlocked}
+
+// poller is the poll's memory, this daemon's alone, which the tick's
+// goroutine alone reads and writes.
+type poller struct {
+	// hosts is the hosts table the poll goes by: the last read from the
+	// config, or the start's.
+	hosts map[string]config.Host
+	// adapters are the adapters made, by host, each kept with the entry it
+	// was made from while the entry is unchanged, so that an App's kept
+	// tokens live across ticks.
+	adapters map[string]keptHost
+	// polled is when each pull request was last asked, by its URL; throttled
+	// is when each host may be asked again after it said its rate limit was
+	// reached.
+	polled    map[string]time.Time
+	throttled map[string]time.Time
+	// latest is each watched ticket's newest record as the records' run
+	// files last said it, by ticket (watched).
+	latest map[string]latestKept
+	// said is what was said once of each subject, a pull request, a host, a
+	// ticket, or a ticket's latest run, until it changes; configSaid and
+	// charterSaid the config and the charter that did not read, as said.
+	said        map[string]string
+	configSaid  string
+	charterSaid string
+	// waiting is the last review said as passed over of each ticket that
+	// waits at changes_requested for its round, by ticket (saidWaiting).
+	waiting map[string]saidReview
+}
+
+// saidReview is a review saidWaiting said last: its ID, and when it was
+// submitted, which tells the reviews after it once the host lists it no more.
+type saidReview struct {
+	id string
+	at time.Time
+}
+
+// keptHost is an adapter the poll made, and the entry it was made from.
+type keptHost struct {
+	entry config.Host
+	host  codehost.Host
+}
+
+// latestKept is a ticket's newest record as the records' run files said it,
+// nil for none, with the ticket's version and the time they were read.
+type latestKept struct {
+	version int
+	rec     *ticket.RunRecord
+	read    time.Time
+}
+
+// watch is a ticket the poll asks about, as the index has it, and the
+// record of its latest run, which names the pull request.
+type watch struct {
+	t   *ticket.Ticket
+	rec *ticket.RunRecord
+}
+
+// pollTick is what one tick's poll asks once and goes by for every pull
+// request: when the tick began, the run's own login on each host, "" when
+// the host did not say, the charter, nil when it did not read, and the hosts
+// that answered with a throttle in this tick, which are asked nothing more
+// in it.
+type pollTick struct {
+	at          time.Time
+	logins      map[string]string
+	charter     *charter.Charter
+	charterRead bool
+	held        map[string]bool
+}
+
+// poll is the tick's poll of the open pull requests, held whole to
+// pollBound. Nothing here ends the daemon: what fails is said, once until it
+// changes, and asked again at a later tick.
+func (s *server) poll(ctx context.Context) {
+	p := &s.polls
+	if p.said == nil {
+		p.adapters, p.polled, p.throttled, p.said, p.latest = map[string]keptHost{}, map[string]time.Time{}, map[string]time.Time{}, map[string]string{}, map[string]latestKept{}
+		p.waiting = map[string]saidReview{}
+	}
+	// The tick's start, from which a throttle is held to the next tick; now
+	// for a poll asked outside a tick.
+	tick := &pollTick{at: s.now(), logins: map[string]string{}, held: map[string]bool{}}
+	if !s.tickAt.IsZero() && s.tickAt.Before(tick.at) {
+		tick.at = s.tickAt
+	}
+	ctx, cancel := context.WithTimeout(ctx, pollBound)
+	defer cancel()
+	hosts := s.readHosts()
+	watched := s.watched(ctx, tick)
+	// What is remembered of a pull request no ticket waits on any more goes.
+	live := map[string]bool{}
+	for _, w := range watched {
+		live[w.rec.PRURL] = true
+	}
+	for url := range p.polled {
+		if !live[url] {
+			delete(p.polled, url)
+		}
+	}
+	for subject := range p.said {
+		if url, ok := strings.CutPrefix(subject, "pull request "); ok && !live[url] {
+			delete(p.said, subject)
+		}
+	}
+	if len(watched) == 0 {
+		return
+	}
+	for _, group := range byPull(watched) {
+		if ctx.Err() != nil {
+			s.log.Warn("the poll of the pull requests was cut short; those not asked are asked at the next tick", "bound", pollBound.String(), "why", context.Cause(ctx).Error())
+			return
+		}
+		s.pollOne(ctx, group, hosts, tick)
+	}
+}
+
+// byPull groups the watched tickets by the pull request their latest records
+// name, by its URL as the records hold it, so that a pull request is asked
+// once for every ticket that names it and its five minutes are its own: a
+// ticket the holds leave alone, a record of its edited to name another's pull
+// request, never spends them for the ticket the pull request is of, nor
+// keeps it from being asked in the same tick, whatever the order of their
+// IDs. Each group is in the order of its tickets' IDs, as watched gives
+// them, and the groups in the order of their first.
+func byPull(watched []watch) [][]watch {
+	at := map[string]int{}
+	var groups [][]watch
+	for _, w := range watched {
+		i, ok := at[w.rec.PRURL]
+		if !ok {
+			i = len(groups)
+			at[w.rec.PRURL] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], w)
+	}
+	return groups
+}
+
+// readHosts reads the hosts table from the machine's config, as a run reads
+// it at its start, and returns it. A change is said by the names of the
+// hosts added, removed, and changed, and a removed host's adapter goes, and
+// what was said of it, so that a host put back with the same fault is said
+// again. A config that does not load is said once until it changes, and the
+// table read last stands.
+func (s *server) readHosts() map[string]config.Host {
+	p := &s.polls
+	cfg, err := config.Read(s.o.Paths)
+	if err != nil {
+		s.sayOnce(&p.configSaid, "the machine's config could not be read; the poll goes by the hosts table it read last", err.Error())
+		return p.hosts
+	}
+	if p.configSaid != "" {
+		s.log.Info("the machine's config reads again")
+		p.configSaid = ""
+	}
+	table := cfg.CodeHosts()
+	var added, removed, changed []string
+	for _, name := range config.HostNames(table) {
+		if was, ok := p.hosts[name]; !ok {
+			added = append(added, name)
+		} else if was != table[name] {
+			changed = append(changed, name)
+		}
+	}
+	for _, name := range config.HostNames(p.hosts) {
+		if _, ok := table[name]; !ok {
+			removed = append(removed, name)
+			delete(p.adapters, name)
+			delete(p.said, "host "+name)
+		}
+	}
+	if len(added)+len(removed)+len(changed) > 0 {
+		s.log.Info("the hosts table changed; the poll goes by it from this tick", "added", strings.Join(added, ", "), "removed", strings.Join(removed, ", "), "changed", strings.Join(changed, ", "))
+	}
+	p.hosts = table
+	return table
+}
+
+// watched lists, by ticket, the project's tasks at in_review or
+// changes_requested, or blocked waiting for the Chief's approval by their
+// Builder's threshold in the tick's charter (waits), whose latest run the poll
+// acts on: the run of saasy's last comment on the ticket that carries a run
+// (ticket.Ticket.LatestRun, as Retry finds it, which no clock decides), while
+// it is also the newest of the ticket's records in the records' run files by
+// started_at (ticket.Store.LatestRun), names a pull request, and is of the
+// project and of the ticket's Builder (ticket.LatestPull.Unheld). The records
+// are the truth across machines: a pull request a run opened on any machine is
+// watched, and an earlier run's is not once a later run of its ticket is in
+// the records. A ticket whose two answers disagree, or whose latest record
+// names no pull request or another Builder or project, is said once by ticket
+// until the reason changes, with the way out, and left alone. The run files
+// are read once, for every ticket whose five minutes are up or whose version
+// moved, and what they said is kept till then (poller.latest), so that a tick
+// with nothing due reads none of them. What was said of a ticket, its latest
+// run or a write of the poll's, is forgotten once it leaves the watched
+// statuses, so that it is said again if it comes back as it was. A waiting
+// ticket whose latest record names no pull request, a hold's write in a
+// claim's place, is left alone with nothing said, as the poll leaves every
+// other blocked ticket.
+func (s *server) watched(ctx context.Context, tick *pollTick) []watch {
+	p := &s.polls
+	entries, err := s.svc.Index.List(ticket.Filter{Project: s.o.Project, Type: ticket.TypeTask})
+	if err != nil {
+		s.pollSay("records", "the records could not be read; no pull request is asked until they can", err.Error())
+		return nil
+	}
+	delete(p.said, "records")
+	now := s.now()
+	var open, due []*ticket.Ticket
+	for _, e := range entries {
+		t := e.Ticket
+		if e.Conflict || !slices.Contains(watchedStatuses, t.Status) || t.Status == ticket.StatusBlocked && !s.waits(ctx, tick, t) {
+			continue
+		}
+		open = append(open, t)
+		if k, ok := p.latest[t.ID]; !ok || k.version != t.Version || !now.Before(k.read.Add(pollEvery)) {
+			due = append(due, t)
+		}
+	}
+	if len(due) > 0 {
+		ids := make([]string, 0, len(due))
+		for _, t := range due {
+			ids = append(ids, t.ID)
+		}
+		newest := s.latestRuns(ids)
+		for _, t := range due {
+			p.latest[t.ID] = latestKept{version: t.Version, rec: newest[t.ID], read: now}
+		}
+	}
+	kept := map[string]bool{}
+	var out []watch
+	for _, t := range open {
+		kept[t.ID] = true
+		rec, subject := p.latest[t.ID].rec, "latest run of ticket "+t.ID
+		if t.Status == ticket.StatusBlocked && (rec == nil || rec.PRURL == "") {
+			continue
+		}
+		if why := (ticket.LatestPull{Ticket: t, Record: rec, Project: s.o.Project}).Unheld(); why != "" {
+			s.pollSay(subject, "a ticket's latest run is not one the poll acts on; the ticket is left as it stands, and nothing is asked of its pull request", why, "ticket", t.ID)
+			continue
+		}
+		delete(p.said, subject)
+		if rec != nil {
+			out = append(out, watch{t: t, rec: rec})
+		}
+	}
+	for id := range p.latest {
+		if !kept[id] {
+			delete(p.latest, id)
+			delete(p.said, "latest run of ticket "+id)
+			delete(p.said, "ticket "+id)
+			delete(p.said, "mark of ticket "+id)
+			delete(p.said, "repository of ticket "+id)
+			delete(p.said, "head of ticket "+id)
+			delete(p.waiting, id)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].t.ID < out[j].t.ID })
+	return out
+}
+
+// latestRuns is the newest record of each ticket of ids in the records' run
+// files, by ticket, from one read of them.
+func (s *server) latestRuns(ids []string) map[string]*ticket.RunRecord {
+	if s.latestOf != nil {
+		return s.latestOf(ids...)
+	}
+	return s.svc.Store.LatestRuns(ids...)
+}
+
+// asker is a ticket of a pull request's group that may ask of it: its
+// Builder's entry in the charter, whose repository the pull request is on,
+// the rule it is held by, and what its lines are said with.
+type asker struct {
+	watch
+	b     config.Builder
+	held  ticket.LatestPull
+	attrs []any
+}
+
+// pollOne asks the host about the pull request that every ticket of group
+// names (byPull) when it is due, and its host is not held, and moves the one
+// ticket it is of by the answer: PullRequest, then, while it is open, Reviews
+// after that ticket's mark. The pull request is asked once for the group, and
+// only when one of its tickets may ask of it, the pull request being on its
+// Builder's repository, which the charter names, read only once the host's
+// adapter is made; each other ticket is said once by ticket and left as it
+// stands. The answer is judged for each ticket that may ask on its own, and
+// acted on only for the one whose head it is, the ticket's own branch, the
+// latest record's, in the pull request's own repository
+// (ticket.LatestPull.OtherHead): a branch's name carries its ticket's ID, so
+// at most one is. Each other is said once by ticket, and left as it stands,
+// its mark with it. What is said of the pull request is said once until it
+// changes, and forgotten only once it was read whole.
+func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]config.Host, tick *pollTick) {
+	p := &s.polls
+	url := group[0].rec.PRURL
+	subject := "pull request " + url
+	// A record is text a person can edit: a URL that does not parse is said
+	// by the tickets and the runs that carry it, never by its own text, and
+	// each run's ID through the filter the take says it through, since the
+	// terminal's handler quotes a value only for a space, a tab, a line
+	// break, a quote, or "=" (cli.LogHandler).
+	ids, runs := make([]string, 0, len(group)), make([]string, 0, len(group))
+	for _, w := range group {
+		ids, runs = append(ids, w.t.ID), append(runs, vcs.Printable(w.rec.RunID, 80))
+	}
+	attrs := []any{"ticket", strings.Join(ids, ", "), "run", strings.Join(runs, ", ")}
+	repo, number, err := codehost.ParsePullURL(url)
+	if err != nil {
+		s.pollSay(subject, "a run's pull request is not at a URL of the one shape saasy opens one at, and is not asked", err.Error(), attrs...)
+		return
+	}
+	attrs = append(attrs, "pr", url)
+	entry, ok := hosts[repo.Host]
+	if !ok {
+		s.pollSay(subject, "a run's pull request is on a host the hosts table does not name, and is not asked", "host "+repo.Host+" is not in the table", attrs...)
+		return
+	}
+	now := s.now()
+	if last, ok := p.polled[url]; tick.held[repo.Host] || now.Before(p.throttled[repo.Host]) || (ok && now.Before(last.Add(pollEvery))) {
+		return
+	}
+	// A pull request whose host has no adapter, whose charter does not say,
+	// or that is on none of its tickets' Builders' repositories is looked at
+	// again in five minutes, as one asked is.
+	p.polled[url] = now
+	// The adapter first, so that a host it cannot be made for costs no read
+	// of the charter.
+	host := s.adapter(repo.Host, entry)
+	if host == nil {
+		return
+	}
+	// The host is asked of no repository but a Builder's on a record's
+	// say-so: each ticket is held to its own Builder's.
+	var asking []asker
+	for _, w := range group {
+		a := asker{watch: w, held: ticket.LatestPull{Ticket: w.t, Record: w.rec, Project: s.o.Project}, attrs: []any{"ticket", w.t.ID, "run", vcs.Printable(w.rec.RunID, 80), "pr", url}}
+		var ok bool
+		if a.b, ok = s.builderOf(ctx, w, tick, a.attrs); !ok {
+			continue
+		}
+		elsewhere := "repository of ticket " + w.t.ID
+		if why := a.held.Elsewhere(a.b.Remote); why != "" {
+			s.pollSay(elsewhere, "a run's pull request is not on its Builder's repository, which the charter names, and is not asked for its ticket, which is left as it stands: the host is asked of no other repository on a record's say-so", why, a.attrs...)
+			continue
+		}
+		delete(p.said, elsewhere)
+		asking = append(asking, a)
+	}
+	if len(asking) == 0 {
+		return
+	}
+	pr, err := host.PullRequest(ctx, repo, number)
+	if err != nil {
+		s.pollFailed(err, repo.Host, url, "the pull request could not be read; it is asked again in five minutes", tick, attrs)
+		return
+	}
+	// The head is the host's fact against every writer of the records: an
+	// answer about another branch's pull request, or a fork's, or one whose
+	// head's repository the host names in part, a merge, a close, or a
+	// review, moves nothing of a ticket. The branch and its
+	// repository are the host's text, said through the one-line filter.
+	var own *asker
+	for i := range asking {
+		a := &asking[i]
+		head := "head of ticket " + a.t.ID
+		if why := a.held.OtherHead(pr); why != "" {
+			s.pollSay(head, "a run's pull request has a head the host's answer does not show to be the ticket's own branch in the pull request's own repository, and the ticket is left as it stands: nothing the host says of a pull request moves a ticket whose own head it is not shown to be", run.Printable(why), a.attrs...)
+			continue
+		}
+		delete(p.said, head)
+		own = a
+	}
+	if own == nil {
+		return
+	}
+	w, b, attrs := own.watch, own.b, own.attrs
+	switch pr.State {
+	case codehost.PullMerged:
+		delete(p.said, subject)
+		s.pollMerged(ctx, w, pr, attrs)
+		return
+	case codehost.PullClosed:
+		delete(p.said, subject)
+		s.pollClosed(ctx, w, pr, attrs)
+		return
+	}
+	// A ticket that waits for the Chief's approval is watched for its merge or
+	// its close alone: no review is read on it, and its mark stays at the
+	// review its round would answer.
+	if w.t.Status == ticket.StatusBlocked {
+		delete(p.said, subject)
+		return
+	}
+	list, err := host.Reviews(ctx, repo, number, w.t.LastReview)
+	if err != nil {
+		s.pollFailed(err, repo.Host, url, "the reviews on the pull request could not be read; they are asked again in five minutes", tick, attrs)
+		return
+	}
+	if list.MarkGone {
+		s.clearMark(ctx, w, attrs)
+		return
+	}
+	if list.ForAPerson {
+		s.pollSay(subject, "the reviews on the pull request cannot all be read in one call, or the ticket's mark is not among them; the ticket is left as it stands, for a person", fmt.Sprintf("after the mark %q", w.t.LastReview), attrs...)
+		return
+	}
+	s.judgeReviews(ctx, w, list.Reviews, repo, host, tick, b, attrs)
+}
+
+// adapter is the poll's adapter for host name, whose entry in the table is
+// entry: the one kept while the entry is unchanged, or one made now. A host
+// whose secret the daemon was not started with is skipped, since the
+// secrets are read once at start and the environment scrubbed; so is one
+// whose adapter cannot be made, a key refused or a kind not built, since a
+// tick never stops the daemon. Each is said once until it changes, and nil
+// is returned.
+func (s *server) adapter(name string, entry config.Host) codehost.Host {
+	p := &s.polls
+	if k, ok := p.adapters[name]; ok && k.entry == entry {
+		return k.host
+	}
+	delete(p.adapters, name)
+	subject := "host " + name
+	if v := s.o.Secrets.Lacks(entry); v != "" {
+		how := "restart it with the variable set"
+		if s.o.Secrets.Sealed(v) {
+			how = "the sealed credentials folder holds it, and the daemon started with the folder closed: restart it on a terminal, which asks for the folder's passphrase, or with the variable set"
+		}
+		s.pollSay(subject, fmt.Sprintf("host `%s` is a `%s` host in `%s` mode and needs `%s`, which was not set when the daemon started; %s", name, entry.Kind, entry.Identity, v, how), "lacks "+v)
+		return nil
+	}
+	if s.o.HostFor == nil {
+		s.pollSay(subject, "the daemon was started with no way to make an adapter for a host, so no pull request is asked; that is a mistake in how it was started", "no adapter maker")
+		return nil
+	}
+	host, err := s.o.HostFor(name, entry)
+	if err == nil && host == nil {
+		err = errors.New("no adapter was made, and no reason given")
+	}
+	if err != nil {
+		var refused *codehost.KeyRefusedError
+		var unmade *codehost.ConfigError
+		msg := "an adapter for the host could not be made; its pull requests are skipped until one can"
+		if errors.As(err, &refused) || errors.As(err, &unmade) {
+			msg = "the host's entry or its key is refused; its pull requests are skipped until the config or the key is mended"
+		}
+		s.pollSay(subject, msg, err.Error(), "host", name)
+		return nil
+	}
+	delete(p.said, subject)
+	p.adapters[name] = keptHost{entry: entry, host: host}
+	return host
+}
+
+// pollFailed says why an ask of the host about the pull request at url
+// failed, once until it changes. A throttled answer instead holds every ask
+// of the host for the rest of the tick it came in, whatever time the clamp
+// below gives (pollTick.held: a throttle more than a minute into its tick
+// would otherwise get a hold already past), and after that for the time it
+// names, until the next tick at most, counted from the start of the tick it
+// came in, so that the host waits one tick and never two whenever in the
+// poll's bound it answered; it is said, and the pull request is then asked
+// again, its five minutes not counted.
+func (s *server) pollFailed(err error, name, url, msg string, tick *pollTick, attrs []any) {
+	var throttled *codehost.ThrottledError
+	if !errors.As(err, &throttled) {
+		s.pollSay("pull request "+url, msg, err.Error(), attrs...)
+		return
+	}
+	tick.held[name] = true
+	until := throttled.At
+	if next := tick.at.Add(Tick); until.After(next) {
+		until = next
+	}
+	s.polls.throttled[name] = until
+	delete(s.polls.polled, url)
+	s.log.Warn("the host's rate limit was reached; it is asked nothing more in this tick, nor after it until the time it named or the next tick", append(attrs, "host", name, "until", until.UTC().Format(time.RFC3339))...)
+}
+
+// pollMerged moves the ticket of a merged pull request to done, with the
+// run's record and its merged_commit in the same commit, and the pull
+// request's head at the merge as its merged_head where the host's answer
+// gives a commit's ID: one that is not the record's verified_commit was
+// pushed after the gate, so the record's behaviour lines, the merge's count,
+// are an earlier head's. A pull request merged before the poll was built is
+// caught the same way. The record written done names no failure, whatever
+// the record read carried: a round whose session the machine cut short
+// leaves a failed record with the pull request on it, which the poll watches
+// as any other.
+func (s *server) pollMerged(ctx context.Context, w watch, pr codehost.PullState, attrs []any) {
+	rec := *w.rec
+	rec.MergedCommit, rec.Failure = pr.MergeCommit, nil
+	if ticket.IsCommit(pr.Head) {
+		rec.MergedHead = pr.Head
+	}
+	comment := fmt.Sprintf("merged as `%s` by `%s` at `%s`", orUnknown(pr.MergeCommit), orUnknown(pr.MergedBy), timeOrUnknown(pr.MergedAt))
+	if s.pollMove(ctx, w, ticket.StatusDone, comment, &rec, attrs) {
+		s.log.Info("the pull request was merged; the ticket is done", append(attrs, "commit", pr.MergeCommit, "by", pr.MergedBy, "at", timeOrUnknown(pr.MergedAt))...)
+	}
+}
+
+// pollClosed moves the ticket of a pull request closed without merging to
+// failed, the run's record failed at the stage review with the close's
+// failure alone, whatever failure the record read carried. Nothing judges the
+// failure, which is no child's end: the Chief returns the ticket.
+func (s *server) pollClosed(ctx context.Context, w watch, pr codehost.PullState, attrs []any) {
+	rec := *w.rec
+	reason := "the pull request was closed without merging"
+	if pr.ClosedBy != "" {
+		reason += " by `" + pr.ClosedBy + "`"
+	}
+	rec.Failure = &ticket.RunFailure{Stage: run.StageReview, Reason: s.o.Secrets.Redact(reason)}
+	comment := fmt.Sprintf("Run %s failed at %s on %s: %s; the Chief returns the ticket by hand", rec.RunID, run.StageReview, rec.Machine, reason)
+	if s.pollMove(ctx, w, ticket.StatusFailed, comment, &rec, attrs) {
+		s.log.Warn("the pull request was closed without merging; the ticket is failed and waits for the Chief", append(attrs, "stage", run.StageReview, "by", pr.ClosedBy)...)
+	}
+}
+
+// pollMove moves w's ticket from the status the poll read to to, as saasy on
+// behalf of the run, with rec, in one commit, while that run is still the
+// ticket's latest by its comments (ticket.Service.TransitionLatest), within
+// the poll's bound (pollWrite).
+func (s *server) pollMove(ctx context.Context, w watch, to, comment string, rec *ticket.RunRecord, attrs []any) bool {
+	return s.pollWrite(ctx, w, "the ticket could not be moved by what its pull request says; it is tried again at the next ask", attrs, func(ctx context.Context) error {
+		_, err := s.svc.As(config.ActorSaasy, rec.RunID).TransitionLatest(ctx, w.t.ID, w.t.Status, to, s.o.Secrets.Redact(comment), rec)
+		return err
+	})
+}
+
+// pollWrite makes one of the poll's writes to the records within the poll's
+// bound, which ctx carries: a write that would start once the bound ran out,
+// or that the bound cut, waits for the next tick, when its pull request is
+// asked again; a ticket that moved on since the poll read it
+// (ticket.MovedOnError) is left as it stands; any other failure is said as
+// failed, and the write made again at the next ask. Each is said once until
+// it changes; true when the write was made.
+func (s *server) pollWrite(ctx context.Context, w watch, failed string, attrs []any, write func(context.Context) error) bool {
+	subject := "ticket " + w.t.ID
+	err := ctx.Err()
+	if err == nil {
+		err = write(ctx)
+	}
+	var moved *ticket.MovedOnError
+	switch {
+	case err == nil:
+		delete(s.polls.said, subject)
+		return true
+	case errors.As(err, &moved):
+		s.pollSay(subject, "the ticket moved on since its pull request was read, and is left as it stands", moved.Error(), attrs...)
+	case ctx.Err() != nil:
+		delete(s.polls.polled, w.rec.PRURL)
+		s.pollSay(subject, "the poll ended, at its bound or at a stop, before what the ticket's pull request says was written; it is asked again and written at the next tick", err.Error(), append(attrs, "bound", pollBound.String())...)
+	default:
+		s.pollSay(subject, failed, err.Error(), attrs...)
+	}
+	return false
+}
+
+// clearMark clears w's mark, which names no review of the pull request the
+// poll read whole: one an earlier pull request of the ticket left, its move
+// to in_review made by hand after the run's own write failed: the mark
+// belongs to the pull request. It is said once by ticket, and cleared in a
+// write of its own, as saasy with the run, its comment naming the mark and
+// the pull request, within the poll's bound (pollWrite); the reviews are
+// read from the start at the next ask.
+func (s *server) clearMark(ctx context.Context, w watch, attrs []any) {
+	s.pollSay("mark of ticket "+w.t.ID, "the ticket's mark names no review of its pull request, which another pull request of the ticket left; it is cleared, and the reviews are read from the start at the next ask", "mark "+w.t.LastReview, attrs...)
+	comment := s.o.Secrets.Redact(fmt.Sprintf("the poll's mark, review `%s`, names no review of %s, the pull request of run %s: it is cleared, and the reviews there are read from the start", w.t.LastReview, w.rec.PRURL, w.rec.RunID))
+	s.pollWrite(ctx, w, "the ticket's mark, which names no review of its pull request, was not cleared; it is cleared at the next ask", attrs, func(ctx context.Context) error {
+		_, err := s.svc.As(config.ActorSaasy, w.rec.RunID).MarkReviews(ctx, w.t.ID, w.t.Status, w.t.LastReview, "", "", config.DefaultRoundsBeforeApproval, comment, "")
+		return err
+	})
+}
+
+// judgeReviews judges the reviews read after w's mark, in their order: the
+// first that requests changes, from an author the host confirms holds write
+// or more, who is not the run's own login, and who is among the Builder's
+// reviewers when the charter names any, moves a ticket at in_review to
+// changes_requested, which starts its next round, the comment saying which;
+// or, where that round is past the rounds of the Builder that start on their
+// own and not approved, to blocked in the same write, the round waiting for
+// the Chief's approval, the comment and the log saying the round, the review,
+// and the two ways on (ticket.WaitComment). Every other review is passed
+// over, and every one on a ticket at changes_requested. b is the Builder's
+// entry in the charter: its reviewers, and its threshold. The
+// run's own login is asked only when a review might act, and without it no
+// review is judged: the mark stays, the reviews are read again, and what was
+// said of the pull request stands. Each review is said by its ID, its
+// verdict, its standing, and what was done with it, its author's login only
+// when the host confirmed its standing, and never its text.
+//
+// The mark is the review a round answers, and belongs to its pull request:
+// it moves to each submitted review read up to and including the one acted
+// on, and no further in that read, in the commit of the move or in one of its
+// own, and only when it changes, within the poll's bound (pollWrite). On a
+// ticket at changes_requested it moves not at all and nothing is written: the
+// reviews after it are read again once a round has pushed and the ticket is
+// at in_review. A review passed over there, or after the one acted on, is
+// said once by ticket (saidWaiting), not at every poll while the ticket
+// waits. The poll's one write on a ticket that waits, beside a merge or a
+// close, is the clear of a mark that names no review of the pull request
+// (clearMark, before this is called), made at either status: such a mark
+// names no review a round could answer, and the round's refusal of an empty
+// mark sends the ticket to a person.
+func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.Review, repo codehost.Repo, host codehost.Host, tick *pollTick, b config.Builder, attrs []any) {
+	allowed := b.Reviewers
+	inReview := w.t.Status == ticket.StatusInReview
+	var own string
+	if inReview && slices.ContainsFunc(reviews, func(r codehost.Review) bool { return r.Verdict == codehost.VerdictChangesRequested && r.Standing }) {
+		var ok bool
+		if own, ok = s.ownLogin(ctx, repo, host, tick, w.rec.PRURL, attrs); !ok {
+			return
+		}
+	}
+	// The pull request was read whole: what was said of it is said again
+	// when it comes again.
+	delete(s.polls.said, "pull request "+w.rec.PRURL)
+	if !inReview {
+		s.saidWaiting(w.t.ID, reviews, "the ticket is at changes_requested already", attrs)
+		return
+	}
+	delete(s.polls.waiting, w.t.ID)
+	acted, mark := -1, w.t.LastReview
+	for i, r := range reviews {
+		why := ""
+		switch {
+		case r.Verdict != codehost.VerdictChangesRequested:
+			why = "it does not request changes"
+		case !r.Standing:
+			why = "the host does not confirm that its author holds write or more on the repository"
+		case strings.EqualFold(r.Author, own):
+			why = "its author is the run's own login"
+		case len(allowed) > 0 && !slices.ContainsFunc(allowed, func(l string) bool { return strings.EqualFold(l, r.Author) }):
+			why = "its author is not among the Builder's reviewers"
+		default:
+			acted = i
+		}
+		if !r.SubmittedAt.IsZero() {
+			mark = r.ID
+		}
+		if acted == i {
+			s.log.Info("review read", append(reviewSaid(r, attrs), "done", "acted on")...)
+			break
+		}
+		s.log.Info("review read", append(reviewSaid(r, attrs), "done", "passed over", "why", why)...)
+	}
+	if acted < 0 && mark == w.t.LastReview {
+		return
+	}
+	to, comment, waiting := "", "", ""
+	threshold := b.Threshold()
+	if acted >= 0 {
+		r := reviews[acted]
+		to = ticket.StatusChangesRequested
+		// The round the move starts is said as the write raises it, under the
+		// records lock (ticket.RoundsPlace).
+		asked := fmt.Sprintf("review `%s` by `%s` requests changes on `%s` at `%s`", r.ID, r.Author, orUnknown(r.Commit), timeOrUnknown(r.SubmittedAt))
+		comment = s.o.Secrets.Redact(fmt.Sprintf("%s, which starts round `%s`; the ticket waits at `changes_requested` for its round, which claims it from there, or, with the runs of its round at their limit (`runs_per_round`), writes `blocked` in place of its claim; where the round is refused before its claim, the daemon's log says why, and a person's `saasy ticket update %s --status in_review` or a close is the way on", asked, ticket.RoundsPlace, w.t.ID))
+		waiting = s.o.Secrets.Redact(asked + "; " + ticket.WaitComment(w.t.ID, r.ID))
+	}
+	var moved *ticket.Ticket
+	written := s.pollWrite(ctx, w, "what the reviews on the ticket's pull request say was not written; they are read again at the next ask", attrs, func(ctx context.Context) (err error) {
+		moved, err = s.svc.As(config.ActorSaasy, w.rec.RunID).MarkReviews(ctx, w.t.ID, w.t.Status, w.t.LastReview, mark, to, threshold, comment, waiting)
+		return err
+	})
+	if !written || acted < 0 {
+		return
+	}
+	said := append(attrs, "review", reviews[acted].ID, "mark", mark, "round", moved.Round())
+	if moved.Status == ticket.StatusBlocked {
+		s.log.Info(fmt.Sprintf("a review requests changes and starts round %d, which waits for the Chief's approval to answer it: the ticket is blocked, watched for a merge or a close, until `saasy ticket approve %s`, or `saasy ticket close %s`", moved.Round(), w.t.ID, w.t.ID), append(said, "threshold", threshold)...)
+	} else {
+		s.log.Info("a review requests changes and starts the ticket's next round; the ticket waits at changes_requested for it, which claims it from there, or, with the runs of its round at their limit (runs_per_round), writes blocked in place of its claim; where the round is refused before its claim, this log says why, and a person's --status in_review or a close is the way on", said...)
+	}
+	s.saidWaiting(w.t.ID, reviews[acted+1:], "an earlier review moved the ticket to "+moved.Status, attrs)
+}
+
+// saidWaiting says each of reviews, those read after the mark of ticket id,
+// which waits at changes_requested for its round, or after the review that
+// moved it there, as passed over for why, once by ticket: what was said is
+// the last review said, with its submission time (poller.waiting), and a
+// review at or before it in the list, which is in the order of submission
+// (codehost.Host.Reviews), is not said again. Where the host lists that
+// review no more, only the reviews submitted after it are said, so that the
+// ones before it are not said a second time. It is forgotten once the ticket
+// is read at in_review or leaves the watched statuses (watched).
+func (s *server) saidWaiting(id string, reviews []codehost.Review, why string, attrs []any) {
+	from := 0
+	if last, ok := s.polls.waiting[id]; ok {
+		from = slices.IndexFunc(reviews, func(r codehost.Review) bool { return r.ID == last.id }) + 1
+		if from == 0 {
+			from = slices.IndexFunc(reviews, func(r codehost.Review) bool { return r.SubmittedAt.After(last.at) })
+			if from < 0 {
+				from = len(reviews)
+			}
+		}
+	}
+	for _, r := range reviews[from:] {
+		s.log.Info("review read", append(reviewSaid(r, attrs), "done", "passed over", "why", why)...)
+		s.polls.waiting[id] = saidReview{id: r.ID, at: r.SubmittedAt}
+	}
+}
+
+// reviewSaid are the attributes a review is said by: its ID, its verdict, its
+// standing, and its author's login only when the host confirmed its standing.
+func reviewSaid(r codehost.Review, attrs []any) []any {
+	said := append(slices.Clone(attrs), "review", r.ID, "verdict", r.Verdict, "standing", r.Standing)
+	if r.Standing {
+		said = append(said, "author", r.Author)
+	}
+	return said
+}
+
+// ownLogin is the run's own login on the host of repo, asked once a tick for
+// each host (Identity) and kept no longer, so that the run never sends its
+// own Builder back, whatever the host says it is now;
+// false when the host did not say, which is said, and holds the judgement.
+func (s *server) ownLogin(ctx context.Context, repo codehost.Repo, host codehost.Host, tick *pollTick, url string, attrs []any) (string, bool) {
+	if login, asked := tick.logins[repo.Host]; asked {
+		return login, login != ""
+	}
+	id, err := host.Identity(ctx, repo)
+	if err == nil && id.Login == "" {
+		err = errors.New("the host gave no login")
+	}
+	if err != nil {
+		tick.logins[repo.Host] = ""
+		s.pollFailed(err, repo.Host, url, "the host did not say who the run is there, so no review on it is judged before the next ask", tick, attrs)
+		return "", false
+	}
+	tick.logins[repo.Host] = id.Login
+	return id.Login, true
+}
+
+// builderOf is the charter's entry of w's Builder, whose remote names the one
+// repository its pull requests are asked of and whose reviewers, when it
+// names any, the only logins that may send it back. False when the charter
+// does not read, said once until it changes, or does not register the
+// Builder, said once by ticket, as a pull request of another repository is
+// (pollOne): the pull request is then not asked for the ticket. The charter
+// is read once a tick, as the pick reads it.
+func (s *server) builderOf(ctx context.Context, w watch, tick *pollTick, attrs []any) (config.Builder, bool) {
+	ch := s.tickCharter(ctx, tick)
+	if ch == nil {
+		return config.Builder{}, false
+	}
+	b, ok := ch.Builders[w.t.To]
+	if !ok {
+		s.pollSay("repository of ticket "+w.t.ID, "the ticket's builder is not registered in the charter, so its pull request is not asked for it", "builder "+w.t.To, attrs...)
+		return config.Builder{}, false
+	}
+	return b, true
+}
+
+// tickCharter is the charter the tick goes by, read once a tick as the pick
+// reads it, nil where it does not read, which is said once until it changes.
+func (s *server) tickCharter(ctx context.Context, tick *pollTick) *charter.Charter {
+	if !tick.charterRead {
+		tick.charterRead = true
+		ch, err := s.openCharter(ctx)
+		if err != nil {
+			s.sayOnce(&s.polls.charterSaid, "the charter does not read, so no review is judged and no pull request asked until it does: it names the one repository a Builder's pull requests are asked of", err.Error())
+		} else {
+			if s.polls.charterSaid != "" {
+				s.log.Info("the charter reads again; pull requests are asked and reviews judged", "commit", ch.Commit)
+				s.polls.charterSaid = ""
+			}
+			tick.charter = ch
+		}
+	}
+	return tick.charter
+}
+
+// waits reports whether t, a blocked task, waits for the Chief's approval by
+// its Builder's threshold in the tick's charter (ticket.WaitsForApproval);
+// false where the charter does not read or does not register the Builder,
+// which the poll leaves alone as it leaves every other blocked ticket.
+func (s *server) waits(ctx context.Context, tick *pollTick, t *ticket.Ticket) bool {
+	ch := s.tickCharter(ctx, tick)
+	if ch == nil {
+		return false
+	}
+	b, ok := ch.Builders[t.To]
+	return ok && t.WaitsForApproval(b.Threshold())
+}
+
+// openCharter reads the charter as the pick reads it, at origin's commit.
+func (s *server) openCharter(ctx context.Context) (*charter.Charter, error) {
+	if s.charterOf != nil {
+		return s.charterOf(ctx)
+	}
+	return charter.At(s.o.Paths, s.o.Project, s.o.Proj).OpenForRun(ctx)
+}
+
+// pollSay says msg of subject once, until why changes.
+func (s *server) pollSay(subject, msg, why string, attrs ...any) {
+	if s.polls.said[subject] == why {
+		return
+	}
+	s.polls.said[subject] = why
+	s.log.Warn(msg, append(attrs, "why", why)...)
+}
+
+// orUnknown is what the host said, or "unknown" when it did not say it.
+func orUnknown(said string) string {
+	if said == "" {
+		return "unknown"
+	}
+	return said
+}
+
+// timeOrUnknown is a time the host said, or "unknown".
+func timeOrUnknown(at time.Time) string {
+	if at.IsZero() {
+		return "unknown"
+	}
+	return at.UTC().Format(time.RFC3339)
+}

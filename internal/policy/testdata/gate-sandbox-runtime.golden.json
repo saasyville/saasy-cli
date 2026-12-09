@@ -1,0 +1,51 @@
+{
+  "network": {
+    "allowedDomains": [],
+    "deniedDomains": [],
+    "allowLocalBinding": false
+  },
+  "filesystem": {
+    "denyRead": [
+      "/home/mayor",
+      "/Users",
+      "/home",
+      "/root",
+      "/mnt",
+      "/media",
+      "/run",
+      "/srv",
+      "/Volumes",
+      "/tmp",
+      "/private/tmp",
+      "/var/tmp",
+      "/private/var/tmp",
+      "/var/folders",
+      "/private/var/folders",
+      "/opt/homebrew/var",
+      "/usr/local/var",
+      "/home/mayor/.saasy"
+    ],
+    "allowRead": [
+      "/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/gate/tip/checkout",
+      "/tmp/sg-1234567890/t",
+      "/tmp/sg-1234567890/start",
+      "/home/mayor/.saasy/projects/town/cache/gomod",
+      "/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/gate/tip/gocache",
+      "/home/mayor/go/bin/saasy"
+    ],
+    "allowWrite": [
+      "/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/gate/tip/checkout",
+      "/tmp/sg-1234567890/t",
+      "/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/gate/tip/gocache"
+    ],
+    "denyWrite": [
+      "/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/gate/tip/checkout/.git/hooks",
+      "/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/gate/tip/checkout/.git/config",
+      "/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/gate/tip/checkout/.claude",
+      "/tmp/claude",
+      "/private/tmp/claude",
+      "/home/mayor/.npm/_logs",
+      "/home/mayor/.claude/debug"
+    ]
+  }
+}

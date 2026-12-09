@@ -1,0 +1,815 @@
+package tally
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
+	saasyrun "github.com/saasyville/saasy-cli/internal/run" // run is this file's fixture's
+	"github.com/saasyville/saasy-cli/internal/ticket"
+)
+
+// TestMain plants the daemon's retry table for the index's views, as main
+// does: the tally reads a run's result by run's own verdict.
+func TestMain(m *testing.M) {
+	ticket.SetNoResult(saasyrun.NoResult)
+	os.Exit(m.Run())
+}
+
+const (
+	opus      = "builder;code;claudecode;claude-opus-5-5;xhigh"
+	astra     = "inspector;review;codex;gpt-6-astra;max"
+	fable     = "inspector;review;claudecode;claude-fable-5-1;high"
+	opusMax   = "inspector;review;claudecode;claude-opus-5-5;max"
+	opusXhigh = "inspector;review;claudecode;claude-opus-5-5;xhigh"
+	headA     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	headB     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	digestA   = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+)
+
+// roster is the fixture's roster: Opus's Builder, Astra's reader, and Opus's
+// reader at xhigh at tier 4, Fable's reader and Opus's at max at tier 5, each
+// since 2026-10-01.
+func roster(t *testing.T) *charter.Roster {
+	t.Helper()
+	return rosterOf(t, map[string]int{opus: 4, astra: 4, fable: 5, opusMax: 5, opusXhigh: 4})
+}
+
+// rosterOf is a roster of each key given at its tier, each since 2026-10-01.
+func rosterOf(t *testing.T, tiers map[string]int) *charter.Roster {
+	t.Helper()
+	var text strings.Builder
+	for key, tier := range tiers {
+		f := strings.Split(key, ";")
+		fmt.Fprintf(&text, "[[entry]]\nrole = %q\nkind = %q\nharness = %q\nmodel = %q\neffort = %q\ntier = %d\nsince = 2026-10-01\nreason = \"a test's\"\nactive = true\nby = \"saasy\"\n\n", f[0], f[1], f[2], f[3], f[4], tier)
+	}
+	r, _, err := charter.ParseRoster([]byte(text.String()), time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// run is a real run of Opus's Builder on pull request pr, started on day of
+// October 2026, its first try's gate passed, merged or closed by state.
+func run(n int, day int, pr int, state string, change func(r *ticket.RunRecord)) *ticket.RunRecord {
+	start := time.Date(2026, 10, day, 9, 0, 0, 0, time.UTC)
+	end := start.Add(30 * time.Minute)
+	lines := 10
+	r := &ticket.RunRecord{RunID: fmt.Sprintf("0b5c1c9e-6a53-4c5e-9a55-%012d", n), SchemaVersion: ticket.SchemaVersion, Project: "p", Ticket: fmt.Sprintf("ex-%07x", n),
+		RunEntry: ticket.BuilderEntry("code", "claudecode", "claude-opus-5-5", "xhigh"), Attempt: ticket.AttemptFirst, Status: ticket.StatusInReview,
+		StartedAt: start, EndedAt: &end, CostUSD: 1, Machine: "host-a", Level: 3, Tier: 4, TicketVersion: 2, StudioCommit: headA, InputsDigest: digestA,
+		BuilderPart: ticket.BuilderPart{Builder: "api", Gate: []ticket.GateResult{{Check: "test", Passed: true}}, BehaviourLines: &lines}}
+	if pr > 0 {
+		r.PRURL = fmt.Sprintf("https://github.com/o/api/pull/%d", pr)
+	}
+	switch state {
+	case "merged":
+		r.Status, r.MergedCommit, r.MergedHead, r.VerifiedCommit = ticket.StatusDone, headB, headA, headA
+	case "closed":
+		r.Status, r.Failure = ticket.StatusFailed, &ticket.RunFailure{Stage: "review", Reason: "closed"}
+	}
+	if change != nil {
+		change(r)
+	}
+	return r
+}
+
+// shadowOf is a shadow of real run of, by web on Opus's entry.
+func shadowOf(n int, of *ticket.RunRecord, change func(r *ticket.RunRecord)) *ticket.RunRecord {
+	return run(n, of.StartedAt.Day(), 0, "", func(r *ticket.RunRecord) {
+		r.Attempt, r.ShadowOf, r.Builder, r.Ticket, r.Status, r.StudioCommitEnd, r.InputsDigestEnd, r.Level = ticket.AttemptShadow, of.RunID, "web", of.Ticket, ticket.StatusDone, headA, digestA, of.Level
+		if change != nil {
+			change(r)
+		}
+	})
+}
+
+// fixture is the tally's index, with the fixture's runs, and its studio
+// folder, with reads and findings.
+func fixture(t *testing.T, reads, findings string) (*ticket.Index, string) {
+	t.Helper()
+	of := []*ticket.RunRecord{
+		run(1, 10, 1, "merged", nil), run(2, 11, 2, "merged", nil), run(3, 12, 3, "merged", nil),
+		run(4, 13, 4, "merged", func(r *ticket.RunRecord) { r.MergedHead = headB }),
+		run(5, 14, 5, "merged", func(r *ticket.RunRecord) { r.MergedHead, r.BehaviourLines = "", nil }),
+	}
+	runs := append(of,
+		run(6, 15, 6, "closed", nil),
+		run(7, 16, 7, "merged", func(r *ticket.RunRecord) { r.Swapped = true }),
+		run(8, 17, 8, "merged", func(r *ticket.RunRecord) { r.Level = 5 }),
+		run(9, 18, 9, "", nil),
+		run(10, 1, 10, "merged", func(r *ticket.RunRecord) { r.StartedAt = r.StartedAt.AddDate(0, -1, 0) }),
+		shadowOf(11, of[0], nil),
+		shadowOf(12, of[1], func(r *ticket.RunRecord) { r.TicketVersion = 3 }),
+		shadowOf(13, of[2], func(r *ticket.RunRecord) { r.TicketVersion, r.InputsDigest, r.InputsDigestEnd = 0, "", "" }),
+		shadowOf(14, of[3], func(r *ticket.RunRecord) { r.Swapped = true }),
+		shadowOf(15, of[4], func(r *ticket.RunRecord) {
+			r.Status, r.SessionEnd, r.Failure = ticket.StatusFailed, ticket.SessionServer, &ticket.RunFailure{Stage: "session", Reason: "the server ended it"}
+		}),
+		shadowOf(16, of[4], func(r *ticket.RunRecord) {
+			r.StartedAt = r.StartedAt.Add(time.Hour)
+			end := r.StartedAt.Add(30 * time.Minute)
+			r.EndedAt = &end
+		}),
+	)
+	return indexOf(t, runs...), studioOf(t, reads, findings)
+}
+
+// indexOf is an index holding runs.
+func indexOf(t *testing.T, runs ...*ticket.RunRecord) *ticket.Index {
+	t.Helper()
+	ix, err := ticket.OpenIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ix.Close() })
+	for _, r := range runs {
+		if err := ix.UpsertRun(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ix
+}
+
+// studioOf is a studio folder holding reads and findings.
+func studioOf(t *testing.T, reads, findings string) string {
+	t.Helper()
+	studio := t.TempDir()
+	for rel, text := range map[string]string{ReadsFile: reads, FindingsFile: findings} {
+		path := filepath.Join(studio, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return studio
+}
+
+// readsCSV is reads.csv in the studio's shape: ten of Astra's reads in its
+// window, holding a high, a medium-high, and three mediums between them, its
+// later rows' medium-high cells empty as the older rows' are, and one before
+// its window; three of Fable's, holding two highs; two of Opus's whose effort
+// places them nowhere; the Opus pair on pull request 1, at max holding three
+// and at xhigh one, and a round's read at xhigh holding one; and a row of
+// pull requests 6+7.
+func readsCSV() string {
+	var b strings.Builder
+	b.WriteString("pr,ticket,risk_level,read_kind,reader,tier,effort,found_h,found_m,found_l,held_h,held_m,held_l,unique_hm,tokens,minutes,audit,date,found_mh,found_ml,held_mh,held_ml\n")
+	read := func(pr, kind, reader, effort, date string, h, m, mh string) {
+		fmt.Fprintf(&b, "%s,ex-0000001,3,%s,%s,4,%s,%s,%s,0,%s,%s,0,0,1000,5,no,%s,%s,,%s,\n", pr, kind, reader, effort, h, m, h, m, date, mh, mh)
+	}
+	for pr := 1; pr <= 10; pr++ {
+		h, m, mh := "0", "0", "0"
+		switch pr {
+		case 1:
+			h = "1"
+		case 3:
+			mh = "1"
+		case 2, 4, 5:
+			m = "1"
+		}
+		if pr > 5 {
+			mh = "" // an older row's
+		}
+		read(fmt.Sprint(pr), "first", "astra", "max", fmt.Sprintf("2026-10-%02d", 10+pr), h, m, mh)
+	}
+	read("40", "first", "astra", "max", "2026-09-20", "0", "3", "0")
+	for pr, h := range []string{"1", "1", "0"} {
+		read(fmt.Sprint(pr+1), "first", "fable-5.1", "high", fmt.Sprintf("2026-10-%02dT10:00:00Z", 11+pr), h, "0", "0")
+	}
+	read("2", "first", "opus-5.5", "session", "2026-10-12", "1", "0", "0")
+	read("3", "first", "opus-5.5", "", "2026-10-12", "1", "0", "0")
+	read("1", "first", "opus-5.5", "max", "2026-10-11", "1", "2", "0")
+	read("1", "first", "opus-5.5", "xhigh", "2026-10-11", "1", "0", "0")
+	read("1", "round", "opus-5.5", "xhigh", "2026-10-12", "0", "1", "")
+	read("6+7", "first", "astra", "max", "2026-10-21", "1", "0", "0")
+	return b.String()
+}
+
+// findingsCSV is findings.csv in the studio's shape: a high held on pull
+// request 1 for its three readers, one row each, found by two; a high on 2, a
+// medium-high on 3, and a medium on each of 1 to 5; and a medium of pull
+// requests 6+7.
+func findingsCSV() string {
+	var b strings.Builder
+	b.WriteString("pr,finding,grade,reader,effort,found\n")
+	b.WriteString("1,the lock is dropped,high,astra,max,yes\n1,the lock is dropped,high,opus-5.5,max,yes\n1,the lock is dropped,high,fable-5.1,high,no\n")
+	b.WriteString("2,a second high,high,fable-5.1,high,yes\n3,a medium-high,medium-high,astra,max,yes\n")
+	for pr := 1; pr <= 5; pr++ {
+		fmt.Fprintf(&b, "%d,a medium of %d,medium,astra,max,yes\n", pr, pr)
+	}
+	b.WriteString("6+7,a joint medium,medium,astra,max,yes\n")
+	return b.String()
+}
+
+// entry is the tally's entry of key.
+func entry(t *testing.T, entries []Entry, key string) Entry {
+	t.Helper()
+	for _, e := range entries {
+		if e.Key == key {
+			return e
+		}
+	}
+	t.Fatalf("no entry %s in %+v", key, entries)
+	return Entry{}
+}
+
+// Against fixture records and CSVs in the studio's tables' shapes, each entry
+// over its window. Opus's Builder at tier 4: its pull requests in the window,
+// merged and a closed one counted, its measures (rounds, first tries, held
+// findings each counted once, a high held for three readers among them, cost,
+// time, behaviour lines with the one row of no count said, and an earlier
+// head's beside the one that cannot be told), a swapped one and one above its
+// tier left out and named, an open one and one before its window not counted;
+// 6 results meet a move's 5 into tier 3 and not the 10 into tier 5. Its
+// shadows as a candidate: one as its real run counted, one skewed left out
+// and named, one from before version 5 counted and named unknown, a swapped
+// one left out, and one tried twice, its last try the result, the first left
+// out and named and its cost counted. Astra's reader at tier 4: ten reads in
+// its window holding five highs, medium-highs, and mediums by their own rows,
+// so its count started, and its 10 results meet the 10 into tier 5. Fable's
+// at tier 5: three reads holding two, not started. The Opus pair: at max one
+// read holding three, at xhigh a read and a round's holding two, each by its
+// own row. Two rows of no entry's effort and the rows of pull requests 6+7
+// left out and named; a reader's name the table lacks refused, naming its
+// row; and a table missing a column the tally reads refused, naming it. The
+// tables hold none of the outcome columns, and read as before: every finding
+// held, each pull request's medium-lows and lows not recorded, which the
+// Builder's printout says, and no reader's read marked or finding counted by
+// outcome.
+func TestTheTallyCountsEachEntrysReadsAndResults(t *testing.T) {
+	ix, studio := fixture(t, readsCSV(), findingsCSV())
+	tables, err := readTables(studio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := ix.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	entries, err := Tally(t.Context(), conn, "p", roster(t), tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := entry(t, entries, opus)
+	p := b.Pulls
+	// Held findings by grade, each distinct finding once: pull request 1's
+	// high, held for three readers, and 2's, 3's medium-high, and the five
+	// mediums of 1 to 5; no read carries outcomes yes, so the six pull
+	// requests' medium-lows and lows are not recorded.
+	if p == nil || p.Results != 6 || p.Merged != 5 || p.Closed != 1 || p.FirstTries != 6 || fmt.Sprint(p.Held) != "map[high:2 low:0 medium:5 medium-high:1 medium-low:0 not-recorded:6]" || p.CostUSD != 6 || p.Minutes != 180 ||
+		p.BehaviourLines != 50 || p.NoBehaviourLines != 1 || p.EarlierHeads != 1 || p.UnknownHeads != 1 {
+		t.Errorf("Opus's pull requests: %+v", p)
+	}
+	if fmt.Sprint(p.Moves) != "[{5 10 false} {3 5 true}]" {
+		t.Errorf("Opus's moves: %v", p.Moves)
+	}
+	if left := strings.Join(p.LeftOut, "\n"); len(p.LeftOut) != 2 || !strings.Contains(left, "pull request 7 (ex-0000007): a run of it swapped its model") || !strings.Contains(left, "pull request 8 (ex-0000008): above its entry's tier") {
+		t.Errorf("Opus's pull requests left out: %q", p.LeftOut)
+	}
+	s := b.Shadows
+	if s == nil || s.Results != 3 || s.GatePasses != 3 || s.CostUSD != 4 || s.BehaviourLines != 30 || s.NoBehaviourLines != 0 || len(s.LeftOut) != 3 || len(s.Unknown) != 1 || fmt.Sprint(s.Moves) != "[{5 10 false}]" {
+		t.Errorf("Opus's shadows: %+v", s)
+	}
+	if left := strings.Join(s.LeftOut, "\n"); !strings.Contains(left, "000000000012 (ex-0000002): skewed by ticket_version") || !strings.Contains(left, "000000000014 (ex-0000004): it swapped its model") ||
+		!strings.Contains(left, "000000000015 (ex-0000005): "+againNoResult) || !strings.Contains(s.Unknown[0], "000000000013") {
+		t.Errorf("Opus's shadows named: %q, %q", s.LeftOut, s.Unknown)
+	}
+	for _, c := range []struct {
+		key, moves        string
+		reads, held, done int
+	}{
+		{astra, "[{5 10 true} {3 5 true}]", 10, 5, 10},
+		{fable, "[{4 5 false}]", 3, 2, 0},
+		{opusMax, "[{4 5 false}]", 1, 3, 0},
+		{opusXhigh, "[{5 10 false} {3 5 false}]", 2, 2, 0},
+	} {
+		r := entry(t, entries, c.key).Reads
+		if r == nil || r.Reads != c.reads || r.Held != c.held || r.Started != (c.done > 0) || r.Results != c.done || fmt.Sprint(r.Moves) != c.moves {
+			t.Errorf("%s's reads: %+v", c.key, r)
+		}
+		if r != nil && (r.WithOutcomes != 0 || found(r.Findings) != "") {
+			t.Errorf("%s's reads with outcomes and findings by outcome, from tables without them: %d, %q", c.key, r.WithOutcomes, found(r.Findings))
+		}
+	}
+	var printed strings.Builder
+	printReport(&printed, cli.Palette{}, &Report{Entries: entries})
+	if !strings.Contains(printed.String(), "held 2 high, 1 medium-high, 5 medium, medium-low and low not recorded; $6.00") {
+		t.Errorf("Opus's pull requests, printed:\n%s", printed.String())
+	}
+	if left := strings.Join(tables.LeftOut, "\n"); len(tables.LeftOut) != 4 || !strings.Contains(left, ReadsFile+` row 16: effort "session" places the read in no entry`) ||
+		!strings.Contains(left, ReadsFile+` row 17: effort "" places the read in no entry`) || !strings.Contains(left, ReadsFile+` row 21: pr "6+7" is no pull request's number`) ||
+		!strings.Contains(left, FindingsFile+` row 12: pr "6+7" is no pull request's number`) {
+		t.Errorf("the rows left out: %q", tables.LeftOut)
+	}
+	// What the tally loaded is gone from the connection, and never in the
+	// index's file.
+	var temp, stored int
+	if err := conn.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM temp.sqlite_master), (SELECT count(*) FROM main.sqlite_master WHERE name IN ('reads', 'findings', 'windows', 'entries'))`).Scan(&temp, &stored); err != nil || temp != 0 || stored != 0 {
+		t.Errorf("after the tally: %d temporary objects, %d stored, %v", temp, stored, err)
+	}
+
+	_, studio = fixture(t, strings.Replace(readsCSV(), ",fable-5.1,", ",gemini-3,", 1), findingsCSV())
+	if _, err := readTables(studio); err == nil || !strings.Contains(err.Error(), ReadsFile+`, row 13: reader "gemini-3" is not a name the tally knows (astra, fable-5.1, opus-5.5)`) {
+		t.Errorf("a reader's name the table lacks: %v", err)
+	}
+	_, studio = fixture(t, readsCSV(), "pr,reader,severity,held\n1,astra,high,yes\n")
+	if _, err := readTables(studio); err == nil || !strings.Contains(err.Error(), "the studio's "+FindingsFile+" has no finding column; the tally reads pr, finding, grade by name") {
+		t.Errorf("a table missing a column the tally reads: %v", err)
+	}
+}
+
+// The tally sums fix rounds over the pull requests whose every run was written
+// where rounds count by the ticket, and says over how many of them, for a
+// person and in JSON: one answered after a request for changes, one merged in
+// its round 1, and one whose first run was written before, left out of both.
+func TestTheTallyCountsFixRoundsOverPullRequestsWrittenAtVersion6(t *testing.T) {
+	round := func(tk string, n int) func(r *ticket.RunRecord) {
+		return func(r *ticket.RunRecord) { r.Ticket, r.Attempt, r.Round = tk, ticket.AttemptRound, n; later(r, 1) }
+	}
+	ix := indexOf(t,
+		run(51, 20, 51, "", func(r *ticket.RunRecord) { r.Round = 1 }), run(151, 20, 51, "merged", round("ex-0000033", 2)),
+		run(52, 20, 52, "merged", func(r *ticket.RunRecord) { r.Round = 1 }),
+		run(53, 20, 53, "", func(r *ticket.RunRecord) { r.Written = ticket.RoundsVersion - 1 }), run(153, 20, 53, "merged", round("ex-0000035", 2)))
+	conn, err := ix.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	entries, err := Tally(t.Context(), conn, "p", roster(t), &Tables{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := entry(t, entries, opus).Pulls
+	if p == nil || p.Results != 3 || p.FixRounds != 1 || p.FixRoundsOver != 2 {
+		t.Fatalf("Opus's pull requests: %+v", p)
+	}
+	var printed strings.Builder
+	printReport(&printed, cli.Palette{}, &Report{Entries: entries})
+	raw, err := json.Marshal(p)
+	if !strings.Contains(printed.String(), "3 (3 merged, 0 closed): 1 fix rounds over 2 of 3 pull requests,") || err != nil || !strings.Contains(string(raw), `"fix_rounds":1,"fix_rounds_over":2`) {
+		t.Errorf("the fix rounds, printed:\n%s\nas JSON: %s, %v", printed.String(), raw, err)
+	}
+}
+
+// found says a reader's findings by outcome and grade, those not 0 in the
+// order of Outcomes and Severities, and any outcome or grade missing.
+func found(by map[string]map[string]int) string {
+	var said []string
+	for _, outcome := range Outcomes {
+		for _, grade := range Severities {
+			n, ok := by[outcome][grade]
+			switch {
+			case !ok:
+				said = append(said, "no "+outcome+" "+grade)
+			case n != 0:
+				said = append(said, fmt.Sprintf("%s %s %d", outcome, grade, n))
+			}
+		}
+	}
+	if len(by) != len(Outcomes) {
+		said = append(said, fmt.Sprintf("%d outcomes", len(by)))
+	}
+	return strings.Join(said, ", ")
+}
+
+// words is s with each run of white space one space.
+func words(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// findings.csv holds every finding at every grade, held or not, one row per
+// reader of the diff. Opus's Builder's four pull requests: 1, every read of
+// it marked outcomes yes, its held findings counted at all five grades, a
+// wrong high, an intentional medium-high, and a wrong low in none; 2, partly
+// marked, its held medium-lows and lows not recorded, an empty outcome held,
+// an intentional high in no count, and a row of a reader's name the table
+// lacks with no outcome read as before; 3, with no read, not recorded, an
+// undated medium held, a mistyped outcome left out and named; and 4, its
+// counted read marked and a read of effort session not, so not recorded. The
+// Builder's sums say on how many its medium-lows and lows were not recorded,
+// in the printout and the JSON. Each reader prints its findings by outcome
+// and grade over its window and how many of its window's reads carry outcomes
+// yes, from the rows it found with an outcome and a day in the window: a row
+// found not, one with an empty outcome, and one dated before the window not
+// counted; one with an outcome and no day, or a time that is no day, and one
+// of effort session left out and named; the count's start from reads.csv's
+// held counts unchanged. A row with an outcome and a reader's name the table
+// lacks is refused.
+func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
+	var reads strings.Builder
+	reads.WriteString("pr,ticket,risk_level,read_kind,reader,tier,effort,found_h,found_m,found_l,held_h,held_m,held_l,unique_hm,tokens,minutes,audit,date,found_mh,found_ml,held_mh,held_ml,outcomes\n")
+	for _, r := range [][]string{
+		{"1", "astra", "max", "2026-10-11", "3", "0", "yes"},
+		{"1", "fable-5.1", "high", "2026-10-11T10:00:00Z", "1", "0", "yes"},
+		{"2", "astra", "max", "2026-10-12", "0", "2", "yes"},
+		{"2", "opus-5.5", "xhigh", "2026-10-12", "1", "0", ""},
+		{"4", "astra", "max", "2026-10-13", "0", "0", "yes"},
+		{"4", "opus-5.5", "session", "2026-10-13", "0", "0", ""}, // row 7
+		{"5", "astra", "max", "2026-10-14", "0", "0", ""},
+		{"40", "astra", "max", "2026-09-20", "0", "0", "yes"},
+	} {
+		fmt.Fprintf(&reads, "%s,ex-0000001,3,first,%s,4,%s,%s,%s,0,%s,%s,0,0,1000,5,no,%s,0,0,0,0,%s\n", r[0], r[1], r[2], r[4], r[5], r[4], r[5], r[3], r[6])
+	}
+	findings := strings.Join([]string{"pr,finding,grade,reader,effort,found,outcome,date",
+		"1,the lock is dropped,high,astra,max,yes,fixed,2026-10-11",
+		"1,the lock is dropped,high,fable-5.1,high,no,fixed,2026-10-11",
+		"1,a race that is not one,high,astra,max,yes,wrong,2026-10-11",
+		"1,a race that is not one,high,fable-5.1,high,yes,wrong,2026-10-11T10:00:00Z", // row 5
+		"1,a retry the design meant,medium-high,astra,max,yes,intentional,2026-10-11",
+		"1,a retry the design meant,medium-high,fable-5.1,high,no,intentional,2026-10-11",
+		"1,a slow scan,medium,astra,max,no,backlog,2026-10-11",
+		"1,a slow scan,medium,fable-5.1,high,yes,backlog,2026-10-11",
+		"1,a slow scan,medium,opus-5.5,session,yes,backlog,2026-10-11", // row 10
+		"1,a hand-edited record,medium-low,astra,max,yes,dropped,2026-10-11",
+		"1,a hand-edited record,medium-low,fable-5.1,high,no,dropped,2026-10-11",
+		"1,a typo,low,astra,max,yes,fixed,2026-10-11",
+		"1,a typo,low,fable-5.1,high,yes,fixed,2026-10-11",
+		"1,a style nit,low,astra,max,yes,wrong,2026-10-11", // row 15
+		"1,a style nit,low,fable-5.1,high,no,wrong,2026-10-11",
+		"2,an old high,high,astra,max,yes,,",
+		"2,an old high,high,opus-5.5,xhigh,no,,",
+		"2,a missing check,high,opus-5.5,xhigh,yes,intentional,2026-10-12",
+		"2,a missing check,high,astra,max,no,intentional,2026-10-12", // row 20
+		"2,a low of 2,low,astra,max,yes,fixed,2026-10-12",
+		"2,a low of 2,low,opus-5.5,xhigh,no,fixed,2026-10-12",
+		"2,a note,low,gemini-3,high,yes,,",
+		"3,a medium of 3,medium,astra,max,yes,dropped,2026-10-13",
+		"3,an undated medium,medium,astra,max,yes,backlog,", // row 25
+		"3,a mistyped outcome,medium,astra,max,yes,fixd,2026-10-13",
+		"3,a low of 3,low,astra,max,yes,dropped,2026-10-13",
+		"4,a wrong medium-high,medium-high,astra,max,yes,wrong,2026-10-13",
+		"40,an old fixed high,high,astra,max,yes,fixed,2026-09-20",
+		"4,a wrong medium-high,medium-high,opus-5.5,max,yes,wrong,10/13/2026", // row 30
+		"4,a low of 4,low,astra,max,yes,fixed,2026-10-13",
+	}, "\n") + "\n"
+	ix := indexOf(t, run(1, 10, 1, "merged", nil), run(2, 11, 2, "merged", nil), run(3, 12, 3, "closed", nil), run(4, 13, 4, "merged", nil))
+	tables, err := readTables(studioOf(t, reads.String(), findings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := ix.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	entries, err := Tally(t.Context(), conn, "p", roster(t), tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Held: highs, pull request 1's fixed one and 2's empty outcome; mediums,
+	// 1's backlog one and 3's two; a medium-low and a low, 1's alone, the
+	// held lows of 2, 3, and 4 not recorded.
+	p := entry(t, entries, opus).Pulls
+	if p == nil || p.Results != 4 || fmt.Sprint(p.Held) != "map[high:2 low:1 medium:3 medium-high:0 medium-low:1 not-recorded:3]" {
+		t.Errorf("Opus's pull requests: %+v", p)
+	}
+	for _, c := range []struct {
+		key, found, moves                  string
+		reads, held, withOutcomes, results int
+	}{
+		{astra, "fixed high 1, fixed low 3, dropped medium 1, dropped medium-low 1, dropped low 1, wrong high 1, wrong medium-high 1, wrong low 1, intentional medium-high 1",
+			"[{5 10 false} {3 5 false}]", 4, 5, 3, 4},
+		{fable, "fixed low 1, backlog medium 1, wrong high 1", "[{4 5 false}]", 1, 1, 1, 0},
+		{opusXhigh, "intentional high 1", "[{5 10 false} {3 5 false}]", 1, 1, 0, 0},
+		{opusMax, "", "[{4 5 false}]", 0, 0, 0, 0},
+	} {
+		r := entry(t, entries, c.key).Reads
+		if r == nil || found(r.Findings) != c.found || r.Reads != c.reads || r.Held != c.held || r.WithOutcomes != c.withOutcomes || r.Results != c.results ||
+			r.Started != (c.results > 0) || fmt.Sprint(r.Moves) != c.moves {
+			t.Errorf("%s's reads: %+v, found %q", c.key, r, found(r.Findings))
+		}
+	}
+	notByOutcome := "so it is left out of its reader's findings by outcome and grade alone"
+	if left := strings.Join(tables.LeftOut, "\n"); left != strings.Join([]string{
+		ReadsFile + ` row 7: effort "session" places the read in no entry, so the ladder cannot count it`,
+		FindingsFile + ` row 10: effort "session" places the finding in no entry, ` + notByOutcome,
+		FindingsFile + ` row 25: date "" is no day, ` + notByOutcome,
+		FindingsFile + ` row 26: outcome "fixd" is none of fixed, backlog, dropped, wrong, intentional`,
+		FindingsFile + ` row 30: date "10/13/2026" is no day, ` + notByOutcome,
+	}, "\n") {
+		t.Errorf("the rows left out:\n%s", left)
+	}
+
+	var printed strings.Builder
+	printReport(&printed, cli.Palette{}, &Report{Entries: entries})
+	if !strings.Contains(words(printed.String()), "held 2 high, 0 medium-high, 3 medium, 1 medium-low, 1 low (not recorded on 3 of the 4); $4.00") {
+		t.Errorf("Opus's pull requests, printed:\n%s", printed.String())
+	}
+	block := printed.String()[strings.Index(printed.String(), astra):]
+	block, _, _ = strings.Cut(strings.TrimRight(block, "\n"), "\n\n")
+	if lines := strings.Split(block, "\n"); len(lines) != 9 || words(strings.Join(lines[1:], "\n")) != words(`reads 4, holding 5 highs, medium-highs, and mediums: the count started
+		outcomes 3 of the 4 reads carry outcomes yes; what it found in its window, by outcome:
+		fixed 1 high, 0 medium-high, 0 medium, 0 medium-low, 3 low
+		backlog 0 high, 0 medium-high, 0 medium, 0 medium-low, 0 low
+		dropped 0 high, 0 medium-high, 1 medium, 1 medium-low, 1 low
+		wrong 1 high, 1 medium-high, 0 medium, 0 medium-low, 1 low
+		intentional 0 high, 1 medium-high, 0 medium, 0 medium-low, 0 low
+		count 4 results: 4 of 10 for a move into tier 5; 4 of 5 for a move into tier 3`) {
+		t.Errorf("Astra's reads, printed:\n%s", block)
+	}
+	pulls, _ := json.Marshal(p)
+	reader, _ := json.Marshal(entry(t, entries, astra).Reads)
+	if !strings.Contains(string(pulls), `"held":{"high":2,"low":1,"medium":3,"medium-high":0,"medium-low":1,"not-recorded":3}`) ||
+		!strings.Contains(string(reader), `"reads_with_outcomes":3,"findings":{"backlog":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},`) {
+		t.Errorf("the JSON: %s\n%s", pulls, reader)
+	}
+
+	refused := strings.Replace(findings, ",fable-5.1,high,yes,wrong,", ",gemini-3,high,yes,wrong,", 1)
+	if _, err := readTables(studioOf(t, reads.String(), refused)); err == nil || !strings.Contains(err.Error(), "the studio's "+FindingsFile+`, row 5: reader "gemini-3" is not a name the tally knows (astra, fable-5.1, opus-5.5)`) {
+		t.Errorf("a row with an outcome and a reader's name the table lacks: %v", err)
+	}
+}
+
+// The command's help names each outcome and which are held, the read's mark,
+// the five grades, and "not recorded".
+func TestTheTallysHelpNamesEachOutcome(t *testing.T) {
+	root := &cobra.Command{Use: "saasy"}
+	RegisterCommands(root, &cli.Output{})
+	cmd, _, err := root.Find([]string{"tally"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	help := words(cmd.Long)
+	for _, want := range []string{"each with its outcome", "fixed, backlog, and dropped are held, and so is an empty outcome", "wrong and intentional are not held, and are left out of every held count",
+		"any other outcome leaves its row out, named", "(high, medium-high, medium, medium-low, and low)", `its medium-lows and lows "not recorded", which is not 0`,
+		"every read of it carries outcomes yes, the read's mark that its findings at every grade were written with their outcomes",
+		"a reader prints how many carry outcomes yes and the findings it found in its window by outcome and grade"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
+		}
+	}
+}
+
+// The readers' rows are read from the studio's results/reviewers/, and the
+// command's help names them, and the marks, by their paths in the studio.
+func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
+	studio := t.TempDir()
+	for rel, text := range map[string]string{"results/reviewers/reads.csv": readsCSV(), "results/reviewers/findings.csv": findingsCSV()} {
+		path := filepath.Join(studio, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tables, err := readTables(studio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tables.Reads) == 0 || len(tables.Findings) == 0 {
+		t.Errorf("read %d reads and %d findings from the studio's results/reviewers/", len(tables.Reads), len(tables.Findings))
+	}
+	root := &cobra.Command{Use: "saasy"}
+	RegisterCommands(root, &cli.Output{})
+	cmd, _, err := root.Find([]string{"tally"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"of the studio named by --studio (results/reviewers/reads.csv and results/reviewers/findings.csv, as\nthey stand)",
+		"\n\nresults/reviewers/findings.csv holds every finding at every grade (high, medium-high,\n",
+		"unless it has a read in\nresults/reviewers/reads.csv and every read of it carries outcomes yes",
+		"not the marks, which live with the tier\ncriteria in the studio's blueprints/criteria/tiers.md, while the rows it\nreads stay in results/reviewers/. It changes no file;",
+	} {
+		if !strings.Contains(cmd.Long, want) {
+			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
+		}
+	}
+}
+
+// The tally sums a Builder's runs on a subscription account's plan, at API
+// rates, apart from its money, for its pull requests and its shadows, and
+// says the equivalent beside the money, never added to it.
+func TestTheTallySumsAPlansEquivalentApartFromMoney(t *testing.T) {
+	plan := func(r *ticket.RunRecord) {
+		r.Account, r.Server, r.CostUSD = &ticket.RunAccount{Name: "plan", Kind: "subscription"}, "openai", 3
+	}
+	keyed := run(51, 20, 51, "merged", func(r *ticket.RunRecord) {
+		r.Account, r.CostUSD = &ticket.RunAccount{Name: "keyed", Kind: "api_key"}, 2
+	})
+	planned := run(52, 21, 52, "merged", plan)
+	ix := indexOf(t, keyed, planned, shadowOf(53, keyed, plan))
+	conn, err := ix.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	entries, err := Tally(t.Context(), conn, "p", roster(t), &Tables{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := entry(t, entries, opus)
+	if p, s := b.Pulls, b.Shadows; p == nil || p.Results != 2 || p.CostUSD != 2 || p.EquivalentUSD != 3 || s == nil || s.Results != 1 || s.CostUSD != 0 || s.EquivalentUSD != 3 {
+		t.Fatalf("the sums: %+v, %+v", b.Pulls, b.Shadows)
+	}
+	var out strings.Builder
+	printReport(&out, cli.Palette{}, &Report{Project: "p", Entries: entries})
+	for _, want := range []string{"; $2.00, and $3.00 at API rates on a plan, an equivalent and never money, 60.0 min", "1 gate passes; $0.00, and $3.00 at API rates on a plan, an equivalent and never money"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the tally lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// The tally sums a Builder's runs on the two plan kinds since removed,
+// claude and chatgpt, as equivalents apart from money, as a subscription
+// account's are, and a run whose record names no account as money; its help
+// says both.
+func TestTheTallySumsTheRemovedPlanKindsAsEquivalents(t *testing.T) {
+	on := func(kind string, usd float64) func(r *ticket.RunRecord) {
+		return func(r *ticket.RunRecord) {
+			r.Account, r.CostUSD = &ticket.RunAccount{Name: "plan", Kind: kind}, usd
+		}
+	}
+	claude := run(61, 20, 61, "merged", on("claude", 3))
+	chatgpt := run(62, 21, 62, "merged", func(r *ticket.RunRecord) {
+		on("chatgpt", 4)(r)
+		r.Server = "openai"
+	})
+	unnamed := run(63, 22, 63, "merged", func(r *ticket.RunRecord) { r.Account, r.CostUSD = nil, 2 })
+	ix := indexOf(t, claude, chatgpt, unnamed, shadowOf(64, claude, on("chatgpt", 5)))
+	conn, err := ix.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	entries, err := Tally(t.Context(), conn, "p", roster(t), &Tables{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := entry(t, entries, opus)
+	if p, s := b.Pulls, b.Shadows; p == nil || p.Results != 3 || p.CostUSD != 2 || p.EquivalentUSD != 7 || s == nil || s.Results != 1 || s.CostUSD != 0 || s.EquivalentUSD != 5 {
+		t.Fatalf("the sums: %+v, %+v", b.Pulls, b.Shadows)
+	}
+	root := &cobra.Command{Use: "saasy"}
+	RegisterCommands(root, &cli.Output{})
+	cmd, _, err := root.Find([]string{"tally"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	help := words(cmd.Long)
+	for _, want := range []string{"of the plan kinds since removed, claude and chatgpt", "a run whose record names no account, its kind unknown, is counted as money"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("the tally's help lacks %q", want)
+		}
+	}
+}
+
+// later is r moved hours on, its end with it.
+func later(r *ticket.RunRecord, hours int) {
+	r.StartedAt = r.StartedAt.Add(time.Duration(hours) * time.Hour)
+	end := r.StartedAt.Add(30 * time.Minute)
+	r.EndedAt = &end
+}
+
+// failedAt makes r a failure at stage, its gate none, with its session's end.
+func failedAt(r *ticket.RunRecord, stage, end, cause string) {
+	r.Status, r.SessionEnd, r.Failure, r.Gate = ticket.StatusFailed, end, &ticket.RunFailure{Stage: stage, Reason: "it failed", Cause: cause}, []ticket.GateResult{}
+}
+
+// A run's result is judged by the daemon's retry table, run's own, through
+// the index's views. Opus's Builder's pull requests, each a first try that
+// failed and a run again that merged: a first run the machine cut short at a
+// restart, and a run whose process was gone before its commit was verified,
+// each sent again, no first try, the run after it the first; a run the vendor
+// ended on a refused login, by the table's account row, no first try either,
+// the passing run after it the first; a Codex turn the server ended with no
+// failure upstream, the work's own by the table, and a gate failed on the
+// work's own checks, each a failed first try; every run's cost and time
+// counted. Its shadows: a try sent again whose next try has not started, left
+// out and named, no result; a try sent again and its next try skewed, both
+// left out, neither's cost or time counted; a try sent again and its next
+// try's gate passed, the result, both tries' cost and time counted; a try
+// failed at its gate on the work's own checks, the result, no gate pass; and
+// a try the vendor ended on a refused account, no result, left out and named
+// for it, its cost not counted.
+func TestAResultIsJudgedByTheRetryTable(t *testing.T) {
+	ix, err := ticket.OpenIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	// pull is a first try of n failed as change makes it, and its run again
+	// an hour later, merged as pull request pr.
+	pull := func(n, pr int, change func(r *ticket.RunRecord)) (*ticket.RunRecord, *ticket.RunRecord) {
+		first := run(n, 20, 0, "", change)
+		again := run(n+100, 20, pr, "merged", func(r *ticket.RunRecord) { r.Ticket, r.Attempt = first.Ticket, ticket.AttemptAgain; later(r, 1) })
+		return first, again
+	}
+	restart, merged31 := pull(31, 31, func(r *ticket.RunRecord) {
+		failedAt(r, saasyrun.StageSession, ticket.SessionInterrupt, ticket.CauseInterrupt)
+	})
+	gone, merged32 := pull(32, 32, func(r *ticket.RunRecord) { failedAt(r, saasyrun.StageRun, "", "") })
+	refused, merged33 := pull(33, 33, func(r *ticket.RunRecord) {
+		failedAt(r, saasyrun.StageSession, ticket.SessionServer, "")
+		r.Outcome, r.TerminalReason, r.APIError = "success", "api_error", "authentication_failed"
+	})
+	turn, merged34 := pull(34, 34, func(r *ticket.RunRecord) {
+		failedAt(r, saasyrun.StageSession, ticket.SessionServer, "")
+		r.Outcome = "turn_failed"
+	})
+	gated, merged36 := pull(36, 36, func(r *ticket.RunRecord) {
+		failedAt(r, saasyrun.StageGate, ticket.SessionSuccess, "")
+		r.VerifiedCommit, r.Pushed, r.Gate = headA, true, []ticket.GateResult{{Check: "test", Passed: false, Mend: ticket.MendWork}}
+	})
+	runs := []*ticket.RunRecord{restart, merged31, gone, merged32, refused, merged33, turn, merged34, gated, merged36,
+		shadowOf(41, merged31, func(r *ticket.RunRecord) {
+			failedAt(r, saasyrun.StageSession, ticket.SessionInterrupt, ticket.CauseInterrupt)
+		}),
+		shadowOf(42, merged32, func(r *ticket.RunRecord) { failedAt(r, saasyrun.StageSession, ticket.SessionServer, "") }),
+		shadowOf(43, merged32, func(r *ticket.RunRecord) { r.TicketVersion = 3; later(r, 2) }),
+		shadowOf(44, merged36, func(r *ticket.RunRecord) { failedAt(r, saasyrun.StageLaunch, "", "") }),
+		shadowOf(45, merged36, func(r *ticket.RunRecord) { later(r, 2) }),
+		shadowOf(46, merged34, func(r *ticket.RunRecord) {
+			failedAt(r, saasyrun.StageGate, ticket.SessionSuccess, "")
+			r.Gate = []ticket.GateResult{{Check: "test", Passed: false, Mend: ticket.MendWork}}
+		}),
+		shadowOf(47, merged33, func(r *ticket.RunRecord) {
+			failedAt(r, saasyrun.StageSession, ticket.SessionServer, "")
+			r.Outcome, r.APIError = "success", "billing_error"
+		}),
+	}
+	for _, r := range runs {
+		if err := ix.UpsertRun(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The table is run's own: each try the fixture says is sent again, or
+	// refused its login or account, is so by it, and no other.
+	for _, r := range runs {
+		want := ""
+		switch {
+		case r == restart || r == gone || strings.HasSuffix(r.RunID, "41") || strings.HasSuffix(r.RunID, "42") || strings.HasSuffix(r.RunID, "44"):
+			want = ticket.NoResultAgain
+		case r == refused || strings.HasSuffix(r.RunID, "47"):
+			want = ticket.NoResultAccount
+		}
+		if got := saasyrun.NoResult(r); got != want {
+			t.Errorf("run %s: no result %q by run's table, want %q", r.RunID, got, want)
+		}
+	}
+	conn, err := ix.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	entries, err := Tally(t.Context(), conn, "p", roster(t), &Tables{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := entry(t, entries, opus)
+	if p := b.Pulls; p == nil || p.Results != 5 || p.Merged != 5 || p.FirstTries != 3 || p.CostUSD != 10 || p.Minutes != 300 || len(p.LeftOut) != 0 {
+		t.Errorf("Opus's pull requests: %+v", p)
+	}
+	s := b.Shadows
+	if s == nil || s.Results != 2 || s.GatePasses != 1 || s.CostUSD != 3 || s.Minutes != 90 || s.BehaviourLines != 20 || s.NoBehaviourLines != 0 || len(s.Unknown) != 0 {
+		t.Errorf("Opus's shadows: %+v", s)
+	}
+	left := strings.Join(s.LeftOut, "\n")
+	for _, want := range []string{"000000000041 (ex-000001f): " + againNoResult, "000000000042 (ex-0000020): " + againNoResult,
+		"000000000043 (ex-0000020): skewed by ticket_version", "000000000044 (ex-0000024): " + againNoResult, "000000000047 (ex-0000021): " + accountNoResult} {
+		if !strings.Contains(left, want) {
+			t.Errorf("Opus's shadows left out: %q, want %q", s.LeftOut, want)
+		}
+	}
+	if len(s.LeftOut) != 5 {
+		t.Errorf("Opus's shadows left out: %q", s.LeftOut)
+	}
+}
+
+// Each reason a shadow's try is left out for, not being its ticket's result,
+// says that the try's cost and time count with the ticket's result where it
+// counts and are left out with it where it is left out, as the entries' sums
+// do (tries_cost_usd and tries_minutes on the result's row alone), and none
+// says they count with the try. A try the vendor ended on a refused login or
+// account ends its ticket's shadow with no result (run.ShadowTries), so its
+// reason says the table makes it wait with the account held, never that it
+// holds it, that the shadow has no result, and that its cost and time are
+// left out, never that they count.
+func TestTheReasonsSayWhereATrysCostCounts(t *testing.T) {
+	for name, why := range map[string]string{"sent again": againNoResult, "a newer try the result": newerResult} {
+		if !strings.Contains(why, "the cost and time of this try count with th") || !strings.HasSuffix(why, ", or are left out with it") || strings.Contains(why, "counted with it") || strings.Contains(why, "'") {
+			t.Errorf("%s: %q", name, why)
+		}
+	}
+	for _, want := range []string{"makes wait with the account held", "it is no result", "of its ticket has none", "its cost and time are left out"} {
+		if !strings.Contains(accountNoResult, want) {
+			t.Errorf("its account refused: %q, want %q", accountNoResult, want)
+		}
+	}
+	if strings.Contains(accountNoResult, "holds") || strings.Contains(accountNoResult, "count with") || strings.Contains(accountNoResult, "'") {
+		t.Errorf("its account refused: %q", accountNoResult)
+	}
+}

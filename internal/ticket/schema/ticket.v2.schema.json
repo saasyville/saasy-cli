@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/ticket.v2.schema.json",
+  "title": "saasy ticket, version 2",
+  "description": "One ticket in a project's records repo. saasy owns this schema. Version 1's builder is to here; the nested shapes are version 1's.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id", "schema_version", "project", "to", "type", "status", "priority", "urgent",
+    "title", "body", "acceptance", "depends_on", "test_allowance", "comments",
+    "version", "author", "machine", "created_at", "updated_at"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,7}-[0-9a-f]{7}$" },
+    "schema_version": { "const": 2 },
+    "project": { "type": "string", "minLength": 1 },
+    "to": { "type": "string", "minLength": 1 },
+    "type": { "enum": ["task", "note", "dispute"] },
+    "status": { "$ref": "ticket.schema.json#/properties/status" },
+    "priority": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "urgent": { "type": "boolean" },
+    "title": { "type": "string", "minLength": 1 },
+    "body": { "type": "string" },
+    "acceptance": { "type": "array", "items": { "type": "string" } },
+    "depends_on": { "$ref": "ticket.schema.json#/properties/depends_on" },
+    "test_allowance": { "type": "array", "items": { "type": "string" } },
+    "model": { "type": "string" },
+    "effort": { "type": "string" },
+    "limits": { "$ref": "ticket.schema.json#/properties/limits" },
+    "tests_for_existing_code": { "type": "boolean" },
+    "retries": { "type": "integer", "minimum": 0 },
+    "rounds": { "type": "integer", "minimum": 0 },
+    "last_review": { "$ref": "ticket.schema.json#/properties/last_review" },
+    "request": { "$ref": "ticket.schema.json#/properties/request" },
+    "comments": { "$ref": "ticket.schema.json#/properties/comments" },
+    "version": { "type": "integer", "minimum": 1 },
+    "author": { "type": "string", "minLength": 1 },
+    "machine": { "type": "string", "minLength": 1 },
+    "run": { "type": "string", "minLength": 1 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

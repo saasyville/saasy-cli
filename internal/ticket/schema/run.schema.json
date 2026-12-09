@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/run.schema.json",
+  "title": "saasy run record",
+  "description": "One builder run in a project's records repo.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "schema_version", "project", "ticket", "builder", "vendor", "started_at", "cost_usd", "turns", "gate", "machine"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "ticket": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,7}-[0-9a-f]{7}$" },
+    "builder": { "type": "string", "minLength": 1 },
+    "vendor": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["claimed", "in_progress", "verifying", "in_review", "blocked", "done", "failed"] },
+    "continues": { "type": "string", "minLength": 1 },
+    "round": { "type": "integer", "minimum": 1 },
+    "continued_commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "claimed_from": { "enum": ["changes_requested", "ready"] },
+    "unattended": { "const": true },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stage", "reason"],
+      "properties": {
+        "stage": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 },
+        "cause": { "enum": ["time_limit", "interrupt"] }
+      }
+    },
+    "model": { "type": "string" },
+    "effort": { "type": "string" },
+    "model_ran": { "type": "string" },
+    "session_id": { "type": "string" },
+    "branch": { "type": "string" },
+    "base_commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "verified_commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "pushed": { "type": "boolean" },
+    "uncommitted": { "type": "array", "maxItems": 50, "items": { "type": "string", "minLength": 1 } },
+    "refused_commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "session_end": { "enum": ["success", "declared", "cap", "time_limit", "stopped", "untrusted", "vendor", "interrupt"] },
+    "last_message": { "type": "string" },
+    "charter_commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "started_at": { "type": "string", "format": "date-time" },
+    "ended_at": { "type": "string", "format": "date-time" },
+    "exit_status": { "type": "integer" },
+    "outcome": { "type": "string" },
+    "stopped": { "type": "boolean" },
+    "terminal_reason": { "type": "string" },
+    "api_error_status": { "type": "integer", "minimum": 0 },
+    "api_error": { "type": "string" },
+    "api_retries": { "type": "integer", "minimum": 0 },
+    "rate_limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": { "type": "string" },
+        "type": { "type": "string" },
+        "utilization": { "type": "number", "minimum": 0 },
+        "resets_at": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "declared": { "type": "string", "minLength": 1 },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "lines"],
+      "properties": {
+        "state": { "enum": ["held", "not_held", "not_confirmed"] },
+        "lines": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "cost_usd": { "type": "number", "minimum": 0 },
+    "turns": { "type": "integer", "minimum": 0 },
+    "denials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tool"],
+        "properties": {
+          "tool": { "type": "string" },
+          "input": { "type": "string" }
+        }
+      }
+    },
+    "gate_notes": { "type": "array", "items": { "type": "string" } },
+    "diff_lines": { "type": "integer", "minimum": 0 },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_turns": { "type": "integer", "minimum": 1 },
+        "max_budget_usd": { "type": "number", "minimum": 0.01 },
+        "timeout": { "type": "string", "minLength": 2 },
+        "max_diff_lines": { "type": "integer", "minimum": 1 },
+        "tasks_per_run": { "type": "integer", "minimum": 1 },
+        "notes_per_run": { "type": "integer", "minimum": 1 },
+        "calls_per_run": { "type": "integer", "minimum": 1 },
+        "check_timeout": { "type": "string", "minLength": 2 },
+        "run_timeout": { "type": "string", "minLength": 2 },
+        "rounds": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["preset", "preset_from", "protocol_from", "hooks_from"],
+      "properties": {
+        "preset": { "type": "string", "minLength": 1 },
+        "preset_from": { "enum": ["charter", "override", "embedded"] },
+        "protocol_from": { "enum": ["charter", "override", "embedded"] },
+        "hooks_from": { "enum": ["charter", "override", "embedded"] },
+        "levels_from": { "enum": ["charter", "embedded"] },
+        "ticket_from": { "enum": ["charter", "embedded"] },
+        "budgets_from": { "enum": ["charter", "embedded"] }
+      }
+    },
+    "versions": { "type": "object", "additionalProperties": { "type": "string" } },
+    "gate": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["check", "passed"],
+        "properties": {
+          "check": { "type": "string", "minLength": 1 },
+          "passed": { "type": "boolean" },
+          "mend": { "enum": ["work", "chief", "machine", "mayor"], "description": "who can mend a failed check; mayor, the Chief's old name, is read as chief" },
+          "output_path": { "type": "string" }
+        }
+      }
+    },
+    "pr_url": { "type": "string" },
+    "merged_commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "transcript_path": { "type": "string" },
+    "machine": { "type": "string", "minLength": 1 }
+  }
+}

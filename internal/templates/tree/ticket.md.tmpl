@@ -1,0 +1,25 @@
+## Goal
+
+One paragraph: what is true when this ticket is done, and why, in the Chief's words.
+
+## Spec change
+
+Written only when a studio living spec changes, and left out otherwise, heading and all: one list, an item per statement, the spec named in the Inputs table's spec row. An item opens with `New` and a candidate's ID of the spec's code, as `New EX-candidate-1`; with `Changed` and the statement's ID and fingerprint, as `Changed EX-14, was 3f9a2c1e0b7d`; or with `Removed` the same way, as `Removed EX-9, was 0b7d3f9a2c1e`. That first line is read as Markdown renders it, a run of spaces or a line break read as one space. The fingerprint is the statement's as `saasy spec check <spec> --json` gives it. A New item takes three sub-items, `Under:` and the heading of the spec it joins, `Text:` and the statement, its examples its own sub-items, and `Note:`; a Changed item takes `Text:` and `Note:`; a Removed item takes `Note:` alone, why it goes.
+
+## Inputs
+
+| Source | File | Section | Why |
+|---|---|---|---|
+| blueprints | `knowledge/architecture.md` | the section this touches | what exists and why |
+| spec | `specs/<name>.md` | the headings it touches | the living spec's context |
+| repo | `<path>` | whole | the code you will change |
+
+## Acceptance
+
+- A statement a test or a reading can check, with the command to run and what passing looks like.
+- Where the body holds a spec change: each New and Changed statement holds, checked by a test that fails without the change.
+- Another.
+
+## Notes
+
+This run's guidance, what is rejected and not to be built, and anything the Builder would get wrong without being told.

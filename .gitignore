@@ -1,0 +1,8 @@
+bin/
+.scratch/
+*.test
+coverage.out
+
+# saasy: local Claude Code state and build output never belong in the repo
+.claude/settings.local.json
+.claude/.cc-writes/

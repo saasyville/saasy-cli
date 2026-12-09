@@ -1,0 +1,118 @@
+{{- /*
+The Architect's settings, rendered into the workspace's .claude/settings.json
+from the charter's commit. This is the built-in; a charter's own is
+architect/claudecode/settings.json.tmpl, which replaces it whole, and
+`saasy templates show workspace/claudecode/settings.json.tmpl` prints this one
+to start from. Three parts:
+
+- The floor, saasy's, which no charter lifts: what a saasy promise rests on.
+  Every entry of .Floor.Deny, .Floor.DenyWrite, and .Floor.DenyRead, as
+  written, and the keys marked "floor" below: what the session may never
+  write or read (an Edit rule beside each Read rule), the git writes, the
+  code hosts' tools, the shells and the shell's ways to run a string, the
+  programs that run another command, the keychain's readers, find's -exec
+  forms, the read fence, automatic approval off, and bypass mode closed. A
+  template that leaves one out or turns a key the other way, lists under
+  allow or ask a rule the floor denies, one wider than the floor's own
+  spellings (Bash(git:*), a bare Bash), or one spelled past them (a program
+  word that is not a plain command name, Bash(/bin/sh:*) or Bash(FOO=1 git
+  push:*), or a quote or a backslash anywhere), or names in
+  additionalDirectories, allowWrite, or
+  allowRead a folder that holds the home folder or opens a closed path, is
+  refused at every open of the charter and by `saasy charter apply`, with
+  the rule or the key named.
+- saasy's built-in defaults, by group, marked "default": what else is worth
+  denying, rm and the interpreters among it. They reach this file through
+  .Defaults.Deny, .Defaults.DenyRead, and .Defaults.Ask alone, so a later
+  saasy's defaults reach every charter that carries them. charter.toml's
+  [architect] drop_defaults drops a group by its name, and deny_commands
+  denies commands of the charter's own beside them. The check requires none
+  of them; `saasy charter status` notes a group this file leaves out though
+  charter.toml keeps it. The allow list and the env are this template's own.
+- The person's own settings, which hold no deny. The mode the session
+  starts in is charter.toml's `[architect] mode`, auto where it names none,
+  which `saasy architect` passes as a launch flag: a project file's "auto"
+  does not take effect, so this file sets no defaultMode.
+
+A Bash(...) rule holds its own spelling alone. The floor denies the git writes
+as written plainly and after git -C <dir> or git -c <key=value>, each verb
+whole, so its read forms (git tag -l, git stash list, git worktree list, git
+clean -n) are denied with it; a * in the middle of a rule spans words, so git
+-C <dir> log --grep push is refused too; /usr/bin/git push or sh -c 'git push'
+is another command to a rule. saasy writes a command rule as Bash(<words> *),
+never Bash(<words>:*), which the vendor reads as a rule on the Bash tool's
+field of that name where there is one: Bash(timeout:*) denied the tool's own
+timeout, not the program. A closing * matches the bare command only where it
+is the rule's only wildcard, so Bash(git -C * push *) leaves git -C <dir> push
+alone, and the floor writes Bash(git -C * push) beside it, for every verb
+after either option; the check reads a rule so too. The vendor strips
+timeout, time, nice, nohup, stdbuf, command, builtin, and zsh's noglob before
+it matches a rule, so none of them is on the floor: the rule on the command
+they start holds it. It does not strip command -v. It strips a bare xargs too,
+and xargs is on the floor for its forms with an option. The check cannot see
+every spelling: an option before a write verb (git --no-pager push, git -P
+push) is neither caught nor refused. The rest is held by the sandbox for a
+write outside the session's folders, by the session having no credentials,
+and by the mode's prompt or its classifier; a hook that checks commands is a
+later option.
+
+This file names no folder: under the floor's read fence the vendor counts no
+folder a project file names as a working folder, and leaves out a project
+file's sandbox write and read lists. A session's folders come from its launch
+alone (--add-dir), which `saasy architect` makes.
+*/ -}}
+{
+  "permissions": {
+    {{- /* floor: the read fence, and bypass mode closed */}}
+    "blockReadsOutsideWorkingDirectories": true,
+    "disableBypassPermissionsMode": "disable",
+    {{- /* the template's own: what the session runs unasked */}}
+    "allow": [
+      "Bash(saasy *)", "Bash(ls *)", "Bash(find *)", "Bash(cat *)", "Bash(head *)", "Bash(tail *)",
+      "Bash(wc *)", "Bash(sort *)", "Bash(uniq *)", "Bash(cut *)", "Bash(tr *)", "Bash(diff *)",
+      "Bash(jq *)", "Bash(stat *)", "Bash(which *)", "Bash(tree *)", "Bash(date *)", "Bash(pwd *)",
+      "Bash(echo *)", "Bash(printf *)", "Bash(mkdir *)", "Bash(touch *)", "Bash(cp *)", "Bash(mv *)",
+      "Bash(tee *)", "Bash(mktemp *)", "Bash(rg *)", "Bash(grep *)",
+      "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)",
+      "Bash(git branch --list *)", "Bash(git remote -v)"
+    ],
+    "deny": [
+      {{- /* floor: what the session may never write or read, and the commands its rules deny by their spelling; then default: the groups the charter carries, and its own deny_commands */}}
+      {{- range $i, $rule := paths .Floor.Deny .Defaults.Deny}}{{if $i}},{{end}}
+      {{json $rule}}
+      {{- end}}
+    ],
+    {{- /* default: the installers, asked in every mode but dontAsk, which refuses an ask */}}
+    "ask": [
+      {{- range $i, $rule := .Defaults.Ask}}{{if $i}},{{end}}
+      {{json $rule}}
+      {{- end}}
+    ]
+  },
+  {{- /* the template's own: the session's marker, which a ticket command reads to work in the session's records clone, and the actor its records writes carry, so they are told from the Chief's */}}
+  "env": {
+    "SAASY_SESSION": "architect",
+    "SAASY_ACTOR": "architect"
+  },
+  "sandbox": {
+    {{- /* floor: the sandbox on, never skipped, no command out of it, and automatic approval off, approval left to the rules and the mode */}}
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "filesystem": {
+      {{- /* floor */}}
+      "denyWrite": [
+        {{- range $i, $path := .Floor.DenyWrite}}{{if $i}},{{end}}
+        {{json $path}}
+        {{- end}}
+      ],
+      {{- /* floor, then default: the paths closed to reading */}}
+      "denyRead": [
+        {{- range $i, $path := paths .Floor.DenyRead .Defaults.DenyRead}}{{if $i}},{{end}}
+        {{json $path}}
+        {{- end}}
+      ]
+    }
+  }
+}

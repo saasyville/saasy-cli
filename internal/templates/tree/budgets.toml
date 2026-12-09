@@ -1,0 +1,66 @@
+# Size limits by how often a file is loaded: each tier holds a file its
+# paths match to its lines and, where it gives them, its characters, each a
+# Unicode code point. First matching tier wins, and a path no tier matches
+# has no limit. Patterns are relative to a studio's root, or to .saasy/ in a
+# code repo, which holds its own kinds of file: its blueprints' index, specs,
+# decisions, and gotchas at the studio's paths, its architecture and
+# contracts, which the studio does not hold, and no tracks or skills, so the
+# tiers match the kinds it holds; * stays inside one folder and ** spans
+# folders. Nothing else in a code repo has a budget: the rest is its owners'.
+# A split file's parts stay in its tier where a pattern reaches its folder.
+# The living-specs tier's reason is written for a studio's living spec, whose
+# lines are mostly Test: lines, each naming one test, so the tier holds more
+# lines than a track's file at the same characters. The other files its path
+# takes, a code repo's .saasy/blueprints/specs/*.md, which hold no statements
+# and whose characters nothing counts, and a studio's old one-file spec, take
+# the tier by the same path.
+#
+# The studio's sync counts both lines and characters, of each file its commit
+# adds or changes. The Builder's size hook, preflight, and the charter's
+# check of the Architect's instructions count lines alone. The sync, the
+# hook, and preflight name the mend for a file's kind, which is saasy's and
+# set nowhere here.
+
+[[tier]]
+name = "always-loaded"
+lines = 100
+characters = 10000
+paths = ["blueprints/index.md"]
+
+[[tier]]
+name = "board"
+lines = 400
+characters = 40000
+paths = ["tracks/plan.toml", "tracks/plan.md"]
+
+[[tier]]
+name = "living-specs"
+lines = 400
+characters = 40000
+paths = ["blueprints/specs/*.md"]
+
+[[tier]]
+name = "working"
+lines = 200
+characters = 40000
+paths = ["tracks/*/*.md"]
+
+[[tier]]
+name = "reference"
+lines = 400
+characters = 100000
+paths = [
+  "blueprints/decisions/*.md",
+  "blueprints/domain/**",
+  "blueprints/criteria/**",
+  "blueprints/gotchas.md",
+  "blueprints/gotchas/**",
+  "blueprints/architecture.md",
+  "blueprints/contracts.md",
+]
+
+[[tier]]
+name = "skills"
+lines = 500
+characters = 20000
+paths = ["skills/**"]

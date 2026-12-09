@@ -1,0 +1,51 @@
+# What saasy's gate runs to check a Builder's work in this repository. The
+# gate reads this file from the base commit, never from the branch it is
+# judging: a change here applies from the next run after it is merged. Keep
+# the keys; change the values. A key the gate does not know is refused.
+#
+# Each command is one line, split on spaces and run with no shell, offline,
+# inside the gate's sandbox: anything that needs a pipe or a variable goes into
+# a make target. An empty command is not run. How to run each one by hand, and
+# what each tier needs, is in the root AGENTS.md's section on testing.
+#
+# The gate holds a branch's copy of this file to what a later run reads before
+# its claim: a regular file of at most 64 KiB, one it can use, with an empty
+# gate_only list. It fails a branch that deletes the file or adds it in other
+# letters. The repository's contract check is not set here: it is
+# contract_check on its Builder in the project's charter.
+#
+# A pattern with no slash inside it matches at any depth ("*_test.go",
+# "testdata/"); one with a slash is matched from the repository's top folder;
+# a trailing slash names a folder and everything under it.
+
+# The fast tier: every Go test with no build tag. It must pass on the branch,
+# and the new and changed test files must make it fail on the base commit.
+test = "make test"
+
+# Further test commands, each run after test in a stage of its own and laid
+# over the base commit as test is: here the integration tier. A test reads
+# this file and holds each tier to be a command, never to which tiers it
+# names, so a tier that cannot run in the gate's sandbox is taken off here by
+# hand; a ticket already on a branch keeps the tiers of its base.
+test_tiers = [
+  "make test-integration",
+]
+
+# The lint command: GOOS=linux go vet, go vet, and the gofmt check.
+lint = "make lint"
+
+# The type-check command.
+typecheck = "go vet ./cmd/... ./internal/..."
+
+# Patterns of the files that are tests: Go test files, and the golden files
+# under any testdata/ folder. The pull request lists every test file a run
+# modifies or deletes.
+test_files = ["*_test.go", "testdata/"]
+
+# Patterns of regression tests a Builder may not modify or delete without a
+# test_allowance on its ticket. None yet.
+protected = []
+
+# Leave empty: tests that need Docker, a database, or the network have no gate
+# tier, and the gate refuses a list here.
+gate_only = []

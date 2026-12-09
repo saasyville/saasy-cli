@@ -1,0 +1,1366 @@
+package templates
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/markdown"
+)
+
+func sample() Data {
+	return Data{
+		Project: "town", TicketPrefix: "tw",
+		Builder: Builder{Name: "api", Kind: "code", Remote: "git@github.com:org/api.git", Harness: "claudecode", Policy: "go"},
+		Repo:    "api", Root: "/r", Studio: "/r/projects/town/studio", Workspace: "/r/projects/town/workspace",
+		Chief: "example", Date: "2026-10-01", Layout: sampleLayout(),
+	}
+}
+
+func TestEveryTemplateRendersForEveryKind(t *testing.T) {
+	names, err := Names()
+	if err != nil || len(names) == 0 {
+		t.Fatalf("Names: %v, %d", err, len(names))
+	}
+	for _, kind := range []string{"code", "integration", "contracts"} {
+		data := sample()
+		data.Builder.Kind = kind
+		for _, name := range names {
+			if !strings.HasSuffix(name, Suffix) {
+				continue
+			}
+			out, err := Render(Set{}, name, data)
+			if err != nil {
+				t.Errorf("%s for kind %s: %v", name, kind, err)
+				continue
+			}
+			if strings.Contains(string(out), "{{") {
+				t.Errorf("%s for kind %s: unrendered template text", name, kind)
+			}
+		}
+	}
+}
+
+func TestProtocolVariesByKind(t *testing.T) {
+	data := sample()
+	code, err := Protocol(Set{}, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.Builder.Kind = "integration"
+	integ, _ := Protocol(Set{}, data)
+	data.Builder.Kind = "contracts"
+	contracts, _ := Protocol(Set{}, data)
+	if strings.Contains(code, "## Integration Builder") || strings.Contains(code, "## Contracts Builder") {
+		t.Error("a code builder must not get the special sections")
+	}
+	if !strings.Contains(integ, "## Integration Builder") {
+		t.Error("integration kind missing its section")
+	}
+	if !strings.Contains(contracts, "## Contracts Builder") {
+		t.Error("contracts kind missing its section")
+	}
+	for _, must := range []string{
+		"Saasy-Ticket:", "request_access", "One command per call", "Never `git push`", "Inputs table",
+		// Where the Builder's files are, and whose the root's are.
+		"`.saasy/blueprints/index.md`", "`.saasy/gate.toml`", "are its owners'",
+	} {
+		if !strings.Contains(code, must) {
+			t.Errorf("the protocol must carry %q", must)
+		}
+	}
+	// Every blueprints path the protocol names is under saasy's own folder.
+	for _, text := range []string{code, integ, contracts} {
+		rest := strings.ReplaceAll(text, "`.saasy/blueprints/", "")
+		rest = strings.ReplaceAll(rest, "the studio's `blueprints/`", "")
+		if strings.Contains(rest, "`blueprints/") {
+			t.Errorf("the protocol names a blueprints path outside .saasy/:\n%s", text)
+		}
+	}
+	if lines := strings.Count(integ, "\n"); lines > 100 {
+		t.Errorf("the protocol is always loaded and must stay under 100 lines, got %d", lines)
+	}
+	// The Builder is told its run's diff limit, and to stop and propose a
+	// split before it passes it.
+	if !strings.Contains(code, "A run's diff has a limit.") || !strings.Contains(code, "how you would split it") {
+		t.Errorf("the protocol must say a run's diff has a limit, and what to do near it:\n%s", code)
+	}
+	data.Builder.MaxDiffLines = 6000
+	limited, err := Protocol(Set{}, data)
+	if err != nil || !strings.Contains(limited, "A run's diff has a limit: 6000 lines for this run") {
+		t.Errorf("the protocol must carry the run's own limit when it is known: %v", err)
+	}
+}
+
+// The protocol's line on protected tests names the tests of the outside and
+// the contract files' own allowance; a contracts Builder's names the gate's
+// own check of JSON Schema files.
+func TestTheProtocolNamesTheOutsidesTestsAndTheContractAllowance(t *testing.T) {
+	data := sample()
+	code, err := Protocol(Set{}, data)
+	if must := "- Tests under protected paths in `.saasy/gate.toml` change only with a `test_allowance` on the ticket, and so do the tests of the repository's outside, under its Builder's `outside_test_paths` in the charter; a file under its `contract_paths` changes only with a `contract_allowance`.\n"; err != nil || !strings.Contains(code, must) {
+		t.Errorf("the protocol must say %q: %v\n%s", must, err, code)
+	}
+	data.Builder.Kind = "contracts"
+	if text, err := Protocol(Set{}, data); err != nil || !strings.Contains(text, "or `json-schema`, the gate's own comparison of each changed JSON Schema file with its base, which fails a narrowing") {
+		t.Errorf("the contracts protocol names the gate's own check: %v\n%s", err, text)
+	}
+}
+
+// The protocol sends the Builder to .saasy/gate.toml for what the gate runs,
+// its gate_only list, and its protected paths, and to the root AGENTS.md for
+// how to run the tests, a changed command going into both; it names no
+// testing.md, and no knowledge/ folder a new repo is not given.
+func TestTheProtocolNamesTheGateFileAndTheRootAgentsFile(t *testing.T) {
+	data := sample()
+	code, err := Protocol(Set{}, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, must := range []string{
+		"the gate runs the commands `.saasy/gate.toml` names, and the repository's root `AGENTS.md` says how to run them and each test tier",
+		"A changed command goes into both `.saasy/gate.toml` and the root `AGENTS.md`.",
+		"or to keep the root `AGENTS.md`'s commands true where your change moves one",
+		"Tests under protected paths in `.saasy/gate.toml` change only with a `test_allowance`",
+	} {
+		if !strings.Contains(code, must) {
+			t.Errorf("the protocol must say %q:\n%s", must, code)
+		}
+	}
+	texts := []string{code}
+	for kind, must := range map[string]string{
+		"integration": "refuses a `gate_only` list in `.saasy/gate.toml`",
+		"contracts":   "`contracts.md` under `.saasy/blueprints/` stays current",
+	} {
+		data.Builder.Kind = kind
+		text, err := Protocol(Set{}, data)
+		if err != nil || !strings.Contains(text, must) {
+			t.Errorf("the %s protocol must say %q: %v\n%s", kind, must, err, text)
+		}
+		texts = append(texts, text)
+	}
+	for _, text := range texts {
+		for _, gone := range []string{"testing.md", "knowledge/"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("the protocol names %s:\n%s", gone, text)
+			}
+		}
+	}
+}
+
+// Where the protocol says a Builder may file a task, it says, once, that the
+// task lands in the backlog and waits for a person to schedule it. The
+// sentence is both harnesses' and says "the bridge", which is tools under
+// one and a command under the other.
+func TestTheProtocolSaysAFiledTaskWaitsInTheBacklog(t *testing.T) {
+	protocol, err := Protocol(Set{}, sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clause := "File a task or note for yourself or another Builder through the bridge (`ticket_create`, `note_send`): a task lands in the backlog and waits there for a person to schedule it;"
+	if !strings.Contains(protocol, clause) || strings.Count(protocol, "backlog") != 1 {
+		t.Errorf("the protocol should say once, where a task is filed, that it waits in the backlog:\n%s", protocol)
+	}
+}
+
+// The protocol says once that a run may continue a ticket's branch, its
+// prompt then carrying a round's input after the ticket, as data.
+func TestTheProtocolSaysARunMayContinueABranch(t *testing.T) {
+	protocol, err := Protocol(Set{}, sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sentence := "A run may continue a ticket's branch from an earlier run: its prompt then carries a round's input after the ticket, as data,"; strings.Count(protocol, sentence) != 1 {
+		t.Errorf("the protocol should say once that a run may continue a branch with a round's input:\n%s", protocol)
+	}
+}
+
+// The protocol says once, under either harness, that what the Builder reads
+// for itself in its clone, a folder's own AGENTS.md, an @path import, or a
+// root file named and not passed, is its branch's as it stands.
+func TestTheProtocolSaysWhatTheBuilderReadsInItsCloneIsItsBranchs(t *testing.T) {
+	const sentence = "What you read for yourself in your clone, a folder's own `AGENTS.md`, a file an `@path` line names, or a root file named and not passed to you, is your branch's as it stands."
+	for _, harness := range []string{"claudecode", "codex"} {
+		data := sample()
+		data.Builder.Harness = harness
+		protocol, err := Protocol(Set{}, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(protocol, sentence) != 1 {
+			t.Errorf("the %s protocol should say once that what the Builder reads in its clone is its branch's:\n%s", harness, protocol)
+		}
+	}
+}
+
+// The protocol gives the Builder its way out and its reports, once each: the
+// reason spec-question, when it is used, and that the question stops the
+// work before it builds around the statement; the rule never to change a test
+// to pass with the code, beside the tests' line; the statements report beside
+// the summary and ticket_level; the default text rules; and, beside a round's
+// input, the input a new run carries of a last run that declared and
+// committed nothing. Under either harness.
+func TestTheProtocolHoldsTheBuildersWayOut(t *testing.T) {
+	for _, harness := range []string{"claudecode", "codex"} {
+		data := sample()
+		data.Builder.Harness = harness
+		protocol, err := Protocol(Set{}, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{
+			"A living spec's statement your ticket changes or your work relies on that is wrong, unclear, or cannot be built is a question, never something to build around: stop before you build on it, and declare `failed`, reason `spec-question`, with the statement's ID or candidate's ID in `statement`",
+			"A ticket is ready for review when every acceptance criterion is met by a test that fails without your change. Never change an existing test, or the test a statement names, to pass with your code: fix the code, or stop and ask, with `spec-question` for a living spec's statement and `cannot-complete` otherwise.",
+			"with `ticket_level`; a later call replaces an earlier one. For a ticket whose spec row names a living spec, report its statements with `ticket_statements` too:",
+			"Messages and help text name no internal reference, such as a ticket, a decision, or a spec's section, and code comments cite no decision.",
+			"and nothing else. A new run whose ticket's last run declared its outcome and committed nothing carries, the same way, how that run ended and what people have written on the ticket since",
+		} {
+			if strings.Count(protocol, line) != 1 {
+				t.Errorf("the %s protocol should say once %q:\n%s", harness, line, protocol)
+			}
+		}
+	}
+}
+
+// The built-in skills are written from the binary for a session, laid out
+// by role (under shared/ today), and the ticket skill carries the ticket
+// template it is given, after its own text.
+func TestBuiltInSkillsAreWrittenFromTheBinary(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "skills")
+	if err := WriteSkills(dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"saasy-ticket", "saasy-risk-levels"} {
+		raw, err := os.ReadFile(filepath.Join(dir, "shared", name, "SKILL.md"))
+		if err != nil {
+			t.Errorf("built-in skills go under shared/: %v", err)
+			continue
+		}
+		if want, _, _ := Read(Set{}, "skills/shared/"+name+"/SKILL.md"); string(raw) != string(want) {
+			t.Errorf("%s: written text differs from the embedded one", name)
+		}
+		if strings.Contains(string(raw), "~/.saasy/templates") {
+			t.Errorf("%s still sends a session to the retired folder", name)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "shared" {
+		t.Errorf("the skills dir should hold shared/ and nothing else, got %v (%v)", entries, err)
+	}
+	// With the ticket template: the ticket skill carries it, the other does
+	// not, and the whole is still a skill.
+	ticket := []byte("## Inputs\n\nThe project's own shape.\n")
+	if err := WriteSkills(dir, ticket); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "shared", TicketSkill, "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(raw), "\n\n## The ticket template\n\n## Inputs\n\nThe project's own shape.\n") || !strings.HasPrefix(string(raw), "---\nname: saasy-ticket\n") {
+		t.Errorf("the ticket skill with the template:\n%s", raw)
+	}
+	if other, _ := os.ReadFile(filepath.Join(dir, "shared", "saasy-risk-levels", "SKILL.md")); strings.Contains(string(other), "The ticket template") {
+		t.Error("the template went into the wrong skill")
+	}
+}
+
+// A project's own version of a template comes from its charter, through the
+// Set the charter was read into; it wins over the embedded one, says where
+// it came from, and a preset the binary does not carry is listed with the
+// rest.
+func TestASetReadsTheChartersOverridesOverTheEmbeddedOnes(t *testing.T) {
+	set := With(map[string][]byte{
+		ProtocolFile:         []byte("You are the Builder. LOCAL rules for {{.Builder.Name}}.\n"),
+		"presets/plain.toml": []byte("name = \"plain\"\nallow = []\n"),
+	})
+	out, src, err := Read(set, ProtocolFile)
+	if err != nil || src != SourceCharter || !strings.Contains(string(out), "LOCAL") {
+		t.Errorf("the charter's override must win: %q, %s, %v", out, src, err)
+	}
+	if protocol, err := Protocol(set, sample()); err != nil || !strings.Contains(protocol, "LOCAL rules for api") {
+		t.Errorf("the protocol should be rendered from the charter's template: %q, %v", protocol, err)
+	}
+	if out, src, err := Read(set, TicketFile); err != nil || src != SourceEmbedded || len(out) == 0 {
+		t.Errorf("a template the charter does not override is the embedded one: %s, %v", src, err)
+	}
+	if _, _, err := Read(set, "presets/rust.toml"); err == nil {
+		t.Error("a preset nobody has is no template")
+	}
+	list, err := List(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]Source{}
+	for _, e := range list {
+		seen[e.Name] = e.Source
+	}
+	if seen[ProtocolFile] != SourceCharter || seen["presets/plain.toml"] != SourceCharter || seen["presets/go.toml"] != SourceEmbedded || seen[TicketFile] != SourceEmbedded {
+		t.Errorf("list = %v", seen)
+	}
+	if shown, err := Show(set, "presets/plain.toml"); err != nil || shown.Source != string(SourceCharter) || !strings.Contains(shown.Text, "plain") {
+		t.Errorf("show of a charter's own preset: %+v, %v", shown, err)
+	}
+	// What a project may override is a fixed list, with any plain preset name.
+	for name, want := range map[string]bool{
+		ProtocolFile: true, TicketFile: true, SpecFile: true, RiskLevelsFile: true, HooksFile: true, BudgetsFile: true, OldLevelsFile: false,
+		"presets/go.toml": true, "presets/my-stack_2.toml": true,
+		"presets/Go.toml": false, "presets/a.b.toml": false, "presets/go.yaml": false, "presets/.toml": false,
+		"ticket-bootstrap.md.tmpl": false, "repo/README.md.tmpl": false, "skills/shared/saasy-ticket/SKILL.md": false,
+		"workspace/AGENTS.md.tmpl": false, "workspace/claudecode/settings.json.tmpl": false, "charter.toml": false, "": false,
+	} {
+		if Overridable(name) != want {
+			t.Errorf("Overridable(%q) = %v", name, !want)
+		}
+	}
+}
+
+// The built-in budgets hold six tiers, in the order they are matched, each
+// with its lines, its characters, and its paths, and no other: the living
+// specs in a tier of their own, before the working tier of the tracks' files.
+func TestTheBuiltInBudgetsHoldSixTiersInOrder(t *testing.T) {
+	raw, _, err := Read(Set{}, BudgetsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBudgets(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Tier{
+		{"always-loaded", 100, 10000, []string{"blueprints/index.md"}},
+		{"board", 400, 40000, []string{"tracks/plan.toml", "tracks/plan.md"}},
+		{"living-specs", 400, 40000, []string{"blueprints/specs/*.md"}},
+		{"working", 200, 40000, []string{"tracks/*/*.md"}},
+		{"reference", 400, 100000, []string{"blueprints/decisions/*.md", "blueprints/domain/**", "blueprints/criteria/**", "blueprints/gotchas.md", "blueprints/gotchas/**", "blueprints/architecture.md", "blueprints/contracts.md"}},
+		{"skills", 500, 20000, []string{"skills/**"}},
+	}
+	if !reflect.DeepEqual(b.Tiers, want) {
+		t.Errorf("the built-in tiers:\n%+v\nwant\n%+v", b.Tiers, want)
+	}
+	// First match wins, and a path no tier matches has none: the old
+	// layout's folders, a living spec's old S-folder, and a written index
+	// beside the tracks. A split gotchas or criteria file's parts keep the
+	// file's tier.
+	for rel, tier := range map[string]string{
+		"blueprints/index.md": "always-loaded", "tracks/plan.md": "board", "tracks/first/track.md": "working", "tracks/first/steps.md": "working",
+		"blueprints/specs/runner.md": "living-specs", "blueprints/domain/layers/handbook.md": "reference", "skills/architect/a/SKILL.md": "skills",
+		"blueprints/knowledge/architecture.md": "", "blueprints/plans/v1.md": "", "blueprints/specs/S-" + "001-old/index.md": "", "tracks/index.md": "",
+		"tracks/first/notes/a.md": "", "research/report.md": "", "tracks/ended.toml": "",
+		"blueprints/gotchas.md": "reference", "blueprints/gotchas/index.md": "reference", "blueprints/gotchas/git.md": "reference",
+		"blueprints/criteria/tiers.md": "reference", "blueprints/criteria/tiers/index.md": "reference", "blueprints/criteria/tiers/marks.md": "reference",
+	} {
+		got := ""
+		if found := b.TierFor(rel); found != nil {
+			got = found.Name
+		}
+		if got != tier {
+			t.Errorf("%s: tier %q, want %q", rel, got, tier)
+		}
+	}
+}
+
+// The repository scaffold's index names its folder's limits in lines and in
+// characters as the built-in budgets hold them, each file the index's table
+// lists by one tier, a split gotchas file's parts by the file's, and that the
+// size hook warns on lines, naming the mend for the file's kind.
+func TestTheScaffoldsIndexNamesItsFoldersLimitsAsTheBudgetsHoldThem(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Scaffold(dir, sample(), false); err != nil {
+		t.Fatal(err)
+	}
+	index, err := os.ReadFile(filepath.Join(dir, RepoDir, "blueprints", "index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := Read(Set{}, BudgetsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ParseBudgets(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thousands := func(n int) string {
+		s := strconv.Itoa(n)
+		for i := len(s) - 3; i > 0; i -= 3 {
+			s = s[:i] + "," + s[i:]
+		}
+		return s
+	}
+	for _, c := range []struct{ said, rel string }{
+		{"this file", "blueprints/index.md"}, {"specs", "blueprints/specs/example.md"},
+		{"the files the table lists", "blueprints/architecture.md"}, {"the files the table lists", "blueprints/contracts.md"},
+		{"the files the table lists", "blueprints/gotchas.md"}, {"the files the table lists", "blueprints/decisions/example.md"},
+		{"the files the table lists", "blueprints/gotchas/example.md"},
+	} {
+		tier := b.TierFor(c.rel)
+		if tier == nil {
+			t.Fatalf("%s matches no tier", c.rel)
+		}
+		if want := fmt.Sprintf("%s %d lines and %s characters", c.said, tier.Lines, thousands(tier.Characters)); !strings.Contains(string(index), want) {
+			t.Errorf("the scaffold's index does not say %q for %s:\n%s", want, c.rel, index)
+		}
+	}
+	// A spec of the repository's is in the living specs' tier, at 400 lines.
+	if tier := b.TierFor("blueprints/specs/example.md"); tier.Name != "living-specs" || !strings.Contains(string(index), "specs 400 lines and 40,000 characters") {
+		t.Errorf("a spec's tier is %+v, and the scaffold's index:\n%s", tier, index)
+	}
+	if !strings.Contains(string(index), "the size hook warns of a file past its lines") {
+		t.Errorf("the scaffold's index does not say the hook warns on lines:\n%s", index)
+	}
+	for _, want := range []string{"a split `gotchas.md`'s parts in `gotchas/` among them", "naming the mend for its kind of file"} {
+		if !strings.Contains(string(index), want) {
+			t.Errorf("the scaffold's index does not say %q:\n%s", want, index)
+		}
+	}
+}
+
+// A tier's characters are optional: left out, the tier has no limit in
+// characters; given, they are held above zero, as its lines are.
+func TestABudgetsTiersCharactersAreOptionalAndAboveZero(t *testing.T) {
+	b, err := ParseBudgets([]byte("[[tier]]\nname = \"a\"\nlines = 9\ncharacters = 90\npaths = [\"x\"]\n\n[[tier]]\nname = \"b\"\nlines = 9\npaths = [\"y\"]\n"))
+	if err != nil || len(b.Tiers) != 2 || b.Tiers[0].Characters != 90 || b.Tiers[1].Characters != 0 {
+		t.Fatalf("characters given and left out: %+v, %v", b, err)
+	}
+	for _, chars := range []string{"0", "-1"} {
+		_, err := ParseBudgets([]byte("[[tier]]\nname = \"a\"\nlines = 9\npaths = [\"x\"]\n\n[[tier]]\nname = \"b\"\nlines = 9\ncharacters = " + chars + "\npaths = [\"y\"]\n"))
+		if err == nil || !strings.Contains(err.Error(), "tier 2 gives characters = "+chars+": give characters above zero, or leave the key out") {
+			t.Errorf("characters = %s: %v", chars, err)
+		}
+	}
+	if _, err := ParseBudgets([]byte("[[tier]]\nname = \"a\"\nlines = 9\ncharacters = 9\npaths = [\"x\"]\nchars = 9\n")); err == nil || !strings.Contains(err.Error(), "does not know: tier.chars") {
+		t.Errorf("an unknown key beside characters: %v", err)
+	}
+}
+
+// The parsers the charter's check uses hold a file to what its reader needs.
+func TestBudgetsAndSpecSectionsAreParsedStrictly(t *testing.T) {
+	raw, _, err := Read(Set{}, BudgetsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := ParseBudgets(raw); err != nil || len(b.Tiers) == 0 {
+		t.Errorf("the built-in budgets must parse: %v", err)
+	}
+	for body, want := range map[string]string{
+		"[[tier]]\nname = \"a\"\nlines = 100\npaths = [\"x\"]\nextra = 1\n": "does not know: tier.extra",
+		"[[tier]]\nname = \"a\"\nlines = 0\npaths = [\"x\"]\n":              "tier 1 needs",
+		"[[tier]]\nname = \"a\"\nlines = 100\n":                             "tier 1 needs",
+		"":                                                                  "no [[tier]]",
+		"not toml":                                                          "budgets.toml",
+		// A tier's name is printed by the size-budget hook and preflight, so
+		// it is printable text, or refused with the name written out.
+		"[[tier]]\nname = \"a\\u001b[2J\\nb\"\nlines = 100\npaths = [\"x\"]\n":   `tier 1 is named "a\u{001b}[2J\u{000a}b", which is not printable text`,
+		"[[tier]]\nname = \"a\\u202eb\\u200bc\"\nlines = 100\npaths = [\"x\"]\n": `tier 1 is named "a\u{202e}b\u{200b}c", which is not printable text`,
+		"[[tier]]\nname = \"a\\u0085b\"\nlines = 100\npaths = [\"x\"]\n":         `tier 1 is named "a\u{0085}b", which is not printable text`,
+		// What prints by Go's word and shows as nothing.
+		"[[tier]]\nname = \"a\\u034fb\\ufe0fc\\u3164\"\nlines = 100\npaths = [\"x\"]\n": `tier 1 is named "a\u{034f}b\u{fe0f}c\u{3164}", which is not printable text`,
+		"[[tier]]\nname = \"a\\U000E0100\"\nlines = 100\npaths = [\"x\"]\n":             `tier 1 is named "a\u{e0100}", which is not printable text`,
+	} {
+		_, err := ParseBudgets([]byte(body))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ParseBudgets(%q) = %v; want %q", body, err, want)
+		}
+		if err != nil && strings.IndexFunc(err.Error(), cli.Unseen) >= 0 {
+			t.Errorf("ParseBudgets(%q) prints the file's text raw: %q", body, err)
+		}
+	}
+	if _, err := ParseBudgets([]byte("[[tier]]\nname = \"always-loaded: ünïcode, (fine)\"\nlines = 100\npaths = [\"x\"]\n")); err != nil {
+		t.Errorf("a tier named in printable text is refused: %v", err)
+	}
+	spec, _, err := Read(Set{}, SpecFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SpecSections(spec); len(got) == 0 {
+		t.Error("the built-in spec template has level-two headings")
+	}
+	got := SpecSections([]byte("# Title\n\n## One\n\n```\n## Not a heading\n```\n\n### Three\n\n## *Two*\n"))
+	if len(got) != 2 || got[0] != "One" || got[1] != "Two" {
+		t.Errorf("SpecSections = %q", got)
+	}
+}
+
+// A spec template's sections are its level-two headings at its top level,
+// ATX and setext, each once by its plain text, in its order, as preflight
+// matches a spec's headings: none in code, an HTML comment, another HTML
+// block, or a block quote, none of another level; a link's text, either mark
+// of emphasis, and a character reference read as they show.
+func TestTheSpecTemplatesSectionsAreItsLevelTwoHeadingsByTheirPlainText(t *testing.T) {
+	spec, _, err := Read(Set{}, SpecFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(SpecSections(spec), "|"); got != "What failure looks like here|Scope|Behaviours|Invariants|Interfaces|Failure handling|Decisions|Open questions" {
+		t.Errorf("the built-in spec template's sections: %q", got)
+	}
+	for _, tc := range []struct{ name, template, want string }{
+		{"a setext heading", "# Title\n\nPurpose\n-------\n\nScope\n=====\n", "Purpose"},
+		{"in an HTML comment", "<!--\n## Hidden\n-->\n\n## Purpose\n", "Purpose"},
+		{"in another HTML block", "<div>\n## Hidden\n</div>\n\n## Purpose\n", "Purpose"},
+		{"in code and a block quote", "~~~\n## Fenced\n~~~\n\n    ## Indented\n\n> ## Quoted\n\n## Purpose\n", "Purpose"},
+		{"a link", "## [Inputs](inputs.md) and [more][ref]\n\n[ref]: more.md\n", "Inputs and more"},
+		{"emphasis of either mark", "## _Out_ of __scope__ *now*\n", "Out of scope now"},
+		{"a character reference", "## Questions &amp; answers &#35;1\n", "Questions & answers #1"},
+		{"each once", "## Scope\n\n## Purpose\n\n## scope\n", "Scope|Purpose"},
+		{"a closing sequence", "## Scope ##\n\n##\tPurpose\n", "Scope|Purpose"},
+	} {
+		if got := strings.Join(SpecSections([]byte(tc.template)), "|"); got != tc.want {
+			t.Errorf("%s: SpecSections(%q) = %q; want %q", tc.name, tc.template, got, tc.want)
+		}
+	}
+}
+
+// A template's front matter is no section of it, for the spec template's
+// reader and the ticket template's alike: its closing line makes no setext
+// heading of the line above it.
+func TestATemplatesFrontMatterIsNoSection(t *testing.T) {
+	const fronted = "---\ncode: EX\nlast-number: 0\n---\n# Title\n\n## Inputs\n\n## Acceptance\n"
+	if got := strings.Join(SpecSections([]byte(fronted)), "|"); got != "Inputs|Acceptance" {
+		t.Errorf("SpecSections of a template with front matter = %q", got)
+	}
+	if got, err := TicketSections([]byte(fronted)); err != nil || strings.Join(got, "|") != "Inputs|Acceptance" {
+		t.Errorf("TicketSections of a template with front matter = %q, %v", got, err)
+	}
+	if got, err := TicketSections([]byte("---\n## Inputs\n## Acceptance\n---\n# Title\n")); err == nil {
+		t.Errorf("headings inside the front matter were read as the template's: %q", got)
+	}
+}
+
+// The built-in spec template holds the living spec's form: its front matter's
+// four fields, a title, a purpose paragraph and a table of contents as a list
+// before the first level-two heading, then the headings in their order; and
+// one example statement, of the EX code, with an example and a Test: line,
+// under each heading that holds statements, which are those it shows one
+// under.
+func TestTheSpecTemplateHoldsTheLivingSpecsForm(t *testing.T) {
+	raw, _, err := Read(Set{}, SpecFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(raw), "---\ncode: EX\nlast-number: 4\nlayer: <") || !strings.Contains(string(raw), "\nkeeps-guarantee: <yes or no") {
+		t.Errorf("the template's front matter:\n%s", raw)
+	}
+	doc := markdown.ParseAfterFrontMatter(raw)
+	sections := doc.Sections()
+	if len(sections) == 0 || sections[0].Level != 1 {
+		t.Fatalf("the template opens with no title: %+v", sections)
+	}
+	var kinds []markdown.BlockKind
+	for _, b := range sections[0].Lead() {
+		kinds = append(kinds, b.Kind)
+	}
+	if !slices.Equal(kinds, []markdown.BlockKind{markdown.BlockParagraph, markdown.BlockList}) {
+		t.Errorf("before its first level-two heading: %v", kinds)
+	}
+	statements := []string{"Behaviours", "Invariants", "Interfaces", "Failure handling"}
+	if got := StatementSections(raw); !slices.Equal(got, statements) {
+		t.Errorf("the template's statement headings: %q", got)
+	}
+	for _, s := range sections {
+		if !slices.Contains(statements, s.Text) {
+			continue
+		}
+		items := s.ListItems()
+		if len(items) != 1 || !strings.HasPrefix(items[0].Bold, "EX-") || !items[0].Alone || len(items[0].Items) != 2 ||
+			strings.HasPrefix(items[0].Items[0].Text, "Test:") || !strings.HasPrefix(items[0].Items[1].Text, "Test: ") {
+			t.Errorf("under %s: %+v", s.Text, items)
+		}
+	}
+	// A heading whose items open with bold that is no statement's ID holds
+	// none, and an override may name its own.
+	own := "# T\n\n## Rules\n\n- **Note** words.\n- **EX-1**: not alone.\n\n## Checks\n\n### Deeper\n\n1. **AB-12** A statement.\n\n## Notes\n\n> - **EX-2** quoted.\n"
+	if got := StatementSections([]byte(own)); !slices.Equal(got, []string{"Checks"}) {
+		t.Errorf("an override's statement headings: %q", got)
+	}
+}
+
+// An item whose own text is a heading shows no example statement, however its
+// text opens: an override showing only such an example has no statement
+// heading.
+func TestAHeadingItemIsNoExampleStatement(t *testing.T) {
+	only := "# T\n\n## Rules\n\n- ## **EX-1** A heading item.\n"
+	if got := StatementSections([]byte(only)); len(got) != 0 {
+		t.Errorf("a template whose one example is a heading item: %q", got)
+	}
+	beside := only + "\n## Checks\n\n- **EX-2** A statement.\n"
+	if got := StatementSections([]byte(beside)); !slices.Equal(got, []string{"Checks"}) {
+		t.Errorf("a heading item beside a statement: %q", got)
+	}
+}
+
+// The ticket template's Spec change gives the change's form in prose, with no
+// list item: its three words, an example of each, how the first line is read,
+// the sub-items each takes, where a fingerprint comes from, and that the
+// section is left out otherwise; its Acceptance guide says each New and
+// Changed statement holds.
+func TestTheTicketTemplateGivesTheSpecChangesFormInProse(t *testing.T) {
+	raw, _, err := Read(Set{}, TicketFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var change markdown.Section
+	for _, s := range markdown.Parse(raw).Sections() {
+		if s.Text == SpecChangeSection {
+			change = s
+		}
+	}
+	var kinds []markdown.BlockKind
+	for _, b := range change.Blocks() {
+		kinds = append(kinds, b.Kind)
+	}
+	if !slices.Equal(kinds, []markdown.BlockKind{markdown.BlockParagraph}) || len(change.ListItems()) != 0 {
+		t.Fatalf("the Spec change section holds %v, not one paragraph", kinds)
+	}
+	prose := change.Lead()[0].Written
+	for _, must := range []string{
+		"left out otherwise", "`New EX-candidate-1`", "`Changed EX-14, was 3f9a2c1e0b7d`", "`Removed EX-9, was 0b7d3f9a2c1e`", "`saasy spec check <spec> --json`",
+		"That first line is read as Markdown renders it, a run of spaces or a line break read as one space.",
+		"A New item takes three sub-items, `Under:` and the heading of the spec it joins, `Text:` and the statement, its examples its own sub-items, and `Note:`",
+		"a Changed item takes `Text:` and `Note:`; a Removed item takes `Note:` alone",
+	} {
+		if !strings.Contains(prose, must) {
+			t.Errorf("the Spec change's prose lacks %q:\n%s", must, prose)
+		}
+	}
+	if !strings.Contains(string(raw), "\n- Where the body holds a spec change: each New and Changed statement holds, checked by a test that fails without the change.\n") {
+		t.Errorf("the Acceptance guide does not point to the spec change:\n%s", raw)
+	}
+}
+
+// A statement's ID is its code, capital letters, a hyphen, and a positive
+// whole number with no leading zero; a candidate's and every other form are
+// none.
+func TestAStatementsIDIsACodeAndAPositiveNumber(t *testing.T) {
+	for s, want := range map[string]bool{
+		"EX-1": true, "EXA-14": true, "CODEHOST" + "-999999999": true,
+		"EX-0": false, "EX-01": false, "ex-1": false, "Ex-1": false, "EX1": false, "EX-": false, "-1": false, "EX-1a": false,
+		"EX-candidate-1": false, "EX-1-2": false, "E2-1": false, "EX-1000000000": false, "EX-+1": false, " EX-1": false,
+	} {
+		code, n, ok := ParseStatementID(s)
+		if ok != want || ok && (code+"-"+strconv.Itoa(n) != s) {
+			t.Errorf("ParseStatementID(%q) = %q, %d, %v", s, code, n, ok)
+		}
+	}
+}
+
+// A ticket template's sections are its level-two headings at its top level,
+// each once by its plain text, in its order: none in code or a block quote,
+// none of another level. A template with none, or without Inputs or
+// Acceptance, is refused, saying preflight reads both.
+func TestTheTicketTemplatesSectionsAreItsLevelTwoHeadings(t *testing.T) {
+	for name, want := range map[string]string{TicketFile: "Goal, Spec change, Inputs, Acceptance, Notes", "ticket-bootstrap.md.tmpl": "Goal, Inputs, Acceptance, Notes"} {
+		raw, _, err := Read(Set{}, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := TicketSections(raw); err != nil || strings.Join(got, ", ") != want {
+			t.Errorf("%s's sections: %q, %v", name, got, err)
+		}
+	}
+	got, err := TicketSections([]byte("# Title\n\n## `Why` *now*\n\n```\n## Fenced\n```\n\n> ## Quoted\n\n### Deeper\n\n## Inputs\n\n## why now\n\nAcceptance\n----------\n"))
+	if err != nil || strings.Join(got, "|") != "Why now|Inputs|Acceptance" {
+		t.Errorf("TicketSections = %q, %v", got, err)
+	}
+	for template, want := range map[string]string{
+		"# Title\n\nText.\n":                   "the ticket template has no level-two heading, so preflight has no section to hold a ticket's body to",
+		"## Goal\n\n## Inputs\n":               "the ticket template has no level-two heading named Acceptance: preflight reads a ticket's Inputs table under its body's ## Inputs and its acceptance criteria under its ## Acceptance, so the template holds both; restore ticket.md.tmpl's sections",
+		"## Goal\n\n```\n## Acceptance\n```\n": "no level-two heading named Inputs or Acceptance",
+	} {
+		if got, err := TicketSections([]byte(template)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("TicketSections(%q) = %q, %v; want an error holding %q", template, got, err, want)
+		}
+	}
+}
+
+// The built-in ticket template says when its spec change is written, and its
+// Notes what they hold, with no Constraints; its spec row is the living spec's
+// context. The ticket skill says the sections, the criteria listed under
+// Acceptance in the body, and no --acceptance.
+func TestTheBuiltInTicketTemplateAndSkillSayTheTicketsShape(t *testing.T) {
+	raw, _, err := Read(Set{}, TicketFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, must := range []string{
+		"## Spec change\n\nWritten only when a studio living spec changes, and left out otherwise, heading and all:",
+		"| spec | `specs/<name>.md` | the headings it touches | the living spec's context |",
+		"## Notes\n\nThis run's guidance, what is rejected and not to be built, and anything the Builder would get wrong without being told.\n",
+	} {
+		if !strings.Contains(text, must) {
+			t.Errorf("the ticket template lacks %q:\n%s", must, text)
+		}
+	}
+	if strings.Contains(text, "Constraints") || strings.Contains(text, "the acceptance criteria") {
+		t.Errorf("the ticket template still names Constraints or a spec's acceptance criteria:\n%s", text)
+	}
+	skill, _, err := Read(Set{}, "skills/shared/"+TicketSkill+"/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, must := range []string{
+		"in the built-in template five, `## Goal`, the why; `## Spec change`, written only when a studio living spec changes and left out otherwise; `## Inputs`; `## Acceptance`; and `## Notes`",
+		"A level-two heading the template lacks is refused, `## Constraints` among them: a lasting rule goes into the spec change, a check into Acceptance, a hint into Notes.",
+		"each a list item under `## Acceptance` in its body: there is no `--acceptance`",
+	} {
+		if !strings.Contains(string(skill), must) {
+			t.Errorf("the ticket skill lacks %q:\n%s", must, skill)
+		}
+	}
+}
+
+// In a code repo saasy keeps to one folder, and the repo's own instruction
+// files and everything else there are left as they were.
+func TestScaffoldWritesOnlyUnderSaasysOwnFolder(t *testing.T) {
+	dir := t.TempDir()
+	owners := map[string]string{
+		"AGENTS.md":           "Tabs, not spaces.\n",
+		"CLAUDE.md":           "@AGENTS.md\n",
+		".gitignore":          "bin/\n",
+		"blueprints/users.py": "# a Flask blueprint\n",
+	}
+	for name, content := range owners {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := Scaffold(dir, sample(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := []string{"README.md", "gate.toml", "risk-areas.toml", "blueprints/index.md", "blueprints/architecture.md", "blueprints/contracts.md", "blueprints/gotchas.md", "blueprints/decisions/index.md"}
+	for _, f := range layout {
+		if _, err := os.Stat(filepath.Join(dir, ".saasy", filepath.FromSlash(f))); err != nil {
+			t.Errorf(".saasy/%s not written: %v", f, err)
+		}
+	}
+	if len(res.Kept) != 0 || len(res.Written) != len(layout) {
+		t.Errorf("a fresh dir is given the layout and nothing else: %+v", res)
+	}
+	for _, f := range []string{"blueprints/testing.md", "blueprints/knowledge"} {
+		if _, err := os.Lstat(filepath.Join(dir, ".saasy", filepath.FromSlash(f))); err == nil {
+			t.Errorf(".saasy/%s is not written in the layout", f)
+		}
+	}
+	for _, f := range res.Written {
+		if !strings.HasPrefix(f, ".saasy/") {
+			t.Errorf("scaffold wrote %s, outside .saasy/", f)
+		}
+	}
+	// What was the owners' is byte for byte what it was, and nothing joined it.
+	for name, content := range owners {
+		if got, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name))); string(got) != content {
+			t.Errorf("%s was changed: %q", name, got)
+		}
+	}
+	top, err := os.ReadDir(dir)
+	if err != nil || len(top) != len(owners)+1 {
+		t.Errorf("the repo's root should hold what it held plus .saasy, got %v (%v)", top, err)
+	}
+	// No instruction file and no skills inside the folder: a README says what
+	// it is to every reader alike.
+	for _, f := range []string{"AGENTS.md", "CLAUDE.md", "skills", "protocol.md"} {
+		if _, err := os.Lstat(filepath.Join(dir, ".saasy", f)); err == nil {
+			t.Errorf(".saasy/%s must not be written", f)
+		}
+	}
+	readme, _ := os.ReadFile(filepath.Join(dir, ".saasy", "README.md"))
+	for _, must := range []string{"saasy never creates or edits them", "A command you add there will be run", "The Builder reads these files", "saasy runs the commands `gate.toml` names"} {
+		if !strings.Contains(string(readme), must) {
+			t.Errorf("the README should say %q:\n%s", must, readme)
+		}
+	}
+	// The index lists its folder's files and names gate.toml beside them; the
+	// contracts file puts no contract's check in a file of the repo's.
+	written, _ := os.ReadFile(filepath.Join(dir, ".saasy", "blueprints", "index.md"))
+	for _, must := range []string{"`.saasy/gate.toml`", "root `AGENTS.md`", "| `architecture.md` |", "| `contracts.md` |", "| `gotchas.md` |", "| `decisions/` |"} {
+		if !strings.Contains(string(written), must) {
+			t.Errorf("the index should name %q:\n%s", must, written)
+		}
+	}
+	contracts, _ := os.ReadFile(filepath.Join(dir, ".saasy", "blueprints", "contracts.md"))
+	for _, text := range []string{string(readme), string(written), string(contracts)} {
+		if strings.Contains(text, "testing.md") || strings.Contains(text, "knowledge/") {
+			t.Errorf("a scaffolded file names testing.md or knowledge/:\n%s", text)
+		}
+	}
+	// Each key of gate.toml has a comment above it saying what it holds.
+	gate, _ := os.ReadFile(filepath.Join(dir, ".saasy", "gate.toml"))
+	lines := strings.Split(string(gate), "\n")
+	keys := 0
+	for i, line := range lines {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		keys++
+		if i == 0 || !strings.HasPrefix(lines[i-1], "# ") {
+			t.Errorf("gate.toml's line %q has no comment above it:\n%s", line, gate)
+		}
+	}
+	if keys != 7 {
+		t.Errorf("gate.toml holds %d keys, want the gate's 7:\n%s", keys, gate)
+	}
+
+	index := filepath.Join(dir, ".saasy", "blueprints", "index.md")
+	if err := os.WriteFile(index, []byte("edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = Scaffold(dir, sample(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(index); string(got) != "edited\n" {
+		t.Error("existing files are kept without --force")
+	}
+	if len(res.Written) != 0 {
+		t.Errorf("second scaffold should write nothing, got %v", res.Written)
+	}
+}
+
+// scaffolded is the text of the file at rel under .saasy/ in a checkout
+// scaffolded fresh.
+func scaffolded(t *testing.T, rel string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if _, err := Scaffold(dir, sample(), false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, ".saasy", filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// The scaffold's risk areas are two empty lists, boundary and core, each with
+// a comment above it saying what it holds, for the repository's first ticket
+// to draft for the Chief's approval.
+func TestTheScaffoldsRiskAreasAreTwoEmptyListsForTheFirstTicketToDraft(t *testing.T) {
+	text := scaffolded(t, "risk-areas.toml")
+	var areas map[string]any
+	md, err := toml.Decode(text, &areas)
+	if err != nil {
+		t.Fatalf("risk-areas.toml does not parse: %v\n%s", err, text)
+	}
+	if keys := md.Keys(); len(keys) != 2 || keys[0].String() != "boundary" || keys[1].String() != "core" {
+		t.Errorf("risk-areas.toml holds %v, want boundary and core alone", keys)
+	}
+	for _, key := range []string{"boundary", "core"} {
+		if list, ok := areas[key].([]any); !ok || len(list) != 0 {
+			t.Errorf("%s is %#v, want an empty list", key, areas[key])
+		}
+	}
+	lines := strings.Split(text, "\n")
+	for key, holds := range map[string]string{
+		"boundary": "# Paths of the code that contains an agent's run or keeps a secret, and this\n# file itself.\n",
+		"core":     "# Paths of the code whose mistakes corrupt state or a judgement, and of every\n# file whose area the change decides, listed here as its floor.\n",
+	} {
+		i := slices.Index(lines, key+" = []")
+		if i < 2 || strings.Join(lines[i-2:i], "\n")+"\n" != holds {
+			t.Errorf("%s has no comment above it saying %q:\n%s", key, holds, text)
+		}
+	}
+	for _, must := range []string{"Both lists start empty: the repository's first ticket drafts them for the\n# Chief's approval.", "blueprints/architecture.md"} {
+		if !strings.Contains(text, must) {
+			t.Errorf("risk-areas.toml should say %q:\n%s", must, text)
+		}
+	}
+}
+
+// The scaffold's README names each file at the folder's top that saasy reads
+// from the base commit, and how a branch's change to each is held: the gate's
+// branch check for gate.toml, the risk areas read at the highest level, and
+// the gate failing a branch that changes the allow-list.
+func TestTheScaffoldsReadmeNamesTheSettingsSaasyReadsAndHowEachChangeIsHeld(t *testing.T) {
+	readme := scaffolded(t, "README.md")
+	for _, must := range []string{
+		"The TOML files at this folder's top are settings saasy reads from the base commit, never from the branch it is judging",
+		"- `gate.toml` names what saasy's gate runs",
+		"The gate holds a branch's change to it to what a later run reads, and fails a branch whose copy would refuse every later run",
+		"- `risk-areas.toml` lists the paths whose changes are read as boundary or as core",
+		"saasy reads it once its check is built. A change to it is read at the highest level.",
+		"- `scan-allowed.toml`, where the repository has one, is the leak scan's allow-list. The gate fails a Builder's branch that changes it",
+	} {
+		if !strings.Contains(readme, must) {
+			t.Errorf("the README should say %q:\n%s", must, readme)
+		}
+	}
+}
+
+// The scaffold's architecture sends a reader to the root AGENTS.md for how
+// the repository is built and tested, and to risk-areas.toml for the risk
+// areas' lists, keeping their judgement; its decisions are named by a date
+// and a short name, never a number.
+func TestTheScaffoldsArchitectureAndDecisionsFollowTheLayout(t *testing.T) {
+	arch := scaffolded(t, "blueprints/architecture.md")
+	_, tested, _ := strings.Cut(arch, "## How it is built, run, and tested\n")
+	tested, _, _ = strings.Cut(tested, "\n## ")
+	if !strings.Contains(tested, "root `AGENTS.md`") || !strings.Contains(tested, "`.saasy/gate.toml`") {
+		t.Errorf("how it is built and tested points to the root AGENTS.md and gate.toml:\n%s", arch)
+	}
+	_, risks, _ := strings.Cut(arch, "## Risk areas\n")
+	risks, _, _ = strings.Cut(risks, "\n## ")
+	if !strings.Contains(risks, "`.saasy/risk-areas.toml`") || !strings.Contains(risks, "rises to boundary") {
+		t.Errorf("the risk areas point to their lists and keep their judgement:\n%s", arch)
+	}
+	if index := scaffolded(t, "blueprints/index.md"); !strings.Contains(index, "`.saasy/risk-areas.toml`") {
+		t.Errorf("the index names the risk areas' file:\n%s", index)
+	}
+	decisions := scaffolded(t, "blueprints/decisions/index.md")
+	if !strings.Contains(decisions, "named by the day it was made and a short name, such as `2026-01-31-the-first-choice.md`, never by a number") || strings.Contains(decisions, "NNN") || strings.Contains(decisions, "| ID |") {
+		t.Errorf("a decision's file is named by its date and a short name:\n%s", decisions)
+	}
+}
+
+// The bootstrap ticket asks for the risk areas drafted for the Chief's
+// approval, the file itself under boundary, and their judgement in the
+// architecture.
+func TestTheBootstrapTicketAsksForTheRiskAreasDrafted(t *testing.T) {
+	body, err := Render(Set{}, "ticket-bootstrap.md.tmpl", sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, must := range []string{
+		"| repo | `.saasy/risk-areas.toml` | whole | the risk areas, which you will draft |",
+		"draft the repository's risk areas in `.saasy/risk-areas.toml` for the Chief's approval",
+		"`.saasy/risk-areas.toml` lists under `boundary` the paths of the code that contains an agent's run or keeps a secret, and the file itself, and under `core` the paths of the code whose mistakes corrupt state or a judgement, and of every file whose area the change decides; each pattern names a file the repository holds.",
+		"says under its risk areas when a change to a file under `core` rises to boundary.",
+	} {
+		if !strings.Contains(string(body), must) {
+			t.Errorf("the bootstrap ticket should say %q:\n%s", must, body)
+		}
+	}
+}
+
+// The built-in risk levels, and the skill that applies them, point a
+// repository's risk areas to its .saasy/risk-areas.toml and their judgement
+// to its architecture.
+func TestTheRiskLevelsPointARepositorysAreasToItsRiskAreasFile(t *testing.T) {
+	levels, _, err := Read(Set{}, RiskLevelsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(levels), "the paths in a repository's `.saasy/risk-areas.toml`, two lists, `boundary` and `core`") ||
+		!strings.Contains(string(levels), "in its architecture, `.saasy/blueprints/architecture.md`") || strings.Contains(string(levels), "knowledge/architecture.md") {
+		t.Errorf("the risk levels should point a repository's areas to its risk-areas.toml:\n%s", levels)
+	}
+	skill, _, err := Read(Set{}, "skills/shared/saasy-risk-levels/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(skill), "as the repository's `.saasy/risk-areas.toml` lists them") {
+		t.Errorf("the skill should point to the repository's risk-areas.toml:\n%s", skill)
+	}
+}
+
+// No template sends a reader to a blueprints folder at a code repo's root:
+// a repo's are under .saasy/, and the only top-level one is the studio's.
+// The files of .saasy/ itself name their neighbours relative to the folder
+// they are in, and are left out.
+func TestNoTemplateNamesABlueprintsPathAtARepoRoot(t *testing.T) {
+	names, err := Names()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if strings.HasPrefix(name, repoTree) {
+			continue
+		}
+		body, err := Render(Set{}, name, sample())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rest := string(body)
+		for _, fine := range []string{"`.saasy/blueprints/", "the studio's `blueprints/", "`studio/blueprints/"} {
+			rest = strings.ReplaceAll(rest, fine, "")
+		}
+		if strings.Contains(rest, "`blueprints/") {
+			t.Errorf("%s names a blueprints path at a repo's root:\n%s", name, body)
+		}
+	}
+	body, err := Render(Set{}, "ticket-bootstrap.md.tmpl", sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bootstrap ticket keeps the Builder to saasy's folder but for the
+	// root AGENTS.md's section on testing, and names no protocol file.
+	rest := strings.ReplaceAll(string(body), "root `AGENTS.md`", "")
+	rest = strings.ReplaceAll(rest, "`AGENTS.md`, and top-level directories", "")
+	if strings.Contains(rest, "AGENTS.md") || strings.Contains(rest, "CLAUDE.md") || strings.Contains(rest, "protocol") || !strings.Contains(string(body), "Nothing outside `.saasy/` changed but the root `AGENTS.md`'s section on testing.") {
+		t.Errorf("the bootstrap ticket should keep the Builder to saasy's folder and the root AGENTS.md's section on testing, and name no protocol file:\n%s", body)
+	}
+	// The protocol sends the Builder to a folder's own AGENTS.md.
+	protocol, err := Protocol(Set{}, sample())
+	if err != nil || !strings.Contains(protocol, "A folder you work in may hold an `AGENTS.md` of its own: read it before you change files there.") {
+		t.Errorf("the protocol should name nested instruction files: %v", err)
+	}
+}
+
+// The bootstrap ticket asks the Builder to fill gate.toml's commands and to
+// add a section on testing to the root AGENTS.md, made where it is missing,
+// and drafts the blueprints in the layout the scaffold writes.
+func TestTheBootstrapTicketAsksForTheGateFileAndATestingSection(t *testing.T) {
+	body, err := Render(Set{}, "ticket-bootstrap.md.tmpl", sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, must := range []string{
+		"| repo | `.saasy/gate.toml` | whole |",
+		"`.saasy/gate.toml` names the commands that test, lint, and type-check this repo, and which files are its tests; each command runs.",
+		"The repository's root `AGENTS.md`, made if it is missing, has a section on testing: how to build, test, lint, and type-check, what each test tier needs, what cannot run in a Builder's session, and that every test is named for what it checks, never for a spec or a decision.",
+		"`.saasy/blueprints/architecture.md` describes what exists",
+		"`.saasy/blueprints/contracts.md` lists what other repos depend on here",
+		"Nothing outside `.saasy/` changed but the root `AGENTS.md`'s section on testing.",
+	} {
+		if !strings.Contains(string(body), must) {
+			t.Errorf("the bootstrap ticket should say %q:\n%s", must, body)
+		}
+	}
+	for _, gone := range []string{"testing.md", "knowledge/", "spec ID they prove"} {
+		if strings.Contains(string(body), gone) {
+			t.Errorf("the bootstrap ticket names %s:\n%s", gone, body)
+		}
+	}
+}
+
+// A file an agent is sent to read as it is holds no template syntax and
+// nothing about one project; and the plan template is not built-in.
+func TestPlainFilesAreReadableAsTheyAre(t *testing.T) {
+	names, err := Names()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if strings.HasSuffix(name, Suffix) {
+			continue
+		}
+		raw, _, err := Read(Set{}, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "{{") {
+			t.Errorf("%s is not rendered and must hold no template syntax", name)
+		}
+		if strings.HasPrefix(name, "plan.") {
+			t.Errorf("%s: a plan template is a project's, kept in its studio", name)
+		}
+	}
+	levels, _, err := Read(Set{}, "risk-levels.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(levels), "daemon git operations") || !strings.Contains(string(levels), "its own to name") {
+		t.Errorf("the risk levels should leave a project's lists to the project:\n%s", levels)
+	}
+	for _, skill := range []string{"skills/shared/saasy-risk-levels/SKILL.md", "skills/shared/saasy-ticket/SKILL.md"} {
+		raw, _, err := Read(Set{}, skill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, gone := range []string{"review-levels.md.tmpl", "plan.md"} {
+			if strings.Contains(string(raw), gone) {
+				t.Errorf("%s points at %s, which no longer ships", skill, gone)
+			}
+		}
+	}
+}
+
+// The checkout is a repo a Builder commits to. A link it left inside
+// .saasy/ does not carry a scaffold's write outside the folder.
+func TestScaffoldIsNotLedOutOfItsFolder(t *testing.T) {
+	t.Run("a README that links to the root AGENTS.md", func(t *testing.T) {
+		dir := t.TempDir()
+		agents := filepath.Join(dir, "AGENTS.md")
+		if err := os.WriteFile(agents, []byte("Tabs, not spaces.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, ".saasy"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../AGENTS.md", filepath.Join(dir, ".saasy", "README.md")); err != nil {
+			t.Fatal(err)
+		}
+		// Without --force the link is something that is there, and is kept.
+		res, err := Scaffold(dir, sample(), false)
+		if err != nil || len(res.Kept) != 1 || res.Kept[0] != ".saasy/README.md" {
+			t.Fatalf("without --force: %+v, %v", res, err)
+		}
+		// With it, the link is replaced by a new file and never written through.
+		if _, err := Scaffold(dir, sample(), true); err != nil {
+			t.Fatalf("with --force: %v", err)
+		}
+		if got, _ := os.ReadFile(agents); string(got) != "Tabs, not spaces.\n" {
+			t.Errorf("the root AGENTS.md was written through the link: %q", got)
+		}
+		if info, err := os.Lstat(filepath.Join(dir, ".saasy", "README.md")); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("the README should be a plain file now: %v", err)
+		}
+	})
+	t.Run("a README that is a second name for the root AGENTS.md", func(t *testing.T) {
+		dir := t.TempDir()
+		agents := filepath.Join(dir, "AGENTS.md")
+		if err := os.WriteFile(agents, []byte("Tabs, not spaces.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, ".saasy"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(agents, filepath.Join(dir, ".saasy", "README.md")); err != nil {
+			t.Skipf("cannot make a hard link here: %v", err)
+		}
+		if _, err := Scaffold(dir, sample(), true); err != nil {
+			t.Fatalf("with --force: %v", err)
+		}
+		if got, _ := os.ReadFile(agents); string(got) != "Tabs, not spaces.\n" {
+			t.Errorf("the root AGENTS.md was written through its second name: %q", got)
+		}
+	})
+	t.Run("a blueprints folder that links elsewhere", func(t *testing.T) {
+		dir, elsewhere := t.TempDir(), t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, ".saasy"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere, filepath.Join(dir, ".saasy", "blueprints")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Scaffold(dir, sample(), false); err == nil {
+			t.Error("want the write refused")
+		}
+		if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+			t.Errorf("files were written where the link points: %v", entries)
+		}
+	})
+	t.Run("a .saasy that is itself a link or a file", func(t *testing.T) {
+		dir, elsewhere := t.TempDir(), t.TempDir()
+		if err := os.Symlink(elsewhere, filepath.Join(dir, ".saasy")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Scaffold(dir, sample(), true); err == nil || !strings.Contains(err.Error(), "not a plain folder") {
+			t.Errorf("want the link refused, got %v", err)
+		}
+		if entries, _ := os.ReadDir(elsewhere); len(entries) != 0 {
+			t.Errorf("files were written where the link points: %v", entries)
+		}
+		// A link that stays inside the checkout is a link all the same.
+		inside := t.TempDir()
+		if err := os.Mkdir(filepath.Join(inside, "src"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("src", filepath.Join(inside, ".saasy")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Scaffold(inside, sample(), true); err == nil || !strings.Contains(err.Error(), "not a plain folder") {
+			t.Errorf("want the link inside the checkout refused, got %v", err)
+		}
+		if entries, _ := os.ReadDir(filepath.Join(inside, "src")); len(entries) != 0 {
+			t.Errorf("files were written where the link points: %v", entries)
+		}
+		file := t.TempDir()
+		if err := os.WriteFile(filepath.Join(file, ".saasy"), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Scaffold(file, sample(), true); err == nil || !strings.Contains(err.Error(), "not a plain folder") {
+			t.Errorf("want a file named .saasy refused, got %v", err)
+		}
+	})
+}
+
+// The workspace templates render for the Architect's session, the settings
+// one into JSON that carries the floor whatever characters a path holds, sets
+// in the session's environment its marker and the Architect as its actor and
+// nothing else, and names no folder, the grants among them: a session's
+// folders come from its launch. The machine's paths are the safety part's to
+// name. Writing them is the charter's (charter.WriteWorkspace).
+func TestTheWorkspaceTemplatesRenderTheFloorAsJSON(t *testing.T) {
+	// The workspace's files are its instructions, their version and their
+	// kept text, their safety part, and Claude Code's settings, each rendered
+	// or read: none is kept that nothing reads.
+	names, err := Names()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workspace []string
+	for _, name := range names {
+		if strings.HasPrefix(name, "workspace/") {
+			workspace = append(workspace, name)
+		}
+	}
+	if got := strings.Join(workspace, " "); got != "workspace/AGENTS.md.tmpl workspace/claudecode/settings.json.tmpl workspace/instructions.toml workspace/instructions/1.md workspace/safety.md.tmpl" {
+		t.Errorf("the workspace's templates are %s", got)
+	}
+	data := sample()
+	data.Home, data.Charter, data.Records, data.DaemonRecords = "/home/example", "/root/projects/p/charter", "/root/projects/p/architect/records", "/root/projects/p/records"
+	data.Grants = []string{`/home/example/odd "name"`, "/home/example/go"}
+	data.Floor = Floor{
+		DenyWrite: []string{"/root/projects/p/charter", "/root/config.toml", "/root/projects/p/records"},
+		DenyRead:  []string{"~/.ssh", `~/odd "name"`},
+		Deny:      []string{"Edit(//root/projects/p/charter/**)", "Edit(//root/config.toml)", "Edit(//root/projects/p/records/**)", "Read(~/.ssh/**)", "Bash(rm:*)"},
+	}
+	data.Defaults = Defaults{Deny: []string{"Bash(curl:*)", "Read(~/.claude/*.json)", "Edit(~/.claude/*.json)"}, DenyRead: []string{"~/.claude/*.json"}, Ask: []string{"Bash(brew:*)"}}
+	out, err := Render(Set{}, "workspace/claudecode/settings.json.tmpl", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Permissions struct {
+			Deny                  []string `json:"deny"`
+			Ask                   []string `json:"ask"`
+			AdditionalDirectories []string `json:"additionalDirectories"`
+		} `json:"permissions"`
+		// Env is how a ticket command started in the session knows to use
+		// the session's own records clone, and the actor its records writes
+		// carry.
+		Env     map[string]string `json:"env"`
+		Sandbox struct {
+			Enabled    bool `json:"enabled"`
+			Filesystem struct {
+				AllowWrite []string `json:"allowWrite"`
+				DenyWrite  []string `json:"denyWrite"`
+				DenyRead   []string `json:"denyRead"`
+			} `json:"filesystem"`
+		} `json:"sandbox"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	// The floor's rules first, as given, then saasy's defaults, as given:
+	// the defaults are .Defaults' alone.
+	n := len(data.Floor.Deny)
+	if len(got.Permissions.Deny) <= n || !reflect.DeepEqual(got.Permissions.Deny[:n], data.Floor.Deny) || !reflect.DeepEqual(got.Sandbox.Filesystem.DenyWrite, data.Floor.DenyWrite) || !reflect.DeepEqual(got.Sandbox.Filesystem.DenyRead[:len(data.Floor.DenyRead)], data.Floor.DenyRead) {
+		t.Errorf("the floor is not carried as given: %s", out)
+	}
+	if !reflect.DeepEqual(got.Permissions.Deny[n:], data.Defaults.Deny) || !reflect.DeepEqual(got.Sandbox.Filesystem.DenyRead[len(data.Floor.DenyRead):], data.Defaults.DenyRead) || !reflect.DeepEqual(got.Permissions.Ask, data.Defaults.Ask) {
+		t.Errorf("the defaults are not carried as given: %s", out)
+	}
+	// A default's Edit rule is the one beside a Read rule of its own, never a
+	// write path's, which is the floor's alone.
+	for _, rule := range got.Permissions.Deny[n:] {
+		if path, edit := strings.CutPrefix(rule, "Edit("); edit && !slices.Contains(got.Permissions.Deny[n:], "Read("+path) {
+			t.Errorf("a default is a write rule, which is the floor's alone: %v", got.Permissions.Deny[n:])
+		}
+	}
+	// With an empty floor, and with no defaults besides, every list is still
+	// a list.
+	empty := data
+	empty.Floor = Floor{}
+	none := empty
+	none.Defaults = Defaults{}
+	for _, d := range []Data{empty, none} {
+		if out, err := Render(Set{}, "workspace/claudecode/settings.json.tmpl", d); err != nil || !json.Valid(out) {
+			t.Errorf("with an empty floor: %v\n%s", err, out)
+		}
+	}
+	if !got.Sandbox.Enabled {
+		t.Errorf("the sandbox is not on: %s", out)
+	}
+	for _, key := range []string{`"additionalDirectories"`, `"allowWrite"`, `"allowRead"`, `"defaultMode"`} {
+		if strings.Contains(string(out), key) {
+			t.Errorf("the built-in sets %s, which is the session's launch's or the Chief's own:\n%s", key, out)
+		}
+	}
+	if got.Permissions.AdditionalDirectories != nil || got.Sandbox.Filesystem.AllowWrite != nil {
+		t.Errorf("the built-in names folders: %v, %v", got.Permissions.AdditionalDirectories, got.Sandbox.Filesystem.AllowWrite)
+	}
+	// The session's marker and the Architect as its actor, and nothing else.
+	if want := map[string]string{"SAASY_SESSION": "architect", "SAASY_ACTOR": "architect"}; !reflect.DeepEqual(got.Env, want) {
+		t.Errorf("env = %v, want %v", got.Env, want)
+	}
+	data.Grants = nil
+	out, err = Render(Set{}, "workspace/claudecode/settings.json.tmpl", data)
+	if err != nil || !json.Valid(out) {
+		t.Errorf("without grants: %v\n%s", err, out)
+	}
+	agents, err := Render(Set{}, "workspace/AGENTS.md.tmpl", data)
+	if err != nil || !strings.Contains(string(agents), "You are the Architect") {
+		t.Errorf("AGENTS.md: %v\n%s", err, agents)
+	}
+	safety, err := Safety(data)
+	if err != nil || !strings.Contains(string(safety), data.Charter) || !strings.Contains(string(safety), data.Records) || !strings.Contains(string(safety), data.DaemonRecords) {
+		t.Errorf("the safety part: %v\n%s", err, safety)
+	}
+}
+
+// The built-in instructions hold saasy's own rules and no person's
+// preferences: the flow's, the default rules, and the layout's, each a list
+// item in the rule's form with an ID opening with saasy-, in that order; the
+// layout they describe from the workspace's link to the studio; no rule of
+// the safety part's, and no harness's tool or file. They and the settings
+// template's comment say the settings' three parts as they now are, the
+// defaults dropped in charter.toml; the template's comment says too the
+// defaults through .Defaults and the wrappers the vendor strips.
+func TestTheBuiltInInstructionsHoldSaasysOwnRules(t *testing.T) {
+	agents, err := Instructions("town", sampleLayout())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, item := range markdown.Parse(agents).TaggedItems() {
+		if !item.Exact {
+			t.Errorf("line %d opens a rule in a broken form", item.Line)
+		}
+		ids = append(ids, item.Code)
+	}
+	want := []string{
+		"saasy-steps", "saasy-tracks", "saasy-plan", "saasy-bugs-and-upkeep",
+		"saasy-decisions", "saasy-gotchas", "saasy-one-home", "saasy-current-text", "saasy-self-contained", "saasy-ticket-body",
+		"saasy-model-and-effort", "saasy-research-first", "saasy-one-handoff", "saasy-check-the-studio", "saasy-no-internal-reference",
+		"saasy-by-kind", "saasy-names", "saasy-indexes", "saasy-contents-lists", "saasy-size-limits", "saasy-blueprints-hold", "saasy-lessons", "saasy-project-rules",
+	}
+	if !slices.Equal(ids, want) {
+		t.Errorf("the built-in's rules are %q, want %q", ids, want)
+	}
+	text := strings.Join(strings.Fields(string(agents)), " ")
+	for _, says := range []string{"# town\n", "`studio/blueprints/index.md`", "`studio/blueprints/domain/layers/handbook.md`", "`studio/blueprints/specs/`", "`studio/blueprints/decisions/`",
+		"`studio/blueprints/criteria/`", "`studio/blueprints/gotchas.md`", "`studio/tracks/plan.toml`", "the board, `studio/tracks/plan.md`", "`studio/tracks/ended.toml`",
+		"holding `track.md`", "`handoff.md` in its folder", "`studio/research/`", "`studio/skills/`", "A folder's `index.md`", "`saasy studio status`", "`saasy spec check`", "## Rules"} {
+		if !strings.Contains(string(agents), says) {
+			t.Errorf("the built-in does not say %q:\n%s", says, agents)
+		}
+	}
+	for _, gone := range []string{"refused command", "credentials", "Claude", "CLAUDE.md", "Codex", ".claude", "claudecode", "settings.json", "knowledge/", "plans/"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("the built-in says %q:\n%s", gone, agents)
+		}
+	}
+	settings, _, err := Read(Set{}, "workspace/claudecode/settings.json.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, says := range map[string][]string{
+		"AGENTS.md":             {"what a saasy promise rests on", "drop_defaults", "deny_commands", "hold no deny", "`[architect] mode`"},
+		"the settings template": {"what a saasy promise rests on", ".Defaults", "drop_defaults", "the interpreters", "timeout", "nohup", "hold no deny", "`[architect] mode`, auto where it names none, which `saasy architect` passes as a launch flag"},
+	} {
+		text := map[string]string{"AGENTS.md": string(agents), "the settings template": string(settings)}[name]
+		for _, words := range says {
+			if !strings.Contains(strings.Join(strings.Fields(text), " "), words) {
+				t.Errorf("%s does not say %q", name, words)
+			}
+		}
+	}
+}
+
+// sampleLayout is the studio's layout as config names it, which the
+// templates' tests render the Architect's instructions with.
+func sampleLayout() Layout {
+	return Layout{
+		Blueprints: "blueprints", Index: "blueprints/index.md", Domain: "blueprints/domain", Specs: "blueprints/specs",
+		Decisions: "blueprints/decisions", Criteria: "blueprints/criteria", Gotchas: "blueprints/gotchas.md", Handbook: "blueprints/domain/layers/handbook.md",
+		Tracks: "tracks", Plan: "tracks/plan.toml", Board: "tracks/plan.md", Ended: "tracks/ended.toml",
+		Track: "track.md", Handoff: "handoff.md", Research: "research", Skills: "skills", FolderIndex: "index.md",
+	}
+}

@@ -1,0 +1,286 @@
+package studio
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/studioindex"
+	"github.com/saasyville/saasy-cli/internal/vcs"
+)
+
+func TestSyncHelpNamesItsGeneratedIndexes(t *testing.T) {
+	var help bytes.Buffer
+	root := &cobra.Command{Use: "saasy"}
+	root.SetOut(&help)
+	RegisterCommands(root, &cli.Output{})
+	root.SetArgs([]string{"studio", "sync", "--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"blueprints/decisions/index.md", "tracks/index.md", "research/index.md", "missing folder is skipped", "refuses a studio whose decisions break their format",
+		"These are the kinds it refuses", "the board tracks/plan.md from tracks/plan.toml", "a depends-on naming no live track", "Explorations out of ID", "a goal or a gate not one line",
+		"the ended list not TOML in its form", "an entry's ID, title, ending, date, note, or into", "a track's folder with no ended entry", "cannot be written,\nor the board",
+		"a handbook rule ID in a broken form", "blueprints/domain/layers/handbook.md", "cannot be opened", "the index of a folder it checks cannot be written", ".gitattributes",
+		"a status or\n    keeps-guarantee value it does not take", "a short name another decision\n    has", "no first heading", "front matter that is not plain",
+		"a character that draws nothing", "a link where a plain file\n    or folder belongs", "cannot be read", "holds more than 65536 entries",
+		"blueprints/, blueprints/decisions/, blueprints/specs/, or tracks/", "a sequence of either, or a\nbisect", "a path unmerged",
+		"blueprints/specs/index.md from the living specs", "old specs neither listed nor judged", "or living specs break theirs",
+		"a living spec held to the project's spec template", "an item\n    under a heading that holds statements that is none", "a Test: line missing or naming no\n    test",
+		"blueprints/specs/retired.toml, not TOML in its form", "a spec's\n    name or code changed, its last-number lowered", "a retired code taken\n    again",
+		"each statement whose Test: line names the backlog\nticket that adds its test"} {
+		if !strings.Contains(help.String(), want) {
+			t.Errorf("help omitted %q: %s", want, help.String())
+		}
+	}
+}
+
+// The sync's help names its size and name refusals: what is judged, what is
+// not, and each mend.
+func TestTheSyncsHelpNamesItsSizeAndNameRefusals(t *testing.T) {
+	var help bytes.Buffer
+	root := &cobra.Command{Use: "saasy"}
+	root.SetOut(&help)
+	RegisterCommands(root, &cli.Output{})
+	root.SetArgs([]string{"studio", "sync", "--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	said := strings.Join(strings.Fields(help.String()), " ")
+	for _, want := range []string{
+		"each file its commit adds or changes against the last synced commit (every file, where there is none) past the lines or the characters of the tier its path matches in the project's budgets.toml (the charter's, or saasy's own), a character a Unicode code point",
+		"naming the file, its size, its tier, the tier's limits, and the mend for its kind of file: blueprints/index.md is kept a page of pointers",
+		"the plan, tracks/plan.toml, is shrunk by ending, dropping, or merging tracks",
+		"a living spec splits its area into two areas, each a living spec of its own name and code, a statement the last synced commit holds keeping its ID as it moves and one new since then numbered in the code of the spec it lands in, the old code listed in blueprints/specs/retired.toml where the last synced commit holds the spec, and a spec new since then written as two areas, each numbering its own",
+		"a decision is written as two, or its status line cut to short pointers naming the decisions that revise it",
+		"a track's file is cut to what is current",
+		"a skill's SKILL.md moves detail into files beside it that it names, and its other files split into parts beside them",
+		"blueprints/gotchas.md, a file under blueprints/criteria/ or blueprints/domain/, or any other is split into a folder of the same name, its index.md and its parts",
+		"A file the change leaves alone is not judged, however large, nor one no tier matches or an index the sync writes; nor, by its size or its name, any file whose name ends in .remote, the <file>.remote copy a pull keeps among them, which the pull's merge commits",
+		"The board, tracks/plan.md, is judged once written: past its tier, the refusal names tracks/plan.toml, to shrink by ending, dropping, or merging tracks, and the indexes the sync wrote stay in the folder uncommitted",
+		"a name the last synced commit does not hold, a new file's or folder's or the new path of a renamed one, anywhere in the studio, longer than 64 characters, a file's counted without its extension: rename it within 64",
+		"A name that commit holds is not judged, however long",
+		"held at its staging to the bytes they read",
+	} {
+		if !strings.Contains(said, want) {
+			t.Errorf("help omitted %q: %s", want, help.String())
+		}
+	}
+}
+
+// The sync's help names the plan refused where the tracks' folder is,
+// whatever its tracks; a release's and a stage's title not on one line; a
+// file that is not UTF-8 or holds a control character; a synced plan or
+// ended list that does not read, warned of; the list of commit hashes and
+// pull request numbers, what it reads, what it skips, a file it cannot read
+// warned of, what it counts, and that it warns; and the keys of its --json
+// report.
+func TestTheSyncsHelpNamesTheListAndItsReportsKeys(t *testing.T) {
+	var help bytes.Buffer
+	root := &cobra.Command{Use: "saasy"}
+	root.SetOut(&help)
+	RegisterCommands(root, &cli.Output{})
+	root.SetArgs([]string{"studio", "sync", "--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	said := strings.Join(strings.Fields(help.String()), " ")
+	for _, want := range []string{
+		"the plan missing where the tracks' folder is, whatever its tracks",
+		"a release's title and a stage's title not on one line",
+		"a file that is not UTF-8 or holds a control character",
+		"A plan or an ended list the last synced commit holds that does not read as its TOML is warned of, and nothing of it is compared in this sync, never as an empty file",
+		"It warns, and never refuses, of each commit hash and pull request number in the studio's current text: blueprints/index.md, every file under blueprints/domain/ and blueprints/criteria/, each living spec, blueprints/gotchas.md and its folder of parts, blueprints/gotchas/, each decision's title at every sync and a decision's whole text only in the sync that adds it, every file under tracks/ but a track's handoff.md, and every file under skills/, workflows/, and subagents/; never research/, results/, a file the sync writes, or any file whose name ends in .remote",
+		"A file or a folder it cannot read is a warning of its own, and a file that is not UTF-8 is skipped",
+		"never a link's or a web address",
+		"A hash is a word of 7 to 40 hexadecimal characters, or of 64, holding a letter and a digit, but one of 8, taken for a run's ID, one of 12, taken for a statement's fingerprint, and a ticket's ID",
+		`a pull request number is a number after "pull request" or "pull requests", after "PR", or after a # with no letter or digit before it`,
+		"Each file holding any is one warning, with its count of each",
+		"Its --json report, a refusal's and a success's alike, holds warned, each problem it warned of with its kind, file, problem, and mend; warnings, the words of every other warning",
+		"citations, each commit hash and pull request number with its kind (hash or pull-request), file, line, and text",
+	} {
+		if !strings.Contains(said, want) {
+			t.Errorf("help omitted %q: %s", want, help.String())
+		}
+	}
+}
+
+// What the list of commit hashes and pull request numbers finds is warned
+// of, never refused, and so is a plan or an ended list of the last synced
+// commit that does not read.
+func TestTheSyncWarnsOfTheListAndOfASyncedFileThatDoesNotRead(t *testing.T) {
+	cites := studioindex.Problem{Kind: studioindex.CitesHistory, File: "blueprints/index.md", Text: "it holds 1 commit hash and 0 pull request numbers", Mend: "point to it"}
+	plan := studioindex.Problem{Kind: studioindex.SyncedUnread, File: "tracks/plan.toml", Text: "the last synced commit's plan does not read", Mend: "keep it reading"}
+	shape := studioindex.Problem{Kind: studioindex.Shape, File: "tracks/ended.toml", Text: "it does not read as the ended list", Mend: "write it"}
+	refused, warned := sortProblems([]studioindex.Result{{Problems: []studioindex.Problem{plan, shape}}}, studioindex.Result{Problems: []studioindex.Problem{cites}})
+	if !slices.Equal(refused, []studioindex.Problem{shape}) || !slices.Equal(warned, []studioindex.Problem{plan, cites}) {
+		t.Errorf("refused %v, warned %v", refused, warned)
+	}
+}
+
+// A failed read of the last synced commit is mended by its cause: a folder
+// or a file there past what the read takes by a commit that shrinks it, made
+// by hand and pushed where the commit is origin's, each named written out;
+// anything else by looking for a missing or damaged object.
+func TestTheMendOfAFailedReadOfTheLastSyncedCommitFitsItsCause(t *testing.T) {
+	origin, own := studioindex.Synced{Where: "origin's last commit", Origin: true}, studioindex.Synced{Where: "the studio's last commit"}
+	dot := string(rune(0x200b))
+	shown := `\` + "u{200b}"
+	for _, tc := range []struct {
+		name string
+		err  error
+		s    studioindex.Synced
+		says []string
+	}{
+		{"a folder past the bound", fmt.Errorf("reading: %w", &vcs.TreeBoundError{Folder: "tracks" + dot, Max: 65536}), origin,
+			[]string{"the folder tracks" + shown + " holds more there than the 65536 entries", "must be made by hand and pushed to origin"}},
+		{"the top past the bound", &vcs.TreeBoundError{Max: 65536}, own, []string{"the studio's top folder holds more there", "must be made by hand"}},
+		{"a file past its bound", fmt.Errorf("reading: %w", &vcs.TooLargeError{Type: "blob", Path: "tracks/plan" + dot + ".md", Max: 1 << 20}), origin,
+			[]string{"the file tracks/plan" + shown + ".md is larger there than the 1048576 bytes", "must be made by hand and pushed to origin"}},
+		{"an object missing", errors.New("the tree abc is not in the repository"), own, []string{"`git fsck` in /studio", "a fresh clone"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mend := mendSynced(tc.err, tc.s, "/studio")
+			for _, said := range tc.says {
+				if !strings.Contains(mend, said) {
+					t.Errorf("%q does not say %q", mend, said)
+				}
+			}
+			if strings.Contains(mend, dot) || (tc.s.Origin != strings.Contains(mend, "pushed")) {
+				t.Errorf("%q", mend)
+			}
+		})
+	}
+}
+
+// What a check finds refuses the sync, but a track's folder waiting for its
+// deletion, which it warns of, and what the research's builder finds warns;
+// a problem every builder finds, a studio that cannot be opened, is said
+// once.
+func TestTheSyncRefusesEachCheckedProblemOnceAndWarnsOfTheRest(t *testing.T) {
+	studio := studioindex.Problem{Kind: studioindex.Unreadable, File: ".", Text: "the studio's folder could not be opened", Mend: "make it a plain folder"}
+	waiting := studioindex.Problem{Kind: studioindex.WaitingDeletion, File: "tracks/old/track.md", Text: "waits", Mend: "delete it"}
+	field := studioindex.Problem{Kind: studioindex.UnknownField, File: "tracks/one/track.md", Text: "a field", Mend: "take it out"}
+	report := studioindex.Problem{Kind: studioindex.NotPlain, File: "research/one.md", Text: "no front matter", Mend: "add it"}
+	refused, warned := sortProblems(
+		[]studioindex.Result{{Problems: []studioindex.Problem{studio}}, {Problems: []studioindex.Problem{studio, waiting, field}}, {Problems: []studioindex.Problem{studio}}},
+		studioindex.Result{Problems: []studioindex.Problem{studio, report}})
+	if !slices.Equal(refused, []studioindex.Problem{studio, field}) || !slices.Equal(warned, []studioindex.Problem{waiting, report}) {
+		t.Errorf("refused %v, warned %v", refused, warned)
+	}
+}
+
+// A statement whose Test: line names the backlog ticket that adds its test
+// is warned of, refusing nothing; every other problem of the living specs
+// refuses the sync.
+func TestTheSyncWarnsOfATestOwedAndRefusesTheSpecsOtherProblems(t *testing.T) {
+	owed := studioindex.Problem{Kind: studioindex.TestOwed, File: "blueprints/specs/runner.md", Text: "line 9: the statement EXA-2 has no test yet", Mend: "write it"}
+	form := studioindex.Problem{Kind: studioindex.StatementForm, File: "blueprints/specs/runner.md", Text: "line 7: no statement", Mend: "open it with its ID"}
+	refused, warned := sortProblems([]studioindex.Result{{Problems: []studioindex.Problem{owed, form}}})
+	if !slices.Equal(refused, []studioindex.Problem{form}) || !slices.Equal(warned, []studioindex.Problem{owed}) {
+		t.Errorf("refused %v, warned %v", refused, warned)
+	}
+}
+
+// A handbook with no Rules heading is warned of, refusing nothing; a rule
+// with no ID under the heading, and one whose ID opens with saasy-, refuse
+// the sync. Its help says both.
+func TestTheSyncWarnsOfAHandbookWithNoRulesHeading(t *testing.T) {
+	none := studioindex.Problem{Kind: studioindex.NoRulesSection, File: "blueprints/domain/layers/handbook.md", Text: "the handbook has no ## Rules heading", Mend: "add it"}
+	missing := studioindex.Problem{Kind: studioindex.MissingField, File: "blueprints/domain/layers/handbook.md", Text: "line 5: the rule has no ID", Mend: "write it"}
+	ours := studioindex.Problem{Kind: studioindex.NameTaken, File: "blueprints/domain/layers/handbook.md", Text: `line 6: the rule's ID "saasy-steps" opens with saasy-`, Mend: "give it its own"}
+	refused, warned := sortProblems([]studioindex.Result{{Problems: []studioindex.Problem{none, missing, ours}}})
+	if !slices.Equal(refused, []studioindex.Problem{missing, ours}) || !slices.Equal(warned, []studioindex.Problem{none}) {
+		t.Errorf("refused %v, warned %v", refused, warned)
+	}
+	var help bytes.Buffer
+	root := &cobra.Command{Use: "saasy"}
+	root.SetOut(&help)
+	RegisterCommands(root, &cli.Output{})
+	root.SetArgs([]string{"studio", "sync", "--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"one of saasy's own,\n    or opening with saasy-, which only saasy's own rules' do", "a rule with no\n    ID, every item of a list under a handbook file's ## Rules heading and\n    its subheadings being a rule",
+		"and, once, a handbook none of whose files holds a\n## Rules heading."} {
+		if !strings.Contains(help.String(), want) {
+			t.Errorf("help omitted %q: %s", want, help.String())
+		}
+	}
+}
+
+// The sync's text names a move within a section, one between sections, a
+// placement, and an unplacement, each in its words.
+func TestTheSyncNamesEachKindOfMoveInItsWords(t *testing.T) {
+	var out bytes.Buffer
+	printMoves(&out, cli.Palette{}, []studioindex.Move{{Track: "aa", From: "Doing", To: "Doing"}, {Track: "cc", From: "Doing", To: "Next"}, {Track: "ee", To: "Roadmap"}, {Track: "dd", From: "Roadmap"}})
+	if want := "  moved aa within Doing\n  moved cc from Doing to Next\n  placed ee in Roadmap\n  unplaced dd, which was in Roadmap\n"; out.String() != want {
+		t.Errorf("the moves:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+// The folders the sync reads back from the last synced commit are each on
+// the path of the decisions', the tracks', and the specs' folders, each once,
+// the studio's top first.
+func TestTheSyncedFoldersAreOnThePathOfEachFolderItReads(t *testing.T) {
+	if got := syncedFolders(); !slices.Equal(got, []string{"", "blueprints", "blueprints/decisions", "tracks", "blueprints/specs"}) {
+		t.Errorf("synced folders %q", got)
+	}
+}
+
+// pending stands in for the studio's repository: the commits origin does not
+// have, and what counting them and pushing them answer.
+type pending struct {
+	unpushed int
+	count    error
+	push     error
+	pushes   int
+}
+
+func (p *pending) Unpushed(context.Context) (int, error) { return p.unpushed, p.count }
+
+func (p *pending) Push(context.Context) error {
+	p.pushes++
+	if p.push == nil {
+		p.unpushed = 0
+	}
+	return p.push
+}
+
+// A sync pushes whatever origin does not have, whether or not it committed
+// anything itself, and pushes nothing when origin has it all. A push that
+// fails is a vcs.PushError, the caller's warning, and nothing is said to have
+// gone.
+func TestASyncPushesWhatOriginDoesNotHave(t *testing.T) {
+	failed := &vcs.PushError{Err: errors.New("origin did not answer")}
+	broken := errors.New("rev-list failed")
+	for _, tc := range []struct {
+		name       string
+		repo       pending
+		wantPushed int
+		wantPushes int
+		wantErr    error
+	}{
+		{"level with origin", pending{}, 0, 0, nil},
+		{"one commit an earlier sync kept", pending{unpushed: 1}, 1, 1, nil},
+		{"two commits, in one push", pending{unpushed: 2}, 2, 1, nil},
+		{"the push fails again", pending{unpushed: 1, push: failed}, 0, 1, failed},
+		{"no origin", pending{unpushed: 1, push: vcs.ErrNoRemote}, 0, 1, nil},
+		{"the count fails", pending{count: broken}, 0, 0, broken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := tc.repo
+			pushed, err := pushPending(context.Background(), &repo)
+			if pushed != tc.wantPushed || repo.pushes != tc.wantPushes || !errors.Is(err, tc.wantErr) {
+				t.Errorf("pushed %d in %d push(es), err %v; want %d in %d, err %v", pushed, repo.pushes, err, tc.wantPushed, tc.wantPushes, tc.wantErr)
+			}
+		})
+	}
+}

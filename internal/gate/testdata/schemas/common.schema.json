@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/schema/common.schema.json",
+  "$defs": {
+    "kind": { "type": "string", "enum": ["task", "note"] },
+    "word": { "type": "string" }
+  }
+}

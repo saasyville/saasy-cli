@@ -1,0 +1,53 @@
+# Go preset. Placeholders the runner expands: {home}, {run}, {clone}, and
+# {cache}, the project's own dependency cache.
+# Top-level keys come first: anything written after a [table] header belongs
+# to that table.
+name = "go"
+
+# Commands a Go builder may run. Each rule is a Bash rule that names its
+# command; the runner refuses anything else. Deny rules and the baseline
+# secret list come from the policy, not the preset. A tracked file is
+# removed or renamed with git rm or git mv, which the branch's diff shows;
+# plain rm is not listed.
+allow = [
+  "Bash(go:*)", "Bash(gofmt:*)", "Bash(make:*)",
+  "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+  "Bash(git add:*)", "Bash(git commit:*)", "Bash(git rm:*)", "Bash(git mv:*)",
+  "Bash(git branch --list:*)",
+  "Bash(ls:*)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)",
+  "Bash(rg:*)", "Bash(grep:*)", "Bash(find:*)", "Bash(mkdir:*)", "Bash(touch:*)",
+  "Bash(cp:*)", "Bash(mv:*)", "Bash(diff:*)", "Bash(jq:*)",
+]
+
+# Run by the daemon, unsandboxed, in its own checkout before every launch.
+# Each line is split on spaces and run directly; there is no shell.
+prefetch = ["go mod download all"]
+
+# Readable inside the boundary, never writable: the project's own module
+# cache, which the prefetch below fills. Not {home}/go/pkg/mod: that one
+# holds every module the user ever fetched, for any project.
+read_paths = ["{cache}/gomod"]
+# Writable beyond the clone.
+write_paths = ["{run}/gocache"]
+# Hosts sandboxed commands may reach. None: the module cache is prefetched.
+hosts = []
+# Off: on macOS, allowing local binding also lets a sandboxed command connect
+# to every port on localhost, which is a way around the host list.
+# Tests that need to bind a port are gate-only until a builder opts in.
+local_binding = false
+
+# For the prefetch only: fill the cache the builder reads, and never fetch a
+# toolchain. No -mod=mod here: the fetch must not rewrite go.mod or go.sum in
+# the daemon's checkout.
+[prefetch_env]
+GOMODCACHE = "{cache}/gomod"
+GOTOOLCHAIN = "local"
+
+# The builder's toolchain works offline and inside its clone.
+[env]
+GOPROXY = "off"
+GOFLAGS = "-mod=mod"
+GOTOOLCHAIN = "local"
+GOENV = "off"
+GOMODCACHE = "{cache}/gomod"
+GOCACHE = "{run}/gocache"

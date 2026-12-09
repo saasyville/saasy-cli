@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/pause.schema.json",
+  "title": "saasy project pause",
+  "description": "The project's pause, pause.json at the root of a project's records repo. While the file is there no daemon of the project picks a ticket; what it holds only says who paused it, where, when, and why.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "by", "machine", "at", "reason"],
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "by": { "type": "string", "minLength": 1, "pattern": "^[^\\x00-\\x1f\\x7f]*$" },
+    "machine": { "type": "string", "minLength": 1, "pattern": "^[^\\x00-\\x1f\\x7f]*$" },
+    "at": { "type": "string", "format": "date-time" },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\x00-\\x1f\\x7f]*$" }
+  }
+}

@@ -1,0 +1,99 @@
+# This repository's risk areas: the paths whose changes are read as boundary
+# or as core when a pull request's files are rated by the risk levels' table.
+# Every other path is elsewhere, and a file both lists name is boundary. Only
+# a pull request the Chief merges changes this file, and saasy's check of it,
+# once built, reads it from the base commit, as the gate reads gate.toml, so
+# a run cannot lower its own level. The judgement the lists cannot hold, when
+# a change to a file under core rises to boundary and what each part decides,
+# is prose in .saasy/blueprints/knowledge/architecture.md, "Risk areas in this
+# repo".
+#
+# Each item is a path pattern in the gate's form, matched from the
+# repository's top folder: a trailing slash names a folder and everything
+# under it. A test holds every pattern to parse and to name a file the
+# repository holds, a settings file at the top of .saasy/ that saasy reads
+# excepted while the repository holds none.
+
+# Code that contains an agent's run or keeps a secret, and this file.
+boundary = [
+  ".saasy/risk-areas.toml",
+  # Credential handling.
+  "internal/codehost/app.go",
+  "internal/credentials/",
+  "internal/credentialscmd/",
+  "internal/chatgpt/",
+  "internal/passphrase/",
+  "internal/charter/credentials.go",
+  "internal/run/secrets.go",
+  "internal/run/secretpipe.go",
+  "internal/run/account.go",
+  "internal/run/codex.go",
+  "internal/daemon/signin.go",
+  "internal/safefs/",
+  # The broker's checks.
+  "internal/runner/codex/broker/",
+  # The runner's policy translation and launch.
+  "internal/policy/",
+  "internal/runner/claudecode/launcher.go",
+  "internal/runner/claudecode/proof.go",
+  "internal/runner/codex/launcher.go",
+  "internal/runner/codex/home.go",
+  "internal/runner/codex/proofs.go",
+  "internal/runner/codex/sockets.go",
+  "internal/runner/rules.go",
+  "internal/hook/",
+  "internal/pin/",
+  "internal/templates/tree/presets/",
+  "internal/templates/tree/hooks.json.tmpl",
+  # The bridge's authentication.
+  "internal/bridge/proxy.go",
+  "internal/bridge/command.go",
+  "internal/bridge/folders.go",
+  # The Architect's floor.
+  "internal/charter/workspace.go",
+  "internal/charter/session.go",
+  "internal/architect/launch.go",
+  # saasy publish.
+  "internal/publish/",
+  "internal/vcs/mirror.go",
+]
+
+# Code whose mistakes corrupt state or a judgement, and every file whose area
+# the change decides, listed here as its floor.
+core = [
+  # saasy's settings at the top of .saasy/: the gate's, and the leak scan's
+  # allow-list.
+  ".saasy/gate.toml",
+  ".saasy/scan-allowed.toml",
+  # The daemon's git operations.
+  "internal/vcs/",
+  "internal/ticket/take.go",
+  "internal/ticket/store.go",
+  # The gate's logic.
+  "internal/gate/",
+  # The records' schema.
+  "internal/ticket/schema.go",
+  "internal/ticket/model.go",
+  "internal/ticket/migrate.go",
+  "internal/ticket/schema/",
+  "internal/run/migrate.go",
+  "internal/ticket/publication.go",
+  # The scores and the rows: the index's views, the export, the one-time
+  # import, and a shadow's skew by its ticket.
+  "internal/tally/",
+  "internal/ticket/index.go",
+  "internal/ticket/rows.go",
+  "internal/ticket/handed.go",
+  # The leak scan.
+  "internal/scan/",
+  "internal/scancmd/",
+  # Files whose area the change decides.
+  "internal/run/run.go",
+  "internal/run/shadow.go",
+  "internal/daemon/",
+  "internal/bridge/broker.go",
+  "internal/codehost/client.go",
+  "internal/charter/",
+  "cmd/saasy/main.go",
+  "internal/cli/output.go",
+]

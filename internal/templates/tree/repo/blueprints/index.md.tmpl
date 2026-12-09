@@ -1,0 +1,12 @@
+# {{.Repo}} blueprints
+
+Entry point for anyone working in this repository. Shared project knowledge lives in the studio's `blueprints/`; this folder, `.saasy/blueprints/`, holds only the design specific to this repo. What the gate runs is in `.saasy/gate.toml`, the paths whose changes are boundary or core in `.saasy/risk-areas.toml`, and how to build and test the repository in its root `AGENTS.md`. Routing only: rules and definitions live in the files below, named relative to this folder.
+
+| File | Holds | Read it when |
+|---|---|---|
+| `architecture.md` | what exists in this repo and why, and the judgement of its risk areas | starting any ticket that changes structure |
+| `contracts.md` | what other repos depend on here | before changing an interface |
+| `gotchas.md` | verified traps | when something behaves oddly |
+| `decisions/` | this repo's decision log, append-only | before reversing a design choice |
+
+Budgets: this file 100 lines and 10,000 characters, specs 400 lines and 40,000 characters, and the files the table lists 400 lines and 100,000 characters each, a split `gotchas.md`'s parts in `gotchas/` among them; the size hook warns of a file past its lines, naming the mend for its kind of file.

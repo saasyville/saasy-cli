@@ -1,0 +1,666 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/run"
+	"github.com/saasyville/saasy-cli/internal/ticket"
+)
+
+// In one tick, after the lease, the records are pulled and the Architect's
+// records clone taken into them; the dead runs the start could not look at are
+// failed once a pull reaches origin (rule 2), and the runs past their bounds
+// on any machine (rule 3); the open pull requests are asked of their hosts
+// (poll.go); then, unless the project's pause or the vendor hold stands, the
+// charter is read at origin's commit when there is something to start, the
+// gate-again runs owed are started, the pick made, and a child started for
+// each ticket picked.
+
+// dispatch is the tick's steps after the lease. Nothing here ends the
+// daemon: what fails is said, once until it changes, and tried again next
+// tick.
+func (s *server) dispatch(ctx context.Context) {
+	// The records, as origin has them; a fetch origin did not answer is the
+	// service's warning, and the tick goes on from this machine's copy.
+	fetched, err := s.svc.Pull(ctx)
+	if err != nil {
+		s.sayOnce(&s.recordsSaid, "the records could not be brought up to date; nothing is dispatched until they are", err.Error())
+		return
+	}
+	s.takeArchitectRecords(ctx)
+	// Rule 2, the dead runs and what is left of the sessions of runs not
+	// going, when the start could not pull the records: at the first tick
+	// that could, before the pick.
+	if s.deadOwed && fetched {
+		s.log.Info("the records are pulled; the dead runs the start could not look at are looked at now")
+		s.failDeadPulled(ctx)
+		s.stopLeftSessions(ctx)
+	}
+	// The runs past their bounds on any machine (rule 3), under the pause
+	// and the vendor hold too.
+	s.failOverdue()
+	// The open pull requests, under the pause and the vendor hold too: a
+	// merge is a fact about the host, and the poll launches nothing.
+	s.poll(ctx)
+	// While the project's pause stands (pause.json), nothing is picked and no
+	// gate-again started. The pull and the take above go on, and so do the
+	// dead runs' failures; the tick renews the lease, and the runs going
+	// finish and have their ends recorded. The holds per server and account
+	// are asked of each ticket's Builder at the pick; both are asked at every
+	// tick, so that each is said when it lifts.
+	paused := s.projectPaused()
+	s.heldFor("", "")
+	if paused {
+		return
+	}
+	candidates, busy, err := s.candidates()
+	if err != nil {
+		s.sayOnce(&s.recordsSaid, "the records could not be read; nothing is dispatched until they can", err.Error())
+		return
+	}
+	s.recordsSaid = ""
+	owed := s.owedTickets()
+	shadows := s.shadowsOwed()
+	if (len(candidates) == 0 && len(owed) == 0 && len(shadows) == 0) || s.staleSaid || s.running() >= s.cap {
+		return
+	}
+	// The charter, at origin's commit, as run reads it: a charter that is
+	// uncommitted, diverged, or ahead of origin holds every dispatch, as it
+	// holds a run. It is read only when there is something to pick and room to
+	// run it: nothing is dispatched without it either way, and each read
+	// asks origin. A marked ticket the last charter read judged not owed is
+	// nothing to pick (shadowsOwed).
+	ch, err := charter.At(s.o.Paths, s.o.Project, s.o.Proj).OpenForRun(ctx)
+	if err != nil {
+		s.sayOnce(&s.charterSaid, "the charter holds every dispatch until it is mended", err.Error())
+		return
+	}
+	if s.charterSaid != "" {
+		s.log.Info("the charter reads again; dispatching", "commit", ch.Commit)
+		s.charterSaid = ""
+	}
+	if ch.Commit != s.charterCommit {
+		// A new charter may make a refused ticket pass: every hold goes.
+		if n := s.releaseHolds(); s.charterCommit != "" && n > 0 {
+			s.log.Info("the charter moved; every held ticket is tried again", "commit", ch.Commit, "held", n)
+		}
+		s.charterCommit = ch.Commit
+	}
+	s.lastCharter = ch
+	// The gate-again runs owed first: they cost no session, and a Builder
+	// that takes one up is busy for the pick below. A Builder whose real
+	// ticket waits on a busy repository or Builder, here or at the pick,
+	// starts no shadow this tick.
+	s.waiting = map[string]bool{}
+	s.startOwed(ch, owed, busy)
+	// The pick: each Builder's turn (turns), for a Builder that is registered,
+	// free, and not paused, under the cap. A held ticket stands aside, and the
+	// Builder's next one takes its turn; the holds are judged after the
+	// charter, which may have let them go. A Builder whose server or account
+	// is held stands aside too, asked before each start: a child's end can
+	// start a hold while the charter's read asks origin.
+	for _, t := range turns(candidates, func(t *ticket.Ticket) bool { return s.isHeld(t.ID, t.Version) }) {
+		if s.running() >= s.cap {
+			return
+		}
+		builder, ok := ch.Builders[t.To]
+		if !ok {
+			s.log.Debug("ticket skipped: its builder is not registered in the charter", "ticket", t.ID, "builder", t.To)
+			continue
+		}
+		// One run per Builder, a shadow's among them, and one real run per
+		// repository: by the records, which are the truth across machines, by
+		// the children here, since a child that has not claimed yet is not in
+		// the records, and by the run locks held by runs not adopted
+		// (reconcile), for every Builder on the ticket's Builder's repository,
+		// real runs alone. Another repository's ticket takes the turn.
+		if s.repositoryBusy(ch, t.To, busy) || s.builderBusy(t.To) {
+			s.waiting[t.To] = true
+			continue
+		}
+		if s.builderPaused(t.To) {
+			continue
+		}
+		secrets, ok := s.startable(t.To, builder)
+		if !ok {
+			continue
+		}
+		// A child's end can still start a hold between this check and the
+		// launch below (weigh, on the child's goroutine). That lets one start
+		// through per tick at most: every check after the hold began sees it.
+		// The check and the launch are not taken under the hold's lock, which
+		// would make each child's end wait on a process being started; the
+		// start let through is one more run the server answers or fails, and
+		// its failure makes the hold longer.
+		if s.heldFor(config.ServerOf(builder.Harness), builder.Account) {
+			continue
+		}
+		// The child's bound is read here, from the ticket and the charter the
+		// pick was made against, and never from what the child says.
+		s.launch(t, secrets, t.LimitsOver(builder.Limits).RunTimeout.Std(), false)
+	}
+	// The shadows owed, after the real runs, in the room the cap leaves.
+	s.startShadows(ch, shadows)
+}
+
+// repositoryBusy reports whether a real run goes on the repository of the
+// Builder named, one key however each remote spells it
+// (config.Builders.OnRepository): a ticket of any of its Builders claimed, in
+// progress, or verifying on any machine by the records (busy), a real child
+// of this daemon's, or a run lock this daemon has not adopted held here by a
+// run that is no shadow's. Until the daemon updates branches one real run
+// goes on a repository at a time, its Builder's own among them; a shadow
+// holds back none. On the tick's goroutine, which alone writes locks.
+func (s *server) repositoryBusy(ch *charter.Charter, builder string, busy map[string]bool) bool {
+	for _, name := range ch.Builders.OnRepository(builder) {
+		if busy[name] || s.children.BusyReal(name) || s.lockHeldReal(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// builderBusy reports whether any run of the Builder goes here, a shadow's
+// among them, which holds its run lock: one run of a Builder at a time.
+func (s *server) builderBusy(builder string) bool {
+	return s.children.Busy(builder) || s.lockHeld(builder)
+}
+
+// running is how many runs go here, for the cap: the children, the adopted
+// among them, and each run before its claim that holds its Builder's lock
+// (reconcile), which a later tick adopts once its record is there.
+// On the tick's goroutine, which alone writes locks.
+func (s *server) running() int {
+	n := s.children.Count()
+	for _, h := range s.locks {
+		if h.kind == lockBeforeClaim {
+			n++
+		}
+	}
+	return n
+}
+
+// startable reports whether a Builder's run can start here, and the secrets
+// its pipe is handed: the Builder's account in this machine's config, among
+// its harness's server's accounts (run.AccountRefusal); on an api_key
+// account its secret held since serve's start,
+// a refusal for one not found saying where the sealed, closed folder holds
+// it (run.Secrets.ClosedNote), handed alone, a Claude Builder's in the variable of its kind and a Codex
+// Builder's in the pipe's field for its broker; on an anthropic
+// subscription account its folder holding Claude Code's own login, looked at
+// and never read (run.LoginRefusal), and no login handed, the account's lock
+// tried shared and let go first, held alone while a sign-in or a removal of
+// the account goes (credentials.SignInGoing); or on an openai subscription
+// account, Sign in with ChatGPT, its sign-in admitted by its one reader with
+// this daemon's folder and key, renewed first where its access token is
+// about to expire (planRefusal), and no key handed, the run's broker reading
+// the sign-in with the folder's key the pipe carries. What stops it is
+// said once a Builder, with what to write or run, until it holds. The run's
+// own refusals before its claim are the same, and this keeps the pick from
+// starting a child to be refused. On the tick's goroutine, which alone writes
+// what was said.
+func (s *server) startable(name string, b config.Builder) (run.Secrets, bool) {
+	why := ""
+	cfg, err := config.Read(s.o.Paths)
+	if err != nil {
+		why = "the machine's config could not be read: " + err.Error()
+	} else {
+		why = run.AccountRefusal(cfg, name, b)
+	}
+	acct := config.Account{}
+	if cfg != nil {
+		acct, _ = cfg.Account(b.AccountKey())
+	}
+	switch {
+	case why != "":
+	case acct.Kind == config.AccountSubscription && b.AccountKey().Server == config.ServerAnthropic:
+		switch going, err := credentials.SignInGoing(s.o.Paths, b.Account); {
+		case err != nil:
+			why = err.Error()
+		case going:
+			why = fmt.Sprintf("a sign-in or a removal of its account %s is going on this machine (`saasy login claude %s`), which holds the account's lock; its tickets are picked once that has ended", b.Account, b.Account)
+		default:
+			why = run.LoginRefusal(s.o.Paths, b.Account)
+		}
+	case acct.Kind == config.AccountSubscription:
+		why = s.planRefusal(name, b)
+	case s.o.Secrets.Accounts[acct.Secret] == "":
+		why = fmt.Sprintf("account %s names the secret %s, which this daemon did not find at its start%s: set the variable %s, or the file %s_FILE names, or put it in the credentials folder's secrets/%s, and start saasy serve again", b.Account, acct.Secret, s.o.Secrets.ClosedNote(acct.Secret), acct.Secret, acct.Secret, acct.Secret)
+	}
+	if s.codexSaid == nil {
+		s.codexSaid = map[string]string{}
+	}
+	if why == "" {
+		delete(s.codexSaid, name)
+		return s.o.Secrets.ForAccount(b.AccountKey().Server, acct.Secret, acct.Kind), true
+	}
+	if s.codexSaid[name] != why {
+		s.codexSaid[name] = why
+		s.log.Warn("a Builder's tickets are not picked", "builder", name, "why", why)
+	}
+	return run.Secrets{}, false
+}
+
+// builderPaused reports whether the Builder's pause flag is on this machine;
+// a flag that cannot be read is a pause.
+func (s *server) builderPaused(builder string) bool {
+	pause, err := run.ReadPause(s.o.Paths, s.o.Project, builder)
+	if err != nil {
+		s.log.Warn("the pause flag could not be read; the builder is taken for paused", "builder", builder, "error", err.Error())
+		return true
+	}
+	return pause != nil
+}
+
+// startOwed starts the gate-again runs owed (retry), as the pick starts a run:
+// under the cap, for a Builder that is registered, on a repository with no run
+// going by the records and here (repositoryBusy), not paused, startable here,
+// and whose server and account are not held; one that must wait stays owed. A
+// ticket that is no longer failed, since a person or another machine moved it,
+// is owed nothing any more.
+func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]bool) {
+	for _, id := range owed {
+		if s.running() >= s.cap {
+			return
+		}
+		e, err := s.svc.Index.Get(s.o.Project, id)
+		if err != nil || e.Conflict || e.Ticket.Status != ticket.StatusFailed {
+			s.paid(id)
+			s.log.Info("the gate-again run owed is not started: the ticket is no longer failed", "ticket", id)
+			continue
+		}
+		t := e.Ticket
+		builder, ok := ch.Builders[t.To]
+		if !ok {
+			s.paid(id)
+			s.log.Warn("the gate-again run owed is not started: its builder is not registered in the charter", "ticket", id, "builder", t.To)
+			continue
+		}
+		if s.repositoryBusy(ch, t.To, busy) || s.builderBusy(t.To) {
+			if s.waiting != nil {
+				s.waiting[t.To] = true
+			}
+			continue
+		}
+		if s.builderPaused(t.To) {
+			continue
+		}
+		secrets, ok := s.startable(t.To, builder)
+		// As at the pick (dispatch): a hold a child's end starts between this
+		// check and the launch lets one start through per tick at most.
+		if !ok || s.heldFor(config.ServerOf(builder.Harness), builder.Account) {
+			continue
+		}
+		s.paid(id)
+		s.launch(t, secrets, t.LimitsOver(builder.Limits).RunTimeout.Std(), true)
+	}
+}
+
+// takeArchitectRecords takes the Architect's records clone into the
+// records when there is one: fetched, checked, merged, pushed
+// (ticket.Service.TakeJudging), a waiting ticket judged by the charter's
+// threshold (thresholds). A clone that is refused holds nothing else up:
+// the records are as origin has them, and the refusal is said once, until
+// its words change. A session's ticket is on main and at origin within one
+// tick of its filing, and is picked in this same tick when its Builder is
+// free.
+func (s *server) takeArchitectRecords(ctx context.Context) {
+	clone := s.o.Paths.ArchitectRecords(s.o.Project)
+	if _, err := os.Lstat(filepath.Join(clone, ".git")); err != nil {
+		return
+	}
+	res, err := s.svc.TakeJudging(ctx, clone, s.thresholds())
+	var refused *ticket.TakeRefusedError
+	switch {
+	case errors.As(err, &refused):
+		s.sayOnce(&s.architectSaid, "the Architect's records are refused; nothing of the clone is merged until its branch or the records move", err.Error())
+		return
+	case err != nil:
+		s.sayOnce(&s.architectSaid, "the Architect's records could not be taken", err.Error())
+		return
+	}
+	if s.architectSaid != "" {
+		s.log.Info("the Architect's records are taken again", "tip", res.Tip)
+		s.architectSaid = ""
+	}
+	if res.Commits > 0 {
+		s.log.Info("the Architect's records taken", "commits", res.Commits, "tip", res.Tip, "conflicts", len(res.Conflicts))
+	}
+}
+
+// thresholds is one take's reader of a Builder's rounds that start on their
+// own in the charter, the default for a Builder it does not name: what the
+// take judges a change of a blocked task's Builder by, asked only for such a
+// change. The charter is read as the pick reads it (openCharter), once a
+// take, at its first ask; the take bounds the wait for it.
+func (s *server) thresholds() ticket.ThresholdOf {
+	var ch *charter.Charter
+	return func(ctx context.Context, builder string) (int, error) {
+		if ch == nil {
+			read, err := s.openCharter(ctx)
+			if err != nil {
+				return 0, err
+			}
+			ch = read
+		}
+		return ch.Builders[builder].Threshold(), nil
+	}
+}
+
+// projectPaused reports whether the records, as the tick's pull left them,
+// hold the project's pause; a pause.json that cannot be read is a pause. The
+// pause is said once with who, where, when, and why, and its lift once.
+func (s *server) projectPaused() bool {
+	pause, err := s.svc.Store.ReadPause()
+	switch {
+	case err != nil:
+		s.sayOnce(&s.pauseSaid, "the project's pause could not be looked at; the project is taken for paused, and nothing is dispatched", err.Error())
+		return true
+	case pause == nil:
+		if s.pauseSaid != "" {
+			s.log.Info("the project's pause is lifted; dispatching again")
+			s.pauseSaid = ""
+		}
+		return false
+	}
+	if said := pause.String(); said != s.pauseSaid {
+		s.pauseSaid = said
+		s.log.Warn("the project is paused; nothing is dispatched until `saasy unpause` lifts it, and the runs going finish", "by", pause.By, "machine", pause.Machine, "at", pause.At.Format(time.RFC3339), "reason", pause.Reason)
+	}
+	return true
+}
+
+// listAtPick is the pick's read of the index (candidates); a test stands in
+// for it.
+var listAtPick = (*ticket.Index).List
+
+// candidates are the project's tasks at ready or at changes_requested whose
+// dependencies are done and that are not in conflict, urgent first, then
+// priority, then the oldest, whatever their status, which each Builder's
+// turn then weighs (turns); and the Builders that have a ticket claimed, in
+// progress, or verifying on any machine, by the records. Held tickets are
+// among them: whether a hold still stands is judged at the pick.
+func (s *server) candidates() (tasks []*ticket.Ticket, busy map[string]bool, err error) {
+	entries, err := listAtPick(s.svc.Index, ticket.Filter{Project: s.o.Project, Type: ticket.TypeTask})
+	if err != nil {
+		return nil, nil, err
+	}
+	busy = map[string]bool{}
+	for _, e := range entries {
+		t := e.Ticket
+		switch t.Status {
+		case ticket.StatusClaimed, ticket.StatusInProgress, ticket.StatusVerifying:
+			busy[t.To] = true
+		case ticket.StatusReady, ticket.StatusChangesRequested:
+			if e.Conflict || !s.dependenciesDone(t) {
+				continue
+			}
+			tasks = append(tasks, t)
+		}
+	}
+	sort.SliceStable(tasks, func(i, j int) bool {
+		a, b := tasks[i], tasks[j]
+		if a.Urgent != b.Urgent {
+			return a.Urgent
+		}
+		if a.Priority != b.Priority {
+			return a.Priority < b.Priority
+		}
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.Before(b.CreatedAt)
+		}
+		return a.ID < b.ID
+	})
+	return tasks, busy, nil
+}
+
+// turns is the ticket each Builder's turn of the pick goes to, from the
+// candidates in their order, held passed over: a Builder's first at
+// changes_requested where it has one, before any of its at ready, whatever
+// their urgency, priority, or age, since a branch a person has read waits on
+// nobody but saasy; else its first at ready. The turns are in the order of
+// the tickets they go to, so a Builder's round holds back no ready ticket of
+// another's that comes before it.
+func turns(candidates []*ticket.Ticket, held func(*ticket.Ticket) bool) []*ticket.Ticket {
+	first := map[string]*ticket.Ticket{}
+	for _, t := range candidates {
+		if held(t) {
+			continue
+		}
+		if was, ok := first[t.To]; !ok || (was.Status != ticket.StatusChangesRequested && t.Status == ticket.StatusChangesRequested) {
+			first[t.To] = t
+		}
+	}
+	var picked []*ticket.Ticket
+	for _, t := range candidates {
+		if first[t.To] == t {
+			picked = append(picked, t)
+		}
+	}
+	return picked
+}
+
+// dependenciesDone reports whether every ticket t depends on is done, as
+// the child's own claim will check again.
+func (s *server) dependenciesDone(t *ticket.Ticket) bool {
+	for _, dep := range t.DependsOn {
+		d, err := s.svc.Index.Get(s.o.Project, dep)
+		if err != nil || d.Ticket.Status != ticket.StatusDone {
+			return false
+		}
+	}
+	return true
+}
+
+// launch starts the child for one ticket: `saasy run <ticket> --unattended`
+// from the remembered program file, or with gateAgain `saasy run <ticket>
+// --gate-again --unattended`, with the daemon's config root and its
+// environment (childEnv), and the run's secrets, those startable gave for its
+// Builder, and the credentials folder's key, where serve opened it, on an
+// inherited pipe, held to bound (backstop). A pipe that cannot be written
+// starts no child, and the log says so. What the child says and how it ends
+// go to the log (ended).
+func (s *server) launch(t *ticket.Ticket, given run.Secrets, bound time.Duration, gateAgain bool) {
+	s.start(&child{Ticket: t.ID, Builder: t.To, Version: t.Version, Started: s.now(), Bound: bound, GateAgain: gateAgain}, given)
+}
+
+// start is launch of c, `saasy run <ticket> --shadow <builder> --unattended`
+// for a shadow, and reports whether it started; a child that cannot be
+// started holds its own key alone, so that a shadow's holds no real run.
+func (s *server) start(c *child, given run.Secrets) bool {
+	args := []string{"run", c.Ticket}
+	switch {
+	case c.GateAgain:
+		args = append(args, "--gate-again")
+	case c.Shadow:
+		args = append(args, "--shadow", c.Builder)
+	}
+	args = append(args, "--unattended", "--project", s.o.Project, "--root", s.o.Paths.Root, "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
+	env := childEnv(os.Environ())
+	secrets, err := given.Pipe(s.o.Credentials.Key)
+	if err == nil {
+		err = s.children.launch(s.program.Path, c, args, env, secrets, s.o.Paths.Project(s.o.Project), s.log, s.ended)
+		clear(secrets)
+	}
+	if err != nil {
+		s.log.Error("the run could not be started", "ticket", c.Ticket, "builder", c.Builder, "gate_again", c.GateAgain, "shadow", c.Shadow, "error", err.Error())
+		s.hold(c.key(), c.Version)
+		if c.GateAgain {
+			s.owedUnstarted(c.Ticket, err)
+		}
+		return false
+	}
+	what := "run started"
+	if c.Shadow {
+		what = "shadow started"
+	}
+	s.log.Info(what, "ticket", c.Ticket, "builder", c.Builder, "pid", c.PID, "version", c.Version, "bound", c.Bound.String(), "gate_again", c.GateAgain, "shadow", c.Shadow)
+	return true
+}
+
+// childEnv is a child's environment: the daemon's, less the session
+// variable, since a child works in the machine's records whatever the daemon
+// was started with, and less every variable of the run's secrets and of the
+// publishing App's key (run.EnvNames), whatever the daemon's own environment
+// still held. The publishing key goes to no child at all; a run's secrets go
+// on the child's pipe and never in its environment, which stays readable to
+// the user for the child's whole life.
+func childEnv(environ []string) []string {
+	env := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != config.EnvSession && !slices.Contains(run.EnvNames, name) {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+// ended is called when a child has ended, on the child's own goroutine. A
+// child that ended before it said its run ID claimed nothing (refused by
+// run before its claim): its ticket is held until its version changes,
+// the charter moves, or the daemon restarts, and nothing is written to the
+// ticket, since a comment would change its version and start the loop
+// again; a gate-again refused so leaves its failed ticket for the Chief. A
+// child that printed its result ended itself, whatever the backstop did in
+// the same moment. A child the backstop killed after its claim could not
+// record its failure, and the daemon records it (failKilled). A child
+// adopted (reconcile), at the daemon's start or at a later tick once its
+// claim is recorded, says nothing and has no exit status: its end is its run
+// lock freeing, or its process gone, and its record says how it ended.
+// Every child that said its run ID has its end read from this machine's copy
+// of its record (endRecord), or from the failure the daemon wrote for it: a
+// usage window nearly used up is said (sayUsage), the end is weighed against
+// the vendor hold, and then judged (retry), so that a ticket the retry
+// returns to ready waits for the hold its own run started. A child whose
+// ticket the records still have where a going run leaves it, its latest run
+// this child's, is a dead run whatever it printed, since its records write
+// may have failed after it kept its own copy (endGone); the backstop's kill
+// has its failure written by failKilled instead.
+func (s *server) ended(c *child) {
+	c.mu.Lock()
+	runID, res, last, killed := c.runID, c.result, c.lastErr, c.killed
+	c.mu.Unlock()
+	if c.Shadow {
+		s.shadowEnded(c, runID, last, killed && res == nil)
+		return
+	}
+	var rec *ticket.RunRecord
+	switch {
+	case runID == "" && c.exitCode() == strconv.Itoa(run.BusyExit):
+		// Refused for another run on its repository (run.RepositoryBusyError),
+		// or for a sign-in or a removal of its account: nothing is held, and
+		// the ticket is picked again, or its gate-again started, once the
+		// repository or the account frees.
+		s.log.Info("run refused before it claimed, another run being on its repository or its account being signed in; the ticket is picked again once that has ended", "ticket", c.Ticket, "builder", c.Builder, "gate_again", c.GateAgain, "reason", last)
+		if c.GateAgain {
+			s.owe(c.Ticket)
+		}
+		return
+	case runID == "" && c.GateAgain:
+		s.log.Warn("gate-again refused before it took the ticket up; the ticket waits for the Chief", "ticket", c.Ticket, "builder", c.Builder, "exit", c.exitCode(), "reason", last)
+		return
+	case runID == "":
+		s.log.Warn("run refused before it claimed; the ticket is held until its version changes, the charter moves, or the daemon restarts", "ticket", c.Ticket, "builder", c.Builder, "version", c.Version, "exit", c.exitCode(), "reason", last)
+		s.hold(c.Ticket, c.Version)
+		return
+	case killed && res == nil:
+		// The copy in the run's directory keeps the run as it was left, which
+		// a later gate-again takes up (run.GateAgain); the failure the daemon
+		// wrote is what is judged.
+		rec = s.failKilled(c, runID)
+	case res != nil:
+		attrs := []any{"ticket", c.Ticket, "builder", c.Builder, "run", runID, "status", res.Status, "exit", c.exitCode()}
+		if res.PRURL != "" {
+			attrs = append(attrs, "pr", res.PRURL)
+		}
+		if res.Failure != nil {
+			attrs = append(attrs, "stage", res.Failure.Stage, "reason", res.Failure.Reason)
+		}
+		if killed {
+			s.log.Info("run ended by itself as the backstop killed it, and recorded its own end", attrs...)
+		} else {
+			s.log.Info("run ended", attrs...)
+		}
+	case c.adopted != nil:
+		s.log.Info("adopted run ended: its run lock is free; its exit status is not known to this daemon, and this machine's record of it says how it ended", "ticket", c.Ticket, "builder", c.Builder, "run", runID, "exit", c.exitCode())
+	default:
+		s.log.Warn("run ended without saying how; the records say what became of the ticket", "ticket", c.Ticket, "builder", c.Builder, "run", runID, "exit", c.exitCode(), "last", last)
+	}
+	if rec == nil {
+		rec = s.endRecord(c, runID)
+	}
+	if rec == nil {
+		return
+	}
+	if !(killed && res == nil) && s.endGone(c, runID, rec) {
+		return
+	}
+	s.judgeEnd(c.Ticket, c.Builder, runID, rec)
+}
+
+// judgeEnd is a run's end as the daemon reads it from its record: a usage
+// window nearly used up said, the vendor hold weighed, the failure judged.
+func (s *server) judgeEnd(id, builder, runID string, rec *ticket.RunRecord) {
+	s.sayUsage(rec)
+	s.weigh(rec)
+	s.retry(id, builder, runID, rec)
+}
+
+// hold keeps the ticket from being picked again at this version, or its
+// shadow from being started, by its key (child.key).
+func (s *server) hold(id string, version int) {
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	s.held[id] = version
+}
+
+// isHeld reports whether the ticket is held at this version.
+func (s *server) isHeld(id string, version int) bool {
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	v, ok := s.held[id]
+	return ok && v == version
+}
+
+// releaseHolds lets every held ticket go and says how many there were.
+func (s *server) releaseHolds() int {
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	n := len(s.held)
+	s.held = map[string]int{}
+	return n
+}
+
+// Held lists the held tickets with the version each is held at, sorted.
+func (s *server) Held() []string {
+	s.heldMu.Lock()
+	defer s.heldMu.Unlock()
+	ids := make([]string, 0, len(s.held))
+	for id, v := range s.held {
+		ids = append(ids, fmt.Sprintf("%s@%d", id, v))
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// sayOnce logs a problem once, until its text changes; said remembers it.
+func (s *server) sayOnce(said *string, msg, why string) {
+	if *said == why {
+		return
+	}
+	*said = why
+	s.log.Warn(msg, "why", why)
+}

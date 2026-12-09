@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/schema/record.schema.json",
+  "title": "a record, version 1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "status", "title"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^ex-[0-9a-f]{7}$" },
+    "status": { "enum": ["open", "done"] },
+    "title": { "type": "string", "minLength": 1, "maxLength": 72 },
+    "count": { "type": ["integer", "null"], "minimum": 0 },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "limits": {
+      "type": "object",
+      "properties": { "max_turns": { "type": "integer" } }
+    },
+    "kind": { "$ref": "common.schema.json#/$defs/kind" },
+    "note": { "type": "string", "description": "free text" }
+  }
+}

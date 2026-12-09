@@ -1,0 +1,7 @@
+{
+  "type": "object",
+  "properties": {
+    "name": { "type": "string" },
+    "parts": { "$ref": "parts.schema.json" }
+  }
+}

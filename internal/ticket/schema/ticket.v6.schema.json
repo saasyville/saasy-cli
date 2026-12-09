@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/ticket.v6.schema.json",
+  "title": "saasy ticket, version 6",
+  "description": "One ticket in a project's records repo; saasy owns this schema. Version 5's shape, with a task's rounds counted by the ticket, as the person who reads its pull request counts them. A version 5 ticket is read as version 6 with nothing changed but its number, its rounds kept as written, in version 5's meaning: the runs on its branch since a person's last ready. A task's approved, the highest round the Chief approved to start past its Builder's threshold, is added at version 6 in place, as returned_by was at version 5: a version 6 ticket without it holds no round approved. A ticket's acceptance, the criteria a task held in a field of its own before its body's Acceptance list took them, is no longer required at version 6, changed in place as approved was added: a version 6 ticket without it holds no such field, and one that holds it keeps it as written, read for no run. A task's public_line and track are added at version 6 in place, as approved was: a version 6 ticket without them holds no line and no track. A task's contract_allowance is added at version 6 in place, as approved was: a version 6 ticket without it allows no contract file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id", "schema_version", "project", "to", "type", "status", "priority", "urgent",
+    "title", "body", "depends_on", "test_allowance", "comments",
+    "version", "author", "machine", "created_at", "updated_at"
+  ],
+  "properties": {
+    "id": { "$ref": "ticket.v5.schema.json#/properties/id" },
+    "schema_version": { "const": 6 },
+    "project": { "$ref": "ticket.v5.schema.json#/properties/project" },
+    "to": { "$ref": "ticket.v5.schema.json#/properties/to" },
+    "type": { "$ref": "ticket.v5.schema.json#/properties/type" },
+    "status": { "$ref": "ticket.v5.schema.json#/properties/status" },
+    "priority": { "$ref": "ticket.v5.schema.json#/properties/priority" },
+    "urgent": { "$ref": "ticket.v5.schema.json#/properties/urgent" },
+    "title": { "$ref": "ticket.v5.schema.json#/properties/title" },
+    "body": { "$ref": "ticket.v5.schema.json#/properties/body" },
+    "acceptance": {
+      "$ref": "ticket.v5.schema.json#/properties/acceptance",
+      "description": "The criteria a task held before its body's Acceptance list took them, absent on a ticket written since: kept as written, and never counted."
+    },
+    "depends_on": { "$ref": "ticket.v5.schema.json#/properties/depends_on" },
+    "test_allowance": { "$ref": "ticket.v5.schema.json#/properties/test_allowance" },
+    "model": { "$ref": "ticket.v5.schema.json#/properties/model" },
+    "effort": { "$ref": "ticket.v5.schema.json#/properties/effort" },
+    "level": { "$ref": "ticket.v5.schema.json#/properties/level" },
+    "tags": { "$ref": "ticket.v5.schema.json#/properties/tags" },
+    "limits": { "$ref": "ticket.v5.schema.json#/properties/limits" },
+    "tests_for_existing_code": { "$ref": "ticket.v5.schema.json#/properties/tests_for_existing_code" },
+    "allow_below_tier": { "$ref": "ticket.v5.schema.json#/properties/allow_below_tier" },
+    "contract_allowance": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "The files under its Builder's contract paths a task's run may add, change, or remove, each an exact path from the repository's top, added at version 6 in place, absent for none: a person's word, set by a person's saasy ticket update alone."
+    },
+    "shadow": { "$ref": "ticket.v5.schema.json#/properties/shadow" },
+    "fixes": { "$ref": "ticket.v5.schema.json#/properties/fixes" },
+    "public_line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "kind"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 72,
+          "pattern": "^[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}](?:[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ]*[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}])?$",
+          "not": { "pattern": "[\\x{34f}\\x{115f}-\\x{1160}\\x{17b4}-\\x{17b5}\\x{180b}-\\x{180f}\\x{2065}\\x{2800}\\x{3164}\\x{fe00}-\\x{fe0f}\\x{ffa0}\\x{fff0}-\\x{fff8}\\x{e0000}-\\x{e0fff}]" },
+          "description": "One line of at most 72 characters, each a letter, a mark, a number, a punctuation mark, a symbol, or the ASCII space, which neither begins nor ends it; and none of the characters that draw nothing among those, listed by their ranges: the variation selectors, the other default-ignorable characters, and the blank Braille pattern. So no control character, format character, line or paragraph separator, private-use or unassigned code point, and no space but U+0020."
+        },
+        "kind": { "enum": ["added", "changed", "fixed", "removed", "deprecated", "security", "internal"] }
+      },
+      "description": "A task's public line, added at version 6 in place, absent for none: text, the one past-tense sentence its public commit carries, one line of at most 72 characters that each draw something but the ASCII space, with no space at either end, and kind, which a publication's record keeps beside the line it published."
+    },
+    "track": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The studio track a task belongs to, by its ID, added at version 6 in place, absent for none: held at filing to a track the studio's last synced commit holds opened, and never judged again."
+    },
+    "retries": { "$ref": "ticket.v5.schema.json#/properties/retries" },
+    "rounds": {
+      "$ref": "ticket.v5.schema.json#/properties/rounds",
+      "description": "The task's round, 0 when absent: 1, its opening pull request, from its first run's claim, and one more at each request for changes the daemon's poll moves it to changes_requested on, never lowered, a person's ready leaving it."
+    },
+    "approved": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The highest round of the task the Chief approved to start past its Builder's rounds_before_approval, absent for none: written by a person's saasy ticket approve alone, one round at a time."
+    },
+    "returned_by": { "$ref": "ticket.v5.schema.json#/properties/returned_by" },
+    "round_runs": {
+      "$ref": "ticket.v5.schema.json#/properties/round_runs",
+      "description": "The claims of the task's current round that would start a session, a new run's and a round's, each counted at its claim; counted again from 0 at a request for changes and at a person's ready."
+    },
+    "last_review": { "$ref": "ticket.v5.schema.json#/properties/last_review" },
+    "request": { "$ref": "ticket.v5.schema.json#/properties/request" },
+    "comments": { "$ref": "ticket.v5.schema.json#/properties/comments" },
+    "version": { "$ref": "ticket.v5.schema.json#/properties/version" },
+    "author": { "$ref": "ticket.v5.schema.json#/properties/author" },
+    "machine": { "$ref": "ticket.v5.schema.json#/properties/machine" },
+    "run": { "$ref": "ticket.v5.schema.json#/properties/run" },
+    "created_at": { "$ref": "ticket.v5.schema.json#/properties/created_at" },
+    "updated_at": { "$ref": "ticket.v5.schema.json#/properties/updated_at" }
+  }
+}

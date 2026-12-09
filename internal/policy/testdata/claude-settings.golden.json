@@ -1,0 +1,136 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Bash(go:*)",
+      "Bash(gofmt:*)",
+      "Bash(make:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git rm:*)",
+      "Bash(git mv:*)",
+      "Bash(git branch --list:*)",
+      "Bash(ls:*)",
+      "Bash(cat:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(wc:*)",
+      "Bash(rg:*)",
+      "Bash(grep:*)",
+      "Bash(find:*)",
+      "Bash(mkdir:*)",
+      "Bash(touch:*)",
+      "Bash(cp:*)",
+      "Bash(mv:*)",
+      "Bash(diff:*)",
+      "Bash(jq:*)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/**)",
+      "Read(//home/mayor/.saasy/projects/town/cache/gomod/**)",
+      "Read(//home/mayor/.saasy/projects/town/studio/blueprints/**)",
+      "Read(//home/mayor/.saasy/templates/**)",
+      "Read(//home/mayor/.saasy/skills/**)",
+      "mcp__saasy"
+    ],
+    "deny": [
+      "Read(//home/mayor/.ssh/**)",
+      "Read(//home/mayor/.gnupg/**)",
+      "Read(//home/mayor/.config/**)",
+      "Read(//home/mayor/.aws/**)",
+      "Read(//home/mayor/.docker/**)",
+      "Read(//home/mayor/.infisical/**)",
+      "Read(//home/mayor/.codex/**)",
+      "Read(//home/mayor/Library/**)",
+      "Read(//home/mayor/.claude/**)",
+      "Read(//home/mayor/.claude.json)",
+      "Read(//home/mayor/.git-credentials)",
+      "Read(//home/mayor/.netrc)",
+      "Read(//home/mayor/.npmrc)",
+      "Read(//**/.env)",
+      "Read(//**/.env.*)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/hooks/**)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/config)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/commondir)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/objects/info/alternates)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/objects/info/http-alternates)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/info/grafts)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/shallow)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/modules/**)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.git/worktrees/**)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.claude/**)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.codex/**)",
+      "Edit(//home/mayor/.saasy/projects/town/builders/api/.agents/**)",
+      "WebFetch",
+      "WebSearch",
+      "RemoteTrigger",
+      "SendMessage",
+      "ListAgents",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "ScheduleWakeup",
+      "PushNotification",
+      "SendUserFile",
+      "Monitor",
+      "Agent",
+      "Artifact",
+      "Workflow",
+      "EnterWorktree",
+      "ExitWorktree"
+    ]
+  },
+  "sandbox": {
+    "enabled": false
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/home/mayor/go/bin/saasy' hook size-budget",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/home/mayor/go/bin/saasy' hook guard",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/home/mayor/go/bin/saasy' hook loaded '/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/settings-loaded'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "autoMemoryEnabled": false,
+  "crossSessionInbound": "refuse",
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "disableSkillShellExecution": true,
+  "disableBundledSkills": true,
+  "disableClaudeAiConnectors": true,
+  "disableRemoteControl": true,
+  "remoteControlAtStartup": false
+}

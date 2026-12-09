@@ -1,0 +1,206 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRootPrefersEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(EnvHome, dir)
+	got, err := Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != dir {
+		t.Errorf("Root() = %q, want %q", got, dir)
+	}
+}
+
+func TestRootMakesEnvAbsolute(t *testing.T) {
+	t.Setenv(EnvHome, "relative-root")
+	got, err := Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(got) {
+		t.Errorf("Root() = %q, want absolute", got)
+	}
+}
+
+func TestRootDefaultsToHome(t *testing.T) {
+	t.Setenv(EnvHome, "")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	got, err := Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".saasy"); got != want {
+		t.Errorf("Root() = %q, want %q", got, want)
+	}
+}
+
+func TestPathsDeriveFromRoot(t *testing.T) {
+	p := Paths{Root: "/r"}
+	cases := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"ConfigDir", p.ConfigDir(), "/r/config"},
+		{"Config", p.Config(), "/r/config/config.toml"},
+		{"OldConfig", p.OldConfig(), "/r/config.toml"},
+		{"Skills", p.Skills(), "/r/skills"},
+		{"Templates", p.Templates(), "/r/templates"},
+		{"Index", p.Index(), "/r/index.db"},
+		{"Projects", p.Projects(), "/r/projects"},
+		{"Project", p.Project("p"), "/r/projects/p"},
+		{"Records", p.Records("p"), "/r/projects/p/records"},
+		{"Tickets", p.Tickets("p"), "/r/projects/p/records/tickets"},
+		{"RunRecords", p.RunRecords("p"), "/r/projects/p/records/runs"},
+		{"ServeLock", p.ServeLock("p"), "/r/projects/p/serve.lock"},
+		{"CharterLock", p.CharterLock("p"), "/r/projects/p/charter.lock"},
+		{"RecordsLock", p.RecordsLock("p"), "/r/projects/p/records.lock"},
+		{"IndexFiles", strings.Join(p.IndexFiles(), " "), "/r/index.db /r/index.db-wal /r/index.db-shm /r/index.db-journal"},
+		{"Architect", p.Architect("p"), "/r/projects/p/architect"},
+		{"ArchitectRecords", p.ArchitectRecords("p"), "/r/projects/p/architect/records"},
+		{"ArchitectIndex", p.ArchitectIndex("p"), "/r/projects/p/architect/index.db"},
+		{"Studio", p.Studio("p"), "/r/projects/p/studio"},
+		{"Blueprints", p.Blueprints("p"), "/r/projects/p/studio/blueprints"},
+		{"Workspace", p.Workspace("p"), "/r/projects/p/workspace"},
+		{"WorkspaceStudioLink", p.WorkspaceStudioLink("p"), "/r/projects/p/workspace/studio"},
+		{"Builders", p.Builders("p"), "/r/projects/p/builders"},
+		{"BuilderClones", p.BuilderClones("p", "o"), "/r/projects/p/builders/o"},
+		{"RunClone", p.RunClone("p", "o", "run-1"), "/r/projects/p/builders/o/run-1"},
+		{"BuilderLock", p.BuilderLock("p", "o"), "/r/projects/p/locks/o.lock"},
+		{"Checkouts", p.Checkouts("p"), "/r/projects/p/checkouts"},
+		{"Checkout", p.Checkout("p", "repo"), "/r/projects/p/checkouts/repo"},
+		{"Runs", p.Runs(), "/r/runs"},
+		{"Run", p.Run("id"), "/r/runs/id"},
+		{"DaemonSocket", p.DaemonSocket(), "/r/daemon.sock"},
+		{"DaemonLog", p.DaemonLog(), "/r/daemon.log"},
+		{"Logins", p.Logins(), "/r/logins"},
+		{"ClaudeLogins", p.ClaudeLogins(), "/r/logins/claude"},
+		{"Login", p.Login("plan"), "/r/logins/claude/plan"},
+		{"SignedIn", p.SignedIn("plan"), "/r/logins/claude/plan.signed-in"},
+		{"SignedOut", p.SignedOut("plan"), "/r/logins/claude/plan.signed-out"},
+		{"LoginLock", p.LoginLock("plan"), "/r/logins/claude/plan.saasy-lock"},
+		{"StudioSkills", p.StudioSkills("p"), "/r/projects/p/studio/skills"},
+		{"WorkspaceSkills", p.WorkspaceSkills("p"), "/r/projects/p/workspace/.claude/skills"},
+	}
+	for _, c := range cases {
+		if filepath.ToSlash(c.got) != c.want {
+			t.Errorf("%s = %q, want %q", c.name, c.got, c.want)
+		}
+	}
+	// A session is handed its own role's skills and the shared ones, the
+	// built-in ones as written for it and the project's, and no other role's;
+	// nothing under the root.
+	want := []string{"/run/skills/builder", "/run/skills/shared", "/r/projects/p/studio/skills/builder", "/r/projects/p/studio/skills/shared"}
+	got := p.SkillDirs("/run/skills", "p", RoleBuilder)
+	for i := range got {
+		got[i] = filepath.ToSlash(got[i])
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("SkillDirs = %v, want %v", got, want)
+	}
+}
+
+// The copy of the public repository is a folder of the project's own, beside
+// the daemon's checkouts and the Builders' clones: under neither, and holding
+// neither, nor any other folder of the project's that git works in, so that
+// no clone that fetches from a private repository shares a folder with it.
+func TestTheMirrorFolderIsBesideTheCheckoutsAndTheClones(t *testing.T) {
+	p := Paths{Root: "/r"}
+	mirror := p.Mirror("p")
+	if filepath.ToSlash(mirror) != "/r/projects/p/mirror" {
+		t.Errorf("Mirror = %q, want /r/projects/p/mirror", mirror)
+	}
+	inside := func(path, dir string) bool {
+		rel, err := filepath.Rel(dir, path)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	if !inside(mirror, p.Project("p")) || inside(mirror, p.Project("q")) {
+		t.Errorf("Mirror %q is not the project's own", mirror)
+	}
+	for name, other := range map[string]string{
+		"the checkouts": p.Checkouts("p"), "a checkout": p.Checkout("p", "mirror"), "the Builders' clones": p.Builders("p"),
+		"a Builder's clones": p.BuilderClones("p", "mirror"), "a run's clone": p.RunClone("p", "mirror", "run-1"),
+		"the records": p.Records("p"), "the studio": p.Studio("p"), "the charter": p.Charter("p"), "the workspace": p.Workspace("p"),
+		"the Architect's folder": p.Architect("p"), "the cache": p.Cache("p"), "the locks": p.Locks("p"),
+	} {
+		if inside(mirror, other) || inside(other, mirror) {
+			t.Errorf("Mirror %q and %s %q are one inside the other", mirror, name, other)
+		}
+	}
+}
+
+// --root wins over SAASY_HOME, and SAASY_HOME over the home folder; with
+// neither set and no home folder found, the refusal says to set SAASY_HOME.
+func TestTheRootFlagWinsOverTheVariableAndNoHomeSaysToSetIt(t *testing.T) {
+	flag, env := t.TempDir(), t.TempDir()
+	t.Cleanup(func() { RootOverride = "" })
+	RootOverride = flag
+	t.Setenv(EnvHome, env)
+	if got, err := Root(); err != nil || got != flag {
+		t.Errorf("with --root and SAASY_HOME both set: %q, %v; want --root's %q", got, err, flag)
+	}
+	RootOverride = ""
+	if got, err := Root(); err != nil || got != env {
+		t.Errorf("with SAASY_HOME alone: %q, %v; want %q", got, err, env)
+	}
+	t.Setenv(EnvHome, "")
+	t.Setenv("HOME", "")
+	got, err := Root()
+	if err == nil || !strings.Contains(err.Error(), "cannot locate the home directory") || !strings.Contains(err.Error(), "set SAASY_HOME to choose a root") {
+		t.Errorf("with no home folder and neither set: %q, %v; want a refusal saying to set SAASY_HOME", got, err)
+	}
+}
+
+// The folders and files at the top of the root: the pinned tools, the
+// brokers' sockets, the credentials folder, and the daemon's log and socket.
+func TestTheRootsLayoutNamesItsToolsSocketsCredentialsAndDaemonFiles(t *testing.T) {
+	p := Paths{Root: "/r"}
+	for name, c := range map[string]struct{ got, want string }{
+		"Tools":         {p.Tools(), "/r/tools"},
+		"BrokerSockets": {p.BrokerSockets(), "/r/b"},
+		"Credentials":   {p.Credentials(), "/r/credentials"},
+		"DaemonLog":     {p.DaemonLog(), "/r/daemon.log"},
+		"DaemonSocket":  {p.DaemonSocket(), "/r/daemon.sock"},
+	} {
+		if filepath.ToSlash(c.got) != c.want {
+			t.Errorf("%s = %q, want %q", name, c.got, c.want)
+		}
+	}
+}
+
+// A project's checkout locks are in a folder of their own under its locks,
+// beside the Builders' own; its holds and its pause flags are under the
+// project's folder.
+func TestAProjectsLayoutNamesItsCheckoutLocksHoldsAndPauseFlags(t *testing.T) {
+	p := Paths{Root: "/r"}
+	for name, c := range map[string]struct{ got, want string }{
+		"CheckoutLock": {p.CheckoutLock("p", "api"), "/r/projects/p/locks/checkouts/api.lock"},
+		"Holds":        {p.Holds("p"), "/r/projects/p/holds.json"},
+		"Paused":       {p.Paused("p"), "/r/projects/p/paused"},
+		"Pause":        {p.Pause("p", "api"), "/r/projects/p/paused/api.json"},
+	} {
+		if filepath.ToSlash(c.got) != c.want {
+			t.Errorf("%s = %q, want %q", name, c.got, c.want)
+		}
+	}
+}
+
+func TestLayoutDirsAreUnderRoot(t *testing.T) {
+	p := Paths{Root: "/r"}
+	for _, d := range append(p.layoutDirs(), p.projectDirs("p")...) {
+		if !strings.HasPrefix(filepath.ToSlash(d), "/r") {
+			t.Errorf("layout dir %q escapes the root", d)
+		}
+	}
+}

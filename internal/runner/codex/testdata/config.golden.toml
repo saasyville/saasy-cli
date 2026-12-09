@@ -1,0 +1,69 @@
+# A Builder's Codex run's config, written by saasy and closed to writes
+# inside the run's boundary.
+model = "gpt-6-astra"
+model_reasoning_effort = "max"
+model_context_window = 872000
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+cli_auth_credentials_store = "file"
+check_for_update_on_startup = false
+include_permissions_instructions = false
+web_search = "disabled"
+allow_login_shell = false
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+
+[history]
+persistence = "none"
+
+[agents]
+enabled = false
+
+[features]
+apps = false
+plugins = false
+remote_plugin = false
+tool_suggest = false
+skill_mcp_dependency_install = false
+goals = false
+system_proxy_fallback = false
+daemon_auto_start = false
+enable_request_compression = false
+image_generation = false
+reasoning_effort_override = false
+unbounded_connection_retries = false
+shell_snapshot = false
+
+[skills.bundled]
+enabled = false
+
+[[skills.config]]
+path = "/home/mayor/.saasy/projects/town/builders/api/run/.agents/skills/theirs/SKILL.md"
+enabled = false
+
+[projects."/home/mayor/.saasy/projects/town/builders/api/run"]
+trust_level = "untrusted"
+
+[hooks.state."/r/codex-home/hooks.json:session_start:0:0"]
+trusted_hash = "sha256:46c6b6d5e0eaf43f31c7548ecfed7fe190189855a261204e63f789c0a88a373e"
+
+[hooks.state."/r/codex-home/hooks.json:pre_tool_use:0:0"]
+trusted_hash = "sha256:22c22c493ecd820b36dc4eed876141250cbf04e0e83fe58f5ac9738f06b43e9d"
+
+[hooks.state."/r/codex-home/hooks.json:post_tool_use:0:0"]
+trusted_hash = "sha256:15d3a45da95a52c4c26b206b3ba9eea7a1986cce7304e0683d92ecd366c3116f"
+
+[shell_environment_policy]
+inherit = "none"
+
+[shell_environment_policy.set]
+"GOFLAGS" = "-mod=mod"
+"HOME" = "/r/home"
+"PATH" = "/r/bin:/usr/bin:/bin"
+"SAASY_TICKET" = "ex-1234abc"
+"TMPDIR" = "/tmp/sv-1"
+"TMPPREFIX" = "/tmp/sv-1/zsh"

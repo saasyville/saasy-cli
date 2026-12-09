@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "saasy": {
+      "command": "/home/mayor/go/bin/saasy",
+      "args": [
+        "mcp-bridge"
+      ],
+      "env": {
+        "SAASY_BRIDGE_DIR": "/home/mayor/.saasy/runs/0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10/bridge",
+        "SAASY_RUN_TOKEN": "run-token-for-the-golden-file"
+      }
+    }
+  }
+}

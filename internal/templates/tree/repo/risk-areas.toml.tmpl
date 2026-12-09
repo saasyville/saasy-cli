@@ -1,0 +1,23 @@
+# This repository's risk areas: the paths whose changes are read as boundary
+# or as core when a pull request's files are rated by the risk levels' table.
+# Every other path is elsewhere, and a file both lists name is boundary. Only
+# a pull request the Chief merges changes this file, and saasy's check of it,
+# once built, reads it from the base commit, as the gate reads gate.toml, so
+# a run cannot lower its own level. The judgement the lists cannot hold, when
+# a change to a file under core rises to boundary and what each part decides,
+# is prose in blueprints/architecture.md.
+#
+# Each item is a path pattern in the gate's form, matched from the
+# repository's top folder: a trailing slash names a folder and everything
+# under it, and ** stands for any number of folders.
+#
+# Both lists start empty: the repository's first ticket drafts them for the
+# Chief's approval.
+
+# Paths of the code that contains an agent's run or keeps a secret, and this
+# file itself.
+boundary = []
+
+# Paths of the code whose mistakes corrupt state or a judgement, and of every
+# file whose area the change decides, listed here as its floor.
+core = []

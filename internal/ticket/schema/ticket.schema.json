@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/ticket.schema.json",
+  "title": "saasy ticket",
+  "description": "One ticket in a project's records repo. saasy owns this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id", "schema_version", "project", "builder", "type", "status", "priority", "urgent",
+    "title", "body", "acceptance", "depends_on", "test_allowance", "comments",
+    "version", "author", "machine", "created_at", "updated_at"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,7}-[0-9a-f]{7}$" },
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "project": { "type": "string", "minLength": 1 },
+    "builder": { "type": "string", "minLength": 1 },
+    "type": { "enum": ["task", "note", "dispute"] },
+    "status": {
+      "enum": ["backlog", "ready", "claimed", "in_progress", "verifying", "in_review", "changes_requested", "blocked", "done", "failed", "open", "acked", "ruled"]
+    },
+    "priority": { "type": "integer", "minimum": 1, "maximum": 3 },
+    "urgent": { "type": "boolean" },
+    "title": { "type": "string", "minLength": 1 },
+    "body": { "type": "string" },
+    "acceptance": { "type": "array", "items": { "type": "string" } },
+    "depends_on": { "type": "array", "items": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,7}-[0-9a-f]{7}$" } },
+    "test_allowance": { "type": "array", "items": { "type": "string" } },
+    "model": { "type": "string" },
+    "effort": { "type": "string" },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "max_turns": { "type": "integer", "minimum": 1 },
+        "max_budget_usd": { "type": "number", "minimum": 0.01 },
+        "timeout": { "type": "string", "minLength": 2 },
+        "max_diff_lines": { "type": "integer", "minimum": 1 },
+        "tasks_per_run": { "type": "integer", "minimum": 1 },
+        "notes_per_run": { "type": "integer", "minimum": 1 },
+        "calls_per_run": { "type": "integer", "minimum": 1 },
+        "check_timeout": { "type": "string", "minLength": 2 },
+        "run_timeout": { "type": "string", "minLength": 2 },
+        "rounds": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "tests_for_existing_code": { "type": "boolean" },
+    "retries": { "type": "integer", "minimum": 0 },
+    "rounds": { "type": "integer", "minimum": 0 },
+    "last_review": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,100}$" },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "denial", "purpose", "rule"],
+      "properties": {
+        "command": { "type": "string", "minLength": 1 },
+        "denial": { "type": "string", "minLength": 1 },
+        "purpose": { "type": "string", "minLength": 1 },
+        "rule": { "type": "string", "minLength": 1 }
+      }
+    },
+    "comments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["author", "at", "text"],
+        "properties": {
+          "author": { "type": "string", "minLength": 1 },
+          "at": { "type": "string", "format": "date-time" },
+          "text": { "type": "string" },
+          "run": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "version": { "type": "integer", "minimum": 1 },
+    "author": { "type": "string", "minLength": 1 },
+    "machine": { "type": "string", "minLength": 1 },
+    "run": { "type": "string", "minLength": 1 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

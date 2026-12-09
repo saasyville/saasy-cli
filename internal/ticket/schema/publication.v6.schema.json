@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/publication.v6.schema.json",
+  "title": "saasy publication, version 6",
+  "description": "One publication of a project's code to a public repository: publications/<remote>/<merge>.json at the root of a project's records repo, named for the public repository it went to and the private merge it published, so that one merge is recorded once for each public repository. The kind starts at version 6, the version tickets and run records share. A publication's kind, its line's, is added at version 6 in place, as a ticket's approved was: every record written since holds it, and a version 6 record without it was written before it was kept. Its remote is added at version 6 in place too: it is required of a record written now, and of every record read, since none was written before it was kept.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "merge", "public", "line", "bot", "at"],
+  "properties": {
+    "schema_version": { "const": 6 },
+    "remote": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?/[a-z0-9]([a-z0-9-]*[a-z0-9])?/([a-z0-9_-][a-z0-9._-]*|\\.[a-z0-9_-][a-z0-9._-]*|\\.\\.[a-z0-9._-]+)$",
+      "description": "The public repository the publication went to, as its key is made of the charter's [mirror] remote: its host, owner, and name in lower case, github.com/<owner>/<name>, the name neither one dot nor two. It names the folders the record's file is in. Required of a record written now, and of every record read, since none was written before it was kept."
+    },
+    "merge": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "public": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "line": { "type": "string", "minLength": 1, "maxLength": 72, "pattern": "^[^\\x00-\\x1f\\x7f]+$" },
+    "kind": {
+      "enum": ["added", "changed", "fixed", "removed", "deprecated", "security", "internal"],
+      "description": "The line's kind, the merge's ticket's or the one given beside a line for a merge that names no ticket: required of a record written now, and absent from one written before it was kept."
+    },
+    "bot": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,99}\\[bot\\]$" },
+    "at": { "type": "string", "format": "date-time" }
+  }
+}

@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/run.v2.schema.json",
+  "title": "saasy run record, version 2",
+  "description": "One run in a project's records repo: the fields every role's run shares at the top, the Builder's own in its part, builder. The nested shapes version 1 had are its.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "schema_version", "project", "entry", "ticket", "attempt", "started_at", "cost_usd", "turns", "machine", "builder"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "schema_version": { "const": 2 },
+    "project": { "type": "string", "minLength": 1 },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "kind", "harness"],
+      "properties": {
+        "role": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "harness": { "type": "string", "minLength": 1 },
+        "model": { "type": "string" },
+        "effort": { "type": "string" }
+      }
+    },
+    "model_ran": { "type": "string" },
+    "swapped": { "const": true },
+    "ticket": { "type": "string", "pattern": "^[a-z][a-z0-9]{1,7}-[0-9a-f]{7}$" },
+    "attempt": { "enum": ["first", "again", "round"] },
+    "status": { "$ref": "run.schema.json#/properties/status" },
+    "unattended": { "const": true },
+    "failure": { "$ref": "run.schema.json#/properties/failure" },
+    "session_id": { "type": "string" },
+    "session_end": { "enum": ["success", "declared", "cap", "time_limit", "session_time_limit", "stopped", "untrusted", "server", "interrupt"] },
+    "last_message": { "type": "string" },
+    "charter_commit": { "$ref": "#/$defs/commit" },
+    "started_at": { "type": "string", "format": "date-time" },
+    "ended_at": { "type": "string", "format": "date-time" },
+    "exit_status": { "type": "integer" },
+    "outcome": { "type": "string" },
+    "stopped": { "type": "boolean" },
+    "terminal_reason": { "type": "string" },
+    "api_error_status": { "type": "integer", "minimum": 0 },
+    "api_error": { "type": "string" },
+    "api_retries": { "type": "integer", "minimum": 0 },
+    "cost_usd": { "type": "number", "minimum": 0 },
+    "cost_from": { "enum": ["harness", "broker", "estimate"] },
+    "turns": { "type": "integer", "minimum": 0 },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "cached", "cache_writes", "output", "reasoning"],
+      "properties": {
+        "input": { "type": "integer", "minimum": 0 },
+        "cached": { "type": "integer", "minimum": 0 },
+        "cache_writes": { "type": "integer", "minimum": 0 },
+        "output": { "type": "integer", "minimum": 0 },
+        "reasoning": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "denials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tool"],
+        "properties": {
+          "tool": { "type": "string" },
+          "input": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "denial_notes": { "type": "array", "items": { "type": "string" } },
+    "limits": { "$ref": "run.schema.json#/properties/limits" },
+    "usage_before": { "$ref": "#/$defs/usage" },
+    "usage_after": { "$ref": "#/$defs/usage" },
+    "transcript_path": { "type": "string" },
+    "sources": { "$ref": "run.schema.json#/properties/sources" },
+    "versions": { "type": "object", "additionalProperties": { "type": "string" } },
+    "account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+        "kind": { "enum": ["claude", "chatgpt", "api_key", "subscription"] }
+      }
+    },
+    "server": { "enum": ["anthropic", "openai"] },
+    "machine": { "type": "string", "minLength": 1 },
+    "builder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "gate"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "branch": { "type": "string" },
+        "base_commit": { "$ref": "#/$defs/commit" },
+        "verified_commit": { "$ref": "#/$defs/commit" },
+        "pushed": { "type": "boolean" },
+        "uncommitted": { "$ref": "run.schema.json#/properties/uncommitted" },
+        "refused_commit": { "$ref": "#/$defs/commit" },
+        "continues": { "type": "string", "minLength": 1 },
+        "round": { "type": "integer", "minimum": 1 },
+        "continued_commit": { "$ref": "#/$defs/commit" },
+        "claimed_from": { "enum": ["changes_requested", "ready"] },
+        "rule": { "$ref": "run.schema.json#/properties/rule" },
+        "declared": { "type": "string", "minLength": 1 },
+        "gate": { "$ref": "run.schema.json#/properties/gate" },
+        "gate_notes": { "type": "array", "items": { "type": "string" } },
+        "diff_lines": { "type": "integer", "minimum": 0 },
+        "pr_url": { "type": "string" },
+        "merged_commit": { "$ref": "#/$defs/commit" }
+      }
+    }
+  },
+  "$defs": {
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["windows"],
+      "properties": {
+        "status": { "type": "string" },
+        "window": { "type": "string" },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "used"],
+            "properties": {
+              "name": { "type": "string" },
+              "used": { "type": "number", "minimum": 0 },
+              "minutes": { "type": "integer", "minimum": 0 },
+              "resets_at": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

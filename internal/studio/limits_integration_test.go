@@ -1,0 +1,240 @@
+//go:build integration
+
+package studio
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/studioindex"
+	"github.com/saasyville/saasy-cli/internal/testutil"
+)
+
+// lines is n lines of text, eight characters each.
+func lines(n int) string { return strings.Repeat("A line.\n", n) }
+
+// refusedBy runs a sync that must be refused, and returns what its JSON
+// report refused.
+func refusedBy(t *testing.T, when string) []studioindex.Problem {
+	t.Helper()
+	out, warned, err := trySync(t, true)
+	var report struct {
+		Refused []studioindex.Problem `json:"refused"`
+	}
+	if err == nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Refused) == 0 {
+		t.Fatalf("%s: %v\n%s%s", when, err, out, warned)
+	}
+	return report.Refused
+}
+
+// pushFromSeed commits what is written in seed and pushes it to origin.
+func pushFromSeed(t *testing.T, seed string) {
+	t.Helper()
+	testutil.Git(t, seed, "add", "-A")
+	testutil.Git(t, seed, "commit", "-q", "-m", "from elsewhere")
+	testutil.Git(t, seed, "push", "-q", "origin", "main")
+}
+
+// unmoved fails the test where the sync committed or pushed.
+func unmoved(t *testing.T, dir, remote, head, pushed string) {
+	t.Helper()
+	if now := testutil.GitOut(t, dir, "rev-parse", "HEAD"); now != head {
+		t.Errorf("the refused sync committed %s", now)
+	}
+	if now := testutil.GitOut(t, remote, "rev-parse", "main"); now != pushed {
+		t.Errorf("the refused sync pushed %s", now)
+	}
+}
+
+// The sync refuses a file its commit adds or changes past its tier's lines,
+// or past its characters, a living spec of some thirty lines holding one
+// line of 41,000 characters among them, before it writes any index, naming
+// the file, its size, its tier and the tier's limits, and its kind's mend,
+// the studio's index kept a page of pointers and a living spec split into two
+// areas; nothing
+// is committed or pushed. A file past its limit that origin's last commit
+// holds as it stands, and a path no tier matches, are not judged: mended,
+// the sync goes through with them.
+func TestTheSyncRefusesAFileItChangesPastItsSizeLimit(t *testing.T) {
+	dir, seed, remote := indexSyncStudio(t)
+	root, err := config.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.Charter(t, config.Paths{Root: root}.Charter("town"), testutil.CharterHead("tw"))
+	write(t, filepath.Join(seed, "blueprints/gotchas.md"), lines(500))
+	pushFromSeed(t, seed)
+	runSync(t, false)
+	head, pushed := testutil.GitOut(t, dir, "rev-parse", "HEAD"), testutil.GitOut(t, remote, "rev-parse", "main")
+
+	write(t, filepath.Join(dir, "blueprints/index.md"), lines(101))
+	write(t, filepath.Join(dir, "blueprints/knowledge/architecture.md"), lines(500))
+	writeEntry(t, dir, syncIndexEntries[0])
+	refused := refusedBy(t, "a file past its tier's lines")
+	if len(refused) != 1 || refused[0] != (studioindex.Problem{Kind: studioindex.PastLimit, File: "blueprints/index.md",
+		Text: "it is 101 lines and 808 characters, past the always-loaded tier's 100 lines and 10000 characters",
+		Mend: "move detail into the files it points to, keeping it a page of pointers, then sync again"}) {
+		t.Errorf("refused %+v", refused)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "blueprints/decisions/index.md")); !os.IsNotExist(err) {
+		t.Errorf("an index was written: %v", err)
+	}
+	unmoved(t, dir, remote, head, pushed)
+
+	write(t, filepath.Join(dir, "blueprints/index.md"), "# Studio\n")
+	spec := syncedSpec("2") + "\n" + strings.Repeat("x", 41000) + "\n"
+	write(t, filepath.Join(dir, "blueprints/specs/runner.md"), spec)
+	refused = refusedBy(t, "a living spec past its tier's characters")
+	n := strings.Count(spec, "\n")
+	if want := "it is " + strconv.Itoa(n) + " lines and " + strconv.Itoa(len(spec)) + " characters, past the living-specs tier's 400 lines and 40000 characters"; len(refused) != 1 || refused[0].File != "blueprints/specs/runner.md" ||
+		refused[0].Kind != studioindex.PastLimit || refused[0].Text != want || n > 40 ||
+		refused[0].Mend != "split its area into two areas, each a living spec of its own name and code: a statement the last synced commit holds keeps its ID as it moves, and one new since then is numbered in the code of the spec it lands in; where the last synced commit holds the spec, list its old code in blueprints/specs/retired.toml, and where it does not, write the spec as two areas, each numbering its own, then sync again" {
+		t.Errorf("refused %+v, want %q", refused, want)
+	}
+	unmoved(t, dir, remote, head, pushed)
+
+	write(t, filepath.Join(dir, "blueprints/specs/runner.md"), syncedSpec("2"))
+	runSync(t, false)
+	for _, file := range []string{"blueprints/knowledge/architecture.md", "blueprints/specs/runner.md"} {
+		if got := testutil.GitOut(t, remote, "show", "main:"+file); got == "" {
+			t.Errorf("%s was not pushed", file)
+		}
+	}
+}
+
+// The charter's own budgets hold the studio: an index the sync writes is not
+// judged, however long, and a board past its tier is refused once written,
+// naming the plan and its mend, nothing committed or pushed, the indexes the
+// sync wrote left in the folder uncommitted.
+func TestTheSyncRefusesABoardPastItsTierNamingThePlan(t *testing.T) {
+	dir, _, remote := indexSyncStudio(t)
+	root, err := config.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.CharterWith(t, config.Paths{Root: root}.Charter("town"), testutil.CharterHead("tw"), map[string]string{
+		"templates/budgets.toml": "[[tier]]\nname = \"reference\"\nlines = 7\npaths = [\"blueprints/decisions/*.md\"]\n\n[[tier]]\nname = \"board\"\nlines = 3\ncharacters = 1000\npaths = [\"tracks/plan.md\"]\n",
+	})
+	head, pushed := testutil.GitOut(t, dir, "rev-parse", "HEAD"), testutil.GitOut(t, remote, "rev-parse", "main")
+	for _, entry := range syncIndexEntries {
+		writeEntry(t, dir, entry)
+	}
+	for _, name := range []string{"2026-01-03-example-second-choice.md", "2026-01-04-example-third-choice.md"} {
+		write(t, filepath.Join(dir, "blueprints/decisions", name), syncIndexEntries[0].text)
+	}
+	refused := refusedBy(t, "a board past its tier")
+	if len(refused) != 1 || refused[0].Kind != studioindex.PastLimit || refused[0].File != "tracks/plan.toml" ||
+		!strings.HasPrefix(refused[0].Text, "the board the sync writes from it, tracks/plan.md, is ") || !strings.HasSuffix(refused[0].Text, "past the board tier's 3 lines and 1000 characters") ||
+		refused[0].Mend != "shrink it by ending, dropping, or merging tracks, then sync again" {
+		t.Errorf("refused %+v", refused)
+	}
+	unmoved(t, dir, remote, head, pushed)
+	for _, index := range []string{"blueprints/decisions/index.md", "tracks/index.md", "tracks/plan.md"} {
+		if _, err := os.Lstat(filepath.Join(dir, index)); err != nil {
+			t.Errorf("%s was not left in the folder: %v", index, err)
+		}
+	}
+	index, err := os.ReadFile(filepath.Join(dir, "blueprints/decisions/index.md"))
+	if err != nil || strings.Count(string(index), "\n") <= 7 {
+		t.Fatalf("the decisions' index is within the tier, and proves nothing: %q, %v", index, err)
+	}
+	if staged := testutil.GitOut(t, dir, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("the sync staged:\n%s", staged)
+	}
+	// Again, with the decisions' index the last sync left past its tier in
+	// the folder: the board alone is refused.
+	if again := refusedBy(t, "a board past its tier, again"); len(again) != 1 || again[0].File != "tracks/plan.toml" {
+		t.Errorf("refused again %+v", again)
+	}
+
+	// The board past its tier, committed and pushed by hand, is held by
+	// origin's last commit: a later change that leaves it alone goes through.
+	testutil.Git(t, dir, "add", "-A")
+	testutil.Git(t, dir, "commit", "-q", "-m", "by hand")
+	testutil.Git(t, dir, "push", "-q", remote, "HEAD:main")
+	write(t, filepath.Join(dir, "blueprints/notes.md"), "a note\n")
+	runSync(t, false)
+	if got := testutil.GitOut(t, remote, "show", "main:blueprints/notes.md"); got != "a note" {
+		t.Errorf("the note pushed: %q", got)
+	}
+}
+
+// A name the last synced commit does not hold, anywhere in the studio, is
+// refused past 64 characters, a new file's counted without its extension, a
+// new folder's whole, and a renamed file's by its new name, each naming the
+// path and the rename; a long name origin's last commit holds is not judged
+// when its file changes.
+func TestTheSyncRefusesANewNamePast64Characters(t *testing.T) {
+	dir, seed, remote := indexSyncStudio(t)
+	held := "blueprints/notes/" + strings.Repeat("h", 70) + ".md"
+	write(t, filepath.Join(seed, held), "held\n")
+	write(t, filepath.Join(seed, "blueprints/notes/short.md"), "short\n")
+	pushFromSeed(t, seed)
+	runSync(t, false)
+	write(t, filepath.Join(dir, held), "held, and changed\n")
+	runSync(t, false)
+	head, pushed := testutil.GitOut(t, dir, "rev-parse", "HEAD"), testutil.GitOut(t, remote, "rev-parse", "main")
+
+	long := strings.Repeat("a", 65)
+	write(t, filepath.Join(dir, "research", long+".md"), "---\ntrack: first\ndate: 2026-01-02\n---\n# Report\n")
+	write(t, filepath.Join(dir, "blueprints", long, "index.md"), "# Folder\n")
+	write(t, filepath.Join(dir, "blueprints/notes", strings.Repeat("w", 64)+".md"), "within\n")
+	refused := refusedBy(t, "new names past 64 characters")
+	got := map[string]string{}
+	for _, p := range refused {
+		if p.Kind != studioindex.LongName || p.Mend != "rename it within 64 characters, then sync again" {
+			t.Errorf("%+v", p)
+		}
+		got[p.File] = p.Text
+	}
+	if len(got) != 2 || got["research/"+long+".md"] != "its file's name, counted without its extension, is 65 characters, past the 64 a name new to the studio may hold" ||
+		got["blueprints/"+long] != "its folder's name, counted whole, is 65 characters, past the 64 a name new to the studio may hold" {
+		t.Errorf("refused %v", got)
+	}
+	unmoved(t, dir, remote, head, pushed)
+	for _, gone := range []string{filepath.Join("research", long+".md"), filepath.Join("blueprints", long)} {
+		if err := os.RemoveAll(filepath.Join(dir, gone)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	renamed := "blueprints/notes/" + strings.Repeat("r", 65) + ".md"
+	testutil.Git(t, dir, "mv", "blueprints/notes/short.md", renamed)
+	refused = refusedBy(t, "a file renamed past 64 characters")
+	if len(refused) != 1 || refused[0].Kind != studioindex.LongName || refused[0].File != renamed {
+		t.Errorf("refused %+v", refused)
+	}
+	testutil.Git(t, dir, "mv", renamed, "blueprints/notes/kept.md")
+	runSync(t, false)
+	if got := testutil.GitOut(t, remote, "show", "main:blueprints/notes/kept.md"); got != "short" {
+		t.Errorf("the rename pushed: %q", got)
+	}
+}
+
+// A file the size limits judged and changed between the check and the commit
+// is refused once staged, as the checked folders' files are: nothing is
+// committed or pushed, and the next sync judges it as it stands.
+func TestTheSyncRefusesAFileItsLimitsJudgedChangedBeforeTheCommit(t *testing.T) {
+	dir, _, remote := indexSyncStudio(t)
+	head, pushed := testutil.GitOut(t, dir, "rev-parse", "HEAD"), testutil.GitOut(t, remote, "rev-parse", "main")
+	glossary := "blueprints/domain/glossary.md"
+	write(t, filepath.Join(dir, glossary), "# Glossary\n")
+	afterCheck = func() { write(t, filepath.Join(dir, glossary), lines(500)) }
+	t.Cleanup(func() { afterCheck = func() {} })
+	out, warned, err := trySync(t, false)
+	afterCheck = func() {}
+	if err == nil || !strings.Contains(err.Error(), "the studio changed while the sync ran") || strings.Count(out, "refused ") != 1 ||
+		!strings.Contains(out, "refused "+glossary+": it was changed since the check") {
+		t.Fatalf("a judged file changed between the check and the commit: %v\n%s%s", err, out, warned)
+	}
+	unmoved(t, dir, remote, head, pushed)
+	refused := refusedBy(t, "the file past its tier, judged as it stands")
+	if len(refused) != 1 || refused[0].File != glossary || refused[0].Kind != studioindex.PastLimit {
+		t.Errorf("refused %+v", refused)
+	}
+}

@@ -1,0 +1,42 @@
+# What saasy's gate runs to check the Builder's work in this repository. The
+# gate reads this file from the base commit, not from the branch it is
+# judging: a change here applies from the next run after it is merged. Keep
+# the keys; change the values. A key the gate does not know is refused.
+#
+# Each command is one line, split on spaces and run with no shell, offline,
+# inside the gate's sandbox: anything that needs a shell goes into a script or
+# a make target. An empty command is not run, and every command starts empty:
+# the repository's first ticket fills them with what it is built by, so that
+# no run fails on a command the repository does not have. How to run each one
+# by hand is in the repository's root AGENTS.md.
+#
+# A pattern with no slash inside it matches at any depth ("*_test.go",
+# "testdata/"); one with a slash is matched from the repository's top folder
+# ("internal/regression/"); a trailing slash names a folder and everything
+# under it; ** stands for any number of folders.
+
+# The test command, such as "make test". It must pass on the branch, and the
+# new and changed test files must make it fail on the base commit.
+test = ""
+
+# Further test commands, each run after test in a stage of its own and laid
+# over the base commit as test is, such as ["make test-integration"].
+test_tiers = []
+
+# The lint command, such as "make lint".
+lint = ""
+
+# The type-check command.
+typecheck = ""
+
+# Patterns of the files that are tests. The pull request lists every test file
+# a run modifies or deletes.
+test_files = ["*_test.go"]
+
+# Patterns of regression tests a Builder may not modify or delete without a
+# test_allowance on its ticket.
+protected = []
+
+# Leave empty: tests that need Docker, a database, or the network have no gate
+# tier yet, and the gate refuses a list here.
+gate_only = []

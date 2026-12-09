@@ -1,0 +1,177 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/config"
+)
+
+// asMainVar, set, has the test binary run main as saasy runs it, on the
+// arguments it was started with, its tree holding the stand-ins as well.
+const asMainVar = "SAASY_TEST_AS_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(asMainVar) != "" {
+		commands = func(out *cli.Output) *cobra.Command {
+			root := newRoot(out)
+			root.AddCommand(standIns(out)...)
+			return root
+		}
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// standIns are the commands main runs in a test: one that says it is waiting
+// and ends with its context, one that fails, and one that ends with a status
+// of its own.
+func standIns(out *cli.Output) []*cobra.Command {
+	return []*cobra.Command{
+		{Use: "wait-stand-in", RunE: func(cmd *cobra.Command, _ []string) error {
+			fmt.Fprintln(out.Stdout, "waiting")
+			<-cmd.Context().Done()
+			return cmd.Context().Err()
+		}},
+		{Use: "fail-stand-in", RunE: func(*cobra.Command, []string) error {
+			return errors.New("the stand-in's own error")
+		}},
+		{Use: "exit-stand-in", RunE: func(*cobra.Command, []string) error {
+			return &cli.Exit{Code: 3, Text: "the stand-in's own words"}
+		}},
+	}
+}
+
+// asMain is the test binary started as saasy, main and all, on args, with a
+// config root and a home folder of its own, from a terminal.
+func asMain(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, args...)
+	cmd.Env = append(os.Environ(), asMainVar+"=1", config.EnvHome+"="+t.TempDir(), "HOME="+t.TempDir(), config.EnvSession+"=")
+	return cmd
+}
+
+// ended is how a command main ran ended: its status, and what it printed.
+type ended struct {
+	status         int
+	stdout, stderr string
+}
+
+// runAsMain runs the test binary as saasy on args to its end.
+func runAsMain(t *testing.T, args ...string) ended {
+	t.Helper()
+	cmd := asMain(t, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		t.Fatal(err)
+	}
+	return ended{cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()}
+}
+
+// An interrupt, a terminate, and a hang-up each end the running command
+// through its context, as an interrupt does: the command sees its context
+// end, its error is said, and saasy exits 1, where a signal saasy did not
+// take would end the process with no word said.
+func TestAnInterruptATerminateAndAHangUpEachEndACommandAsAnInterruptDoes(t *testing.T) {
+	signalled := func(sig syscall.Signal) ended {
+		t.Helper()
+		cmd := asMain(t, "wait-stand-in")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		stop := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
+		defer stop.Stop()
+		if line, err := bufio.NewReader(out).ReadString('\n'); line != "waiting\n" {
+			t.Fatalf("the stand-in said %q, %v", line, err)
+		}
+		if err := cmd.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+		_ = cmd.Wait()
+		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return ended{status: -int(ws.Signal()), stderr: stderr.String()}
+		}
+		return ended{status: cmd.ProcessState.ExitCode(), stderr: stderr.String()}
+	}
+	interrupt := signalled(syscall.SIGINT)
+	if interrupt != (ended{status: 1, stderr: "error: context canceled\n"}) {
+		t.Fatalf("an interrupt: %+v; want the command's context ended, said, and status 1", interrupt)
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
+		if got := signalled(sig); got != interrupt {
+			t.Errorf("%v: %+v; want it ended as an interrupt ends it, %+v", sig, got, interrupt)
+		}
+	}
+}
+
+// An error that is no status of a command's own is said once on standard
+// error as "error: <text>", with --json as without, nothing on standard
+// output, and saasy exits 1; a flag cobra refuses is said the same way, with
+// no usage text.
+func TestAnErrorIsSaidOnceAsErrorAndExitsOneWithJSONOrNot(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"a command's error", []string{"fail-stand-in"}, "error: the stand-in's own error\n"},
+		{"a command's error under --json", []string{"fail-stand-in", "--json"}, "error: the stand-in's own error\n"},
+		{"a flag refused", []string{"version", "--no-such-flag"}, "error: unknown flag: --no-such-flag\n"},
+		{"a flag refused under --json", []string{"--json", "version", "--no-such-flag"}, "error: unknown flag: --no-such-flag\n"},
+	} {
+		if got := runAsMain(t, c.args...); got != (ended{status: 1, stderr: c.want}) {
+			t.Errorf("%s: %+v; want status 1 and standard error %q alone", c.name, got, c.want)
+		}
+	}
+}
+
+// A status of a command's own says its text on standard error as the
+// command wrote it, with no prefix, --json or not, and saasy exits with its
+// code; standard output on a terminal, the null device standing in for one,
+// colours none of it.
+func TestAStatusOfACommandsOwnSaysItsTextAsItIsAndExitsWithItsCode(t *testing.T) {
+	for _, args := range [][]string{{"exit-stand-in"}, {"exit-stand-in", "--json"}} {
+		if got := runAsMain(t, args...); got != (ended{status: 3, stderr: "the stand-in's own words\n"}) {
+			t.Errorf("%q: %+v; want status 3 and the text alone", args, got)
+		}
+	}
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	if !cli.DetectColor(null) {
+		t.Fatalf("the null device is no character device here; the row proves nothing")
+	}
+	cmd := asMain(t, "exit-stand-in")
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = null, &stderr
+	_ = cmd.Run()
+	if cmd.ProcessState.ExitCode() != 3 || stderr.String() != "the stand-in's own words\n" {
+		t.Errorf("standard output a terminal: status %d, %q", cmd.ProcessState.ExitCode(), stderr.String())
+	}
+}

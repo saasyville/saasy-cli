@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/pause.v4.schema.json",
+  "title": "saasy project pause, version 4",
+  "description": "The project's pause, pause.json at the root of a project's records repo: version 3's shape, at the version tickets and run records share.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "by", "machine", "at", "reason"],
+  "properties": {
+    "schema_version": { "const": 4 },
+    "by": { "$ref": "pause.v3.schema.json#/properties/by" },
+    "machine": { "$ref": "pause.v3.schema.json#/properties/machine" },
+    "at": { "$ref": "pause.v3.schema.json#/properties/at" },
+    "reason": { "$ref": "pause.v3.schema.json#/properties/reason" }
+  }
+}

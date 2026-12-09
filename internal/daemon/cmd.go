@@ -1,0 +1,672 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"os"
+	"os/signal"
+	"slices"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/passphrase"
+	"github.com/saasyville/saasy-cli/internal/pin"
+	"github.com/saasyville/saasy-cli/internal/policy"
+	"github.com/saasyville/saasy-cli/internal/run"
+	"github.com/saasyville/saasy-cli/internal/servelock"
+	"github.com/saasyville/saasy-cli/internal/vcs"
+)
+
+// RegisterCommands adds `serve` and `serve status` to the root. version is
+// saasy's own, written into the lease.
+func RegisterCommands(root *cobra.Command, out *cli.Output, version string) {
+	serve := newServeCmd(out, version)
+	serve.AddCommand(newStatusCmd(out))
+	root.AddCommand(serve)
+}
+
+func newServeCmd(out *cli.Output, version string) *cobra.Command {
+	var projectName string
+	var take bool
+	cmd := &cobra.Command{
+		Use:         "serve",
+		Annotations: map[string]string{cli.OwnSecrets: "read at its start"},
+		Short:       "Run the project's daemon: hold its lease and start its runs",
+		Long: `Run in the foreground until stopped. The daemon takes the project's lease at
+the records remote, one per project across every machine, renews it every ten
+minutes for thirty, and releases it when it is stopped with Ctrl-C or SIGTERM.
+A second machine's daemon refuses while the lease is held, naming the holder,
+and takes the lease once the first has stopped. A lease that has run out with
+its holder unreachable is taken only with --take: a holder that has only lost
+its network is still running its children. It is started from a terminal:
+it is refused wherever SAASY_SESSION is set to any value but the empty one,
+before it reads a secret or moves anything.
+
+Every minute, and at once when a saasy ticket command or saasy pause or
+unpause on this machine has written, it pulls the records, reads the charter
+at its origin's commit, and starts a run for each task at ready or at
+changes_requested whose dependencies are done and whose builder is
+registered, free (no ticket of its, nor of another builder on its repository,
+claimed, in progress, or verifying on any machine, and no run of either going
+here), and not paused here, one per builder and one per repository at a time,
+another repository's task taking the turn meanwhile, and at most max_runs
+runs at once (the [daemon] table of the config; 2 by default): a builder's
+turn goes to its first task at changes_requested where it has one, a branch
+a person has read, before any of its at ready, and else to its first at
+ready, first meaning urgent first, then by priority, then the oldest; the
+turns are taken in the order of the tasks they go to. A run is a child
+` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started
+from the program file this daemon started from: after a make install, no run
+starts until the daemon is restarted. A run that is refused before it claims
+holds its ticket until the ticket changes, the charter moves, or the daemon
+restarts; the reason is in the log. A charter with uncommitted changes, or
+one that has diverged from or is ahead of its origin, holds every run. A run
+whose code host does not hold the rule that keeps the run's identity from
+merging into the base branch, the weaker mode, is refused so unless the
+Builder's entry in the charter says unattended_in_weaker_mode = true.
+
+Every Builder names its account, which this machine's config maps in
+[accounts.<server>.<name>] to a login among the accounts of the server its
+harness reaches; a Builder whose account this config lacks on that server,
+or whose secret is not here, is not picked, said once with what to write. A
+Codex Builder on an openai account of kind subscription, Sign in with
+ChatGPT (saasy login chatgpt), runs on the ChatGPT plan only while its
+sign-in is recorded and readable, its tokens kept, plan usage granted, and
+its consent to background use given, else it is not picked, said once with
+which and how to mend it; its run is handed no key, its broker reading the
+account's latest access token from the credentials folder.
+
+It renews each such sign-in at OpenAI's token endpoint, one renewal at a
+time per account under the account's lock in the credentials folder's
+chatgpt/, passing over an account a sign-in or a removal holds: 15 minutes
+before its access token's expiry while a run uses the account or the pick
+is about to start one, and 7 days after its last sign-in or renewal
+otherwise, so that a sign-in serving no run does not lapse. The pick starts
+no run on an account whose access token expires within 15 minutes and could
+not be renewed. A run whose broker found the account's access token stale,
+whether a 401 with no newer token within the broker's wait of two and a
+half minutes, another 401 on the newer token, or a sign-in the broker
+cannot read, holds nothing: its ticket goes again, and the sign-in is
+renewed at once, whether due or not and past a failure's wait. A renewal
+OpenAI answers invalid_grant holds the account's Builders
+until a sign-in after it is recorded, and nothing else holds them so but a
+403 at a run's broker; any other failure is said and tried again after the
+trouble hold's growing wait. With the folder sealed and closed nothing is
+renewed, and the account's Builders are not picked, said. A run started by
+hand is no run of the daemon's, and no renewal is made for it.
+
+A run's end holds its
+server or its account, by what its record says, an account by its server and
+its name, so that two accounts of one name on two servers never share a
+hold: the server's passing trouble (an overload, a stream cut short, an
+error answer, a rate limit) holds the server from two minutes, doubling to
+thirty; a usage window the account spent holds the account until its reset
+and a minute; a refused api_key account, its key refused or, for Codex, its
+quota spent, until saasy serve is started again, since its secret is read
+only here, said as an error naming the account and the secret; a Sign in
+with ChatGPT account whose sign-in OpenAI refused, invalid_grant on a
+renewal or a 403 at a run's broker, until a sign-in after it is recorded;
+and a ChatGPT plan at its usage limit until the model answers a tiny test
+request on it, completed or cut short, sent on the account's access token,
+renewed first where it is about to expire, every hour for a day from the
+hold's start, then every six hours to a week, then not again until a
+sign-in after the hold's start or saasy serve is started again, never by
+an API key in its place. A Builder whose server or account is held is not
+picked and its gate-again not started, while every other is; each hold's
+start and lift is said once, and saasy serve status prints those in force. A
+Codex run's end is read from its broker's record: the server is held only for
+a session it ended, and a session that reached a result is an answer,
+whatever Codex retried past on the way.
+
+Every tick, before the pick, and while the project is paused or a hold
+stands too, it reads the hosts table from the config again and asks the host
+about each pull request a run on this machine opened whose ticket is in
+review or has changes requested, each at most once in five minutes: a merge
+moves the ticket to done, a close without merging to failed, and a review
+that requests changes moves a ticket in review to changes_requested when the
+host confirms its author holds write or more on the repository, the author is
+not the run's own login, and the Builder's entry in the charter names the
+author among its reviewers when it names any. That move starts the ticket's
+next round, its rounds raised by one, round 1 being its opening pull
+request; a round past the Builder's rounds_before_approval (2 by default, in
+its table of the charter) waits for the Chief, the ticket written blocked in
+that move and watched for a merge or a close, until saasy ticket approve or a
+close, and every other run of the ticket goes on inside its round. Every
+claim of a round that waits is held the same way. Every other review is passed
+over; the ticket's last_review moves to each review read up to and including
+the one acted on, and not at all while the ticket waits at
+changes_requested, so the round answers the review it marks; nothing of a
+review's text is written anywhere. A host the config gained whose secret
+was not set when the daemon started is skipped until it is restarted with the
+variable set.
+
+It takes the secrets a run takes, by name, from its environment, and one the
+environment lacks from the credentials folder's secrets/<NAME>, and is
+refused at start, naming the host, the mode, and the variable, when a host of
+the machine's hosts table lacks what its mode needs:
+
+` + run.SecretsHelp + `
+
+` + run.HostsHelp + `
+
+Where the machine's credentials folder is sealed (saasy credentials encrypt),
+it asks for the folder's passphrase at its start on the terminal, three tries
+and then it ends, nothing started, and holds the key it opens. With no
+terminal it starts with the folder closed and says so: a secret only the
+sealed folder holds is then not found, until it is started again on a
+terminal. A host's refuses the start, as a missing one does, and an account's
+keeps the account's Builders' tickets from being picked, each refusal saying
+that the folder holds it sealed and is closed. It holds the folder's lock,
+shared, for as long as it runs, so that saasy credentials encrypt and
+decrypt are refused meanwhile.
+
+For each host in app mode it asks GitHub at start who the App is, with a
+token the App's key signs, and does not start, naming the host, when GitHub
+does not take the key, or when the host's table names an App saasy cannot
+ask about (no client ID, a host other than github.com), which no wait mends,
+and on nothing else: when GitHub is not reached,
+answers with a server error, or does not answer in time, the daemon starts,
+says so as a warning in the host's line, and every run asks GitHub again
+before its claim. It says at start, per host, "host <name>: <kind>,
+<mode>", and nothing of any secret; in app mode the mode is followed by the
+App's client ID, which is not one, that its key was read and taken by
+GitHub, and the App's bot, or "its key read; GitHub not reached at start:"
+and why. It hands each child the secrets it holds, the App's key by its
+value whichever way it came, and the credentials folder's key where it
+opened it, on a pipe the child inherits and reads once at its start, never
+in the child's environment, which holds none of the secrets' variables; a
+pipe it cannot write starts no child, and it says so. Each child reads the
+hosts table again at its start; each run sends GitHub's API the
+credential of its host's mode itself, GH_TOKEN in token mode and a token
+minted for its repository alone in app mode, and no host CLI is run by the
+daemon or its runs. It logs JSON lines
+to the daemon log under the config root, reopened on SIGHUP, and the same in
+text here when this is a terminal; what each run says is in the log under its
+ticket, with every secret the daemon holds taken out. On Ctrl-C or SIGTERM it stops its runs by
+their process groups, waits for each to record its failure and return its
+ticket, kills what is left after twenty-two minutes, releases the lease, and
+exits. A second Ctrl-C kills the runs and their sessions at once, leaving
+each run's clone, with the commits it holds that origin does not, spared for
+a person, and exits without releasing the lease, which then runs out by
+itself.
+
+Started after a daemon of the project was killed on this machine, it takes up
+the runs that one left going, found by the builders' run locks: a run a
+daemon started is adopted once its process is confirmed, and is held to its
+bound, stopped with the others, and judged at its end; a run started by hand,
+or one whose process is not confirmed, is left alone, and its builder is busy
+until its lock frees. A ticket a run of this machine left claimed, in
+progress, or verifying with no process going is failed, once what is left of
+the run's session is stopped (its process group, after the group's command
+lines are found to name the run), and is tried again as a failed run of the
+daemon's is. On every tick, a ticket whose run started more than its
+run_timeout and thirty minutes ago, on any machine, is failed.
+
+At its start it moves the machine's config from its old place, config.toml
+under the config root, into its own folder, config/, once every project's
+workspace closes that folder, and says so; with a workspace not yet written
+so, it starts on the old place and says to run ` + "`saasy charter sync`" + `, the one
+other command that moves it. Once the file is in its folder, a file whose
+accounts table is in the shape before this one, [accounts.<name>] with its
+server, is written again as [accounts.<server>.<name>], every account
+keeping its name, kind, and secret, and it says so; every
+command reads either shape until then.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// The daemon is the Chief's: a session's shell may not start one,
+			// its marker the Architect's value or another that is not empty,
+			// and the serve lock on the floor refuses it anyway.
+			if config.InSession() {
+				return fmt.Errorf("saasy serve is not started from the Architect's session or any other (%s is set); start it from a terminal, where %s is not set", config.EnvSession, config.EnvSession)
+			}
+			// First, so that nothing started below inherits them.
+			sources := run.SecretSources()
+			secrets, err := run.SecretsFromEnv()
+			if err != nil {
+				return err
+			}
+			root, err := config.Root()
+			if err != nil {
+				return err
+			}
+			p := config.Paths{Root: root}
+			// The config into its own folder, and its accounts table into its
+			// new shape: a daemon still running an older binary keeps its file
+			// until it is restarted, which is here, and a workspace whose floor
+			// does not close the folder yet keeps it where it is.
+			if said, err := config.Move(p, policy.ClosesConfigDir); err != nil {
+				return err
+			} else if said != "" {
+				fmt.Fprintln(out.Stderr, said)
+			}
+			cfg, err := config.Read(p)
+			if err != nil {
+				return err
+			}
+			// The secrets of the accounts the config names, each by its name,
+			// before anything is started.
+			if err := secrets.AccountsFromEnv(cfg.AccountSecrets(), &sources); err != nil {
+				return err
+			}
+			// The credentials folder's refusals, before anything is started,
+			// its key opened where it is sealed, then the secrets it holds,
+			// the third place.
+			folder, closed, release, err := credentialsAtStart(cmd.Context(), p, cfg, &secrets, sources)
+			if err != nil {
+				return err
+			}
+			defer release()
+			// What each host of the machine's table needs, before anything
+			// is taken.
+			hosts := cfg.CodeHosts()
+			if err := secrets.Check(hosts); err != nil {
+				return err
+			}
+			if cfg.Pin == nil {
+				return fmt.Errorf("this machine has no pin, so no daemon starts on it: a run starts the vendor CLI, the sandbox runtime, and its interpreter from files that were pinned after the real-CLI tests passed on them. `saasy pin` shows what is installed; `saasy pin set` pins it")
+			}
+			name, proj, err := config.ProjectFor(cfg, projectName)
+			if err != nil {
+				return err
+			}
+			level, err := config.ParseLogLevel(cfg.LogLevel)
+			if err != nil {
+				return err
+			}
+			logFile, err := openLogFile(p.DaemonLog())
+			if err != nil {
+				return err
+			}
+			defer logFile.Close()
+			handlers := []slog.Handler{slog.NewJSONHandler(logFile, &slog.HandlerOptions{Level: level})}
+			if isTerminal(out.Stderr) {
+				handlers = append(handlers, cli.NewLogHandler(out.Stderr, level))
+			}
+			log := slog.New(newScrubHandler(secrets.Redact, handlers...))
+			// Every package's diagnostics go to the daemon's log while it
+			// serves, the secrets' sources first.
+			slog.SetDefault(log)
+			run.SaySources(sources)
+			if closed != "" {
+				log.Warn(closed)
+			}
+
+			// A hang-up reopens the log instead of stopping the daemon, which
+			// may run headless, under a terminal multiplexer: the shared
+			// handling of main, which takes a hang-up for an interrupt, is
+			// undone for it here. The first
+			// interrupt or SIGTERM ends ctx and the daemon stops cleanly; a
+			// second exits at once.
+			signal.Reset(syscall.SIGHUP)
+			hup := make(chan os.Signal, 1)
+			signal.Notify(hup, syscall.SIGHUP)
+			stop := make(chan os.Signal, 2)
+			signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+			// The wake: a command on this machine that wrote the records
+			// (servelock.Wake). A signal taken while a tick runs is one
+			// more tick after it; several are one.
+			woken := make(chan os.Signal, 1)
+			signal.Notify(woken, servelock.WakeSignal)
+			wake := make(chan struct{}, 1)
+			go coalesce(woken, wake)
+			defer signal.Stop(hup)
+			defer signal.Stop(stop)
+			defer signal.Stop(woken)
+			children := NewChildren()
+			go handleSignals(hup, stop, logFile.Reopen, children.KillAll, os.Exit, log)
+
+			pinned := *cfg.Pin
+			err = startServe(cmd.Context(), Options{
+				Paths: p, Project: name, Proj: proj, Take: take, Version: version,
+				VerifyPin: func() error { return pin.Verify(p, pinned) },
+				Secrets:   secrets, Credentials: folder, Hosts: hosts, AskApp: run.AskApp(version, secrets), HostFor: run.HostFor(version, secrets),
+				Cap: cfg.Daemon.Cap(), Children: children, Wake: wake,
+				Log: log,
+			})
+			if err != nil {
+				// Printed by main outside the scrubber: scrubbed here.
+				return errors.New(secrets.Redact(err.Error()))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&projectName, "project", "", "project name (optional when only one project is registered)")
+	cmd.Flags().BoolVar(&take, "take", false, "take over a lease that has run out though another machine holds it")
+	return cmd
+}
+
+// startServe is the daemon serve starts once its checks have passed (Serve);
+// a test stands in for it.
+var startServe = Serve
+
+// coalesce hands each wake signal on to wake, which holds one: a signal taken
+// while a tick runs is one more tick after it, and several are one. It ends
+// when woken is closed.
+func coalesce(woken <-chan os.Signal, wake chan<- struct{}) {
+	for range woken {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// openKey is how serve opens the credentials folder's key on its terminal
+// (passphrase.Opener), nil with none; a test stands in for it.
+var openKey = passphrase.Opener
+
+// credentialsAtStart is serve's read of the credentials folder: the folder's
+// lock taken shared, held until release is called as serve ends, so that
+// encryption is not turned on or off while it runs; the start's refusals,
+// the folder's key opened at the start where it is sealed and there is a
+// terminal (openKey, which gives passphrase.Tries tries and then ends the
+// start with its error, nothing started), and the secrets it holds. With no
+// terminal the folder is left closed, and closed is the line the log says
+// once it is set: a sealed secret it alone holds is then not found. Where a
+// host needs it, Check refuses the start for it as for a missing one, naming
+// the folder; where an account names it, the start goes on and the pick
+// passes over that account's Builders, naming the folder too. A folder not
+// there at the start holds no lock: one made later is held by none.
+func credentialsAtStart(ctx context.Context, p config.Paths, cfg *config.Config, secrets *run.Secrets, sources []run.Source) (folder credentials.Folder, closed string, release func(), err error) {
+	held, release, err := credentials.For(p, cfg).Share(ctx)
+	if err != nil {
+		return folder, "", nil, err
+	}
+	folder, err = secrets.FromMachine(ctx, p, cfg, sources, run.Opener{Open: openKey(), AtStart: true})
+	if err == nil && folder.Key == nil {
+		var sealing credentials.Sealing
+		if sealing, err = held.Sealing(); err == nil && sealing == credentials.Sealed {
+			closed = fmt.Sprintf("the credentials folder %s is sealed, and closed, since saasy serve was started with no terminal to ask its passphrase at: a secret it alone holds is not found until saasy serve is started again on a terminal, and a Builder whose account names one is not picked", cli.WrittenOut(folder.Dir))
+		}
+	}
+	if err != nil {
+		release()
+		return folder, "", nil, err
+	}
+	return folder, closed, release, nil
+}
+
+// handleSignals is the daemon's signal loop: a hang-up reopens the log; the
+// first stop is logged and left to the context the command runs under,
+// which main ends on the same signal; a second stop kills the children at
+// once through kill and exits through exit, without releasing the lease.
+func handleSignals(hup, stop <-chan os.Signal, reopen func() error, kill func(), exit func(int), log *slog.Logger) {
+	stopping := false
+	for {
+		select {
+		case <-hup:
+			if err := reopen(); err != nil {
+				log.Error("the daemon log could not be reopened", "error", err.Error())
+			} else {
+				log.Info("log reopened")
+			}
+		case sig := <-stop:
+			if !stopping {
+				stopping = true
+				log.Info("stop asked; stopping the runs, then releasing the lease", "signal", sig.String())
+				continue
+			}
+			log.Error("a second stop; the runs are killed and the daemon exits at once without releasing the lease, which runs out by itself", "signal", sig.String())
+			kill()
+			exit(130)
+			return
+		}
+	}
+}
+
+// isTerminal reports whether w is a terminal.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func newStatusCmd(out *cli.Output) *cobra.Command {
+	var projectName string
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Say who holds the project's lease, since when, and until when",
+		Long: `Read the project's lease at the records remote, from any machine, and
+change nothing: whether it is held, by which machine and process, since when,
+and until when, and whether it has run out on this machine's clock. A records
+repo with no remote has its lease here. Where the remote cannot be reached or
+the lease fetched, as from the Architect's session, it warns and says the
+lease as this machine's records last fetched it. Then the holds this
+machine's daemon of the project wrote: each in force, with its server,
+account, kind, and until when, a refused login naming the sign-in that
+lifts it, and a ChatGPT plan's limit with OpenAI's message, its next test
+request, and when the tries end, while that daemon holds the lease; otherwise
+the last it wrote, with the time, since a clean stop writes none; or one
+line saying why they could not be read, as from a session. Then it warns of
+each of this machine's anthropic accounts of kind subscription that needs a
+sign-in: one whose folder holds no login file, one with no sign-in recorded
+or one whose recorded sign-in cannot be read, or one whose last was 25 days
+ago or more, naming ` + "`saasy login claude <account>`" + `; then of each Claude
+login of the layout before logins/claude/ left directly in logins/ under
+saasy's root, a folder holding Claude Code's own files or a file of an
+account's times or lock, with how to clear it. Last, one line of each openai
+account of kind subscription, its Sign in with ChatGPT as the credentials
+folder's chatgpt/<account>.json says it, with no passphrase and never a
+value: the ChatGPT account it is signed in as and when, whether plan usage
+was granted, the consent to background use and its time, its last renewal
+and the next one due, and whether its Builders run on the plan, why not
+and how to mend it where they do not; or that it is not signed in, naming
+` + "`saasy login chatgpt <account>`" + `.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := config.Root()
+			if err != nil {
+				return err
+			}
+			p := config.Paths{Root: root}
+			cfg, err := config.Read(p)
+			if err != nil {
+				return err
+			}
+			name, proj, err := config.ProjectFor(cfg, projectName)
+			if err != nil {
+				return err
+			}
+			st, err := readStatus(cmd.Context(), p, name, proj)
+			if err != nil {
+				return err
+			}
+			now := time.Now()
+			full := serveStatus(st, p, name, config.Machine(), now)
+			full.SignIns = signInsSaid(p, cfg, now)
+			full.ChatGPT = chatgptSaid(cmd.Context(), p, cfg)
+			return out.Emit(full, func(w io.Writer) {
+				printStatus(w, out.Color, st, now)
+				printHolds(w, out.Color, full)
+				for _, said := range full.SignIns {
+					fmt.Fprintf(w, "%s %s\n", out.Color.Yellow("warning:"), cli.WrittenOut(said))
+				}
+				for _, said := range full.ChatGPT {
+					fmt.Fprintf(w, "%s %s\n", out.Color.Dim("chatgpt"), cli.WrittenOut(said))
+				}
+			})
+		},
+	}
+	cmd.Flags().StringVar(&projectName, "project", "", "project name (optional when only one project is registered)")
+	return cmd
+}
+
+// readStatus opens the project's records as a held repository and reads the
+// lease, as last fetched where origin cannot be fetched from.
+func readStatus(ctx context.Context, p config.Paths, name string, proj config.Project) (LeaseStatus, error) {
+	actor, machine := config.Actor(), config.Machine()
+	repo := &vcs.Repo{
+		Dir: p.Records(name), Name: actor, Email: actor + "@" + machine, Timeout: leaseSyncTimeout,
+		Held: true, Origin: proj.RecordsRemote,
+	}
+	if err := repo.Guard(ctx); err != nil {
+		return LeaseStatus{}, fmt.Errorf("the records of project %s: %w", name, err)
+	}
+	return ReadLeaseStatusAsFetched(ctx, repo, time.Now())
+}
+
+// ServeStatus is what `saasy serve status` says: the lease, and what this
+// machine's daemon of the project last wrote of its holds (ReadHolds), the
+// time it wrote them, and whether they are in force; or why they could not
+// be read, which costs the command nothing.
+type ServeStatus struct {
+	LeaseStatus
+	// Holds are those in force where HoldsInForce; else the last a daemon
+	// here wrote, which no daemon holding the lease keeps now.
+	Holds          []Hold    `json:"holds"`
+	HoldsInForce   bool      `json:"holds_in_force"`
+	HoldsWrittenAt time.Time `json:"holds_written_at,omitzero"`
+	HoldsUnread    string    `json:"holds_unread,omitempty"`
+	// SignIns are the warnings of this machine's subscription accounts that
+	// need a sign-in, and of the Claude logins of the layout before
+	// logins/claude/ (signInsSaid).
+	SignIns []string `json:"sign_ins"`
+	// ChatGPT is one line of each openai subscription account's Sign in with
+	// ChatGPT (chatgptSaid).
+	ChatGPT []string `json:"chatgpt_sign_ins"`
+}
+
+// chatgptSaid is one line of each openai subscription account of the
+// config, its Sign in with ChatGPT as its one reader judges it in the
+// credentials folder (credentials.Folder.MayRunInBackground), with no
+// passphrase and never a value, its last renewal and the next one due among
+// it (credentials.ChatGPTState.Said); or, from the Architect's session, to
+// which the credentials folder is closed, one line saying none is looked at
+// there.
+func chatgptSaid(ctx context.Context, p config.Paths, cfg *config.Config) []string {
+	said := []string{}
+	openai := cfg.Accounts[config.ServerOpenAI]
+	for _, name := range slices.Sorted(maps.Keys(openai)) {
+		switch {
+		case openai[name].Kind != config.AccountSubscription:
+		case config.ArchitectSession():
+			return []string{"whether an openai subscription account is signed in with ChatGPT is not looked at from the Architect's session, to which the credentials folder is closed; `saasy credentials list` in your own terminal says"}
+		default:
+			key := config.AccountKey{Server: config.ServerOpenAI, Name: name}
+			said = append(said, "account "+key.String()+": "+credentials.For(p, cfg).MayRunInBackground(ctx, name).Said(name))
+		}
+	}
+	return said
+}
+
+// signInsSaid are serve status's warnings of each subscription account of
+// the config, among its anthropic accounts, that needs a sign-in at now
+// (credentials.LookAtSignIn), then of each Claude login of the layout before
+// logins/claude/ left in the logins folder (credentials.OldLoginWarnings); or,
+// from the Architect's session, to which the logins folder is closed, none,
+// or one line saying that no subscription account is looked at there.
+func signInsSaid(p config.Paths, cfg *config.Config, now time.Time) []string {
+	said := []string{}
+	anthropic := cfg.Accounts[config.ServerAnthropic]
+	for _, name := range slices.Sorted(maps.Keys(anthropic)) {
+		switch {
+		case anthropic[name].Kind != config.AccountSubscription:
+		case config.ArchitectSession():
+			return []string{"whether a subscription account needs a sign-in is not looked at from the Architect's session, to which the logins folder is closed; `saasy credentials list` in your own terminal says"}
+		default:
+			if warning := credentials.LookAtSignIn(p, name, now).Warning; warning != "" {
+				said = append(said, warning)
+			}
+		}
+	}
+	if config.ArchitectSession() {
+		return said
+	}
+	return append(said, credentials.OldLoginWarnings(p)...)
+}
+
+// serveStatus is the lease st with the holds the project's daemon here last
+// wrote: in force only while the daemon that wrote them, of this machine and
+// process, holds the lease unexpired; a file that cannot be read, as from a
+// session, whose boundary closes the project's folder, said with its reason.
+func serveStatus(st LeaseStatus, p config.Paths, project, machine string, now time.Time) ServeStatus {
+	full := ServeStatus{LeaseStatus: st, Holds: []Hold{}}
+	written, err := ReadHolds(p, project)
+	if err != nil {
+		full.HoldsUnread = err.Error()
+		return full
+	}
+	full.HoldsWrittenAt = written.At
+	if h := st.Holder; st.Held && !st.Expired && h != nil && h.Machine == machine && h.PID == written.PID {
+		full.Holds, full.HoldsInForce = written.InForce(now), true
+		return full
+	}
+	full.Holds = written.Holds
+	return full
+}
+
+// printHolds is the holds for a person: each in force with its server, its
+// account and kind, and until when, a subscription account's refused login
+// until a sign-in after its refusal, naming its server's own command, a
+// plan's limit since its start with its next try, when the tries end, and
+// OpenAI's message, and a hold with no end, a refused account's among them,
+// until serve is started again, since the holds are the daemon's memory
+// alone; or the last a stopped daemon here wrote, with that time; or one line
+// saying why they could not be read.
+func printHolds(w io.Writer, c cli.Palette, st ServeStatus) {
+	if st.HoldsUnread != "" {
+		fmt.Fprintf(w, "%s the holds this machine's daemon wrote could not be read: %s\n", c.Yellow("warning:"), cli.WrittenOut(st.HoldsUnread))
+		return
+	}
+	mark := c.Yellow("held")
+	if !st.HoldsInForce && len(st.Holds) > 0 {
+		fmt.Fprintf(w, "%s the holds a daemon here last wrote, at %s; no daemon of this machine's holds them now:\n", c.Dim("stopped"), st.HoldsWrittenAt.UTC().Format(time.RFC3339))
+		mark = c.Dim("was held")
+	}
+	for _, h := range st.Holds {
+		on := "server " + c.Bold(h.Server)
+		if h.Account != "" && h.Account[0] != '@' {
+			on += ", account " + c.Bold(h.Account)
+		}
+		until := "until saasy serve is started again"
+		login := "claude"
+		if h.Server == config.ServerOpenAI {
+			login = "chatgpt"
+		}
+		switch {
+		case h.Kind == HoldRefusedLogin:
+			until = "until a sign-in after " + h.RefusedAt.UTC().Format(time.RFC3339) + " (`saasy login " + login + " " + h.Account + "`)"
+		case h.Kind == HoldPlanLimit:
+			next := "the tries ended " + h.TriesEnd.UTC().Format(time.RFC3339) + ", none more until a person acts"
+			if !h.Until.IsZero() {
+				next = "its next test request " + h.Until.UTC().Format(time.RFC3339) + ", the tries ending " + h.TriesEnd.UTC().Format(time.RFC3339)
+			}
+			until = fmt.Sprintf("since %s, %s; OpenAI said %q; a test request the model answers, a sign-in after its start (`saasy login chatgpt %s`), or saasy serve started again lifts it", h.Since.UTC().Format(time.RFC3339), next, h.Message, h.Account)
+		case !h.Until.IsZero():
+			until = "until " + h.Until.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(w, "%s %s: %s, %s (%s)\n", mark, on, h.Kind, until, cli.WrittenOut(h.Reason))
+	}
+}
+
+// printStatus is the lease for a person, the warning's text, git's among it,
+// written out.
+func printStatus(w io.Writer, c cli.Palette, st LeaseStatus, now time.Time) {
+	if st.FetchWarning != "" {
+		fmt.Fprintf(w, "%s %s\n", c.Yellow("warning:"), cli.WrittenOut(st.FetchWarning))
+	}
+	switch {
+	case st.Unknown:
+		fmt.Fprintf(w, "%s this clone holds no lease, and origin could not be read\n", c.Yellow("unknown"))
+	case !st.Held:
+		fmt.Fprintf(w, "%s nobody holds the lease\n", c.Green("free"))
+	case st.Holder == nil:
+		fmt.Fprintf(w, "%s the lease ref points at something that is not a lease: %s\n", c.Red("unreadable"), st.Problem)
+	case st.Expired:
+		fmt.Fprintf(w, "%s %s, process %d, since %s, ran out %s ago (epoch %d, saasy %s)\n", c.Red("expired"), c.Bold(st.Holder.Machine), st.Holder.PID, st.Holder.TakenAt.UTC().Format(time.RFC3339), now.Sub(st.Holder.ExpiresAt).Round(time.Minute), st.Holder.Epoch, st.Holder.Saasy)
+	default:
+		fmt.Fprintf(w, "%s %s, process %d, since %s, until %s (epoch %d, saasy %s)\n", c.Yellow("held"), c.Bold(st.Holder.Machine), st.Holder.PID, st.Holder.TakenAt.UTC().Format(time.RFC3339), st.Holder.ExpiresAt.UTC().Format(time.RFC3339), st.Holder.Epoch, st.Holder.Saasy)
+	}
+}

@@ -1,0 +1,26 @@
+## Goal
+
+Survey this repository and draft its `.saasy/blueprints/` so that a fresh session can orient from the files alone: what the repo does, the conventions a newcomer would violate, the boundaries with other repos, and the gotchas you find on the way. Fill the gate's commands in `.saasy/gate.toml`, draft the repository's risk areas in `.saasy/risk-areas.toml` for the Chief's approval, and write down how the repository is built and tested in a section on testing in its root `AGENTS.md`.
+
+## Inputs
+
+| Source | File | Section | Why |
+|---|---|---|---|
+| repo | `.saasy/blueprints/index.md` | whole | the shape of the knowledge you will draft |
+| repo | `.saasy/gate.toml` | whole | the commands the gate runs, which you will fill |
+| repo | `.saasy/risk-areas.toml` | whole | the risk areas, which you will draft |
+| repo | the build files, README, `AGENTS.md`, and top-level directories | whole | what the repo is |
+
+## Acceptance
+
+- `.saasy/gate.toml` names the commands that test, lint, and type-check this repo, and which files are its tests; each command runs.
+- The repository's root `AGENTS.md`, made if it is missing, has a section on testing: how to build, test, lint, and type-check, what each test tier needs, what cannot run in a Builder's session, and that every test is named for what it checks, never for a spec or a decision.
+- `.saasy/risk-areas.toml` lists under `boundary` the paths of the code that contains an agent's run or keeps a secret, and the file itself, and under `core` the paths of the code whose mistakes corrupt state or a judgement, and of every file whose area the change decides; each pattern names a file the repository holds.
+- `.saasy/blueprints/architecture.md` describes what exists, in under 400 lines, with nothing a reader could infer from the code in ten minutes, and says under its risk areas when a change to a file under `core` rises to boundary.
+- `.saasy/blueprints/contracts.md` lists what other repos depend on here, or states that nothing does.
+- `.saasy/blueprints/index.md` is under 100 lines and points at every file in its folder.
+- Nothing outside `.saasy/` changed but the root `AGENTS.md`'s section on testing.
+
+## Notes
+
+This is a reading ticket, not a refactor. Draft, do not improve. The Chief reviews the draft and the next tickets come from it. The risk areas are the Chief's to approve: name in your summary each path whose area you were unsure of. The root `AGENTS.md` is the repository owners': add the section on testing, and leave the rest of the file as it is.

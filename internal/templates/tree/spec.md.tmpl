@@ -1,0 +1,59 @@
+---
+code: EX
+last-number: 4
+layer: <the layer the area is of>
+keeps-guarantee: <yes or no, on a framework spec alone>
+---
+
+# <The area's title>
+
+One paragraph: the area's purpose, what it does for the people and the programs that rely on it.
+
+- [What failure looks like here](#what-failure-looks-like-here)
+- [Scope](#scope)
+- [Behaviours](#behaviours)
+- [Invariants](#invariants)
+- [Interfaces](#interfaces)
+- [Failure handling](#failure-handling)
+- [Decisions](#decisions)
+- [Open questions](#open-questions)
+
+## What failure looks like here
+
+A few plain sentences on what a user meets when the area breaks.
+
+## Scope
+
+In: what the area covers. Out: what it leaves out, and which living spec covers that.
+
+## Behaviours
+
+- **EX-1** What the area does, one short statement a test can check.
+  - An example: given this, that happens.
+  - Test: `internal/example` `TestWhatTheStatementChecks`
+
+## Invariants
+
+- **EX-2** What always holds in the area, whatever happens.
+  - An example the test checks.
+  - Test: `internal/example` `TestWhatAlwaysHolds`
+
+## Interfaces
+
+- **EX-3** What another program or a person may rely on at the area's edge.
+  - An example the test checks.
+  - Test: `cmd/saasy/testdata/script/example.txtar`
+
+## Failure handling
+
+- **EX-4** What the area does when something it relies on fails.
+  - An example the test checks.
+  - Test: none, ex-0000000
+
+## Decisions
+
+The decisions behind the area, each by its ID with a link to it.
+
+## Open questions
+
+The area's small open items, with no ID: an item leaves when a ticket takes it.

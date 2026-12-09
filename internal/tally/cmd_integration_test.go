@@ -1,0 +1,297 @@
+//go:build integration
+
+package tally
+
+import (
+	"bytes"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/testutil"
+	"github.com/saasyville/saasy-cli/internal/vcs"
+)
+
+// tree is every file under dir by its path, with its bytes and mode.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		info, _ := d.Info()
+		files[path] = info.Mode().String() + " " + string(raw)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// committed makes dir a repository holding files in one commit, and returns
+// it and its commit.
+func committed(t *testing.T, dir string, files map[string]string) (vcs.Repo, string) {
+	t.Helper()
+	if err := vcs.Init(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	for rel, text := range files {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := vcs.Repo{Dir: dir, Name: "mayor", Email: "mayor@host-a", Held: true}
+	if _, err := repo.Commit(t.Context(), "the fixture"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repo, head
+}
+
+// `saasy tally --studio` brings the records current, and its first lines name
+// the project's records commit and the studio's commit its tables came from,
+// saying which of them hold rows that commit lacks; --json says the same; the
+// reads and the findings with an outcome of an entry the roster lacks are
+// named; it changes no file of the records or the studio; and it refuses a
+// folder that is no repository. The counts are
+// TestTheTallyCountsEachEntrysReadsAndResults and
+// TestEachFindingsOutcomeIsCountedForItsReader.
+func TestTheTallyNamesTheCommitsItRead(t *testing.T) {
+	p := config.Paths{Root: testutil.TempHome(t)}
+	cfg := config.Default()
+	cfg.Projects["p"] = config.Project{}
+	if err := config.Save(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Charter(t, p.Charter("p"), testutil.CharterHead("sv")+testutil.CharterBuilder("api", "git@example.invalid:org/api.git", "go"))
+	_, records := committed(t, p.Records("p"), map[string]string{"tickets/.keep": "", "runs/.keep": ""})
+	const reads = "date,pr,reader,effort,held_h,held_mh,held_m\n2026-10-30,1,astra,max,1,,0\n"
+	const findings = "pr,finding,grade,reader,effort,found,outcome,date\n1,the lock is dropped,high,astra,max,yes,fixed,2026-10-30\n"
+	_, studio := committed(t, p.Studio("p"), map[string]string{ReadsFile: reads, FindingsFile: findings})
+	if err := os.WriteFile(filepath.Join(p.Studio("p"), filepath.FromSlash(ReadsFile)), []byte(reads+"2026-10-30,2,astra,max,0,0,0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	command := func(jsonOut bool, args ...string) (string, error) {
+		var stdout, stderr bytes.Buffer
+		root := &cobra.Command{Use: "saasy", SilenceUsage: true, SilenceErrors: true}
+		RegisterCommands(root, &cli.Output{Stdout: &stdout, Stderr: &stderr, JSON: jsonOut})
+		root.SetArgs(args)
+		root.SetContext(t.Context())
+		err := root.Execute()
+		return stdout.String(), err
+	}
+	before := map[string]map[string]string{"records": tree(t, p.Records("p")), "studio": tree(t, p.Studio("p"))}
+
+	out, err := command(false, "tally", "--studio", p.Studio("p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) < 2 || !strings.HasPrefix(lines[0], "records") || !strings.Contains(lines[0], "p at "+records) ||
+		!strings.HasPrefix(lines[1], "studio") || !strings.Contains(lines[1], p.Studio("p")+" at "+studio) || !strings.Contains(lines[1], "rows not in that commit: "+ReadsFile) || strings.Contains(lines[1], FindingsFile) {
+		t.Errorf("the first lines:\n%s", out)
+	}
+	if !strings.Contains(out, "builder;code;claudecode;claude-fable-5-1;high  tier 5, since 2026-10-29") {
+		t.Errorf("no entry of the roster:\n%s", out)
+	}
+	raw, err := command(true, "tally", "--studio", p.Studio("p"))
+	var rep Report
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil || rep.RecordsCommit != records || rep.StudioCommit != studio || strings.Join(rep.Uncommitted, " ") != ReadsFile || len(rep.Entries) == 0 {
+		t.Errorf("--json: %+v, %v\n%s", rep, err, raw)
+	}
+	// The reads of an entry the roster lacks, Astra's reader here, are named,
+	// and so are the findings it found with an outcome.
+	if left := strings.Join(rep.LeftOut, "\n"); !strings.Contains(left, ReadsFile+" row 3: entry inspector;review;codex;gpt-6-astra;max is not in the roster") ||
+		!strings.Contains(left, FindingsFile+" row 2: entry inspector;review;codex;gpt-6-astra;max is not in the roster, so it is left out of its reader's findings by outcome and grade alone") {
+		t.Errorf("the reads and findings of no roster entry: %q", rep.LeftOut)
+	}
+	for name, dir := range map[string]string{"records": p.Records("p"), "studio": p.Studio("p")} {
+		if now := tree(t, dir); len(now) != len(before[name]) {
+			t.Errorf("the tally changed the %s: %d files, was %d", name, len(now), len(before[name]))
+		} else {
+			for path, was := range before[name] {
+				if now[path] != was {
+					t.Errorf("the tally changed %s", path)
+				}
+			}
+		}
+	}
+	if _, err := command(false, "tally", "--studio", t.TempDir()); err == nil || !strings.Contains(err.Error(), "is no git repository") {
+		t.Errorf("a studio that is no repository: %v", err)
+	}
+}
+
+// tallyWorld is a machine whose one project, p, has a charter, its records
+// cloned from an origin, and a studio holding reads and findings, each
+// committed. It returns the machine's paths and config, and the records'
+// origin.
+func tallyWorld(t *testing.T, reads, findings string) (config.Paths, *config.Config, string) {
+	t.Helper()
+	p := config.Paths{Root: testutil.TempHome(t)}
+	origin := testutil.BareRemote(t)
+	cfg := config.Default()
+	cfg.Projects["p"] = config.Project{RecordsRemote: origin}
+	if err := config.Save(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Charter(t, p.Charter("p"), testutil.CharterHead("sv")+testutil.CharterBuilder("api", "git@example.invalid:org/api.git", "go"))
+	seed := testutil.CloneOf(t, origin)
+	for _, keep := range []string{"tickets/.keep", "runs/.keep"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(seed, keep)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(seed, keep), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testutil.Git(t, seed, "add", "-A")
+	testutil.Git(t, seed, "commit", "-q", "-m", "the records")
+	testutil.Git(t, seed, "push", "-q", "origin", "main")
+	if err := os.MkdirAll(filepath.Dir(p.Records("p")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := vcs.Clone(t.Context(), origin, p.Records("p")); err != nil {
+		t.Fatal(err)
+	}
+	committed(t, p.Studio("p"), map[string]string{ReadsFile: reads, FindingsFile: findings})
+	return p, cfg, origin
+}
+
+// tally runs `saasy tally` with args, and returns what it printed, what it
+// warned, and its error.
+func tally(t *testing.T, jsonOut bool, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	var out, warned bytes.Buffer
+	root := &cobra.Command{Use: "saasy", SilenceUsage: true, SilenceErrors: true}
+	RegisterCommands(root, &cli.Output{Stdout: &out, Stderr: &warned, JSON: jsonOut})
+	root.SetArgs(append([]string{"tally"}, args...))
+	root.SetContext(t.Context())
+	err = root.Execute()
+	return out.String(), warned.String(), err
+}
+
+// The readers' tables of tallyWorld's studio: one read and one finding.
+const (
+	worldReads    = "date,pr,reader,effort,held_h,held_mh,held_m\n2026-10-30,1,astra,max,1,,0\n"
+	worldFindings = "pr,finding,grade\n1,the lock is dropped,high\n"
+)
+
+// With the records' origin out of reach, the tally warns that the fetch
+// failed, counts all the same, and its records line names the records'
+// local HEAD, not the commit origin went on to hold.
+func TestTheTallyCountsTheRecordsAsTheyStandWhereOriginIsOutOfReach(t *testing.T) {
+	p, _, origin := tallyWorld(t, worldReads, worldFindings)
+	local := testutil.GitOut(t, p.Records("p"), "rev-parse", "HEAD")
+	seed := testutil.CloneOf(t, origin)
+	if err := os.WriteFile(filepath.Join(seed, "runs", "later.txt"), []byte("later\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Git(t, seed, "add", "-A")
+	testutil.Git(t, seed, "commit", "-q", "-m", "later")
+	testutil.Git(t, seed, "push", "-q", "origin", "main")
+	if err := os.Rename(origin, origin+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	out, warned, err := tally(t, false, "--studio", p.Studio("p"))
+	if err != nil || !strings.Contains(warned, "fetch failed") {
+		t.Fatalf("a tally with the records' origin out of reach: %v\n%s%s", err, out, warned)
+	}
+	if first, _, _ := strings.Cut(out, "\n"); first != "records        p at "+local {
+		t.Errorf("the records line %q; want the local HEAD %s", first, local)
+	}
+	if !strings.Contains(out, "builder;code;claudecode;claude-fable-5-1;high  tier 5, since 2026-10-29\n  pull requests  0 (0 merged, 0 closed)") {
+		t.Errorf("the entries were not counted:\n%s", out)
+	}
+	raw, _, err := tally(t, true, "--studio", p.Studio("p"))
+	var rep Report
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil || rep.RecordsCommit != local || len(rep.Entries) != 2 {
+		t.Errorf("--json: %+v, %v\n%s", rep, err, raw)
+	}
+}
+
+// `saasy tally` takes no argument, and --studio is a required flag; with two
+// projects it is refused without --project, and goes on with --project naming
+// one of them.
+func TestTheTallyTakesNoArgumentItsStudioAndOneProject(t *testing.T) {
+	p, cfg, _ := tallyWorld(t, worldReads, worldFindings)
+	if _, _, err := tally(t, false, "extra", "--studio", p.Studio("p")); err == nil || !strings.Contains(err.Error(), `"extra"`) {
+		t.Errorf("an argument: %v", err)
+	}
+	if _, _, err := tally(t, false); err == nil || !strings.Contains(err.Error(), `required flag(s) "studio" not set`) {
+		t.Errorf("no --studio: %v", err)
+	}
+	cfg.Projects["q"] = config.Project{}
+	if err := config.Save(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tally(t, false, "--studio", p.Studio("p")); err == nil || !strings.Contains(err.Error(), "several projects are registered (p, q); pass --project") {
+		t.Errorf("two projects and no --project: %v", err)
+	}
+	if out, warned, err := tally(t, false, "--project", "p", "--studio", p.Studio("p")); err != nil || !strings.HasPrefix(out, "records        p at ") {
+		t.Errorf("two projects and --project p: %v\n%s%s", err, out, warned)
+	}
+}
+
+// The project's studio is a held repository, its origin the config's studio
+// remote: one whose origin is another is refused, naming the studio, and so
+// is one whose own config holds a key planted there; with neither, the tally
+// goes on.
+func TestTheTallyRefusesAStudioItsGuardRefuses(t *testing.T) {
+	p, cfg, _ := tallyWorld(t, worldReads, worldFindings)
+	remote := filepath.Join(t.TempDir(), "studio.git")
+	cfg.Projects["p"] = config.Project{RecordsRemote: cfg.Projects["p"].RecordsRemote, StudioRemote: remote}
+	if err := config.Save(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	studio := p.Studio("p")
+	testutil.Git(t, studio, "remote", "add", "origin", filepath.Join(t.TempDir(), "other.git"))
+	if _, _, err := tally(t, false, "--studio", studio); err == nil || !strings.Contains(err.Error(), "the studio: "+studio+": its origin is ") || !strings.Contains(err.Error(), "names "+remote) {
+		t.Errorf("a studio of another origin: %v", err)
+	}
+	testutil.Git(t, studio, "remote", "set-url", "origin", remote)
+	testutil.Git(t, studio, "config", "--local", "core.hooksPath", "/dev/null")
+	if _, _, err := tally(t, false, "--studio", studio); err == nil || !strings.Contains(err.Error(), "the studio: "+studio+": its own git config holds core.hookspath = /dev/null") {
+		t.Errorf("a studio with a key planted in its config: %v", err)
+	}
+	testutil.Git(t, studio, "config", "--local", "--unset", "core.hooksPath")
+	if out, warned, err := tally(t, false, "--studio", studio); err != nil {
+		t.Errorf("the studio mended: %v\n%s%s", err, out, warned)
+	}
+}
+
+// A read whose effort places it in an entry the roster lacks is named with
+// its entry's key whole, an effort of 90 letters uncut.
+func TestAReadOfNoRosterEntryIsNamedWithItsEffortWhole(t *testing.T) {
+	effort := strings.Repeat("e", 90)
+	p, _, _ := tallyWorld(t, worldReads+"2026-10-30,2,astra,"+effort+",1,,0\n", worldFindings)
+	raw, warned, err := tally(t, true, "--studio", p.Studio("p"))
+	var rep Report
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil {
+		t.Fatalf("--json: %v\n%s%s", err, raw, warned)
+	}
+	want := ReadsFile + " row 3: entry inspector;review;codex;gpt-6-astra;" + effort + " is not in the roster, so no window counts the read"
+	if !slices.Contains(rep.LeftOut, want) {
+		t.Errorf("left out %q; want %q", rep.LeftOut, want)
+	}
+	if out, _, err := tally(t, false, "--studio", p.Studio("p")); err != nil || !strings.Contains(out, want) {
+		t.Errorf("printed, %v:\n%s", err, out)
+	}
+}

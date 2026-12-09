@@ -1,0 +1,22 @@
+{
+  "id": "ex-3f9a1c2",
+  "schema_version": 1,
+  "project": "saasyville",
+  "builder": "example",
+  "type": "task",
+  "status": "in_review",
+  "priority": 2,
+  "urgent": false,
+  "title": "Add a thing",
+  "body": "The body.",
+  "acceptance": ["a test checks the thing"],
+  "depends_on": [],
+  "test_allowance": [],
+  "rounds": 2,
+  "comments": [{"author": "saasy", "at": "2026-10-19T11:00:00Z", "text": "Run 0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e09 opened its pull request.", "run": "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e09"}],
+  "version": 7,
+  "author": "architect",
+  "machine": "host-a",
+  "created_at": "2026-10-19T08:00:00Z",
+  "updated_at": "2026-10-20T10:30:00Z"
+}

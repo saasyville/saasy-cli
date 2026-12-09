@@ -1,0 +1,785 @@
+// Package pin holds a machine's Builder runs to the tools the Chief chose:
+// the vendor CLI, the sandbox runtime, and the interpreter the runtime runs
+// under, each one file, each checked against the hash it had when the pin was
+// set.
+//
+// The launcher rests on behaviour the vendor documents thinly: which values a
+// settings key takes, what the sandbox runtime does with its temp directory,
+// how a skill list reaches the model. Any release can change it, the vendor's
+// CLI updates itself, and a package manager rewrites a file in place under the
+// same path. So the pin moves only when the Chief moves it, after the real-CLI
+// tests have passed on what is installed, and a run that finds another file
+// than the pinned one is refused before it claims anything.
+package pin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/runner"
+)
+
+// runtimePackage is the name the sandbox runtime's package gives itself.
+const runtimePackage = "@anthropic-ai/sandbox-runtime"
+
+// TestedClaude is the vendor CLI version this saasy's release passed the
+// real-CLI set on, the one the floor was checked against: `saasy pin set`
+// pins that version, and `saasy pin set --untested` another only once the
+// Architect's settings are proven to load under it. It changes only when the
+// set passes on a newer version; it last passed on this one.
+const TestedClaude = "2.1.292"
+
+// Untested reports whether a pin names a vendor CLI other than the version
+// this saasy was tested with: "untested by saasy", until that version is
+// pinned again.
+func Untested(p config.Pin) bool { return p.Claude.Version != TestedClaude }
+
+// UntestedNotice is what saasy says of such a pin.
+func UntestedNotice(p config.Pin) string {
+	return fmt.Sprintf("untested by saasy: the vendor CLI is pinned at version %s, and this saasy was tested with %s; `saasy pin set` with %s installed pins that again", p.Claude.Version, TestedClaude, TestedClaude)
+}
+
+// TestedCodex is the Codex version this saasy's release was built and tested
+// for: `saasy pin set` pins that version, and another only with --untested.
+const TestedCodex = "0.164.0"
+
+// RuntimeSOCKSFixed is the first sandbox runtime release that sends a SOCKS
+// connection to a mitmProxy host through its MITM socket, the proxy of
+// saasy's (anthropics/sandbox-runtime#764): on it, and on every release
+// after, such a connection reaches the run's broker or nowhere, so a real
+// Codex run passes its boundary check's SOCKS probe, and the real-CLI test's
+// seam expects the route held as a real run does. "" would name no release.
+const RuntimeSOCKSFixed = "0.0.82"
+
+// RuntimeRoutesSOCKS reports whether the runtime pinned at version carries
+// that fix: whether the seam's expectation flips with the pin.
+func RuntimeRoutesSOCKS(version string) bool {
+	if RuntimeSOCKSFixed == "" {
+		return false
+	}
+	have, want := strings.Split(version, "."), strings.Split(RuntimeSOCKSFixed, ".")
+	for i := range want {
+		if i >= len(have) {
+			return false
+		}
+		h, err1 := strconv.Atoi(have[i])
+		w, err2 := strconv.Atoi(want[i])
+		if err1 != nil || err2 != nil || h != w {
+			return err1 == nil && err2 == nil && h > w
+		}
+	}
+	return true
+}
+
+// UntestedCodex reports whether a pin names a Codex other than TestedCodex.
+func UntestedCodex(p config.Pin) bool { return p.Codex != nil && p.Codex.Version != TestedCodex }
+
+// UntestedCodexNotice is what saasy says of such a pin.
+func UntestedCodexNotice(p config.Pin) string {
+	return fmt.Sprintf("untested by saasy: Codex is pinned at version %s, and this saasy was tested with %s; `saasy pin set` with %s installed pins that again", p.Codex.Version, TestedCodex, TestedCodex)
+}
+
+// The bounds of a package folder that is hashed whole. The sandbox runtime's
+// is a few hundred files and a few megabytes.
+const (
+	maxTreeFiles = 20000
+	maxTreeBytes = 512 << 20
+)
+
+// versionTimeout bounds a tool's answer to "which version are you" (ask), the
+// interpreter's and Codex's; a test shortens it.
+var versionTimeout = 10 * time.Second
+
+// claudeVersionRe is the name the vendor's installer gives a version's file.
+var claudeVersionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+
+// codexVersionRe is what `codex --version` prints: codex-cli and the
+// version.
+var codexVersionRe = regexp.MustCompile(`^codex-cli ([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$`)
+
+// Finder looks the tools up on this machine. LookPath is exec.LookPath, and
+// NodeVersion and CodexVersion ask an interpreter and Codex for their
+// versions, unless a test replaces them.
+type Finder struct {
+	LookPath     func(name string) (string, error)
+	NodeVersion  func(ctx context.Context, node string) (string, error)
+	CodexVersion func(ctx context.Context, codex string) (string, error)
+}
+
+// Installed is what is installed on this machine now: each tool resolved to
+// its real file, with its version and its hash. It is what `saasy pin set`
+// would pin, and what `saasy pin` compares the pin with.
+//
+// The vendor CLI is found through `claude` on the PATH, and its version is
+// read from the file's name, which is how the vendor's own installer keeps
+// versions (versions/<version>, one self-contained file each): the CLI is not
+// started to be asked, here or anywhere outside a sandbox. A session's first
+// message names its version, and a launch refuses one that is not the pin's,
+// so a file under a wrong name is found out at the first run.
+func (f Finder) Installed(ctx context.Context) (config.Pin, error) {
+	return f.look(ctx, new(string))
+}
+
+// Look is Installed, saying why Codex was left out where a `codex` on the
+// PATH is not the bin/codex of a whole package (npm's, a binary copied alone,
+// a package missing a file): the rest is found as on a machine with no Codex,
+// and leftOut names the reason and the cask. It is "" where Codex is found,
+// or no `codex` is on the PATH.
+func (f Finder) Look(ctx context.Context) (p config.Pin, leftOut string, err error) {
+	p, err = f.look(ctx, &leftOut)
+	return p, leftOut, err
+}
+
+func (f Finder) look(ctx context.Context, leftOut *string) (config.Pin, error) {
+	var p config.Pin
+	look := f.LookPath
+	if look == nil {
+		look = exec.LookPath
+	}
+	nodeVersion := f.NodeVersion
+	if nodeVersion == nil {
+		nodeVersion = askNode
+	}
+
+	claude, err := realFile(look, "claude")
+	if err != nil {
+		return p, fmt.Errorf("the vendor CLI: %w", err)
+	}
+	version := filepath.Base(claude)
+	if !claudeVersionRe.MatchString(version) {
+		return p, fmt.Errorf("the vendor CLI on the PATH is %s, which is not a file named for its version; the pin takes the vendor's native install, which keeps each version as one file (versions/<version>)", claude)
+	}
+	sum, err := HashFile(claude)
+	if err != nil {
+		return p, err
+	}
+	p.Claude = config.PinnedTool{Version: version, Path: claude, SHA256: sum}
+
+	runtime, err := realFile(look, "srt")
+	if err != nil {
+		return p, fmt.Errorf("the sandbox runtime: %w", err)
+	}
+	root, version, err := RuntimeRoot(runtime)
+	if err != nil {
+		return p, err
+	}
+	if sum, err = HashTree(root); err != nil {
+		return p, err
+	}
+	p.Runtime = config.PinnedTool{Version: version, Path: runtime, SHA256: sum}
+
+	node, err := realFile(look, "node")
+	if err != nil {
+		return p, fmt.Errorf("the interpreter the sandbox runtime runs under: %w", err)
+	}
+	if version, err = nodeVersion(ctx, node); err != nil {
+		return p, err
+	}
+	if sum, err = HashInterpreter(node); err != nil {
+		return p, err
+	}
+	p.Node = config.PinnedTool{Version: version, Path: node, SHA256: sum}
+
+	// Codex, where `codex` is on the PATH: a machine with no Codex Builder
+	// needs none. It resolves to its real file, on macOS the cask's bin/codex,
+	// is asked its version, and is pinned by its whole package's digest; one
+	// that is not a whole package is left out, as on a machine with none.
+	if _, err := look("codex"); err != nil {
+		return p, nil
+	}
+	codex, err := realFile(look, "codex")
+	if err != nil {
+		return p, fmt.Errorf("Codex: %w", err)
+	}
+	pkg, err := codexPackage(codex)
+	if err != nil {
+		*leftOut = err.Error()
+		return p, nil
+	}
+	codexVersion := f.CodexVersion
+	if codexVersion == nil {
+		codexVersion = askCodex
+	}
+	if version, err = codexVersion(ctx, codex); err != nil {
+		return p, err
+	}
+	if sum, err = HashTree(pkg); err != nil {
+		return p, err
+	}
+	p.Codex = &config.PinnedTool{Version: version, Path: codex, SHA256: sum}
+	return p, nil
+}
+
+// CodexInstall is the install of the cask whose package saasy pins, which
+// each reason for leaving Codex out names.
+const CodexInstall = "`brew install --cask codex`"
+
+// codexPackageFiles are what a Codex package must hold: its manifest, Codex,
+// and code mode's host, through which gpt-6-astra runs every command and
+// which Codex finds by the package's layout alone.
+var codexPackageFiles = []string{"codex-package.json", "bin/codex", "bin/codex-code-mode-host"}
+
+// codexPackage is the package folder a Codex file belongs to, the cask's
+// version folder: the folder above the bin/ it is in, holding every one of
+// codexPackageFiles, the file itself its bin/codex.
+func codexPackage(codex string) (string, error) {
+	bin := filepath.Dir(codex)
+	pkg := filepath.Dir(bin)
+	if filepath.Base(codex) != "codex" || filepath.Base(bin) != "bin" {
+		return "", fmt.Errorf("Codex is %s, which is not the bin/codex of a package: saasy pins the cask's whole package, since code mode, through which gpt-6-astra runs every command, runs in the package's second binary; install Codex %s from Homebrew's cask, %s, then set the pin", codex, TestedCodex, CodexInstall)
+	}
+	for _, name := range codexPackageFiles {
+		if err := regular(filepath.Join(pkg, name)); err != nil {
+			return "", fmt.Errorf("Codex's package %s holds no %s (%v), so it is not the cask's whole package, which saasy pins: install Codex %s from Homebrew's cask, %s, then set the pin", pkg, name, err, TestedCodex, CodexInstall)
+		}
+	}
+	return pkg, nil
+}
+
+// askCodex runs Codex once for its version, as askNode runs node: a bare
+// environment, an empty folder, a bound; and the empty folder as its
+// CODEX_HOME, where Codex writes its alias links at every start, never the
+// user's ~/.codex.
+func askCodex(ctx context.Context, codex string) (string, error) {
+	out, err := ask(ctx, codex, "--version")
+	if err != nil {
+		return "", err
+	}
+	m := codexVersionRe.FindStringSubmatch(out)
+	if m == nil {
+		return "", fmt.Errorf("%s --version printed something that is not codex-cli and a version", codex)
+	}
+	return m[1], nil
+}
+
+// realFile finds a program on the PATH and follows every link to the file
+// that is run.
+func realFile(look func(string) (string, error), name string) (string, error) {
+	found, err := look(name)
+	if err != nil {
+		return "", fmt.Errorf("%q is not on the PATH: %w", name, err)
+	}
+	if found, err = filepath.Abs(found); err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(found)
+	if err != nil {
+		return "", fmt.Errorf("resolving %s: %w", found, err)
+	}
+	if err := regular(real); err != nil {
+		return "", err
+	}
+	return real, nil
+}
+
+// regular refuses anything but a plain file at path itself.
+func regular(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	return nil
+}
+
+// askNode runs an interpreter once for its version, with a bare environment
+// and in an empty folder. It is a program of the machine's own, the same file
+// every run then starts.
+func askNode(ctx context.Context, node string) (string, error) {
+	version, err := ask(ctx, node, "--version")
+	if err != nil {
+		return "", err
+	}
+	if len(version) > 40 || !strings.HasPrefix(version, "v") {
+		return "", fmt.Errorf("%s --version printed something that is not a version", node)
+	}
+	return version, nil
+}
+
+// ask runs program once with args, with a bare environment and in an empty
+// folder, and returns what it printed, trimmed.
+func ask(ctx context.Context, program string, args ...string) (string, error) {
+	dir, err := os.MkdirTemp("", "saasy-pin-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Dir = dir
+	// The empty folder is Codex's home too (askCodex); nothing else reads it.
+	env := runner.BaseEnv()
+	env["CODEX_HOME"] = dir
+	cmd.Env = runner.EnvList(env)
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("asking %s for its version: %w", program, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// RuntimeRoot finds the package folder a sandbox runtime file belongs to, the
+// nearest folder above it whose package.json names the runtime, and the
+// version that file gives.
+func RuntimeRoot(file string) (root, version string, err error) {
+	for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+		raw, rerr := os.ReadFile(filepath.Join(dir, "package.json"))
+		if rerr == nil {
+			var pkg struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			}
+			if json.Unmarshal(raw, &pkg) == nil && pkg.Name == runtimePackage {
+				if pkg.Version == "" {
+					return "", "", fmt.Errorf("%s names no version", filepath.Join(dir, "package.json"))
+				}
+				return dir, pkg.Version, nil
+			}
+		}
+		if dir == filepath.Dir(dir) {
+			return "", "", fmt.Errorf("%s is in no folder whose package.json names %s, so it is not the sandbox runtime as its package installs it", file, runtimePackage)
+		}
+	}
+}
+
+// HashFile is the SHA-256 of a regular file's content, in hex.
+func HashFile(path string) (string, error) {
+	if err := regular(path); err != nil {
+		return "", err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("reading %s: %w", path, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// HashInterpreter is one SHA-256 over an interpreter as it is installed: the
+// program file, and the interpreter's own library beside it when it is built
+// as one. A package manager's node is a small program that loads
+// `lib/libnode.<n>.dylib` from the folder beside its `bin` (Homebrew's is 68
+// KB of program and 66 MB of library), and the library is the interpreter. A
+// hash of the program alone would hold across an update of the library. The
+// other libraries a program loads, the system's and a package manager's, are
+// not hashed.
+func HashInterpreter(file string) (string, error) {
+	sum, err := HashFile(file)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "program\x00%s\n", sum)
+	libs, err := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(file)), "lib", "libnode*"))
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(libs)
+	for _, lib := range libs {
+		// A link to the library is the library it leads to.
+		real, err := filepath.EvalSymlinks(lib)
+		if err != nil {
+			return "", fmt.Errorf("resolving %s: %w", lib, err)
+		}
+		if sum, err = HashFile(real); err != nil {
+			return "", err
+		}
+		fmt.Fprintf(h, "library\x00%s\x00%s\n", filepath.Base(lib), sum)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// HashTree is one SHA-256 over a folder: every file's path and content hash
+// and every link's path and target, in the order of their paths. A file
+// added, removed, renamed, or changed anywhere under the folder changes it.
+// Anything that is not a folder, a regular file, or a link is refused.
+func HashTree(root string) (string, error) {
+	h := sha256.New()
+	files, size := 0, int64(0)
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		switch mode := d.Type(); {
+		case mode.IsDir():
+			return nil
+		case mode&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(h, "link\x00%s\x00%s\n", rel, target)
+		case mode.IsRegular():
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if size += info.Size(); size > maxTreeBytes {
+				return fmt.Errorf("%s holds more than %d bytes", root, int64(maxTreeBytes))
+			}
+			sum, err := HashFile(path)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(h, "file\x00%s\x00%s\n", rel, sum)
+		default:
+			return fmt.Errorf("%s is neither a file, a folder, nor a link", path)
+		}
+		if files++; files > maxTreeFiles {
+			return fmt.Errorf("%s holds more than %d files", root, maxTreeFiles)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("hashing %s: %w", root, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Set makes the pin from what is installed: the vendor CLI is copied to
+// saasy's own tools folder and pinned there, because the vendor's updater
+// deletes old versions from its own; the sandbox runtime and the interpreter
+// are pinned where they are, since nothing changes them but the Chief. The
+// copy is checked against the hash of what was copied. Codex, when it is
+// installed, is copied as its whole package, and pinned at the copy's
+// bin/codex.
+func Set(paths config.Paths, installed config.Pin) (config.Pin, error) {
+	pin := installed
+	if err := os.MkdirAll(paths.Tools(), 0o700); err != nil {
+		return pin, fmt.Errorf("making %s: %w", paths.Tools(), err)
+	}
+	dst, err := claudePath(paths, installed.Claude.Version)
+	if err == nil {
+		err = keepCopy(dst, installed.Claude)
+	}
+	if err != nil {
+		return pin, err
+	}
+	pin.Claude.Path = dst
+	if installed.Codex != nil {
+		codex := *installed.Codex
+		if codex.Path, err = keepPackage(paths, *installed.Codex); err != nil {
+			return pin, err
+		}
+		pin.Codex = &codex
+	}
+	return pin, nil
+}
+
+// keepPackage puts saasy's copy of an installed Codex's package in the
+// version's package folder, as keepCopy puts a file: a copy there whose
+// digest is the package's is kept, any other refused, a link on the way too.
+// A lone codex an older saasy kept beside it is left as it is. It returns
+// the copy's bin/codex.
+func keepPackage(paths config.Paths, tool config.PinnedTool) (string, error) {
+	src, err := codexPackage(tool.Path)
+	if err != nil {
+		return "", err
+	}
+	dst, err := codexPackagePath(paths, tool.Version)
+	if err != nil {
+		return "", err
+	}
+	switch sum, err := HashTree(dst); {
+	case err == nil && sum == tool.SHA256:
+	case err == nil:
+		return "", fmt.Errorf("%s is already there and is not the package installed as version %s (another digest); remove it by hand, then set the pin", dst, tool.Version)
+	case !errors.Is(err, os.ErrNotExist):
+		return "", err
+	default:
+		if err := copyTree(src, dst, tool.SHA256); err != nil {
+			return "", err
+		}
+	}
+	if real, err := filepath.EvalSymlinks(dst); err != nil || real != dst {
+		return "", fmt.Errorf("%s is not a folder at its own place under saasy's tools folder (a link is in the way); remove it by hand, then set the pin", dst)
+	}
+	return filepath.Join(dst, "bin", "codex"), nil
+}
+
+// copyTree copies a package folder to dst through a folder beside it, so
+// that dst is either absent or whole, and refuses a copy whose digest
+// (HashTree) is not want. A link is copied as it is where it leads inside
+// the package; anything else that is not a file or a folder is refused.
+func copyTree(src, dst, want string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return fmt.Errorf("making %s: %w", filepath.Dir(dst), err)
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".copy-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	err = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		to := filepath.Join(tmp, rel)
+		switch mode := d.Type(); {
+		case mode.IsDir():
+			return os.Mkdir(to, 0o700)
+		case mode&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if filepath.IsAbs(target) || !within(src, filepath.Join(filepath.Dir(path), target)) {
+				return fmt.Errorf("%s is a link that leads out of the package, to %s", path, target)
+			}
+			return os.Symlink(target, to)
+		case mode.IsRegular():
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			return copyPlain(path, to, 0o644|info.Mode().Perm()&0o111)
+		}
+		return fmt.Errorf("%s is neither a file, a folder, nor a link", path)
+	})
+	if err != nil {
+		return fmt.Errorf("copying %s: %w", src, err)
+	}
+	if got, err := HashTree(tmp); err != nil || got != want {
+		return errors.Join(err, fmt.Errorf("%s changed while it was copied (its digest is no longer the one just taken); set the pin again", src))
+	}
+	return os.Rename(tmp, dst)
+}
+
+// copyPlain copies one file to a new dst with mode.
+func copyPlain(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Close())
+}
+
+func within(dir, path string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
+// keepCopy puts saasy's copy of tool at dst: a copy that is there and holds
+// what tool's hash says is kept, never replaced, since a run may be using
+// it; one that holds anything else is refused, as is a link on the way.
+func keepCopy(dst string, tool config.PinnedTool) error {
+	switch sum, err := HashFile(dst); {
+	case err == nil && sum == tool.SHA256:
+		// Pinned before, and still what it was.
+	case err == nil:
+		return fmt.Errorf("%s is already there and is not the file installed as version %s (another hash); remove it by hand, then set the pin", dst, tool.Version)
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	default:
+		if err := copyFile(tool.Path, dst, tool.SHA256); err != nil {
+			return err
+		}
+	}
+	// At its own place and nowhere else: a link at the version's folder, or
+	// at the file, would have a run start what it leads to, and open that
+	// file's folder to every session.
+	if real, err := filepath.EvalSymlinks(dst); err != nil || real != dst {
+		return fmt.Errorf("%s is not a file at its own place under saasy's tools folder (a link is in the way, at the file or at a folder above it); remove it by hand, then set the pin", dst)
+	}
+	return nil
+}
+
+// claudePath is where saasy's copy of a vendor CLI version is, by the path
+// its file really has: the tools folder resolved, then the version's folder
+// and the file in it. A run starts that file, and the boundary's rules are
+// written with real paths.
+func claudePath(paths config.Paths, version string) (string, error) {
+	return copyPath(paths, "claude", version)
+}
+
+// codexPackagePath is where saasy's copy of a Codex version's package is, by
+// its true path, as claudePath is the vendor CLI's: a folder of its own in
+// the version's folder, beside the lone codex an older saasy kept there
+// (loneCodexPath).
+func codexPackagePath(paths config.Paths, version string) (string, error) {
+	lone, err := loneCodexPath(paths, version)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(lone), config.CodexPackageDir), nil
+}
+
+// loneCodexPath is where an older saasy kept its copy of codex alone.
+func loneCodexPath(paths config.Paths, version string) (string, error) {
+	return copyPath(paths, "codex", version)
+}
+
+func copyPath(paths config.Paths, name, version string) (string, error) {
+	if !claudeVersionRe.MatchString(version) {
+		return "", fmt.Errorf("%q is not a version of %s", version, name)
+	}
+	tools, err := filepath.EvalSymlinks(paths.Tools())
+	if err != nil {
+		return "", fmt.Errorf("saasy's tools folder: %w", err)
+	}
+	return filepath.Join(tools, name, version, name), nil
+}
+
+// copyFile copies a program to dst through a file beside it, so that dst is
+// either absent or whole, and refuses a copy whose hash is not want.
+func copyFile(src, dst, want string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return fmt.Errorf("making %s: %w", filepath.Dir(dst), err)
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".copy-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, h), in); err != nil {
+		tmp.Close()
+		return fmt.Errorf("copying %s: %w", src, err)
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		return fmt.Errorf("%s changed while it was copied (its hash is no longer the one just taken); set the pin again", src)
+	}
+	return os.Rename(tmp.Name(), dst)
+}
+
+// Verify checks each pinned file against the pin: it is there, it is a
+// regular file at that very path, and it holds what it held when the pin was
+// set. For the sandbox runtime that is the whole of its package folder, and
+// the version the package names. An error names the tool and says how the
+// pin is moved.
+//
+// The vendor CLI must also be where `saasy pin set` puts it, in its own
+// folder under saasy's tools folder: a launch opens the folder of the CLI's
+// file to the session for reading, and a pin edited to name a file somewhere
+// else would open that file's folder.
+func Verify(paths config.Paths, pin config.Pin) error {
+	if err := VerifyClaude(paths, pin); err != nil {
+		return err
+	}
+	if pin.Codex != nil {
+		if err := VerifyCodex(paths, pin); err != nil {
+			return err
+		}
+	}
+	return VerifyRuntime(pin)
+}
+
+// VerifyRuntime is Verify for the sandbox runtime and its interpreter alone,
+// which `saasy login claude` starts Claude Code under.
+func VerifyRuntime(pin config.Pin) error {
+	if err := checkTool("interpreter of the sandbox runtime", "the program, or the interpreter's library beside it, changed", pin.Node, HashInterpreter); err != nil {
+		return err
+	}
+	return checkTool("sandbox runtime", "a file of its package was changed, added, or removed", pin.Runtime, func(file string) (string, error) {
+		root, version, err := RuntimeRoot(file)
+		if err != nil {
+			return "", err
+		}
+		if version != pin.Runtime.Version {
+			return "", fmt.Errorf("its package is now version %s", version)
+		}
+		return HashTree(root)
+	})
+}
+
+// VerifyClaude is Verify for the vendor CLI alone, the one pinned file the
+// Architect's session runs: saasy's copy, where `saasy pin set` keeps it,
+// holding what it held when it was pinned.
+func VerifyClaude(paths config.Paths, pin config.Pin) error {
+	if want, err := claudePath(paths, pin.Claude.Version); err != nil || pin.Claude.Path != want {
+		return fmt.Errorf("the pinned vendor CLI is named as %s, which is not where saasy keeps its copy of version %s (%s under its tools folder); the pin is written by `saasy pin set`, not by hand", pin.Claude.Path, pin.Claude.Version, filepath.Join("claude", pin.Claude.Version, "claude"))
+	}
+	return checkTool("vendor CLI", "the file's content changed", pin.Claude, HashFile)
+}
+
+// VerifyCodex is Verify for Codex alone, which a Codex run runs: the
+// bin/codex of saasy's copy of the package,
+// where `saasy pin set` keeps it, the package holding what it held when it
+// was pinned, every file by its path and content. A pin with no Codex, or
+// of the shape an older saasy wrote (its copy of codex alone), is refused,
+// saying how one is made.
+func VerifyCodex(paths config.Paths, pin config.Pin) error {
+	if pin.Codex == nil {
+		return fmt.Errorf("the pin names no Codex: install Codex (the cask on macOS, version %s), then `saasy pin set`", TestedCodex)
+	}
+	if lone, err := loneCodexPath(paths, pin.Codex.Version); err == nil && pin.Codex.Path == lone {
+		return fmt.Errorf("the pinned Codex is saasy's copy of codex alone, %s, as an older saasy pinned it; code mode, through which gpt-6-astra runs every command, needs the cask's whole package: run `saasy pin set` again, which copies it", lone)
+	}
+	pkg, err := codexPackagePath(paths, pin.Codex.Version)
+	if err != nil || pin.Codex.Path != filepath.Join(pkg, "bin", "codex") {
+		return fmt.Errorf("the pinned Codex is named as %s, which is not where saasy keeps its copy of version %s (%s under its tools folder); the pin is written by `saasy pin set`, not by hand", pin.Codex.Path, pin.Codex.Version, filepath.Join("codex", pin.Codex.Version, config.CodexPackageDir, "bin", "codex"))
+	}
+	return checkTool("Codex", "a file of its package was changed, added, or removed", *pin.Codex, func(string) (string, error) {
+		if _, err := codexPackage(pin.Codex.Path); err != nil {
+			return "", err
+		}
+		return HashTree(pkg)
+	})
+}
+
+// checkTool checks one pinned file: there, a regular file at that very path,
+// and hashed as it was. what names it, and changed says what a hash that
+// differs means.
+func checkTool(what, changed string, tool config.PinnedTool, hash func(string) (string, error)) error {
+	const moved = "A Builder runs only the files that were pinned: if this is an update you made, run the real-CLI tests on it, then `saasy pin set`"
+	if real, err := filepath.EvalSymlinks(tool.Path); err != nil || real != tool.Path {
+		return fmt.Errorf("the pinned %s, %s (version %s), is gone or is no longer a file at its own place. %s", what, tool.Path, tool.Version, moved)
+	}
+	sum, err := hash(tool.Path)
+	if err != nil {
+		return fmt.Errorf("the pinned %s, %s: %w. %s", what, tool.Path, err, moved)
+	}
+	if sum != tool.SHA256 {
+		return fmt.Errorf("the pinned %s, %s, is not what was pinned as version %s: %s. %s", what, tool.Path, tool.Version, changed, moved)
+	}
+	return nil
+}
