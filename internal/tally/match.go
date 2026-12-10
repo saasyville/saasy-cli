@@ -1,0 +1,190 @@
+package tally
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// pull is one of the project's pull requests, by its address and the path of
+// its repository in that address.
+type pull struct {
+	address, repo string
+}
+
+// pulls are the project's pull requests by their number: each repository
+// numbers its own from 1, so a number may be several repositories'.
+type pulls map[int][]pull
+
+// pullsOf are project's pull requests in the index's pull_requests view on
+// conn, each number's in the order of their addresses.
+func pullsOf(ctx context.Context, conn *sql.Conn, project string) (pulls, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT pr_url, pr FROM main.pull_requests WHERE project = ? AND pr > 0 ORDER BY pr_url`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ps := pulls{}
+	for rows.Next() {
+		var address string
+		var pr int
+		if err := rows.Scan(&address, &pr); err != nil {
+			return nil, err
+		}
+		ps[pr] = append(ps[pr], pull{address: address, repo: repoOf(address)})
+	}
+	return ps, rows.Err()
+}
+
+// repoOf is the path of the repository on its host in a pull request's
+// address, as a row's repo gives it: owner/name in
+// https://github.com/owner/name/pull/7.
+func repoOf(address string) string {
+	_, hosted, _ := strings.Cut(address, "://")
+	_, path, _ := strings.Cut(hosted, "/")
+	repo, _, _ := strings.Cut(path, "/pull/")
+	return repo
+}
+
+// sameRepo is whether two paths of repositories on their host are one
+// repository's: a code host takes a repository's owner and name in any letter
+// case, and a person may write a row's so.
+func sameRepo(a, b string) bool { return strings.EqualFold(a, b) }
+
+// repos are the repositories whose pull requests are of number pr, each once
+// whatever its letter case, as its first address spells it: one number's
+// pull request may stand in the index under addresses that spell its
+// repository in other letters, which are one repository still, so letter
+// case alone never makes a number shared.
+func (ps pulls) repos(pr int) []string {
+	var repos []string
+	for _, p := range ps[pr] {
+		if !slices.ContainsFunc(repos, func(r string) bool { return sameRepo(r, p.repo) }) {
+			repos = append(repos, p.repo)
+		}
+	}
+	return repos
+}
+
+// address is the address of the project's pull request a row names by its
+// repo and its number pr, "" for none: a row with a repo names that
+// repository's pull request of the number alone, in any letter case, an
+// address that spells the repository as the row does before one in other
+// letters; a row without one names the pull request of the number where that
+// number is one repository's, at the first of its addresses.
+func (ps pulls) address(repo string, pr int) string {
+	if repo == "" {
+		repos := ps.repos(pr)
+		if len(repos) != 1 {
+			return ""
+		}
+		repo = repos[0]
+	}
+	folded := ""
+	for _, p := range ps[pr] {
+		if p.repo == repo {
+			return p.address
+		}
+		if folded == "" && sameRepo(p.repo, repo) {
+			folded = p.address
+		}
+	}
+	return folded
+}
+
+// shared is whether a row names its pull request by its number pr alone, its
+// repo "", where that number is more than one repository's.
+func (ps pulls) shared(repo string, pr int) bool {
+	return repo == "" && len(ps.repos(pr)) > 1
+}
+
+// unmatched is whether a row's repo, given, is the repository of none of the
+// project's pull requests of its number pr.
+func (ps pulls) unmatched(repo string, pr int) bool {
+	return repo != "" && ps.address(repo, pr) == ""
+}
+
+// sharedName names the row of rel at line that gives no repo for pr, a number
+// more than one repository's.
+func (ps pulls) sharedName(rel string, line, pr int) string {
+	return fmt.Sprintf("%s row %d: pr %d is a pull request's number in more than one repository (%s), so the row is matched to none of them and counts nowhere: give its repo, the path of the repository whose pull request it is",
+		rel, line, pr, strings.Join(ps.repos(pr), ", "))
+}
+
+// unmatchedName names the row of rel at line whose repo and number pr name
+// none of the project's pull requests, with the repositories of the number or
+// that the project has none of it, and so, what follows for the row.
+func (ps pulls) unmatchedName(rel string, line int, repo string, pr int, so string) string {
+	in := fmt.Sprintf("it has none numbered %d", pr)
+	if repos := ps.repos(pr); len(repos) > 0 {
+		in = fmt.Sprintf("those numbered %d are in %s", pr, strings.Join(repos, ", "))
+	}
+	return fmt.Sprintf("%s row %d: repo %q and pr %d name none of the project's pull requests: %s, so %s", rel, line, printable(repo), pr, in, so)
+}
+
+// match takes the rows of t whose pull request among the project's, ps,
+// cannot be told, and names, once, each of those and each row whose repo
+// matches none. A row that gives no repo where its number is more than one
+// repository's is taken out of t: whose pull request it is cannot be told, so
+// it marks none, holds its finding for none, and counts in no reader's reads
+// or findings, and a finding's earlier name, which says it is held still,
+// goes. A row whose repo is the repository of none of the project's pull
+// requests of its number stays: it marks none and holds its finding for none,
+// and counts for its reader as a row of a number no pull request has does,
+// and a finding's earlier name no longer says it is held still. A read's
+// earlier names stay, as none says what it marks.
+func (t *Tables) match(ps pulls) {
+	for _, m := range t.marking {
+		switch {
+		case ps.shared(m.repo, m.pr):
+			t.LeftOut = append(t.LeftOut, ps.sharedName(ReadsFile, m.line, m.pr))
+			delete(t.Marked, m.pr)
+		case ps.unmatched(m.repo, m.pr):
+			t.LeftOut = append(t.LeftOut, ps.unmatchedName(ReadsFile, m.line, m.repo, m.pr, "the read marks no pull request"))
+		}
+	}
+	t.Reads = slices.DeleteFunc(t.Reads, func(r Read) bool { return ps.shared(r.Repo, r.PR) })
+	var findings []Finding
+	for _, f := range t.Findings {
+		named := -1
+		if f.uncounted != "" {
+			named = slices.Index(t.LeftOut, f.uncountedName())
+		}
+		switch {
+		case ps.shared(f.Repo, f.PR):
+			if named >= 0 {
+				t.LeftOut = slices.Delete(t.LeftOut, named, named+1)
+			}
+			t.LeftOut = append(t.LeftOut, ps.sharedName(FindingsFile, f.Line, f.PR))
+			continue
+		case ps.unmatched(f.Repo, f.PR):
+			f.unmatched = true
+			if named >= 0 {
+				t.LeftOut[named] = f.uncountedName()
+			}
+			t.LeftOut = append(t.LeftOut, ps.unmatchedName(FindingsFile, f.Line, f.Repo, f.PR, "the finding is held for no pull request"))
+		}
+		findings = append(findings, f)
+	}
+	t.Findings = findings
+}
+
+// marks are the outcomes marks of reads.csv's rows by the address of the
+// pull request each is matched to: yes where every row of it carries yes. A
+// row matched to none marks nothing.
+func (t *Tables) marks(ps pulls) map[string]bool {
+	marks := map[string]bool{}
+	for pr, yes := range t.Marked {
+		if at := ps.address("", pr); at != "" {
+			mark(marks, at, yes)
+		}
+	}
+	for in, yes := range t.MarkedIn {
+		if at := ps.address(in.Repo, in.PR); at != "" {
+			mark(marks, at, yes)
+		}
+	}
+	return marks
+}

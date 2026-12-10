@@ -62,9 +62,23 @@ sums say how many of its pull requests had them not recorded. Under its reads,
 a reader prints how many carry outcomes yes and the findings it found in its
 window by outcome and grade: the rows that say it found them (found yes), with
 an outcome and a date in the window. A row of these whose effort places it in
-no entry, or whose date is no day, is left out of them alone and named; a row
+no entry, or whose date is no day, is left out of them and named, and counts
+as its outcome says for the pull request it is matched to, as below; a row
 with an outcome and a reader's name saasy's table lacks is refused, naming its
 row.
+
+A row of either table names its pull request by pr and, where it gives one,
+repo: the path of the repository on its host as the pull request's address
+holds it, owner/name on GitHub. A row with a repo is matched to that
+repository's pull request of its number alone, in any letter case; where the
+project has no such pull request, the row marks none and holds its finding
+for none, counts for its reader as any other row does, and is named, with
+the repositories of the project's pull requests of its number, or that it
+has none. A row without one is matched to the project's pull request of its
+number where that number is one repository's; where it is more than one
+repository's, the row is left out of every count and mark, and named. A
+project with more than one repository, each numbering its pull requests from
+1, writes repo on every row of both tables.
 
 Its first lines name the project's records commit and the studio's commit
 the tables came from, saying so when they hold rows that commit lacks. It
@@ -118,17 +132,6 @@ func Of(ctx context.Context, out *cli.Output, project, studio string) (*Report, 
 	if err != nil {
 		return nil, err
 	}
-	rep.LeftOut = append(rep.LeftOut, tables.LeftOut...)
-	for _, r := range tables.Reads {
-		if _, ok := ch.Roster.Find(r.Key); !ok {
-			rep.LeftOut = append(rep.LeftOut, fmt.Sprintf("%s row %d: entry %s is not in the roster, so no window counts the read", ReadsFile, r.Line, r.Key))
-		}
-	}
-	for _, f := range tables.Findings {
-		if _, ok := ch.Roster.Find(f.Key); f.Counted && !ok {
-			rep.LeftOut = append(rep.LeftOut, fmt.Sprintf("%s row %d: entry %s is not in the roster, %s", FindingsFile, f.Line, f.Key, byOutcomeAlone))
-		}
-	}
 	svc, err := ticket.NewService(ctx, out, p, proj, ch)
 	if err != nil {
 		return nil, err
@@ -147,6 +150,21 @@ func Of(ctx context.Context, out *cli.Output, project, studio string) (*Report, 
 	defer conn.Close()
 	if rep.Entries, err = Tally(ctx, conn, name, ch.Roster, tables); err != nil {
 		return nil, err
+	}
+	// After the tally, which takes out of the tables each row that gives no
+	// repo where its number is more than one repository's, and tells the
+	// findings whose repo matches none of the project's pull requests, which a
+	// name here does not call held still (Finding.byOutcome).
+	rep.LeftOut = append(rep.LeftOut, tables.LeftOut...)
+	for _, r := range tables.Reads {
+		if _, ok := ch.Roster.Find(r.Key); !ok {
+			rep.LeftOut = append(rep.LeftOut, fmt.Sprintf("%s row %d: entry %s is not in the roster, so no window counts the read", ReadsFile, r.Line, r.Key))
+		}
+	}
+	for _, f := range tables.Findings {
+		if _, ok := ch.Roster.Find(f.Key); f.Counted && !ok {
+			rep.LeftOut = append(rep.LeftOut, fmt.Sprintf("%s row %d: entry %s is not in the roster, %s", FindingsFile, f.Line, f.Key, f.byOutcome()))
+		}
 	}
 	return rep, nil
 }

@@ -42,7 +42,7 @@ var Readers = map[string]Reader{
 }
 
 // unplaced are the efforts that name no entry: a row of one is left out of
-// the counts and named, as the ladder cannot place it.
+// its reader's counts and named, as the ladder cannot place it.
 var unplaced = []string{"", "session"}
 
 // Severities are a finding's grades, highest first.
@@ -61,27 +61,36 @@ var (
 // read's day, pull request, reader and effort, and its held highs,
 // medium-highs, and mediums, which a reader's count starts at; a finding's
 // pull request, text, and grade. A table without the others it reads reads as
-// before, each cell of them empty: a read's outcomes, yes where its findings
-// at every grade were written with their outcomes; a finding's reader,
-// effort, found, yes where that reader found it, outcome, and date, its
-// read's day.
+// before, each cell of them empty: either table's repo, the repository its
+// pull request is of, which a project of more than one repository needs, as
+// each numbers its pull requests from 1; a read's outcomes, yes where its
+// findings at every grade were written with their outcomes; a finding's
+// reader, effort, found, yes where that reader found it, outcome, and date,
+// its read's day.
 var (
 	readColumns    = []string{"pr", "reader", "effort", "date", "held_h", "held_mh", "held_m"}
 	findingColumns = []string{"pr", "finding", "grade"}
 )
 
 // byOutcomeAlone ends the words of a finding left out of its reader's
-// findings by outcome and grade, and held or not as its outcome says.
-const byOutcomeAlone = "so it is left out of its reader's findings by outcome and grade alone"
+// findings by outcome and grade, and held or not as its outcome says;
+// outOfFindings those of one whose repo matches none of the project's pull
+// requests, held for none.
+const (
+	outOfFindings  = "so it is left out of its reader's findings by outcome and grade"
+	byOutcomeAlone = outOfFindings + " alone"
+)
 
 // Read is one row of reads.csv: a reader's read of a pull request on a day,
 // a first read, a fix's, a round's, or a data read alike, and the highs,
 // medium-highs, and mediums it held, from its own row; Outcomes whether it
-// carries outcomes yes.
+// carries outcomes yes. Repo is the row's repo as written, its pull request's
+// repository, "" where it gives none.
 type Read struct {
 	Line     int
 	Day      string
 	PR       int
+	Repo     string
 	Reader   string
 	Key      config.Key
 	Held     int
@@ -92,28 +101,80 @@ type Read struct {
 // grade, held or not, one row for each reader of the pull request, Held
 // whether its outcome is. Counted is whether the row counts in its reader's
 // findings by outcome and grade: found by it, with an outcome, a day (Day),
-// and an effort that places it in an entry (Key).
+// and an effort that places it in an entry (Key). Repo is as a Read's.
+// uncounted is why a row found with an outcome is not Counted, "" for none,
+// and unmatched whether Tally found its repo the repository of none of the
+// project's pull requests of its number.
 type Finding struct {
-	Line    int
-	PR      int
-	Finding string
-	Grade   string
-	Outcome string
-	Held    bool
-	Counted bool
-	Key     config.Key
-	Day     string
+	Line      int
+	PR        int
+	Repo      string
+	Finding   string
+	Grade     string
+	Outcome   string
+	Held      bool
+	Counted   bool
+	Key       config.Key
+	Day       string
+	uncounted string
+	unmatched bool
 }
 
-// Tables are the two tables read: the rows loaded, and each row left out, by
-// its file and line and why. Marked holds each pull request a row of
-// reads.csv reads, a row left out of the counts among them, and whether every
-// one of those rows carries outcomes yes.
+// byOutcome ends the finding's words where it is left out of its reader's
+// findings by outcome and grade: alone, unless Tally found its repo matches
+// none of the project's pull requests, which holds it for none.
+func (f Finding) byOutcome() string {
+	if f.unmatched {
+		return outOfFindings
+	}
+	return byOutcomeAlone
+}
+
+// uncountedName names the finding left out of its reader's findings by
+// outcome and grade, for why it is.
+func (f Finding) uncountedName() string {
+	return fmt.Sprintf("%s row %d: %s, %s", FindingsFile, f.Line, f.uncounted, f.byOutcome())
+}
+
+// Tables are the two tables read: the rows loaded, and each row that does not
+// count whole, by its file and line and why (Report.LeftOut). Marked holds
+// each pull request's number a row of reads.csv that gives no repo reads, a
+// row left out of the counts among them, and whether every one of those rows
+// carries outcomes yes, and MarkedIn the same of the rows that give one, by
+// their repo and number.
+// marking are the rows Marked and MarkedIn are of, each by its line, its
+// repo, and its number: Tally names each that gives no repo where its number
+// is more than one repository's, taking the number out of Marked, and each
+// whose repo matches none (Tables.match).
 type Tables struct {
 	Reads    []Read
 	Findings []Finding
 	Marked   map[int]bool
+	MarkedIn map[RepoPR]bool
 	LeftOut  []string
+	marking  []marker
+}
+
+// RepoPR is a pull request as a row names it with its repo: the repository's
+// path on its host, as the pull request's address holds it (owner/name on
+// GitHub), and the number.
+type RepoPR struct {
+	Repo string
+	PR   int
+}
+
+// marker is a row of reads.csv that marks a pull request, by its line, and
+// the repo and number it names it by, its repo "" where it gives none.
+type marker struct {
+	line, pr int
+	repo     string
+}
+
+// mark puts a row's outcomes mark on the pull request at: yes while every
+// row of it carries yes.
+func mark[K comparable](marks map[K]bool, at K, yes bool) {
+	was, seen := marks[at]
+	marks[at] = yes && (was || !seen)
 }
 
 // table reads one CSV of the studio's by its columns' names: need the ones it
@@ -165,7 +226,11 @@ func table(root *os.Root, rel string, need []string) ([]map[string]string, error
 // held count's empty cell is 0, as the older rows leave the medium-highs'
 // empty. A finding its reader found with an outcome, whose effort places it
 // in no entry or whose date is no day, is left out of its reader's findings
-// by outcome and grade alone, and named.
+// by outcome and grade, and named as left out of them alone, held or not as
+// its outcome says: Tally, which matches each row to one of the project's
+// pull requests by its repo and number, takes that name away where it takes
+// the row out, and drops its alone where the row's repo matches none, which
+// holds the finding for none (Tables.match).
 func readTables(studio string) (*Tables, error) {
 	root, err := os.OpenRoot(studio)
 	if err != nil {
@@ -180,7 +245,7 @@ func readTables(studio string) (*Tables, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tables{Marked: map[int]bool{}}
+	t := &Tables{Marked: map[int]bool{}, MarkedIn: map[RepoPR]bool{}}
 	leave := func(rel string, line int, format string, args ...any) {
 		t.LeftOut = append(t.LeftOut, fmt.Sprintf("%s row %d: %s", rel, line, fmt.Sprintf(format, args...)))
 	}
@@ -191,9 +256,14 @@ func readTables(studio string) (*Tables, error) {
 			return nil, unknownReader(ReadsFile, line, row["reader"])
 		}
 		pr, perr := strconv.Atoi(row["pr"])
-		marked := row["outcomes"] == "yes"
-		if was, seen := t.Marked[pr]; perr == nil && pr > 0 {
-			t.Marked[pr] = marked && (was || !seen)
+		repo, marked := row["repo"], row["outcomes"] == "yes"
+		if perr == nil && pr > 0 {
+			if repo == "" {
+				mark(t.Marked, pr, marked)
+			} else {
+				mark(t.MarkedIn, RepoPR{repo, pr}, marked)
+			}
+			t.marking = append(t.marking, marker{line, pr, repo})
 		}
 		day, derr := dayOf(row["date"])
 		held, bad := 0, ""
@@ -218,7 +288,7 @@ func readTables(studio string) (*Tables, error) {
 			leave(ReadsFile, line, "%s %q is no count", bad, printable(row[bad]))
 		default:
 			key := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: r.Harness, Model: r.Model, Effort: effort}
-			t.Reads = append(t.Reads, Read{Line: line, Day: day, PR: pr, Reader: row["reader"], Key: key, Held: held, Outcomes: marked})
+			t.Reads = append(t.Reads, Read{Line: line, Day: day, PR: pr, Repo: repo, Reader: row["reader"], Key: key, Held: held, Outcomes: marked})
 		}
 	}
 	for i, row := range findings {
@@ -237,17 +307,20 @@ func readTables(studio string) (*Tables, error) {
 		case outcome != "" && !contains(Outcomes, outcome):
 			leave(FindingsFile, line, "outcome %q is none of %s", printable(outcome), strings.Join(Outcomes, ", "))
 		default:
-			f := Finding{Line: line, PR: pr, Finding: row["finding"], Grade: grade, Outcome: outcome, Held: contains(heldOutcomes, outcome)}
+			f := Finding{Line: line, PR: pr, Repo: row["repo"], Finding: row["finding"], Grade: grade, Outcome: outcome, Held: contains(heldOutcomes, outcome)}
 			if outcome != "" && row["found"] == "yes" {
 				day, derr := dayOf(row["date"])
 				switch effort := row["effort"]; {
 				case contains(unplaced, effort):
-					leave(FindingsFile, line, "effort %q places the finding in no entry, %s", effort, byOutcomeAlone)
+					f.uncounted = fmt.Sprintf("effort %q places the finding in no entry", effort)
 				case derr != nil:
-					leave(FindingsFile, line, "date %q is no day, %s", printable(row["date"]), byOutcomeAlone)
+					f.uncounted = fmt.Sprintf("date %q is no day", printable(row["date"]))
 				default:
 					f.Counted, f.Day = true, day
 					f.Key = config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: r.Harness, Model: r.Model, Effort: effort}
+				}
+				if f.uncounted != "" {
+					t.LeftOut = append(t.LeftOut, f.uncountedName())
 				}
 			}
 			t.Findings = append(t.Findings, f)

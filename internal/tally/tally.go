@@ -48,10 +48,12 @@ const (
 // end, over the index's views (ticket.indexSchema) and the tables it loads:
 // windows, each roster entry's from its since; reads and findings, the
 // studio's rows, each read with its own held count and its outcomes mark, each
-// finding with whether its outcome is held, and its reader's entry and day
-// where it counts in that reader's findings by outcome and grade, each empty
-// where it does not; marks, each pull request reads.csv reads and whether every read
-// of it carries outcomes yes; temporary, as the tables they read are, so that
+// finding with the address of the project's pull request it is matched to
+// (pulls.address, NULL for none), whether its outcome is held, and its
+// reader's entry and day where it counts in that reader's findings by outcome
+// and grade, each empty where it does not; marks, the address of each pull
+// request a read of reads.csv is matched to and whether every read of it
+// carries outcomes yes; temporary, as the tables they read are, so that
 // nothing of them is in the index's file. A pull request's held findings are
 // its distinct held findings by grade, each counted once whichever readers'
 // rows hold it, its medium-lows and lows NULL, not recorded, unless every read
@@ -66,18 +68,18 @@ const (
 // its window by outcome and grade.
 const Views = `
 CREATE TEMP TABLE windows (project TEXT, key TEXT, role TEXT, kind TEXT, harness TEXT, model TEXT, effort TEXT, tier INTEGER, since TEXT);
-CREATE TEMP TABLE reads (line INTEGER, day TEXT, pr INTEGER, reader TEXT, key TEXT, held INTEGER, outcomes INTEGER);
-CREATE TEMP TABLE marks (pr INTEGER, every INTEGER);
-CREATE TEMP TABLE findings (line INTEGER, pr INTEGER, finding TEXT, grade TEXT, outcome TEXT, held INTEGER, key TEXT, day TEXT);
+CREATE TEMP TABLE reads (line INTEGER, day TEXT, pr INTEGER, repo TEXT, reader TEXT, key TEXT, held INTEGER, outcomes INTEGER);
+CREATE TEMP TABLE marks (pr_url TEXT, every INTEGER);
+CREATE TEMP TABLE findings (line INTEGER, pr INTEGER, repo TEXT, pr_url TEXT, finding TEXT, grade TEXT, outcome TEXT, held INTEGER, key TEXT, day TEXT);
 CREATE TEMP VIEW pull_request_findings AS
 SELECT p.*,
-  (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr = p.pr AND f.held AND f.grade = 'high') AS high,
-  (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr = p.pr AND f.held AND f.grade = 'medium-high') AS medium_high,
-  (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr = p.pr AND f.held AND f.grade = 'medium') AS medium,
-  CASE WHEN (SELECT m.every FROM marks m WHERE m.pr = p.pr) THEN
-    (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr = p.pr AND f.held AND f.grade = 'medium-low') END AS medium_low,
-  CASE WHEN (SELECT m.every FROM marks m WHERE m.pr = p.pr) THEN
-    (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr = p.pr AND f.held AND f.grade = 'low') END AS low
+  (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr_url = p.pr_url AND f.held AND f.grade = 'high') AS high,
+  (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr_url = p.pr_url AND f.held AND f.grade = 'medium-high') AS medium_high,
+  (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr_url = p.pr_url AND f.held AND f.grade = 'medium') AS medium,
+  CASE WHEN (SELECT m.every FROM marks m WHERE m.pr_url = p.pr_url) THEN
+    (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr_url = p.pr_url AND f.held AND f.grade = 'medium-low') END AS medium_low,
+  CASE WHEN (SELECT m.every FROM marks m WHERE m.pr_url = p.pr_url) THEN
+    (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr_url = p.pr_url AND f.held AND f.grade = 'low') END AS low
 FROM main.pull_requests p;
 CREATE TEMP VIEW window_pulls AS
 SELECT w.key, p.*,
@@ -147,9 +149,14 @@ type Report struct {
 	StudioCommit  string   `json:"studio_commit"`
 	Uncommitted   []string `json:"uncommitted"`
 	Entries       []Entry  `json:"entries"`
-	// LeftOut are the readers' rows left out of every count, each named, and
-	// the findings left out of their reader's findings by outcome and grade
-	// alone, each saying so.
+	// LeftOut names, by table, line, and why, each of the readers' rows that
+	// does not count whole: a row left out of every count and mark; a read
+	// left out of its reader's counts, which still marks the pull request it
+	// is matched to; a row whose repo matches none of the project's pull
+	// requests of its number, which marks none and holds its finding for none
+	// and still counts for its reader; and a finding left out of its reader's
+	// findings by outcome and grade, saying "alone" where it is held or not as
+	// its outcome says, and not where its repo matches none.
 	LeftOut []string `json:"left_out"`
 }
 
@@ -267,7 +274,15 @@ func moves(tier, results int, candidate bool) []Move {
 
 // Tally counts the results of every entry of roster, the project's, over its
 // window, on conn, the index's connection, with the readers' tables loaded
-// into it for this run and dropped after.
+// into it for this run and dropped after. Each row of tables is matched first
+// to the project's pull request it names (Tables.match, pulls.address): by
+// its repo, in any letter case, an address that spells the repository as the
+// row does before one in other letters, and its number; or, where it gives no
+// repo, by its number where that number is one repository's, letter case
+// alone making no second. A row that gives no repo where its number is more
+// than one repository's is taken out of tables, and one whose repo is the
+// repository of none of the project's pull requests of its number marks none
+// and holds its finding for none, each named in tables' LeftOut.
 func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.Roster, tables *Tables) ([]Entry, error) {
 	if _, err := conn.ExecContext(ctx, dropViews+Views); err != nil {
 		return nil, fmt.Errorf("the tally's own tables: %w", err)
@@ -275,6 +290,11 @@ func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.
 	// Dropped whatever the tally found: they are the connection's alone, and
 	// a failed drop leaves nothing in the index's file.
 	defer func() { _, _ = conn.ExecContext(context.WithoutCancel(ctx), dropViews) }()
+	ps, err := pullsOf(ctx, conn, project)
+	if err != nil {
+		return nil, fmt.Errorf("the project's pull requests: %w", err)
+	}
+	tables.match(ps)
 	var listed []charter.Entry
 	if roster != nil {
 		listed = roster.Entries
@@ -286,12 +306,12 @@ func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.
 		}
 	}
 	for _, r := range tables.Reads {
-		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.reads VALUES (?, ?, ?, ?, ?, ?, ?)`, r.Line, r.Day, r.PR, r.Reader, r.Key.String(), r.Held, r.Outcomes); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.reads VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.Line, r.Day, r.PR, r.Repo, r.Reader, r.Key.String(), r.Held, r.Outcomes); err != nil {
 			return nil, err
 		}
 	}
-	for pr, every := range tables.Marked {
-		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.marks VALUES (?, ?)`, pr, every); err != nil {
+	for address, every := range tables.marks(ps) {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.marks VALUES (?, ?)`, address, every); err != nil {
 			return nil, err
 		}
 	}
@@ -300,7 +320,9 @@ func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.
 		if f.Counted {
 			key, day = f.Key.String(), f.Day
 		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.findings VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, f.Line, f.PR, f.Finding, f.Grade, f.Outcome, f.Held, key, day); err != nil {
+		at := ps.address(f.Repo, f.PR)
+		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, f.Line, f.PR, f.Repo, sql.NullString{String: at, Valid: at != ""},
+			f.Finding, f.Grade, f.Outcome, f.Held, key, day); err != nil {
 			return nil, err
 		}
 	}
