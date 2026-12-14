@@ -543,3 +543,25 @@ func TestProjectAddBeforeInitMakesNothing(t *testing.T) {
 		}
 	}
 }
+
+// The copies for the reads are under the project's pulls folder, a folder per
+// ticket named by its ID, and project add makes the pulls folder empty with
+// the project's other folders.
+func TestProjectAddMakesThePullsFolderOfAFolderPerTicket(t *testing.T) {
+	p := Paths{Root: "/r"}
+	if got := filepath.ToSlash(p.Pulls("p")); got != "/r/projects/p/pulls" {
+		t.Errorf("Pulls = %q", got)
+	}
+	if got := filepath.ToSlash(p.PullsOf("p", "ex-3f9a1c2")); got != "/r/projects/p/pulls/ex-3f9a1c2" {
+		t.Errorf("PullsOf = %q", got)
+	}
+	root := initialisedRoot(t)
+	if _, err := AddProject(context.Background(), root, AddProjectOptions{Name: "town"}, &gitRecorder{}); err != nil {
+		t.Fatalf("AddProject: %v", err)
+	}
+	pulls := Paths{Root: root}.Pulls("town")
+	entries, err := os.ReadDir(pulls)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("project add's pulls folder %s: %v, %v; want one there and empty", pulls, entries, err)
+	}
+}

@@ -68,15 +68,16 @@ func (l LeftOut) Warning() string {
 // name, so a session's folders come from its launch alone. They are the
 // studio, the project's architect folder (the session's records clone and
 // its index), the charter's folder, the machine's records folder, the
-// config's own folder, then each of the machine's grants, then each of its
-// reads (config.Project.Grants), each by its real location, none twice. The
-// floor closes the studio's git folder, the charter's, the records', the
-// config's, and each read to writes; nothing else under the config root is
-// opened. A grant or a read is judged as the floor judges it
-// (policy.GrantedAt): one that is not there is missing, and one whose real
-// location a rule cannot carry is left out.
+// project's pulls folder (the copies of the pull requests' commits for the
+// reads, config.Paths.Pulls), the config's own folder, then each of the
+// machine's grants, then each of its reads (config.Project.Grants), each by
+// its real location, none twice. The floor closes the studio's git folder,
+// the charter's, the records', the pulls folder, the config's, and each read
+// to writes; nothing else under the config root is opened. A grant or a read
+// is judged as the floor judges it (policy.GrantedAt): one that is not there
+// is missing, and one whose real location a rule cannot carry is left out.
 //
-// saasy's own five are held by where they lead, as a grant is: err names
+// saasy's own six are held by where they lead, as a grant is: err names
 // each that leads anywhere under the config root but its own place (its path
 // under the root, the root's own links resolved), or outside the root to the
 // root or a folder that holds it, so that a link at one cannot open the root
@@ -91,7 +92,7 @@ func SessionFolders(p config.Paths, project string, grants []config.Grant) (Fold
 	}
 	realRoot, _ := filepath.EvalSymlinks(p.Root)
 	var refused []string
-	for _, dir := range []string{p.Studio(project), p.Architect(project), p.Charter(project), p.Records(project), p.ConfigDir()} {
+	for _, dir := range []string{p.Studio(project), p.Architect(project), p.Charter(project), p.Records(project), p.Pulls(project), p.ConfigDir()} {
 		real, err := filepath.EvalSymlinks(filepath.Clean(dir))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):

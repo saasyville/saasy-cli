@@ -21,9 +21,9 @@ import (
 // `charter status` names `saasy architect` for the session's launch, which
 // passes the folders itself, and prints no --add-dir flags. --json carries
 // saasy's own folders (the studio, the project's architect folder, the
-// charter, the machine's records, and the config's own folder), then the
-// grants, each by its real location, none twice, and one that is not there
-// left out and named apart.
+// charter, the machine's records, the project's pulls folder, and the
+// config's own folder), then the grants, each by its real location, none
+// twice, and one that is not there left out and named apart.
 func TestStatusNamesTheCommandThatLaunchesTheSession(t *testing.T) {
 	base := t.TempDir()
 	real, err := filepath.EvalSymlinks(base)
@@ -32,7 +32,7 @@ func TestStatusNamesTheCommandThatLaunchesTheSession(t *testing.T) {
 	}
 	p := config.Paths{Root: filepath.Join(base, "root")}
 	grant, linked, gone := filepath.Join(base, "the example code"), filepath.Join(base, "code-link"), filepath.Join(base, "gone")
-	for _, dir := range []string{p.Studio("town"), p.Architect("town"), p.Charter("town"), p.Records("town"), p.ConfigDir(), grant} {
+	for _, dir := range []string{p.Studio("town"), p.Architect("town"), p.Charter("town"), p.Records("town"), p.Pulls("town"), p.ConfigDir(), grant} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -43,7 +43,7 @@ func TestStatusNamesTheCommandThatLaunchesTheSession(t *testing.T) {
 	session, err := SessionFolders(p, "town", []config.Grant{{Folder: grant}, {Folder: linked}, {Folder: gone}, {Folder: grant}})
 	folders, missing := session.Add, session.Missing
 	in := func(path string) string { return filepath.Join(real, strings.TrimPrefix(path, base)) }
-	want := []string{in(p.Studio("town")), in(p.Architect("town")), in(p.Charter("town")), in(p.Records("town")), in(p.ConfigDir()), in(grant)}
+	want := []string{in(p.Studio("town")), in(p.Architect("town")), in(p.Charter("town")), in(p.Records("town")), in(p.Pulls("town")), in(p.ConfigDir()), in(grant)}
 	if !slices.Equal(folders, want) || !slices.Equal(missing, []string{gone}) || err != nil {
 		t.Fatalf("SessionFolders = %q, missing %q, %v; want %q, missing %q", folders, missing, err, want, []string{gone})
 	}
@@ -55,7 +55,7 @@ func TestStatusNamesTheCommandThatLaunchesTheSession(t *testing.T) {
 
 	var shown bytes.Buffer
 	printStatus(&shown, cli.Palette{}, Status{Charter: "/c", AddDirs: folders})
-	if !strings.Contains(shown.String(), "launch   saasy architect\n") || !strings.Contains(shown.String(), "with the 6 folder(s) it works in, which come from its launch alone") {
+	if !strings.Contains(shown.String(), "launch   saasy architect\n") || !strings.Contains(shown.String(), "with the 7 folder(s) it works in, which come from its launch alone") {
 		t.Errorf("status does not name saasy architect for the launch:\n%s", shown.String())
 	}
 	if strings.Contains(shown.String(), "--add-dir") || strings.Contains(shown.String(), in(grant)) {

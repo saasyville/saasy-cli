@@ -55,7 +55,8 @@ type heldLock struct {
 // once what is left of its session is stopped, and then what is left of the
 // sessions of the other runs not going; when the records cannot be pulled,
 // the dead runs are the first tick's that can pull them. Rule 3 is the
-// tick's (failOverdue).
+// tick's (failOverdue). Last, the project's pulls folder is made where it is
+// missing and swept (sweepPulls).
 func (s *server) reconcile(ctx context.Context) {
 	entries, err := os.ReadDir(s.o.Paths.Locks(s.o.Project))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -70,6 +71,7 @@ func (s *server) reconcile(ctx context.Context) {
 	}
 	s.failDeadRuns(ctx)
 	s.stopLeftSessions(ctx)
+	s.sweepPulls()
 }
 
 // recheckLocks looks again, at each tick, at every Builder's run lock under

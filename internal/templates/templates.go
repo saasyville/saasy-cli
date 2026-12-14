@@ -143,8 +143,9 @@ type Defaults struct {
 // settings that no charter lifts: what the session may never write (the
 // charter's folder, the studio's git folder, the machine's config, its own
 // folder whole and its old file config.toml, the files saasy writes into the
-// workspace, the machine's records folder, the project's locks, the folders
-// the machine's config names for it to read alone), what it may
+// workspace, the machine's records folder, the project's locks, the
+// project's pulls folder and the folders the machine's config names for it
+// to read alone), what it may
 // never read (the credential and history paths of the home folder), and the
 // commands its rules deny by their spelling. A settings template ranges over
 // the lists; the check then requires every entry, as written here, in the
@@ -167,9 +168,10 @@ type Floor struct {
 	// Read(~/path/**) for each of DenyRead; and the commands, Bash(...), each
 	// holding its own spelling.
 	Deny []string
-	// Reads are the folders the machine's config names for the session to
-	// read alone (config.toml's architect_reads), each by its real location,
-	// which DenyWrite and Deny close whole: the check refuses a folder the
+	// Reads are the folders the session reads alone: the project's pulls
+	// folder where it is there, then those the machine's config names
+	// (config.toml's architect_reads), each by its real location, which
+	// DenyWrite and Deny close whole: the check refuses a folder the
 	// rendered file opens to writing that is, lies in, or holds one.
 	Reads []string
 }

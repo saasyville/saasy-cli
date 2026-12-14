@@ -68,8 +68,8 @@ var (
 	runIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
-// stagedPrefix names the folder a clone is built in before it is moved to
-// its path.
+// stagedPrefix names the folder a clone, a copy for the reads, or a ticket's
+// history (pulls.go) is built in before it is moved to its path.
 const stagedPrefix = ".new-"
 
 // osRename is os.Rename, a variable so a test can fail the clone swap.

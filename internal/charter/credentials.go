@@ -48,11 +48,11 @@ func CheckCredentials(ctx context.Context, p config.Paths, cfg *config.Config) e
 		}
 		// Each of the session's folders is judged by where it leads, as
 		// SessionFolders hands it to the session, but for a link at one of
-		// saasy's own five that SessionFolders refuses, which is judged by its
+		// saasy's own six that SessionFolders refuses, which is judged by its
 		// own name, so that SessionFolders' words come first (credentials.Place).
 		for what, dir := range map[string]string{
 			"workspace": p.Workspace(name), "studio": p.Studio(name), "architect folder": p.Architect(name),
-			"charter": p.Charter(name), "records": p.Records(name), "config folder": p.ConfigDir(),
+			"charter": p.Charter(name), "records": p.Records(name), "pulls folder": p.Pulls(name), "config folder": p.ConfigDir(),
 		} {
 			real, err := filepath.EvalSymlinks(dir)
 			refused := what != "workspace" && (err != nil && !errors.Is(err, fs.ErrNotExist) || err == nil && ownPlace(p.Root, realRoot, dir, real) != "")

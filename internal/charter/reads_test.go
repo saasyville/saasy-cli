@@ -24,7 +24,7 @@ func TestCharterTomlRefusesTheReads(t *testing.T) {
 	}
 }
 
-// readsMachine is a config root with saasy's own five folders of the
+// readsMachine is a config root with saasy's own six folders of the
 // session, a grant and a read there, a read named through a link, one that
 // is not there, and a grant and a read whose real location a rule cannot
 // carry, and in, a path's real location.
@@ -47,7 +47,7 @@ func newReadsMachine(t *testing.T) readsMachine {
 		gone: filepath.Join(base, "gone"), odd: filepath.Join(base, "code (old)"), oddly: filepath.Join(base, "bibliothèque"),
 		in: func(path string) string { return filepath.Join(real, strings.TrimPrefix(path, base)) },
 	}
-	for _, dir := range []string{m.p.Workspace("town"), m.p.Studio("town"), m.p.Architect("town"), m.p.Charter("town"), m.p.Records("town"), m.p.ConfigDir(), m.grant, m.read, m.odd, m.oddly} {
+	for _, dir := range []string{m.p.Workspace("town"), m.p.Studio("town"), m.p.Architect("town"), m.p.Charter("town"), m.p.Records("town"), m.p.Pulls("town"), m.p.ConfigDir(), m.grant, m.read, m.odd, m.oddly} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -63,20 +63,22 @@ func (m readsMachine) grants() []config.Grant {
 	return config.Project{ArchitectGrants: []string{m.grant, m.odd}, ArchitectReads: []string{m.linked, m.gone, m.oddly, m.read}}.Grants()
 }
 
-// The session is handed saasy's own five, then each grant, then each read,
-// each by its real location, none twice; one not there is missing; a grant or
+// The session is handed saasy's own six, the pulls folder after the
+// machine's records, then each grant, then each read, each by its real
+// location, none twice; one not there is missing; a grant or
 // a read whose real location holds a character a rule cannot carry is left
 // out, named with where it leads, the characters, and whether it is a read,
 // and warned of with what mends it. The floor judges each as the session's
 // folders do: it closes each read handed and the agent folders of each grant
-// handed, and names nothing of a folder left out.
+// handed, the pulls folder the first of its reads, and names nothing of a
+// folder left out.
 func TestTheSessionIsHandedTheReadsAfterTheGrants(t *testing.T) {
 	m := newReadsMachine(t)
 	folders, err := SessionFolders(m.p, "town", m.grants())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{m.in(m.p.Studio("town")), m.in(m.p.Architect("town")), m.in(m.p.Charter("town")), m.in(m.p.Records("town")), m.in(m.p.ConfigDir()), m.in(m.grant), m.in(m.read)}
+	want := []string{m.in(m.p.Studio("town")), m.in(m.p.Architect("town")), m.in(m.p.Charter("town")), m.in(m.p.Records("town")), m.in(m.p.Pulls("town")), m.in(m.p.ConfigDir()), m.in(m.grant), m.in(m.read)}
 	if !slices.Equal(folders.Add, want) || !slices.Equal(folders.Missing, []string{m.gone}) {
 		t.Errorf("SessionFolders = %q, missing %q; want %q, missing %q", folders.Add, folders.Missing, want, []string{m.gone})
 	}
@@ -105,7 +107,7 @@ func TestTheSessionIsHandedTheReadsAfterTheGrants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the floor with a folder a rule cannot carry: %v", err)
 	}
-	if !slices.Equal(floor.Reads, []string{m.in(m.read)}) || !slices.Contains(floor.DenyWrite, m.in(m.read)) || !slices.Contains(floor.DenyWrite, m.in(m.grant)+"/**/.[cC][lL][aA][uU][dD][eE]") {
+	if !slices.Equal(floor.Reads, []string{m.in(m.p.Pulls("town")), m.in(m.read)}) || !slices.Contains(floor.DenyWrite, m.in(m.read)) || !slices.Contains(floor.DenyWrite, m.in(m.grant)+"/**/.[cC][lL][aA][uU][dD][eE]") {
 		t.Errorf("the floor does not close the read and the grant's agent folders: reads %q", floor.Reads)
 	}
 	for _, entry := range slices.Concat(floor.DenyWrite, floor.Deny) {

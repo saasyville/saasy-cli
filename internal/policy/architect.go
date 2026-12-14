@@ -27,7 +27,8 @@ import (
 // machine's config (its own folder whole, and its old place), the files saasy
 // writes into the workspace, nor the machine's records folder and the
 // project's three locks (the session writes a records clone of its own), nor
-// a folder the machine's config names for it to read alone. Every
+// the project's pulls folder or a folder the machine's config names for it to
+// read alone. Every
 // path it may never write is written in two lists, because the vendor enforces
 // writes in two places and neither covers the other (verified against the
 // vendor's docs 2026-10-05):
@@ -96,7 +97,8 @@ import (
 // daemon's, the Chief's, or saasy's own, and not the session's. Folders:
 // the charter clone, the studio clone's git folder, the workspace's vendor
 // folder, the machine's records folder (the session writes a clone of its
-// own), the Builders' clones, the daemon's checkouts, the mirror's copy of
+// own), the project's pulls folder (below), the Builders' clones, the
+// daemon's checkouts, the mirror's copy of
 // the public repository (config.Paths.Mirror), the project's dependency
 // cache, the run locks, the pause flags, the runs' working directories, the
 // pinned tools, the machine's config in its own folder, and the folder of
@@ -128,8 +130,14 @@ import (
 // folder (config.Paths.Logins), which holds the subscription accounts'
 // folders, is closed so after it, in both layers, to reads and writes.
 //
+// The project's pulls folder (config.Paths.Pulls), the copies of the pull
+// requests' commits the session reads and the runs alone write, is closed
+// whole after the files above, as a read is, gaining no agent folder's rules,
+// whether or not it is there yet; where it is, it is the first of Reads, so
+// that a charter's template that renders the reads carries it.
+//
 // grants are the machine's grants for the project and its reads
-// (config.Project.Grants). Each read is closed whole after the files above,
+// (config.Project.Grants). Each read is closed whole after the pulls folder,
 // by its real location, as the charter's folder is, and named in Reads; each
 // grant is, with the workspace, the studio, the project's architect folder,
 // and the temp folder, a folder the session writes that the floor does not
@@ -210,7 +218,15 @@ func ArchitectFloor(p config.Paths, project string, others []string, credentials
 		}
 	}
 	// A read is closed whole, so it gains no agent folders' entries: those
-	// are the grants' alone.
+	// are the grants' alone. The pulls folder is the session's read of
+	// saasy's own, the first, where it is there; a link at its name is
+	// refused by add.
+	if err := add(p.Pulls(project), true); err != nil {
+		return floor, err
+	}
+	if info, err := os.Stat(p.Pulls(project)); err == nil && info.IsDir() {
+		floor.Reads = append(floor.Reads, floor.DenyWrite[len(floor.DenyWrite)-1])
+	}
 	var written []string
 	for _, g := range grants {
 		if !g.ReadOnly {
@@ -1327,7 +1343,7 @@ func opensNoClosedRead(lists []folderList, floor templates.Floor, home string) (
 			}
 			for _, r := range reads {
 				if list.writes && (e.holds(r.at) || r.at.holds(e)) {
-					return nil, fmt.Errorf("the rendered settings' %s holds %q, which opens %s to writing, a folder the machine's config names for the session to read alone (architect_reads), which the floor closes to writes", list.key, entry, r.floor)
+					return nil, fmt.Errorf("the rendered settings' %s holds %q, which opens %s to writing, a folder the session reads alone (the project's pulls folder, or one the machine's config names in architect_reads), which the floor closes to writes", list.key, entry, r.floor)
 				}
 			}
 		}

@@ -61,7 +61,7 @@ func TestInitCarriesTheReads(t *testing.T) {
 			t.Errorf("the settings init wrote lack %s:\n%s", entry, settings)
 		}
 	}
-	for _, dir := range []string{p.Studio("town"), p.Architect("town"), p.Records("town")} {
+	for _, dir := range []string{p.Studio("town"), p.Architect("town"), p.Records("town"), p.Pulls("town")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestInitCarriesTheReads(t *testing.T) {
 func TestEveryCommandOpensBesideAFolderARuleCannotCarry(t *testing.T) {
 	m, _ := seeded(t, base+api)
 	odd, oddly, gone := filepath.Join(t.TempDir(), "code (old)"), filepath.Join(t.TempDir(), "bibliothèque"), filepath.Join(t.TempDir(), "gone")
-	for _, dir := range []string{odd, oddly, m.p.Studio("town"), m.p.Architect("town"), m.p.Records("town")} {
+	for _, dir := range []string{odd, oddly, m.p.Studio("town"), m.p.Architect("town"), m.p.Records("town"), m.p.Pulls("town")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}

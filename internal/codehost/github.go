@@ -271,6 +271,9 @@ func (g *GitHub) OpenPR(ctx context.Context, cred Credential, pr PullRequest) (O
 		Head   struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 	}
 	if err := json.Unmarshal(res.Body, &made); err != nil {
 		return Opened{}, fmt.Errorf("opening a pull request for %s on %s: GitHub answered 201 with a body that does not read as a pull request: %w", pr.Head, pr.Repo, err)
@@ -282,8 +285,9 @@ func (g *GitHub) OpenPR(ctx context.Context, cred Credential, pr PullRequest) (O
 		return Opened{}, fmt.Errorf("opening a pull request for %s on %s: GitHub answered 201 with number %d and URL %q, which is not a pull request of this repository", pr.Head, pr.Repo, made.Number, clip(made.URL))
 	}
 	// The head the pull request was opened at, taken only as a commit's ID: the
-	// run holds it to the commit its gate judged.
-	opened := Opened{URL: made.URL, Number: made.Number}
+	// run holds it to the commit its gate judged. The base as GitHub answers
+	// it, which the run compares exactly before it copies the commit.
+	opened := Opened{URL: made.URL, Number: made.Number, Base: made.Base.Ref}
 	if shaRe.MatchString(made.Head.SHA) {
 		opened.Head = made.Head.SHA
 	}

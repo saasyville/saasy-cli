@@ -420,8 +420,10 @@ type server struct {
 	charterOf func(context.Context) (*charter.Charter, error)
 	latestOf  func(ids ...string) map[string]*ticket.RunRecord
 	// tickAt is when the tick going began, zero between ticks; the tick's
-	// goroutine alone reads and writes it.
-	tickAt time.Time
+	// goroutine alone reads and writes it, as it does pullsSwept, when the
+	// project's pulls folder was last swept (sweepPulls).
+	tickAt     time.Time
+	pullsSwept time.Time
 	// shadowRuns are the run files' records the tick's shadows owed were
 	// judged from (shadowsOwed), which their limits are read from too; the
 	// tick's goroutine's alone.

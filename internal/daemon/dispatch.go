@@ -40,6 +40,9 @@ func (s *server) dispatch(ctx context.Context) {
 		return
 	}
 	s.takeArchitectRecords(ctx)
+	// The copies for the reads of tickets that are done or gone, at most once
+	// an hour, judged by the records as pulled.
+	s.sweepPulls()
 	// Rule 2, the dead runs and what is left of the sessions of runs not
 	// going, when the start could not pull the records: at the first tick
 	// that could, before the pick.

@@ -31,22 +31,23 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Fifty-four write paths: fourteen folders (the charter, the studio's
+	// Fifty-five write paths: fourteen folders (the charter, the studio's
 	// git folder, the workspace's vendor folder, the records, the Builders'
 	// clones, the checkouts, the mirror's copy of the public repository, the
 	// cache, the run locks, the pause flags, the runs, the pinned tools, the
 	// config's own folder, and the machine's other project whole), then the
 	// config's old place, the two workspace files saasy writes, the two it
 	// never writes and the vendor would load, the three locks, the index and
-	// its three side files, the daemon's log and socket, the twenty-four
+	// its three side files, the daemon's log and socket, the project's pulls
+	// folder, closed whole as a read, the twenty-four
 	// patterns of the agent folders in the four folders the session writes,
 	// the temp folder among them, its name's and its twin's for each of the
 	// three names (the patterns' own test,
 	// TestTheFloorClosesEveryAgentFolderTheSessionCouldWrite, holds them), the
 	// brokers' sockets' folder, and last the logins folder. The folders' rules
 	// end in /**, the files' do not; every rule is an Edit rule on an absolute
-	// path, which the vendor spells with two slashes. The write paths' 54 Edit
-	// rules come first of the 283 in Deny, then the read floor's 68, a Read
+	// path, which the vendor spells with two slashes. The write paths' 55 Edit
+	// rules come first of the 284 in Deny, then the read floor's 68, a Read
 	// rule and an Edit rule for each of its 34 paths, the logins folder last,
 	// then the command floor's 161: the git writes and the git keychain
 	// readers each in the three spellings a session uses, a twin with no
@@ -54,7 +55,7 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	// saasy records migrate's four patterns each, which the floor's other
 	// tests, here and in architect_floor_test.go and credentials_test.go, hold
 	// one by one.
-	if len(floor.DenyWrite) != 54 || len(floor.Deny) != 283 || len(floor.DenyRead) != 34 {
+	if len(floor.DenyWrite) != 55 || len(floor.Deny) != 284 || len(floor.DenyRead) != 34 {
 		t.Fatalf("floor (%d, %d, %d): %+v", len(floor.DenyWrite), len(floor.Deny), len(floor.DenyRead), floor)
 	}
 	// The paths are real: the temp folder on macOS is reached through a link.
@@ -73,13 +74,14 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 		filepath.Join(realProject, "serve.lock"), filepath.Join(realProject, "charter.lock"), filepath.Join(realProject, "records.lock"),
 		filepath.Join(realRoot, "index.db"), filepath.Join(realRoot, "index.db-wal"), filepath.Join(realRoot, "index.db-shm"), filepath.Join(realRoot, "index.db-journal"),
 		filepath.Join(realRoot, "daemon.log"), filepath.Join(realRoot, "daemon.sock"),
+		filepath.Join(realProject, "pulls"),
 	}
 	for i, want := range wantPaths {
 		if floor.DenyWrite[i] != want {
 			t.Errorf("denyWrite[%d] = %q, want %q", i, floor.DenyWrite[i], want)
 		}
 		rule := "Edit(/" + want + ")"
-		if i < 14 {
+		if i < 14 || i == len(wantPaths)-1 {
 			rule = "Edit(/" + want + "/**)"
 		}
 		if floor.Deny[i] != rule {
@@ -366,6 +368,80 @@ func TestTheFloorClosesTheMirrorFolder(t *testing.T) {
 	}
 	if _, err := ArchitectFloor(p, "town", []string{"town"}, ""); err == nil || !strings.Contains(err.Error(), p.Mirror("town")+" is a link") {
 		t.Errorf("a link at the mirror's folder: want a refusal, got %v", err)
+	}
+}
+
+// The project's pulls folder, the copies the session reads, is closed to its
+// writes whole in both layers, there or not, and gains no agent folder's
+// rules; where it is there it is the first of the floor's reads, and a
+// settings file that opens it to writing is refused, as one that leaves it
+// out of either layer is; a link at its name is refused.
+func TestTheFloorClosesThePullsFolderAsARead(t *testing.T) {
+	home := t.TempDir()
+	p := config.Paths{Root: filepath.Join(home, ".saasy")}
+	if err := os.MkdirAll(p.Project("town"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realProject, err := filepath.EvalSymlinks(p.Project("town"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pulls := filepath.Join(realProject, "pulls")
+	for _, there := range []bool{false, true} {
+		if there {
+			if err := os.Mkdir(p.Pulls("town"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		floor, err := ArchitectFloor(p, "town", []string{"town"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.Index(floor.DenyWrite, pulls)
+		if i < 0 || floor.Deny[i] != "Edit(/"+pulls+"/**)" {
+			t.Fatalf("there %v: the pulls folder is not closed in both layers: %v", there, floor.DenyWrite)
+		}
+		for _, path := range floor.DenyWrite {
+			if strings.HasPrefix(path, pulls+"/") {
+				t.Errorf("there %v: the pulls folder gains %s", there, path)
+			}
+		}
+		if got := slices.Index(floor.Reads, pulls); (there && got != 0) || (!there && got >= 0) {
+			t.Errorf("there %v: the floor's reads are %q", there, floor.Reads)
+		}
+		settings := func(denyWrite, deny, allowWrite []string) []byte {
+			return asJSON(t, map[string]any{
+				"permissions": map[string]any{"deny": deny, "blockReadsOutsideWorkingDirectories": true, "disableBypassPermissionsMode": "disable"},
+				"sandbox": map[string]any{
+					"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false, "autoAllowBashIfSandboxed": false,
+					"filesystem": map[string]any{"denyWrite": denyWrite, "denyRead": floor.DenyRead, "allowWrite": allowWrite},
+				},
+			})
+		}
+		without := func(list []string, drop string) []string {
+			return slices.DeleteFunc(slices.Clone(list), func(s string) bool { return s == drop })
+		}
+		if err := check(settings(floor.DenyWrite, floor.Deny, []string{}), floor, home); err != nil {
+			t.Fatalf("there %v: the whole floor is refused: %v", there, err)
+		}
+		if err := check(settings(without(floor.DenyWrite, pulls), floor.Deny, []string{}), floor, home); err == nil || !strings.Contains(err.Error(), pulls) {
+			t.Errorf("there %v: a sandbox that may write the pulls folder: %v", there, err)
+		}
+		if err := check(settings(floor.DenyWrite, without(floor.Deny, floor.Deny[i]), []string{}), floor, home); err == nil || !strings.Contains(err.Error(), floor.Deny[i]) {
+			t.Errorf("there %v: file tools that may edit the pulls folder: %v", there, err)
+		}
+		if err := check(settings(floor.DenyWrite, floor.Deny, []string{p.Pulls("town")}), floor, home); there && (err == nil || !strings.Contains(err.Error(), "opens "+pulls+" to writing")) {
+			t.Errorf("a settings file that opens the pulls folder to writing: %v", err)
+		}
+	}
+	if err := os.Remove(p.Pulls("town")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), p.Pulls("town")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ArchitectFloor(p, "town", []string{"town"}, ""); err == nil || !strings.Contains(err.Error(), p.Pulls("town")+" is a link") {
+		t.Errorf("a link at the pulls folder: want a refusal, got %v", err)
 	}
 }
 

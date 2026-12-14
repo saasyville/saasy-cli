@@ -38,6 +38,7 @@ func TestACredentialsFolderSessionsCouldReachIsRefused(t *testing.T) {
 		filepath.Dir(grant):                   "project town's architect_grants entry " + grant + " lies inside it",
 		filepath.Join(p.Studio("town"), "x"):  "its studio, " + p.Studio("town") + " holds it",
 		p.Records("town"):                     "its records, " + p.Records("town") + " is that folder",
+		filepath.Join(p.Pulls("town"), "c"):   "its pulls folder, " + p.Pulls("town") + " holds it",
 		filepath.Join(p.ConfigDir(), "creds"): "its config folder, " + p.ConfigDir() + " holds it",
 		filepath.Join(shared, "creds"):        "Builder api of project town's preset read path " + shared + " holds it",
 		p.Run(startRun):                       "Builder api of project town's preset write path " + filepath.Join(p.Run(startRun), "cache") + " lies inside it",
@@ -55,7 +56,7 @@ func TestACredentialsFolderSessionsCouldReachIsRefused(t *testing.T) {
 		}
 	}
 
-	// One of saasy's own five a link outside the root that does not hold it,
+	// One of saasy's own six a link outside the root that does not hold it,
 	// which SessionFolders hands to the session at its target: judged there.
 	ext := filepath.Join(t.TempDir(), "data", "studio")
 	if err := os.MkdirAll(ext, 0o700); err != nil {
@@ -90,7 +91,7 @@ func TestACredentialsFolderSessionsCouldReachIsRefused(t *testing.T) {
 	}
 
 	// On a disk that does not mind the case of a name, as macOS's does by
-	// default: a folder in each of saasy's own five, and in a grant, named in
+	// default: a folder in each of saasy's own six, and in a grant, named in
 	// other letters.
 	other := func(dir string) string { return filepath.Join(filepath.Dir(dir), strings.ToUpper(filepath.Base(dir))) }
 	a, aerr := os.Stat(root)
@@ -98,7 +99,7 @@ func TestACredentialsFolderSessionsCouldReachIsRefused(t *testing.T) {
 		t.Log("this disk minds the case of a name; the rows in other letters are not run")
 		return
 	}
-	for _, dir := range []string{p.Studio("town"), p.Architect("town"), p.Charter("town"), p.Records("town"), p.ConfigDir(), grant} {
+	for _, dir := range []string{p.Studio("town"), p.Architect("town"), p.Charter("town"), p.Records("town"), p.Pulls("town"), p.ConfigDir(), grant} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}

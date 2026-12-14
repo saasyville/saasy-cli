@@ -302,11 +302,15 @@ type PullRequest struct {
 
 // Opened is a pull request the host created. Head is the commit the host
 // answers its head branch is at, "" when its answer named none that reads as
-// a commit: the run holds it to the commit its gate judged.
+// a commit: the run holds it to the commit its gate judged. Base is the
+// branch the host answers it is into (base.ref), "" where the answer names
+// none: the host's data, compared exactly by the run before it copies the
+// commit for the reads.
 type Opened struct {
 	URL    string `json:"url"`
 	Number int    `json:"number"`
 	Head   string `json:"head,omitempty"`
+	Base   string `json:"-"`
 }
 
 // Rule is whether the host will stop the run's identity from merging into a

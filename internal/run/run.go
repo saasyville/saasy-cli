@@ -1762,7 +1762,9 @@ func (d *Driver) finish(a *attempt, j judged) (Result, error) {
 // as a kept one is; only where the run had none is one opened, and the host's
 // refusal of a second for the head is answered by the same ask once more.
 // The pull request's head, as the
-// host answers it, is held to the verified commit. Every end names
+// host answers it, is held to the verified commit, and one the host answers
+// open into the base has the commit copied for the reads before the ticket
+// moves (forReads). Every end names
 // the pull request the run had on the record (pr_url, attempt.pull): the one
 // the first ask found open where it found one, else the one the run had at
 // its claim, the gate's two ends among them,
@@ -1949,9 +1951,15 @@ func (d *Driver) judge(a *attempt, j judged, filed *ticket.Ticket, summary strin
 		}
 		return a.failSaying(StagePR, why+". The branch "+br.Name+movedOnTheHost, false, note)
 	}
+	// Kept on this machine before the copy, which may take long: a run that
+	// stops during it is not failed as dead with its pull request open, nor
+	// its commit opened twice.
+	rec.PRURL = opened.URL
+	a.keep("")
+	copied := d.forReads(a, j, opened.Base, []byte(pr.Title+"\n\n"+pr.Body))
 	ended := a.now()
 	rec.PRURL, rec.EndedAt = opened.URL, &ended
-	comment := "Run " + runID + " opened " + opened.URL + a.atReview(j)
+	comment := "Run " + runID + " opened " + opened.URL + a.atReview(j) + copied
 	// The pull request is a new one, so the poll's mark starts again with it.
 	if err := a.opened(comment); err != nil {
 		// This machine's copy of the record says the pull request is open, so
@@ -2298,7 +2306,9 @@ func (a *attempt) untold(j judged, note string) string {
 // again of its author with the credential of the moment, best effort
 // (askAgain), as after a gate-again of a round claimed from
 // changes_requested, which reads the review first (markedAgain): a refusal of
-// any kind is a warning in the log and in that comment, never a failure.
+// any kind is a warning in the log and in that comment, never a failure. The
+// copy of the verified commit for the reads is made before the move
+// (forReads).
 func (d *Driver) keepPull(a *attempt, j judged, change gate.ContractChange) (Result, error) {
 	rec, res, pr := a.rec, a.res, j.open
 	url := printable(pr.URL)
@@ -2312,6 +2322,11 @@ func (d *Driver) keepPull(a *attempt, j judged, change gate.ContractChange) (Res
 	if pullSettled(*pr, printable) != "" {
 		return d.settledPull(a, j, change)
 	}
+	// Kept on this machine once the head is held, as an opened one is, before
+	// the host is asked anything more and before the copy: a run stopped
+	// during them is not failed as dead with its pull request open.
+	rec.PRURL = url
+	a.keep("")
 	comment := fmt.Sprintf("run `%s` keeps the pull request `%s`", rec.RunID, url)
 	if j.round > 0 {
 		comment = fmt.Sprintf("round `%d` pushed `%s`: run %s keeps the pull request %s, which is open", j.round, shortCommit(j.collected.Tip), rec.RunID, url)
@@ -2325,7 +2340,9 @@ func (d *Driver) keepPull(a *attempt, j judged, change gate.ContractChange) (Res
 	case j.reask:
 		comment += a.markedAgain(j, pr.Number)
 	}
-	comment += a.atReview(j) + untold
+	// The copy's lines before the notes of what the pull request was not
+	// told, which end the comment.
+	comment += a.atReview(j) + d.forReads(a, j, pr.BaseBranch, nil) + untold
 	ended := a.now()
 	rec.PRURL, rec.EndedAt = url, &ended
 	if err := a.move([]string{ticket.StatusVerifying}, ticket.StatusInReview, comment); err != nil {
@@ -2335,6 +2352,64 @@ func (d *Driver) keepPull(a *attempt, j judged, change gate.ContractChange) (Res
 	}
 	res.Status, res.PRURL = ticket.StatusInReview, url
 	return afterPull(a, j, change, url)
+}
+
+// forReads makes, before the run moves its ticket to in_review with its pull
+// request open, the copy of its verified commit for the reads and grows the
+// ticket's history with it (vcs.BuilderRepo.ForReads), in the project's pulls
+// folder: base is the branch the host answers the pull request is into, which
+// must be the run's base branch, since a pull request into another is
+// nothing anyone reads; text is the pull request's title and body as this run
+// opened it, nil for one it keeps, whose copy takes the ticket's earlier
+// copy's (vcs.PullText), since a round writes none. A copy or a history not
+// made is never the run's failure, and the Chief fetches the branch as
+// before: it returns the lines the ticket's comment adds for them, after its
+// others and before keepPull's notes of what the pull request was not told,
+// each said as a warning too, "" where everything was made.
+//
+// The pulls folder is project add's and the daemon's start's to make, and a
+// run writes into it where it is there: a project added before the folder
+// was, on a machine whose daemon has not started since, has no copy made.
+func (d *Driver) forReads(a *attempt, j judged, base string, text []byte) string {
+	if _, err := os.Lstat(d.Paths.Pulls(d.Project)); errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	commit := shortCommit(j.collected.Tip)
+	said := ""
+	untold := func(format string, args ...any) { said += "\n" + a.untold(j, fmt.Sprintf(format, args...)) }
+	if base != baseBranch {
+		untold("No copy of commit %s was made for the reads: the host answers the pull request's base as %s, not %s.", commit, baseNamed(base, a.secrets), baseBranch)
+		return said
+	}
+	dir := d.Paths.PullsOf(d.Project, j.ticket.ID)
+	if text == nil {
+		text = vcs.PullText(dir)
+	}
+	made := j.repo.ForReads(a.ctx, j.collected, dir, text)
+	if made.Refused != nil {
+		untold("No copy of commit %s and no history were made for the reads: %v.", commit, made.Refused)
+		return said
+	}
+	if made.History != nil {
+		untold("The ticket's history for the reads was not made or grown with commit %s: %v.", commit, made.History)
+	}
+	switch {
+	case made.Copy != nil:
+		untold("No copy of commit %s was made for the reads: %v.", commit, made.Copy)
+	case !made.Kept && text == nil:
+		untold("The copy of commit %s for the reads holds no %s: neither this run's text nor an earlier copy's was found.", commit, vcs.CopyText)
+	}
+	return said
+}
+
+// baseNamed is the host's name of a pull request's base as a run says it:
+// made printable, the run's secrets taken out whole, and only then cut, set
+// as code; "none" where the host named none.
+func baseNamed(base string, secrets []held) string {
+	if base == "" {
+		return "none"
+	}
+	return "`" + clipRunes(redact(printable(base), secrets), baseSaid, "...") + "`"
 }
 
 // askAgain requests review r again of its author on pull request number,
@@ -2401,8 +2476,9 @@ func pullSettled(pr codehost.PullState, name func(string) string) string {
 // settledPull ends a run whose pull request, j.open, the host answers after a
 // gate that passed at the verified commit and merged, closed, or into
 // another base (pullSettled): kept open before the gate, or found merged or
-// closed where none was open (settledFor). No pull request is opened and no
-// review asked again, the switch's line is said on it as on a kept one
+// closed where none was open (settledFor). No pull request is opened, no
+// review asked again, and no copy made for the reads, which read nothing of
+// it; the switch's line is said on it as on a kept one
 // (sayExisting); the record's pr_url names it, and the ticket moves to
 // in_review by Transition, the mark left, with a comment saying what the host
 // answered, for the poll to settle: a merge to done, a close to failed at

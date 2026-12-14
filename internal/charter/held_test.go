@@ -18,7 +18,7 @@ import (
 // A settings template is given the project, the ticket prefix, this machine's
 // folders, the records the session writes and the machine's, the actor as the
 // Chief, the home folder, the grants that open writes alone, the floor's four
-// lists, the defaults' three, and the render's own date, today's in UTC, each
+// lists, the pulls folder first of its reads, the defaults' three, and the render's own date, today's in UTC, each
 // by its name; the layout, the repository, the Builder, and the ticket empty;
 // its harness claudecode; and json and paths.
 func TestASettingsTemplateIsGivenTheMachinesNamesTheFloorAndTheDefaults(t *testing.T) {
@@ -29,7 +29,7 @@ func TestASettingsTemplateIsGivenTheMachinesNamesTheFloorAndTheDefaults(t *testi
 	}
 	p := config.Paths{Root: filepath.Join(base, "root")}
 	grant, read := filepath.Join(base, "code"), filepath.Join(base, "library")
-	for _, dir := range []string{p.Workspace("town"), p.Studio("town"), p.Architect("town"), p.Charter("town"), p.Records("town"), p.ConfigDir(), grant, read} {
+	for _, dir := range []string{p.Workspace("town"), p.Studio("town"), p.Architect("town"), p.Charter("town"), p.Records("town"), p.Pulls("town"), p.ConfigDir(), grant, read} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +81,7 @@ func TestASettingsTemplateIsGivenTheMachinesNamesTheFloorAndTheDefaults(t *testi
 	if !slices.Equal(got.Grants, []string{grant}) || !slices.Equal(got.Paths, []string{p.Charter("town"), grant}) {
 		t.Errorf("Grants are %q and paths %q, want the grant alone, %s, and the charter before it", got.Grants, got.Paths, grant)
 	}
-	if !slices.Equal(got.Reads, []string{read}) || !slices.Contains(got.DenyWrite, read) || !slices.Contains(got.DenyWrite, p.Charter("town")) ||
+	if !slices.Equal(got.Reads, []string{p.Pulls("town"), read}) || !slices.Contains(got.DenyWrite, read) || !slices.Contains(got.DenyWrite, p.Charter("town")) ||
 		len(got.DenyRead) == 0 || !slices.Contains(got.Deny, "Edit(/"+p.Charter("town")+"/**)") {
 		t.Errorf("the floor: reads %q, deny write %q, deny read %q, deny %q", got.Reads, got.DenyWrite, got.DenyRead, got.Deny)
 	}

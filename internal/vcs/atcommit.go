@@ -113,13 +113,20 @@ func (e Entry) Regular() bool {
 // objectID is git's ID of an object: the hash of its type, its length, and
 // its bytes, in the hash the ID it is held to was made with.
 func objectID(typ string, body []byte, like string) string {
+	h := objectHasher(typ, int64(len(body)), like)
+	h.Write(body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// objectHasher is objectID for an object read as a stream: the hash with its
+// type and its size written, which takes the object's bytes next.
+func objectHasher(typ string, size int64, like string) hash.Hash {
 	var h hash.Hash = sha1.New()
 	if len(like) == sha256.Size*2 {
 		h = sha256.New()
 	}
-	fmt.Fprintf(h, "%s %d\x00", typ, len(body))
-	h.Write(body)
-	return hex.EncodeToString(h.Sum(nil))
+	fmt.Fprintf(h, "%s %d\x00", typ, size)
+	return h
 }
 
 // WrongTypeError is an object that is not of the type it was read as: a

@@ -23,7 +23,7 @@ import (
 func TestTheFloorClosesEveryAgentFolderTheSessionCouldWrite(t *testing.T) {
 	home := t.TempDir()
 	p := config.Paths{Root: filepath.Join(home, ".saasy")}
-	for _, dir := range []string{p.Workspace("p"), p.Studio("p"), p.Architect("p"), p.Charter("p"), p.Records("p"), p.ConfigDir()} {
+	for _, dir := range []string{p.Workspace("p"), p.Studio("p"), p.Architect("p"), p.Charter("p"), p.Records("p"), p.Pulls("p"), p.ConfigDir()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -71,8 +71,8 @@ func TestTheFloorClosesEveryAgentFolderTheSessionCouldWrite(t *testing.T) {
 		}
 	}
 	// Nothing else is a pattern: no grant that is not there, and nothing in the
-	// charter's, the records', or the config's folder, which the floor closes
-	// whole.
+	// charter's, the records', the pulls, or the config's folder, which the
+	// floor closes whole.
 	var patterns []string
 	for _, path := range floor.DenyWrite {
 		if strings.Contains(path, "**") {
@@ -82,7 +82,7 @@ func TestTheFloorClosesEveryAgentFolderTheSessionCouldWrite(t *testing.T) {
 	if len(patterns) != len(entries) {
 		t.Errorf("the floor writes %d patterns, want the %d of the written folders: %v", len(patterns), len(entries), patterns)
 	}
-	for _, closed := range []string{real(p.Charter("p")), real(p.Records("p")), real(p.ConfigDir()), gone} {
+	for _, closed := range []string{real(p.Charter("p")), real(p.Records("p")), real(p.Pulls("p")), real(p.ConfigDir()), gone} {
 		for _, path := range patterns {
 			if strings.HasPrefix(path, closed+"/") {
 				t.Errorf("%s gains %s", closed, path)

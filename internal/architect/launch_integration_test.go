@@ -61,7 +61,7 @@ func newWorld(t *testing.T, text string) *world {
 			t.Fatal(err)
 		}
 	}
-	for _, dir := range []string{w.p.Studio("town"), w.p.Architect("town"), w.p.Records("town")} {
+	for _, dir := range []string{w.p.Studio("town"), w.p.Architect("town"), w.p.Records("town"), w.p.Pulls("town")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func (w *world) rewrite() {
 // folders are the --add-dir flags of the session's folders on this world.
 func (w *world) folders() []string {
 	var flags []string
-	for _, dir := range []string{w.p.Studio("town"), w.p.Architect("town"), w.p.Charter("town"), w.p.Records("town"), w.p.ConfigDir(), w.grant} {
+	for _, dir := range []string{w.p.Studio("town"), w.p.Architect("town"), w.p.Charter("town"), w.p.Records("town"), w.p.Pulls("town"), w.p.ConfigDir(), w.grant} {
 		flags = append(flags, "--add-dir", w.real(dir))
 	}
 	return flags

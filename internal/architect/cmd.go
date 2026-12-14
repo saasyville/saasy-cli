@@ -25,10 +25,12 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 pinned copy of the harness (` + "`saasy pin`" + `), the copy Builders run, started in
 the project's workspace with the folders the session works in, each by
 --add-dir: the studio, the project's architect folder, the charter, the
-machine's records, the config's own folder, this machine's architect_grants,
-and then its architect_reads, folders the session reads and its floor closes
-to writes. A grant or a read that is not there, or whose real location holds
-a character a permission rule cannot carry, is left out, each named in a
+machine's records, the project's pulls folder (the copies of the pull
+requests' commits, which the session reads and its floor closes to writes),
+the config's own folder, this machine's architect_grants, and then its
+architect_reads, folders the session reads and its floor closes to writes. A
+grant or a read that is not there, or whose real location holds a character
+a permission rule cannot carry, is left out, each named in a
 warning. The charter's [architect] gives the model and the effort,
 where it names them, and the mode the session starts in, auto where it names
 none. No settings file is passed, so the harness loads the workspace's own,

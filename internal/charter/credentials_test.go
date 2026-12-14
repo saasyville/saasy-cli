@@ -22,14 +22,14 @@ import (
 // this name.
 func TestTheCredentialsFolderIsClosedToEverySession(t *testing.T) {
 	p := config.Paths{Root: filepath.Join(t.TempDir(), ".saasy")}
-	for _, dir := range []string{p.Workspace("town"), p.Studio("town"), p.Architect("town"), p.Charter("town"), p.Records("town"), p.ConfigDir(), p.Credentials()} {
+	for _, dir := range []string{p.Workspace("town"), p.Studio("town"), p.Architect("town"), p.Charter("town"), p.Records("town"), p.Pulls("town"), p.ConfigDir(), p.Credentials()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	session, err := SessionFolders(p, "town", nil)
 	folders, missing := session.Add, session.Missing
-	if err != nil || len(missing) != 0 || len(folders) != 5 {
+	if err != nil || len(missing) != 0 || len(folders) != 6 {
 		t.Fatalf("the session's folders: %v, %v, %v", folders, missing, err)
 	}
 	for _, dir := range append(folders, p.Workspace("town")) {

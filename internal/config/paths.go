@@ -369,6 +369,19 @@ func (p Paths) Checkout(project, repo string) string {
 // every session as they are.
 func (p Paths) Mirror(project string) string { return filepath.Join(p.Project(project), "mirror") }
 
+// Pulls is the parent of what a run leaves for the reads of its pull request,
+// one folder per ticket named by its ID (PullsOf), and nothing else at its
+// top: the Architect's session is handed it to read alone, and the harness
+// takes up a .claude folder at the top of a folder it is handed.
+func (p Paths) Pulls(project string) string { return filepath.Join(p.Project(project), "pulls") }
+
+// PullsOf is one ticket's folder under Pulls: a copy of each verified commit
+// its runs brought to review, in a folder named by the commit, and the
+// ticket's history beside them (vcs.BuilderRepo.ForReads).
+func (p Paths) PullsOf(project, ticket string) string {
+	return filepath.Join(p.Pulls(project), ticket)
+}
+
 // Runs is the parent of per-run working directories (settings, transcripts,
 // gate output).
 func (p Paths) Runs() string { return filepath.Join(p.Root, "runs") }
@@ -479,6 +492,7 @@ func (p Paths) projectDirs(project string) []string {
 		p.Project(project),
 		p.Builders(project),
 		p.Checkouts(project),
+		p.Pulls(project),
 		p.Workspace(project),
 		filepath.Join(p.Workspace(project), ".claude"),
 	}

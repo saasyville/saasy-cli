@@ -32,6 +32,25 @@ func TestOpenPRAnswersTheHeadItOpenedAt(t *testing.T) {
 	}
 }
 
+// OpenPR answers the base GitHub says it opened the pull request into, the
+// answer's base.ref as it is, and none where the answer names none; the run
+// compares it with its base branch before it copies the commit for the reads.
+func TestOpenPRAnswersTheBaseItOpenedInto(t *testing.T) {
+	for answer, want := range map[string]string{
+		`"base": {"ref": "main"}`:    "main",
+		`"base": {"ref": "release"}`: "release",
+		`"base": {}`:                 "",
+	} {
+		g, _ := onHost(t, "tok", func(w http.ResponseWriter, _ *http.Request) {
+			replay(t, w, "HTTP/2.0 201 Created\r\n\r\n"+`{"number": 41, "html_url": "https://github.com/saasyville/example/pull/41", `+answer+`}`)
+		})
+		got, err := g.OpenPR(t.Context(), asIs(g), PullRequest{Repo: hall, Head: "agent/example/ex-3f9a1c2", Base: "main", Title: "t", Body: "b"})
+		if err != nil || got.Number != 41 || got.Base != want {
+			t.Errorf("an answer of %s: %+v, %v; want the base %q", answer, got, err, want)
+		}
+	}
+}
+
 // Comment says its text on the pull request, POST
 // /repos/{o}/{r}/issues/{n}/comments with {"body": text}, with the credential
 // of the moment, and takes a 201; a 403 is an error that says its status and

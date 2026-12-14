@@ -663,9 +663,10 @@ func TestInitWritesTheWorkspaceWithTheGrants(t *testing.T) {
 		t.Errorf("the config lost the grant: %+v", after.Projects["town"])
 	}
 	// The session's folders are saasy's own, by their real locations, the
-	// grant last, and never the config root (SessionFolders): the five of
-	// saasy's own, each made here where init leaves it to another command,
-	// and the grant, exactly.
+	// grant last, and never the config root (SessionFolders): the six of
+	// saasy's own but the pulls folder, which this world does not make and
+	// status names missing, each made here where init leaves it to another
+	// command, and the grant, exactly.
 	for _, dir := range []string{p.Studio("town"), p.Architect("town"), p.Records("town")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -684,6 +685,9 @@ func TestInitWritesTheWorkspaceWithTheGrants(t *testing.T) {
 	}
 	if want := []string{real(p.Studio("town")), real(p.Architect("town")), real(p.Charter("town")), real(p.Records("town")), real(p.ConfigDir()), real(grant)}; !slices.Equal(st.AddDirs, want) {
 		t.Errorf("status's --add-dir folders = %v, want %v", st.AddDirs, want)
+	}
+	if !slices.Equal(st.Missing, []string{p.Pulls("town")}) {
+		t.Errorf("status's missing folders = %v, want the pulls folder", st.Missing)
 	}
 
 	// One of saasy's own folders that would refuse the start, a link at
