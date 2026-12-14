@@ -322,7 +322,7 @@ func TestTheTallyCountsEachEntrysReadsAndResults(t *testing.T) {
 	}
 
 	_, studio = fixture(t, strings.Replace(readsCSV(), ",fable-5.1,", ",gemini-3,", 1), findingsCSV())
-	if _, err := readTables(studio); err == nil || !strings.Contains(err.Error(), ReadsFile+`, row 13: reader "gemini-3" is not a name the tally knows (astra, fable-5.1, opus-5.5)`) {
+	if _, err := readTables(studio); err == nil || !strings.Contains(err.Error(), ReadsFile+`, row 13: reader "gemini-3" is not a name the tally knows (astra, fable-5.1, opus-5.5, sonnet-5.5)`) {
 		t.Errorf("a reader's name the table lacks: %v", err)
 	}
 	_, studio = fixture(t, readsCSV(), "pr,reader,severity,held\n1,astra,high,yes\n")
@@ -526,8 +526,74 @@ func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
 	}
 
 	refused := strings.Replace(findings, ",fable-5.1,high,yes,wrong,", ",gemini-3,high,yes,wrong,", 1)
-	if _, err := readTables(studioOf(t, reads.String(), refused)); err == nil || !strings.Contains(err.Error(), "the studio's "+FindingsFile+`, row 5: reader "gemini-3" is not a name the tally knows (astra, fable-5.1, opus-5.5)`) {
+	if _, err := readTables(studioOf(t, reads.String(), refused)); err == nil || !strings.Contains(err.Error(), "the studio's "+FindingsFile+`, row 5: reader "gemini-3" is not a name the tally knows (astra, fable-5.1, opus-5.5, sonnet-5.5)`) {
 		t.Errorf("a row with an outcome and a reader's name the table lacks: %v", err)
+	}
+}
+
+// Sonnet 5.5's rows, a reader the table names and no entry of the roster
+// holds, are read and not refused, and count for their pull request alone.
+// Its read at high, pull request 2's one read, carries outcomes yes, so 2's
+// held low is recorded; of its findings on 2, each found with an outcome, the
+// fixed high and the backlog low are held for 2, and the wrong medium is not.
+// Neither its read nor its findings count for any reader's entry, Fable's at
+// high, of the same harness and effort, among them. The tally names them as
+// of no roster entry: TestTheTallyNamesSonnetsReadAndFindingAsOfNoRosterEntry.
+func TestSonnetsReadAndFindingsCountForTheirPullRequestAlone(t *testing.T) {
+	const sonnet = "inspector;review;claudecode;claude-sonnet-5-5;high"
+	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes\n" +
+		"1,astra,max,2026-10-11,1,0,0,yes\n" +
+		"2,sonnet-5.5,high,2026-10-12,1,0,1,yes\n"
+	findings := "pr,finding,grade,reader,effort,found,outcome,date\n" +
+		"1,the lock is dropped,high,astra,max,yes,fixed,2026-10-11\n" +
+		"2,a race,high,sonnet-5.5,high,yes,fixed,2026-10-12\n" +
+		"2,a slow scan,medium,sonnet-5.5,high,yes,wrong,2026-10-12\n" +
+		"2,a typo,low,sonnet-5.5,high,yes,backlog,2026-10-12\n"
+	tables, err := readTables(studioOf(t, reads, findings))
+	if err != nil {
+		t.Fatalf("Sonnet's rows refused: %v", err)
+	}
+	if len(tables.Reads) != 2 || tables.Reads[1].Reader != "sonnet-5.5" || tables.Reads[1].Key.String() != sonnet || tables.Reads[1].PR != 2 || tables.Reads[1].Held != 2 ||
+		!tables.Reads[1].Outcomes || !tables.Marked[2] || len(tables.LeftOut) != 0 {
+		t.Errorf("the reads %+v, the marks %v, left out %q", tables.Reads, tables.Marked, tables.LeftOut)
+	}
+	if len(tables.Findings) != 4 {
+		t.Fatalf("the findings %+v", tables.Findings)
+	}
+	for i, held := range []bool{true, false, true} {
+		if f := tables.Findings[i+1]; !f.Counted || f.Key.String() != sonnet || f.Held != held {
+			t.Errorf("Sonnet's finding %q: %+v", f.Finding, f)
+		}
+	}
+	listed := roster(t)
+	for _, e := range listed.Entries {
+		if e.Key.String() == sonnet {
+			t.Fatalf("the roster holds %s", sonnet)
+		}
+	}
+	entries := tallied(t, listed, tables, run(1, 10, 1, "merged", nil), run(2, 11, 2, "merged", nil))
+	// Held: pull request 1's high, and 2's high and low, recorded by
+	// Sonnet's mark.
+	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 2 || fmt.Sprint(p.Held) != "map[high:2 low:1 medium:0 medium-high:0 medium-low:0 not-recorded:0]" {
+		t.Errorf("Opus's pull requests: %+v", p)
+	}
+	for _, c := range []struct {
+		key, found                string
+		reads, held, withOutcomes int
+	}{
+		{astra, "fixed high 1", 1, 1, 1},
+		{fable, "", 0, 0, 0},
+		{opusMax, "", 0, 0, 0},
+		{opusXhigh, "", 0, 0, 0},
+	} {
+		if r := entry(t, entries, c.key).Reads; r == nil || r.Reads != c.reads || r.Held != c.held || r.WithOutcomes != c.withOutcomes || found(r.Findings) != c.found {
+			t.Errorf("%s's reads: %+v", c.key, r)
+		}
+	}
+	for _, e := range entries {
+		if e.Key == sonnet {
+			t.Errorf("an entry of Sonnet's: %+v", e)
+		}
 	}
 }
 

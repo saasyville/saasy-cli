@@ -36,9 +36,10 @@ type Reader struct {
 // Readers is the one table of the readers' names the studio's tables hold: a
 // name it lacks is refused, naming its row.
 var Readers = map[string]Reader{
-	"opus-5.5":  {config.VendorClaudeCode, "claude-opus-5-5"},
-	"astra":     {config.VendorCodex, "gpt-6-astra"},
-	"fable-5.1": {config.VendorClaudeCode, "claude-fable-5-1"},
+	"opus-5.5":   {config.VendorClaudeCode, "claude-opus-5-5"},
+	"astra":      {config.VendorCodex, "gpt-6-astra"},
+	"fable-5.1":  {config.VendorClaudeCode, "claude-fable-5-1"},
+	"sonnet-5.5": {config.VendorClaudeCode, "claude-sonnet-5-5"},
 }
 
 // unplaced are the efforts that name no entry: a row of one is left out of

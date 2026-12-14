@@ -295,3 +295,32 @@ func TestAReadOfNoRosterEntryIsNamedWithItsEffortWhole(t *testing.T) {
 		t.Errorf("printed, %v:\n%s", err, out)
 	}
 }
+
+// `saasy tally` over a read of Sonnet 5.5 at high, a reader the table names
+// and the roster lacks, and a finding it found with an outcome, refuses
+// neither: it names the read as of no roster entry, counted by no window, and
+// the finding as left out of its reader's findings by outcome and grade
+// alone, and names nothing else. The counts are
+// TestSonnetsReadAndFindingsCountForTheirPullRequestAlone.
+func TestTheTallyNamesSonnetsReadAndFindingAsOfNoRosterEntry(t *testing.T) {
+	reads := "date,pr,reader,effort,held_h,held_mh,held_m,outcomes\n2026-10-30,1,sonnet-5.5,high,1,0,0,yes\n"
+	findings := "pr,finding,grade,reader,effort,found,outcome,date\n1,the lock is dropped,high,sonnet-5.5,high,yes,fixed,2026-10-30\n"
+	p, _, _ := tallyWorld(t, reads, findings)
+	raw, warned, err := tally(t, true, "--studio", p.Studio("p"))
+	var rep Report
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil {
+		t.Fatalf("--json: %v\n%s%s", err, raw, warned)
+	}
+	notInRoster := " entry inspector;review;claudecode;claude-sonnet-5-5;high is not in the roster, "
+	want := []string{
+		ReadsFile + " row 2:" + notInRoster + "so no window counts the read",
+		FindingsFile + " row 2:" + notInRoster + "so it is left out of its reader's findings by outcome and grade alone",
+	}
+	if !slices.Equal(rep.LeftOut, want) {
+		t.Errorf("left out %q; want %q", rep.LeftOut, want)
+	}
+	out, _, err := tally(t, false, "--studio", p.Studio("p"))
+	if err != nil || !strings.Contains(out, want[0]) || !strings.Contains(out, want[1]) {
+		t.Errorf("printed, %v:\n%s", err, out)
+	}
+}
