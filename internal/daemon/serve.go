@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -62,7 +63,8 @@ type Options struct {
 	Program Program
 	// Secrets are the run's secrets, handed to each child on its pipe: the
 	// daemon's own environment no longer holds them (run.SecretsFromEnv), and
-	// the child's never does.
+	// the child's never does. They hold the reviewer App's key too, which the
+	// pipe has no place for (run.ReviewerFromEnv).
 	Secrets run.Secrets
 	// Credentials is the machine's credentials folder, its key in it when
 	// serve opened it at its start, which is handed to each child on its pipe
@@ -82,9 +84,19 @@ type Options struct {
 	HostFor func(name string, h config.Host) (codehost.Host, error)
 	// AskApp asks GitHub who the App of a host in app mode is, with a JSON
 	// Web Token its key signs (run.AskApp), and answers its bot's login, or a
-	// codehost.KeyRefusedError when the key is refused, the one error the
-	// daemon stops at start on. It is required when a host is in app mode.
+	// codehost.KeyRefusedError when the key is refused, which the daemon stops
+	// at start on, as on a codehost.ConfigError. It is required when a host is
+	// in app mode.
 	AskApp func(ctx context.Context, name string, h config.Host) (string, error)
+	// AskReviewer asks GitHub, with a JSON Web Token the reviewer's key signs,
+	// who the reviewer App a github host's entry names is, what it is
+	// registered with, and its bot's user ID (run.AskReviewer). It is
+	// required when an entry names one and Secrets holds the reviewer's key.
+	AskReviewer func(ctx context.Context, name string, h config.Host) (codehost.ReviewerSeen, error)
+	// ReviewerFor makes the reviewer App's adapter for a host of the table
+	// whose entry names one (run.ReviewerFor), which the poll keeps beside the
+	// host's own and nothing calls yet.
+	ReviewerFor func(name string, h config.Host) (codehost.Reviewer, error)
 	// Cap is how many runs go at once; the config's default when zero.
 	Cap int
 	// Children are the runs going; a new set when nil. The command shares
@@ -110,8 +122,8 @@ type Options struct {
 }
 
 // Serve runs the daemon until ctx ends or the lease is lost. In order at
-// start: git's version, the pin, the Apps of the hosts table (askApps), the
-// program file, the serve lock, the lease, the reconcile (reconcile.go), the
+// start: git's version, the pin, the Apps of the hosts table (askApps) and
+// their reviewer Apps (askReviewers), the program file, the serve lock, the lease, the reconcile (reconcile.go), the
 // first tick. Each tick renews the lease when due, watches the program file,
 // looks again at the run locks of runs not adopted, holds the children to
 // their bounds, and dispatches (dispatch.go). On a stop the children are
@@ -134,6 +146,10 @@ func Serve(ctx context.Context, o Options) error {
 		return err
 	}
 	apps, err := askApps(ctx, o.Hosts, o.AskApp)
+	if err != nil {
+		return err
+	}
+	reviewers, err := askReviewers(ctx, o.Hosts, o.Secrets, o.AskReviewer)
 	if err != nil {
 		return err
 	}
@@ -188,6 +204,7 @@ func Serve(ctx context.Context, o Options) error {
 	children.runDir = o.Paths.Run
 	log.Info("serving", "project", o.Project, "machine", machine, "pid", os.Getpid(), "program", program.Path, "git", gitVersion, "saasy", o.Version, "max_runs", cap)
 	sayHosts(log, o.Hosts, apps)
+	sayReviewers(log, o.Hosts, reviewers)
 
 	s := &server{o: o, log: log, lease: lease, program: program, svc: svc, children: children, cap: cap, held: map[string]int{}, locks: map[string]heldLock{}, polls: poller{hosts: o.Hosts}}
 	if o.serverSet != nil {
@@ -306,6 +323,106 @@ func sayHosts(log *slog.Logger, hosts map[string]config.Host, apps map[string]ap
 		}
 		log.Info(line)
 	}
+}
+
+// reviewerAtStart is what the daemon learned at start of the reviewer App a
+// host's entry names: what GitHub said of it; or that the daemon holds no
+// reviewer's key, so the App is unused, unheld saying where it is read
+// (reviewerKeyAt); or why GitHub was not reached, as appAtStart's.
+type reviewerAtStart struct {
+	seen      codehost.ReviewerSeen
+	unheld    string
+	unreached string
+}
+
+// askReviewers asks, for each github host of the table whose entry names a
+// reviewer App, who that App is, what it is registered with, and its bot's
+// user ID, as askApps asks of a host's App: a key GitHub does not take or
+// that does not parse, an entry the App cannot be made from
+// (codehost.ConfigError), and an App GitHub says holds Contents beyond read
+// (codehost.ContentsWriteError) each stop the daemon before it takes
+// anything, naming the host and the App; any other failure is kept for the
+// reviewer's line. secrets are the daemon's: holding no reviewer's key, no
+// host is asked, and every reviewer App is unused.
+func askReviewers(ctx context.Context, hosts map[string]config.Host, secrets run.Secrets, ask func(context.Context, string, config.Host) (codehost.ReviewerSeen, error)) (map[string]reviewerAtStart, error) {
+	reviewers := map[string]reviewerAtStart{}
+	for _, name := range config.HostNames(hosts) {
+		h := hosts[name]
+		switch {
+		case h.Kind != config.HostGitHub || h.ReviewerAppClientID == "":
+			continue
+		case secrets.GitHubReviewerKey == "":
+			reviewers[name] = reviewerAtStart{unheld: reviewerKeyAt(secrets.Sealed(run.EnvGitHubReviewerKey))}
+			continue
+		case ask == nil:
+			return nil, errors.New("the daemon starts with no way to ask GitHub about a reviewer App; that is a mistake in how it was started")
+		}
+		seen, err := ask(ctx, name, h)
+		var refused *codehost.KeyRefusedError
+		var unmade *codehost.ConfigError
+		var writes *codehost.ContentsWriteError
+		switch {
+		case errors.As(err, &refused), errors.As(err, &unmade), errors.As(err, &writes):
+			return nil, fmt.Errorf("host %s, whose entry names the reviewer App %s, so the daemon does not start: %w", name, h.ReviewerAppClientID, err)
+		case err != nil:
+			reviewers[name] = reviewerAtStart{unreached: err.Error()}
+		default:
+			reviewers[name] = reviewerAtStart{seen: seen}
+		}
+	}
+	return reviewers, nil
+}
+
+// sayReviewers says, per host whose entry names a reviewer App, a line after
+// the hosts' own: the App's client ID, that its key was read and GitHub took
+// it, and its bot's login and user ID, which the charter's [reviewer] names
+// it by; or, as a warning, that the daemon holds no key of it and it is
+// unused, and where the key is read, or that GitHub was not reached and why.
+// GitHub saying the App holds a permission beyond Pull requests and Metadata,
+// each named, or naming none of its permissions, makes the line a warning
+// too.
+func sayReviewers(log *slog.Logger, hosts map[string]config.Host, reviewers map[string]reviewerAtStart) {
+	for _, name := range config.HostNames(hosts) {
+		r, ok := reviewers[name]
+		if !ok {
+			continue
+		}
+		line := fmt.Sprintf("host %s: reviewer App %s", name, hosts[name].ReviewerAppClientID)
+		switch {
+		case r.unheld != "":
+			log.Warn(fmt.Sprintf("%s, and the daemon holds no key of it, so the App is unused: %s", line, r.unheld))
+			continue
+		case r.unreached != "":
+			log.Warn(fmt.Sprintf("%s, its key read; GitHub not reached at start: %s", line, r.unreached))
+			continue
+		}
+		bot := r.seen.Bot
+		line += fmt.Sprintf(", its key read and taken by GitHub, as %s, user ID %d, which the charter's [reviewer] names it by: login = %q and user_id = %d", bot.Login, bot.ID, bot.Login, bot.ID)
+		var also []string
+		if beyond := r.seen.Beyond(); len(beyond) > 0 {
+			also = append(also, "GitHub says it holds "+strings.Join(beyond, ", ")+" beyond the Pull requests write and Metadata read it needs: take them off on the App's settings page")
+		}
+		if r.seen.Permissions == nil {
+			also = append(also, "GitHub's answer named none of its permissions, so each use of the App reads its installation first")
+		}
+		if len(also) > 0 {
+			log.Warn(line + "; " + strings.Join(also, "; "))
+			continue
+		}
+		log.Info(line)
+	}
+}
+
+// reviewerKeyAt says, for a line that says the reviewer App is unused for want
+// of its key, every place the daemon reads the key at its start; and, where
+// sealed, the credentials folder holding it sealed and closed at the start,
+// that, and how to start the daemon so that the folder opens.
+func reviewerKeyAt(sealed bool) string {
+	at := fmt.Sprintf("give its key as %s, the file %s names, or the credentials folder's secrets/%s, and start the daemon again", run.EnvGitHubReviewerKey, run.EnvGitHubReviewerKeyFile, run.EnvGitHubReviewerKey)
+	if sealed {
+		at += "; the sealed credentials folder holds it, and the daemon started with the folder closed: start it on a terminal, which asks for the folder's passphrase and opens it"
+	}
+	return at
 }
 
 // wind is the daemon's end, after its loop ended with err. A lost lease: the

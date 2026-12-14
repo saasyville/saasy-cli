@@ -116,6 +116,9 @@ type Status struct {
 	// account and its kind in this machine's config (accountsOf).
 	Accounts        []string         `json:"accounts"`
 	BuilderAccounts []BuilderAccount `json:"builder_accounts"`
+	// UnseenRequests is the warning of the commit's [reviewer]
+	// unseen_requests, where it is set (Reviewer.Warning).
+	UnseenRequests string `json:"unseen_requests,omitempty"`
 	// Clean is true when the clone checks, its folder is its commit, its
 	// workspace is what the commit gives as far as it could be read, and it
 	// is on the commit origin is on, or has no origin.
@@ -208,6 +211,7 @@ func (c Clone) Status(ctx context.Context) Status {
 			st.TicketPrefix, st.Builders = held.contents.TicketPrefix, held.contents.Builders.Names()
 			st.Accounts = append(st.Accounts, accountsSaid(p, held.contents.Builders)...)
 			st.BuilderAccounts = append(st.BuilderAccounts, accountsOf(p, held.contents.Builders)...)
+			st.UnseenRequests = held.contents.Reviewer.Warning(c.Project)
 			_, own := held.entries[ArchitectInstructions]
 			standing, err := standingOf(own, held.contents.Architect)
 			if err != nil {
@@ -277,6 +281,9 @@ type SyncResult struct {
 	// Workspace is what was written into the workspace from the commit the
 	// clone ends on.
 	Workspace *WorkspaceResult `json:"workspace,omitempty"`
+	// UnseenRequests is the warning of [reviewer] unseen_requests at the
+	// commit the clone ends on, where it is set (Reviewer.Warning).
+	UnseenRequests string `json:"unseen_requests,omitempty"`
 	// pushErr is why the push did not go through.
 	pushErr error
 }
@@ -388,6 +395,7 @@ func (c Clone) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	if err != nil {
 		return res, err
 	}
+	res.UnseenRequests = ch.Reviewer.Warning(c.Project)
 	if res.Workspace, err = ch.WriteWorkspace(ctx); err != nil {
 		state := "committed as " + short(commit)
 		if res.Pushed {

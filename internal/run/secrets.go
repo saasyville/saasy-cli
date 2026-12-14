@@ -71,12 +71,21 @@ const (
 	EnvGitHubPublisherKeyFile = "SAASY_GITHUB_PUBLISHER_KEY_FILE"
 )
 
+// The variables of saasy's reviewer App's private key, by value or from the
+// file the second names: the daemon's alone, which `saasy serve` reads
+// (ReviewerFromEnv) and hands to no run, no child, and no session; every
+// other command takes them out unread at its start (ScrubReviewer).
+const (
+	EnvGitHubReviewerKey     = "SAASY_GITHUB_REVIEWER_KEY"
+	EnvGitHubReviewerKeyFile = "SAASY_GITHUB_REVIEWER_KEY_FILE"
+)
+
 // EnvNames are the variables SecretsFromEnv takes out of saasy's own
 // environment whatever they hold, and the daemon's children never inherit:
 // the hosts' secrets, the one an api_key account's key is handed in, the
-// setup token's, read by nothing, and the publishing App's key, which no run
-// reads.
-var EnvNames = []string{EnvSetupToken, EnvAPIKey, EnvGitHubToken, EnvGitHubAppKey, EnvGitHubAppKeyFile, EnvGitLabToken, EnvGitHubPublisherKey, EnvGitHubPublisherKeyFile}
+// setup token's, read by nothing, the publishing App's key, which no run
+// reads, and the reviewer App's, which serve reads before them.
+var EnvNames = []string{EnvSetupToken, EnvAPIKey, EnvGitHubToken, EnvGitHubAppKey, EnvGitHubAppKeyFile, EnvGitLabToken, EnvGitHubPublisherKey, EnvGitHubPublisherKeyFile, EnvGitHubReviewerKey, EnvGitHubReviewerKeyFile}
 
 // ToolTokenNames are the variables the code-host CLIs the Architect's session
 // is denied by name read a token or a password from, each by the exact name
@@ -167,7 +176,16 @@ never uses it: its key, SAASY_GITHUB_PUBLISHER_KEY or the file
 SAASY_GITHUB_PUBLISHER_KEY_FILE names, is taken out of the environment unread
 at the start of every command that runs but one that publishes, and is never
 handed to a run. A help, a flag, or an argument count saasy refuses ends saasy
-before any command runs, with nothing started.`
+before any command runs, with nothing started.
+
+A github host may also name reviewer_app_client_id, the client ID of saasy's
+reviewer, an App of its own, in either mode, registered with Pull requests
+write and Metadata read and never Contents write. A run never uses it, and
+its key is never handed to a run: SAASY_GITHUB_REVIEWER_KEY or the file
+SAASY_GITHUB_REVIEWER_KEY_FILE names, variables saasy serve alone reads and
+every other command's start takes out of the environment unread, or the
+credentials folder's secrets/SAASY_GITHUB_REVIEWER_KEY, which saasy serve
+reads where neither is set and saasy credentials list names.`
 
 // minToken is the shortest value taken for a token, in bytes, as len counts
 // it. Every vendor's token is several times longer; a shorter value is a
@@ -188,6 +206,7 @@ type keyNames struct{ value, file, what string }
 var (
 	buildersKey  = keyNames{EnvGitHubAppKey, EnvGitHubAppKeyFile, "the GitHub App's private key"}
 	publisherKey = keyNames{EnvGitHubPublisherKey, EnvGitHubPublisherKeyFile, "the publishing App's private key"}
+	reviewerKey  = keyNames{EnvGitHubReviewerKey, EnvGitHubReviewerKeyFile, "the reviewer App's private key"}
 )
 
 // Secrets are what a run holds that must not leave this machine in a
@@ -222,6 +241,11 @@ type Secrets struct {
 	// never reads it, a run's pipe has no place for it, and SecretSources
 	// does not name it, so a run and the daemon never hold it.
 	GitHubPublisherKey runner.Secret
+	// GitHubReviewerKey is saasy's reviewer App's private key, PEM, whose
+	// variables serve alone reads (ReviewerFromEnv), and whose copy in the
+	// credentials folder serve reads and `credentials list` names: ForAccount
+	// and the pipe name no place for it, so no run holds it.
+	GitHubReviewerKey runner.Secret
 	// closed names the secrets the credentials folder holds sealed while it
 	// was closed (FromClosed), which Check's refusal of a missing one says.
 	// No unexported field holds a secret's value: fmt prints one as it is
@@ -373,6 +397,32 @@ func ScrubPublisher() error {
 	return nil
 }
 
+// ReviewerFromEnv is serve's read of saasy's reviewer App's key, made before
+// SecretsFromEnv takes every variable of EnvNames out: from its variable, or
+// from the file its _FILE variable names, never both, as a run reads the
+// Builders' App's (keyFrom); both variables are taken out of saasy's own
+// environment first, whatever comes of the read. Its source says where it
+// was found, FromNowhere for one the credentials folder is then looked in for
+// (FromFolder). Its variables are read by `saasy serve` alone, every other
+// command's start taking the pair out unread (ScrubReviewer); `credentials
+// list` reads the credentials folder's copy, to name where it is.
+func ReviewerFromEnv() (runner.Secret, Source, error) {
+	value, file := strings.TrimSpace(os.Getenv(EnvGitHubReviewerKey)), os.Getenv(EnvGitHubReviewerKeyFile)
+	if err := ScrubReviewer(); err != nil {
+		return "", Source{}, err
+	}
+	key, from, err := keyFrom(reviewerKey, value, file)
+	if err != nil {
+		return "", Source{}, err
+	}
+	return key, Source{Name: EnvGitHubReviewerKey, From: from}, nil
+}
+
+// ScrubReviewer takes the reviewer App's key's two variables out of saasy's
+// own environment, unread: what the root's start does for every command that
+// runs but serve, which reads them (ReviewerFromEnv).
+func ScrubReviewer() error { return scrubNames([]string{EnvGitHubReviewerKey}) }
+
 // fileSuffix makes the name of the variable that names a secret's file.
 const fileSuffix = "_FILE"
 
@@ -455,6 +505,10 @@ const (
 	// FromClosed is a secret the folder holds sealed, not read while the
 	// folder is closed.
 	FromClosed = "the credentials folder, sealed and closed"
+	// FromServeAlone is the reviewer App's key as a command other than serve
+	// lists it where the credentials folder does not hold it: its variables
+	// are read by serve alone, and taken out unread at every other start.
+	FromServeAlone = "not in the credentials folder; its variable and _FILE are read by saasy serve alone"
 )
 
 // Source is where the secret Name came from.
@@ -503,9 +557,10 @@ type Opener struct {
 // once, and kept in folder; with no open, or none, it is not found, marked
 // FromClosed, and a refusal of it names the sealed folder. Only the secrets
 // sources name are looked for: the publishing App's key where a command that
-// publishes asks for it (PublisherFromEnv), never for a run.
+// publishes asks for it (PublisherFromEnv), and the reviewer App's where
+// serve or `credentials list` does, never for a run.
 func (s *Secrets) FromFolder(folder *credentials.Folder, sources []Source, open func(credentials.Folder) (*credentials.Key, error)) error {
-	fields := map[string]*runner.Secret{EnvGitHubToken: &s.GitHub, EnvGitHubAppKey: &s.GitHubAppKey, EnvGitLabToken: &s.GitLab, EnvGitHubPublisherKey: &s.GitHubPublisherKey}
+	fields := map[string]*runner.Secret{EnvGitHubToken: &s.GitHub, EnvGitHubAppKey: &s.GitHubAppKey, EnvGitLabToken: &s.GitLab, EnvGitHubPublisherKey: &s.GitHubPublisherKey, EnvGitHubReviewerKey: &s.GitHubReviewerKey}
 	for _, name := range s.accountNames {
 		if _, ok := fields[name]; !ok {
 			fields[name] = new(runner.Secret)
@@ -713,6 +768,11 @@ func (s Secrets) Check(hosts map[string]config.Host) error {
 			return err
 		}
 	}
+	if s.GitHubReviewerKey != "" {
+		if err := checkKey(reviewerKey, s.GitHubReviewerKey); err != nil {
+			return err
+		}
+	}
 	for _, name := range config.HostNames(hosts) {
 		if err := s.CheckHost(name, hosts[name]); err != nil {
 			return err
@@ -825,6 +885,7 @@ func (s Secrets) held() []held {
 		{"the GitHub App's key (" + EnvGitHubAppKey + ")", s.GitHubAppKey},
 		{"the GitLab token (" + EnvGitLabToken + ")", s.GitLab},
 		{"the publishing App's key (" + EnvGitHubPublisherKey + ")", s.GitHubPublisherKey},
+		{"the reviewer App's key (" + EnvGitHubReviewerKey + ")", s.GitHubReviewerKey},
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.Accounts)) {
 		out = append(out, held{"the account secret " + name, s.Accounts[name]})

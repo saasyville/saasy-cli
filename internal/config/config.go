@@ -144,7 +144,8 @@ const removedKind = "claude"
 // with what it holds: the setup token's, which every command's start takes
 // out of saasy's environment unread, and saasy's own secrets', which a
 // command reads as themselves, so that an account named for one would hand
-// its session the code host's or the publishing App's secret as its key.
+// its session the code host's secret, or the publishing or the reviewer
+// App's key, as its key.
 // run.EnvNames holds them all, beside the API key's variable, which an
 // api_key account may name.
 var ownSecrets = map[string]string{
@@ -155,6 +156,8 @@ var ownSecrets = map[string]string{
 	"GITLAB_TOKEN":                    "the GitLab token",
 	"SAASY_GITHUB_PUBLISHER_KEY":      "the publishing App's private key, which no run holds",
 	"SAASY_GITHUB_PUBLISHER_KEY_FILE": "the file of the publishing App's private key, which no run holds",
+	"SAASY_GITHUB_REVIEWER_KEY":       "saasy's reviewer App's private key, which the daemon alone holds",
+	"SAASY_GITHUB_REVIEWER_KEY_FILE":  "the file of saasy's reviewer App's private key, which the daemon alone holds",
 }
 
 // serverKinds are the kinds each server takes, in the order a refusal names
@@ -353,6 +356,11 @@ type Host struct {
 	// App is never installed on a public repository, so no run's token
 	// reaches one. Its key, like the Builders' App's, is never written here.
 	PublisherAppClientID string `toml:"publisher_app_client_id,omitempty"`
+	// ReviewerAppClientID is the client ID of saasy's reviewer, a GitHub App
+	// of its own, registered with Pull requests write and Metadata read and
+	// never Contents write, that the daemon alone acts as, for a github host
+	// whatever its identity. Its key, like the others', is never written here.
+	ReviewerAppClientID string `toml:"reviewer_app_client_id,omitempty"`
 }
 
 var (
@@ -469,6 +477,19 @@ func (h Host) check(name string) error {
 		return fmt.Errorf("%s: publisher_app_client_id %q is not a client ID: a GitHub App's begins with Iv and runs to about twenty letters, digits, and dots, as the App's settings page gives it (an OAuth App's begins with Ov, and is not one)", where, h.PublisherAppClientID)
 	case h.PublisherAppClientID != "" && h.PublisherAppClientID == h.AppClientID:
 		return fmt.Errorf("%s: publisher_app_client_id is app_client_id, the Builders' App's: the publishing App is an App of its own, installed on the public repository and never on a Builder's, so that no run's token reaches a public repository. Register a second App, with Contents write and Metadata read, and Workflows write where the code holds workflow files, and put its client ID here", where)
+	case clientSecretRe.MatchString(h.ReviewerAppClientID):
+		// Not repeated: it may be the secret.
+		return fmt.Errorf("%s: reviewer_app_client_id holds forty hexadecimal digits, the form of an App's client secret, not of its client ID, and is not repeated here. saasy needs no client secret: put the reviewer App's client ID there, which begins with Iv, and if the value was the secret, delete it on the App's settings page", where)
+	case h.Kind != HostGitHub && h.ReviewerAppClientID != "":
+		return fmt.Errorf("%s: reviewer_app_client_id is read for a %s host alone, saasy's reviewer being a GitHub App; remove it", where, HostGitHub)
+	case h.ReviewerAppClientID != "" && !clientIDRe.MatchString(h.ReviewerAppClientID):
+		return fmt.Errorf("%s: reviewer_app_client_id %q is not a client ID: a GitHub App's begins with Iv and runs to about twenty letters, digits, and dots, as the App's settings page gives it (an OAuth App's begins with Ov, and is not one)", where, h.ReviewerAppClientID)
+	case h.ReviewerAppClientID != "" && (h.ReviewerAppClientID == h.AppClientID || h.ReviewerAppClientID == h.PublisherAppClientID):
+		other := "app_client_id, the Builders' App's"
+		if h.ReviewerAppClientID == h.PublisherAppClientID {
+			other = "publisher_app_client_id, the publishing App's"
+		}
+		return fmt.Errorf("%s: reviewer_app_client_id is %s: saasy's reviewer is an App of its own, registered with Pull requests write and Metadata read and never Contents write, so that it may request changes and never write code or count toward a merge. Register an App so, and put its client ID here", where, other)
 	}
 	return nil
 }
@@ -629,7 +650,7 @@ func load(path, root string, legacy bool) (*Config, error) {
 				return nil, fmt.Errorf("%s sets %s, which saasy no longer reads: a builder run loads its generated settings file and no other, so nothing a repo or a user file holds can add a rule or a hook to it. Remove the line; skills reach a builder from the skills folders", path, k)
 			}
 			if strings.HasPrefix(k, "hosts.") {
-				return nil, fmt.Errorf("%s has keys saasy does not know: %s. A host's table holds kind, identity, app_client_id, and publisher_app_client_id and nothing else, and a host's name is written in quotes, as in [hosts.\"github.com\"], since it holds dots", path, strings.Join(keys, ", "))
+				return nil, fmt.Errorf("%s has keys saasy does not know: %s. A host's table holds kind, identity, app_client_id, publisher_app_client_id, and reviewer_app_client_id and nothing else, and a host's name is written in quotes, as in [hosts.\"github.com\"], since it holds dots", path, strings.Join(keys, ", "))
 			}
 			if strings.HasPrefix(k, "accounts.") && strings.HasSuffix(k, ".server") {
 				return nil, fmt.Errorf("%s has keys saasy does not know: %s. An account's server is the table's first key, [accounts.<server>.<name>], and its entry names no server: remove the line", path, strings.Join(keys, ", "))

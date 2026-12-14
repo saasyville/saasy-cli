@@ -79,12 +79,19 @@ func newRoot(out *cli.Output) *cobra.Command {
 		// config is read, so that a config that does not read leaves it in no
 		// command. A help, a flag, or an argument count cobra refuses ends
 		// saasy before this hook, with no command run and nothing started.
-		// The setup token's variable goes too, from every command.
+		// The setup token's variable goes too, from every command; and the
+		// reviewer App's key's pair from every command but serve, which reads
+		// it itself (cli.ReviewerKey).
 		if err := run.ScrubSetupToken(); err != nil {
 			return err
 		}
 		if cmd.Annotations[cli.PublishingKey] == "" {
 			if err := run.ScrubPublisher(); err != nil {
+				return err
+			}
+		}
+		if cmd.Annotations[cli.ReviewerKey] == "" {
+			if err := run.ScrubReviewer(); err != nil {
 				return err
 			}
 		}

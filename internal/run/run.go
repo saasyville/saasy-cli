@@ -3576,17 +3576,66 @@ func HostFor(version string, secrets Secrets) func(name string, h config.Host) (
 	}
 }
 
+// AskReviewer is the daemon's check at start of the reviewer App a github
+// host of the table names (codehost.GitHubReviewer.AtStart), made with the
+// reviewer's key the daemon holds.
+func AskReviewer(version string, secrets Secrets) func(ctx context.Context, name string, h config.Host) (codehost.ReviewerSeen, error) {
+	return func(ctx context.Context, name string, h config.Host) (codehost.ReviewerSeen, error) {
+		r, err := gitHubReviewer(name, h, secrets, version)
+		if err != nil {
+			return codehost.ReviewerSeen{}, err
+		}
+		return r.AtStart(ctx)
+	}
+}
+
+// ReviewerFor is the daemon's poll's reviewer App for host name of the
+// table, whose entry is h, made with the reviewer's key the daemon holds; a
+// codehost.ConfigError or a codehost.KeyRefusedError when it cannot be made.
+func ReviewerFor(version string, secrets Secrets) func(name string, h config.Host) (codehost.Reviewer, error) {
+	return func(name string, h config.Host) (codehost.Reviewer, error) {
+		r, err := gitHubReviewer(name, h, secrets, version)
+		if err != nil {
+			return nil, err
+		}
+		return r, nil
+	}
+}
+
+// gitHubReviewer is the reviewer App of host name, whose entry h names it,
+// held to the hosts gitHub serves.
+func gitHubReviewer(name string, h config.Host, secrets Secrets, version string) (*codehost.GitHubReviewer, error) {
+	if err := served(name, h); err != nil {
+		return nil, err
+	}
+	r, err := codehost.NewGitHubReviewer(h.ReviewerAppClientID, secrets.GitHubReviewerKey, version)
+	if err != nil {
+		return nil, fmt.Errorf("a %s host's reviewer App in the hosts table, and %w", h.Kind, err)
+	}
+	return r, nil
+}
+
+// served refuses host name of the table, whose entry is h, where saasy's
+// GitHub adapter cannot serve it: a codehost.ConfigError, the table's entry
+// being the reason.
+func served(name string, h config.Host) error {
+	switch {
+	case h.Kind == config.HostGitLab:
+		return &codehost.ConfigError{Reason: fmt.Sprintf("a %s host in the hosts table: the GitLab adapter is not built yet", h.Kind)}
+	case h.Kind != config.HostGitHub || (h.Identity != config.IdentityToken && h.Identity != config.IdentityApp):
+		return &codehost.ConfigError{Reason: fmt.Sprintf("a %q host in %q mode in the hosts table, which saasy does not serve", h.Kind, h.Identity)}
+	case name != codehost.GitHubHost:
+		return &codehost.ConfigError{Reason: fmt.Sprintf("a %s host in the hosts table: saasy's GitHub adapter talks to %s's API alone, and a GitHub Enterprise Server is not built yet", h.Kind, codehost.GitHubHost)}
+	}
+	return nil
+}
+
 // gitHub is the adapter for host name of the table, whose entry is h, with
 // the secret its mode needs; an error for a host it cannot serve says why,
 // and is a codehost.ConfigError when the table's entry is the reason.
 func gitHub(name string, h config.Host, secrets Secrets, version string) (*codehost.GitHub, error) {
-	switch {
-	case h.Kind == config.HostGitLab:
-		return nil, &codehost.ConfigError{Reason: fmt.Sprintf("a %s host in the hosts table: the GitLab adapter is not built yet", h.Kind)}
-	case h.Kind != config.HostGitHub || (h.Identity != config.IdentityToken && h.Identity != config.IdentityApp):
-		return nil, &codehost.ConfigError{Reason: fmt.Sprintf("a %q host in %q mode in the hosts table, which saasy does not serve", h.Kind, h.Identity)}
-	case name != codehost.GitHubHost:
-		return nil, &codehost.ConfigError{Reason: fmt.Sprintf("a %s host in the hosts table: saasy's GitHub adapter talks to %s's API alone, and a GitHub Enterprise Server is not built yet", h.Kind, codehost.GitHubHost)}
+	if err := served(name, h); err != nil {
+		return nil, err
 	}
 	var host *codehost.GitHub
 	var err error

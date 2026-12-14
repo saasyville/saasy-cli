@@ -314,7 +314,7 @@ func (g *GitHub) Reviews(ctx context.Context, repo Repo, number int, after strin
 			if r.SubmittedAt == nil {
 				continue
 			}
-			review := Review{ID: strconv.FormatInt(r.ID, 10), Author: r.User.login(), Verdict: VerdictOther, Body: r.Body, SubmittedAt: *r.SubmittedAt, Comments: []InlineComment{}}
+			review := Review{ID: strconv.FormatInt(r.ID, 10), Author: r.User.login(), AuthorID: r.User.id(), Verdict: VerdictOther, Body: r.Body, SubmittedAt: *r.SubmittedAt, Comments: []InlineComment{}}
 			if v, ok := verdicts[r.State]; ok {
 				review.Verdict = v
 			}
@@ -572,9 +572,24 @@ func (g *GitHub) unanswered(what string, res *Response) error {
 	return fmt.Errorf("%s: GitHub answered %d", what, res.Status)
 }
 
-// account is an account as GitHub's answers carry one.
+// account is an account as GitHub's answers carry one. Its ID is kept as
+// written, so that one of another form costs the page nothing (id).
 type account struct {
-	Login string `json:"login"`
+	Login string          `json:"login"`
+	ID    json.RawMessage `json:"id"`
+}
+
+// id is the account's numeric user ID, or 0 when there is none or it does
+// not read as a whole number above zero.
+func (a *account) id() int64 {
+	if a == nil {
+		return 0
+	}
+	n, err := strconv.ParseInt(string(a.ID), 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // login is the account's login, or "" when there is none or it does not read

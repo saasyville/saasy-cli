@@ -516,8 +516,9 @@ func (s *server) start(c *child, given run.Secrets) bool {
 // childEnv is a child's environment: the daemon's, less the session
 // variable, since a child works in the machine's records whatever the daemon
 // was started with, and less every variable of the run's secrets and of the
-// publishing App's key (run.EnvNames), whatever the daemon's own environment
-// still held. The publishing key goes to no child at all; a run's secrets go
+// publishing and reviewer Apps' keys (run.EnvNames), whatever the daemon's
+// own environment still held. Neither App's key goes to a child at all; a
+// run's secrets go
 // on the child's pipe and never in its environment, which stays readable to
 // the user for the child's whole life.
 func childEnv(environ []string) []string {

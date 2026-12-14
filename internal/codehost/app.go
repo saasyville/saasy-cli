@@ -24,10 +24,11 @@ import (
 	"github.com/saasyville/saasy-cli/internal/runner"
 )
 
-// App is a GitHub App the user registered for themselves, one of saasy's two
-// (role): the Builders' App, a run's identity on github.com in app mode, or
-// the publishing App, which a command that publishes pushes to a public
-// repository as, and which is no run's identity. Its client ID is the
+// App is a GitHub App the user registered for themselves, one of saasy's three
+// (role): the Builders' App, a run's identity on github.com in app mode; the
+// publishing App, which a command that publishes pushes to a public
+// repository as, and which is no run's identity; or saasy's reviewer, which
+// the daemon alone acts as (reviewer.go). Its client ID is the
 // machine's hosts table's, its private key a secret saasy holds in memory and
 // writes nowhere. GitHub is asked about the App with a JSON Web Token the key
 // signs, the lookup of its installation on a repository among it; every other
@@ -40,8 +41,8 @@ type App struct {
 	// ClientID is the App's client ID, the issuer of its JSON Web Tokens.
 	ClientID string
 	key      *rsa.PrivateKey
-	// role is which of saasy's two Apps this is, the Builders' or the
-	// publishing App: what its tokens are asked with and how it is named.
+	// role is which of saasy's three Apps this is: what its tokens are asked
+	// with and how it is named.
 	role role
 	// now is the clock the tokens are dated and judged by; time.Now when nil.
 	now func() time.Time
@@ -79,9 +80,10 @@ type flight struct {
 
 // KeyRefusedError is the App's key refused: GitHub did not take a JSON Web
 // Token it signed, or it does not parse as an RSA private key. The daemon
-// stops at start on it and on no other error of the App's: GitHub not
-// reached, or not answering as it should, is said and the daemon goes on,
-// each run asking again before its claim.
+// stops at start on it, on a ConfigError, and on the reviewer App's
+// ContentsWriteError, and on no other error of an App's: GitHub not reached,
+// or not answering as it should, is said and the daemon goes on, each run
+// asking again before its claim.
 type KeyRefusedError struct {
 	// Reason says why, and names the App and what to do; nothing of the key.
 	Reason string
@@ -100,11 +102,45 @@ type ConfigError struct {
 
 func (e *ConfigError) Error() string { return e.Reason }
 
+// ContentsWriteError is saasy's reviewer found holding Contents at a level
+// beyond read, or at one saasy cannot read, as GitHub says it of the App's
+// registration (GET /app) or of its installation on a repository: an App
+// with Contents write could merge, and its approval could count toward a
+// merge, so the daemon does not start on it, as on a refused key, and no use
+// of the App goes on past it.
+type ContentsWriteError struct {
+	// Reason names the App and what to take off; nothing of its key.
+	Reason string
+}
+
+func (e *ContentsWriteError) Error() string { return e.Reason }
+
 // installation is the App's installation that covers a repository, as GET
 // /repos/{o}/{r}/installation answers it.
 type installation struct {
-	ID          int64             `json:"id"`
-	Permissions map[string]string `json:"permissions"`
+	ID          int64  `json:"id"`
+	Permissions grants `json:"permissions"`
+}
+
+// grants are an App's permissions as GitHub answers them, GET /app's or an
+// installation's, each level kept as it came, so that one not of a form saasy
+// reads costs the others nothing and is judged on its own.
+type grants map[string]json.RawMessage
+
+// levels are the permissions of p whose levels are strings, by name: nil
+// where p is.
+func (p grants) levels() map[string]string {
+	if p == nil {
+		return nil
+	}
+	out := map[string]string{}
+	for name, raw := range p {
+		var level *string
+		if json.Unmarshal(raw, &level) == nil && level != nil {
+			out[name] = *level
+		}
+	}
+	return out
 }
 
 // tokenFor is what a minted token is kept by: the installation it was minted
@@ -146,7 +182,7 @@ const (
 // level.
 type permission struct{ name, level string }
 
-// role is one of saasy's two GitHub Apps. permissions are what each of its
+// role is one of saasy's three GitHub Apps. permissions are what each of its
 // tokens is asked with, the permissions it is registered with and never more,
 // in the order a message says them; workflows says whether a token of it may
 // be asked with Workflows write beside them (workflowsWrite). called is what
@@ -189,6 +225,16 @@ var (
 		workflows:   true,
 		called:      "publishing App", short: "publishing App", token: "a publication's token",
 		idKey: "publisher_app_client_id", keyVar: "SAASY_GITHUB_PUBLISHER_KEY",
+	}
+	// reviewerApp is saasy's reviewer, an App of its own whose key the daemon
+	// alone holds: it requests changes on a Builder's pull request and does
+	// nothing else, so its tokens are asked with Pull requests write and the
+	// Metadata read every App has, and never Contents write, with which its
+	// approval could count toward a merge, nor Workflows.
+	reviewerApp = role{
+		permissions: []permission{{"pull_requests", "write"}, {"metadata", "read"}},
+		called:      "reviewer App", short: "reviewer App", token: "the reviewer App's token",
+		idKey: "reviewer_app_client_id", keyVar: "SAASY_GITHUB_REVIEWER_KEY",
 	}
 )
 
@@ -383,39 +429,71 @@ func (g *GitHub) asApp(ctx context.Context, method, path string, body []byte) (*
 // Token the first time and kept: the daemon asks it at start, so a key
 // GitHub refuses stops the daemon there.
 func (g *GitHub) AppLogin(ctx context.Context) (string, error) {
-	a := g.App
 	switch {
-	case a == nil:
+	case g.App == nil:
 		return "", errors.New("the GitHub adapter is in token mode: it has no App to ask about")
 	case g.Client == nil:
 		return "", errors.New("the GitHub adapter was made with no HTTP client: NewGitHubApp makes it with one")
 	}
+	a := g.App
 	a.mu.Lock()
 	login := a.login
 	a.mu.Unlock()
 	if login != "" {
 		return login, nil
 	}
+	app, err := g.askApp(ctx)
+	if err != nil {
+		return "", err
+	}
+	return app.slug + "[bot]", nil
+}
+
+// appAnswer is GET /app as the App asked it of itself: its slug, and the
+// permissions GitHub says it is registered with, nil where the answer gives
+// them as no object.
+type appAnswer struct {
+	slug        string
+	permissions grants
+}
+
+// askApp asks GitHub about the App, GET /app with a JSON Web Token, every
+// time, and keeps its bot's login (AppLogin). The answer's slug and its
+// permissions are each read apart from the other: a form of the permissions
+// saasy does not read costs the login nothing, and a slug saasy does not read
+// is an error that still answers the permissions, so that a caller judging
+// them (GitHubReviewer.AtStart) judges them first.
+func (g *GitHub) askApp(ctx context.Context) (appAnswer, error) {
+	a := g.App
 	res, err := g.asApp(ctx, "GET", "app", nil)
 	switch {
 	case err != nil:
-		return "", fmt.Errorf("asking GitHub about %s: %w", a.name(), err)
+		return appAnswer{}, fmt.Errorf("asking GitHub about %s: %w", a.name(), err)
 	case res.Status == 401:
-		return "", a.keyRefused(res)
+		return appAnswer{}, a.keyRefused(res)
 	case res.Status != 200 || res.Cut:
-		return "", fmt.Errorf("asking GitHub about %s: GET /app answered %s", a.name(), answered(res))
+		return appAnswer{}, fmt.Errorf("asking GitHub about %s: GET /app answered %s", a.name(), answered(res))
 	}
+	noSlug := fmt.Errorf("asking GitHub about %s: GET /app answered 200 with no slug saasy can read", a.name())
 	var app struct {
-		Slug string `json:"slug"`
+		Slug        json.RawMessage `json:"slug"`
+		Permissions json.RawMessage `json:"permissions"`
 	}
-	if err := json.Unmarshal(res.Body, &app); err != nil || !slugRe.MatchString(app.Slug) {
-		return "", fmt.Errorf("asking GitHub about %s: GET /app answered 200 with no slug saasy can read", a.name())
+	if json.Unmarshal(res.Body, &app) != nil {
+		return appAnswer{}, noSlug
 	}
-	login = app.Slug + "[bot]"
+	var permissions grants
+	if json.Unmarshal(app.Permissions, &permissions) != nil {
+		permissions = nil
+	}
+	var slug string
+	if json.Unmarshal(app.Slug, &slug) != nil || !slugRe.MatchString(slug) {
+		return appAnswer{permissions: permissions}, noSlug
+	}
 	a.mu.Lock()
-	a.login = login
+	a.login = slug + "[bot]"
 	a.mu.Unlock()
-	return login, nil
+	return appAnswer{slug: slug, permissions: permissions}, nil
 }
 
 // Bot is an App's bot as a commit names its author and committer: its login,
@@ -434,9 +512,19 @@ type Bot struct {
 // a user of type Bot whose login is the App's and whose ID is a number above
 // zero, is refused.
 func (g *GitHub) AppBot(ctx context.Context) (Bot, error) {
-	login, err := g.AppLogin(ctx)
+	login, id, err := g.botUser(ctx)
 	if err != nil {
 		return Bot{}, err
+	}
+	return Bot{Name: login, Email: strconv.FormatInt(id, 10) + "+" + login + "@users.noreply.github.com"}, nil
+}
+
+// botUser is the App's bot's login (AppLogin) and its user's numeric ID, as
+// AppBot asks and keeps them.
+func (g *GitHub) botUser(ctx context.Context) (string, int64, error) {
+	login, err := g.AppLogin(ctx)
+	if err != nil {
+		return "", 0, err
 	}
 	a := g.App
 	a.mu.Lock()
@@ -448,9 +536,9 @@ func (g *GitHub) AppBot(ctx context.Context) (Bot, error) {
 		res, err := g.request(ctx, "GET", path, nil, jsonAccept, "", nil)
 		switch {
 		case err != nil:
-			return Bot{}, fmt.Errorf("asking GitHub for the user of %s: %w", a.name(), err)
+			return "", 0, fmt.Errorf("asking GitHub for the user of %s: %w", a.name(), err)
 		case res.Status != 200 || res.Cut:
-			return Bot{}, fmt.Errorf("asking GitHub for the user of %s: GET /users/%s answered %s", a.name(), login, answered(res))
+			return "", 0, fmt.Errorf("asking GitHub for the user of %s: GET /users/%s answered %s", a.name(), login, answered(res))
 		}
 		var user struct {
 			Login string `json:"login"`
@@ -458,14 +546,14 @@ func (g *GitHub) AppBot(ctx context.Context) (Bot, error) {
 			Type  string `json:"type"`
 		}
 		if err := json.Unmarshal(res.Body, &user); err != nil || user.ID <= 0 || user.Type != "Bot" || !strings.EqualFold(user.Login, login) {
-			return Bot{}, fmt.Errorf("asking GitHub for the user of %s: GET /users/%s answered 200 with no bot user of that login and an ID saasy can read", a.name(), login)
+			return "", 0, fmt.Errorf("asking GitHub for the user of %s: GET /users/%s answered 200 with no bot user of that login and an ID saasy can read", a.name(), login)
 		}
 		id = user.ID
 		a.mu.Lock()
 		a.botID = id
 		a.mu.Unlock()
 	}
-	return Bot{Name: login, Email: strconv.FormatInt(id, 10) + "+" + login + "@users.noreply.github.com"}, nil
+	return login, id, nil
 }
 
 // appIdentity is the App's bot: refused when GitHub does not take the key or
@@ -640,7 +728,7 @@ func (a *App) forget(token runner.Secret) {
 // mint asks GitHub for a token of inst narrowed to repo and to the App's own
 // permissions, so that it is never wider than the one repository and what its
 // caller needs: the Builders' App's three; the publishing App's two, and
-// Workflows write beside them where workflows is set.
+// Workflows write beside them where workflows is set; the reviewer's two.
 func (g *GitHub) mint(ctx context.Context, repo Repo, inst installation, workflows bool) (minted, error) {
 	a := g.App
 	body, err := json.Marshal(map[string]any{"repositories": []string{repo.Name}, "permissions": a.role.asked(workflows)})
@@ -692,10 +780,10 @@ func (g *GitHub) mint(ctx context.Context, repo Repo, inst installation, workflo
 // every one of them, it names the permissions the token was asked with alone.
 func short(r role, workflows bool, inst installation, res *Response) string {
 	rank := map[string]int{"read": 1, "write": 2, "admin": 3}
-	asked := r.asked(workflows)
+	asked, holds := r.asked(workflows), inst.Permissions.levels()
 	var lacks []string
 	for _, name := range slices.Sorted(maps.Keys(asked)) {
-		want, has := asked[name], inst.Permissions[name]
+		want, has := asked[name], holds[name]
 		if rank[has] < rank[want] {
 			if has == "" {
 				has = "none"

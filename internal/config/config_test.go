@@ -379,7 +379,7 @@ func TestTheHostsTableIsReadKeptAndChecked(t *testing.T) {
 		"a client ID that is not one":   {`[hosts."github.com"]` + "\nkind = \"github\"\nidentity = \"app\"\napp_client_id = \"Iv23li \\n\"\n", `app_client_id "Iv23li \n" is not a client ID`},
 		"an OAuth App's client ID":      {`[hosts."github.com"]` + "\nkind = \"github\"\nidentity = \"app\"\napp_client_id = \"Ov23liAbCdEf01234567\"\n", `app_client_id "Ov23liAbCdEf01234567" is not a client ID: a GitHub App's begins with Iv`},
 		"a client secret":               {`[hosts."github.com"]` + "\nkind = \"github\"\nidentity = \"app\"\napp_client_id = \"0123456789abcdef0123456789ABCDEF01234567\"\n", "app_client_id holds forty hexadecimal digits, the form of an App's client secret, not of its client ID, and is not repeated here"},
-		"a key the table does not have": {`[hosts."github.com"]` + "\nkind = \"github\"\nidentity = \"token\"\ntoken = \"ghp_x\"\n", `keys saasy does not know: hosts."github.com".token. A host's table holds kind, identity, app_client_id, and publisher_app_client_id and nothing else`},
+		"a key the table does not have": {`[hosts."github.com"]` + "\nkind = \"github\"\nidentity = \"token\"\ntoken = \"ghp_x\"\n", `keys saasy does not know: hosts."github.com".token. A host's table holds kind, identity, app_client_id, publisher_app_client_id, and reviewer_app_client_id and nothing else`},
 		"a key in capitals":             {`[hosts."github.com"]` + "\nKind = \"github\"\nidentity = \"token\"\n", "written with a capital letter"},
 		"the table in capitals":         {`[Hosts."github.com"]` + "\nkind = \"github\"\nidentity = \"token\"\n", "written with a capital letter"},
 		"a table with no host":          {"[hosts]\n", "[hosts] names no host"},
@@ -458,7 +458,7 @@ func TestThePublishingAppsClientIDIsCheckedAsTheBuildersAppsIs(t *testing.T) {
 		"the Builders' App's own":   {github(IdentityApp, "publisher_app_client_id = \""+builders+"\"\n"), "publisher_app_client_id is app_client_id, the Builders' App's: the publishing App is an App of its own, installed on the public repository and never on a Builder's, so that no run's token reaches a public repository. Register a second App, with Contents write and Metadata read, and Workflows write where the code holds workflow files, and put its client ID here"},
 		"on a gitlab host":          {"schema_version = 1\n[hosts.\"gitlab.com\"]\nkind = \"gitlab\"\nidentity = \"token\"\npublisher_app_client_id = \"" + publisher + "\"\n", "publisher_app_client_id is read for a github host alone"},
 		"a key in capitals":         {github(IdentityToken, "Publisher_App_Client_ID = \""+publisher+"\"\n"), "written with a capital letter"},
-		"a key the table lacks yet": {github(IdentityToken, "publisher_key = \"x\"\n"), "A host's table holds kind, identity, app_client_id, and publisher_app_client_id and nothing else"},
+		"a key the table lacks yet": {github(IdentityToken, "publisher_key = \"x\"\n"), "A host's table holds kind, identity, app_client_id, publisher_app_client_id, and reviewer_app_client_id and nothing else"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadFile(writeConfig(t, c.body))

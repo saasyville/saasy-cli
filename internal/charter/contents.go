@@ -66,6 +66,54 @@ type Contents struct {
 	// and the Builder whose repository's base branch is published there; a
 	// charter without it publishes nothing.
 	Mirror Mirror `toml:"mirror,omitempty"`
+	// Reviewer names saasy's reviewer App's bot, and whether the daemon may
+	// post the Architect's requests with no person's look; a charter without
+	// it names none.
+	Reviewer Reviewer `toml:"reviewer,omitempty"`
+}
+
+// Reviewer is charter.toml's [reviewer]: Login and UserID, the reviewer
+// App's bot as GitHub gives it, <slug>[bot], and its user's numeric ID, which
+// the daemon's log names at its start; and UnseenRequests, the opt-in by
+// which the daemon posts the Architect's request for changes as that App with
+// no person's look, on a private repository, in rounds 1 and 2. It is no
+// Builder's reviewers entry: an App's bot is never one.
+type Reviewer struct {
+	Login          string `toml:"login,omitempty"`
+	UserID         int64  `toml:"user_id,omitempty"`
+	UnseenRequests bool   `toml:"unseen_requests,omitempty"`
+}
+
+// check holds [reviewer] to a bot's login and a user ID above zero, given
+// together or not at all, and unseen_requests to naming them. A user_id
+// written as 0, which only the file tells from one left out, Parse refuses.
+func (r Reviewer) check() error {
+	switch {
+	case r.Login != "" && !codehost.ValidBotLogin(r.Login):
+		return fmt.Errorf("[reviewer] login %q is not an App's bot's login: it is <slug>[bot], as the daemon's log names saasy's reviewer App at its start", printable(r.Login))
+	case r.UserID < 0:
+		return userIDRefused(r.UserID)
+	case (r.Login == "") != (r.UserID == 0):
+		return fmt.Errorf("[reviewer] names login, the reviewer App's bot, and user_id, its user's numeric ID, together: give both, or leave both out")
+	case r.UnseenRequests && r.Login == "":
+		return fmt.Errorf("[reviewer] unseen_requests = true lets the daemon post as saasy's reviewer App, and needs the App named: give login and user_id, as the daemon's log names them at its start")
+	}
+	return nil
+}
+
+// userIDRefused is the refusal of a [reviewer] user_id of id, 0 or below.
+func userIDRefused(id int64) error {
+	return fmt.Errorf("[reviewer] user_id is %d; it is the bot's numeric user ID, a whole number above 0, as the daemon's log names it at its start", id)
+}
+
+// Warning is the line every command that shows the charter's state says
+// where unseen_requests is set, naming the project, the key, and what it
+// allows; "" where it is not.
+func (r Reviewer) Warning(project string) string {
+	if !r.UnseenRequests {
+		return ""
+	}
+	return fmt.Sprintf("project %s: the charter's [reviewer] sets unseen_requests = true, an opt-in: the daemon posts the Architect's request for changes as saasy's reviewer App %s with no person's look at it, on a private repository, in rounds 1 and 2", project, r.Login)
 }
 
 // Mirror is charter.toml's [mirror]: Remote, the public repository, on
@@ -309,6 +357,9 @@ func Parse(raw []byte) (*Contents, error) {
 			c.Builders[name] = b
 		}
 	}
+	if c.Reviewer.UserID == 0 && md.IsDefined("reviewer", "user_id") {
+		return nil, fmt.Errorf("%s: %w", File, userIDRefused(0))
+	}
 	if err := c.check(); err != nil {
 		return nil, err
 	}
@@ -351,6 +402,9 @@ func (c *Contents) check() error {
 		return fmt.Errorf("%s: %w", File, err)
 	}
 	if err := c.Mirror.check(c.Builders); err != nil {
+		return fmt.Errorf("%s: %w", File, err)
+	}
+	if err := c.Reviewer.check(); err != nil {
 		return fmt.Errorf("%s: %w", File, err)
 	}
 	return nil
@@ -452,6 +506,18 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #   remote = "https://github.com/<org>/<public repo>"   # on github.com, and
 #                                # never a Builder's own
 #   builder = "<name>"           # whose repository's base branch it publishes
+#
+# [reviewer]                     # optional: saasy's reviewer App, as the
+#                                # daemon's log names it at its start
+#   login = "<slug>[bot]"        # the App's bot's login, given with user_id
+#   user_id = 123456789          # its bot's numeric user ID, above 0
+#   unseen_requests = true       # an opt-in, false when left out, which
+#                                # needs login and user_id: the daemon posts
+#                                # the Architect's request for changes as the
+#                                # App with no person's look at it, on a
+#                                # private repository, in rounds 1 and 2;
+#                                # charter status, sync, and apply, saasy
+#                                # architect, and serve status say so
 #
 # threat_level = 5               # required, 1 to 5: the highest level the
 #                                # project's riskiest code reaches:

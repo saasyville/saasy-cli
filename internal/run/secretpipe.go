@@ -39,10 +39,10 @@ const (
 // variable's name, a Claude run's login on an api_key account under the
 // variable its session gets it in, a Codex run's key in a field of its own,
 // named for no variable, since no session is handed it in one, and the
-// folder's key where serve opened it. The publishing App's key and the setup
-// token's variable have no place in it, so a pipe that names either is
-// refused as one not in its form: no run holds that key, and no session is
-// handed a setup token.
+// folder's key where serve opened it. The publishing App's key, the reviewer
+// App's, and the setup token's variable have no place in it, so a pipe that
+// names any of them is refused as one not in its form: no run holds either
+// key, and no session is handed a setup token.
 type pipeBody struct {
 	APIKey       string `json:"ANTHROPIC_API_KEY,omitempty"`
 	BrokerKey    string `json:"codex_broker_key,omitempty"`

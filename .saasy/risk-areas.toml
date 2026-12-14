@@ -19,6 +19,7 @@ boundary = [
   ".saasy/risk-areas.toml",
   # Credential handling.
   "internal/codehost/app.go",
+  "internal/codehost/reviewer.go",
   "internal/credentials/",
   "internal/credentialscmd/",
   "internal/chatgpt/",

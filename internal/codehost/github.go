@@ -35,8 +35,9 @@ type GitHub struct {
 	// Credential hands out in token mode.
 	Token runner.Secret
 	// App is the App the adapter acts as: the Builders' App, a run's
-	// identity in app mode (NewGitHubApp), or the publishing App
-	// (NewGitHubPublisher); nil in token mode.
+	// identity in app mode (NewGitHubApp), the publishing App
+	// (NewGitHubPublisher), or saasy's reviewer, inside a GitHubReviewer
+	// alone (NewGitHubReviewer); nil in token mode.
 	App *App
 	// Git is the root of the repositories' git URLs (GitRemote); GitHubGit
 	// when empty. A test points it at a server of its own.

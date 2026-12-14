@@ -152,7 +152,9 @@ file of an account's times or lock, with how to clear it. It never prints a
 value, a token, or any part of one.
 
 The secrets it lists are those the hosts and the config's accounts name, and
-no other file of secrets/. It says whether the folder is plain, sealed and
+saasy's reviewer App's key, SAASY_GITHUB_REVIEWER_KEY, found in the folder
+alone, since saasy serve alone reads its variables, and no other file of
+secrets/. It says whether the folder is plain, sealed and
 open, or sealed and closed. Where it is sealed it asks for the passphrase on a
 terminal; with none, it lists each of those secrets that the folder holds
 sealed as such, by its name.`,
@@ -622,9 +624,14 @@ func listAll(ctx context.Context, out *cli.Output) error {
 			l.Sealing = "sealed and open"
 		}
 	}
-	l.Secrets = sources
+	// The reviewer App's key from the folder alone: its variables are serve's
+	// to read, and this command's start took them out unread.
+	l.Secrets = append(sources, run.Source{Name: run.EnvGitHubReviewerKey, From: run.FromNowhere})
 	if err := secrets.FromFolder(&folder, l.Secrets, nil); err != nil {
 		return err
+	}
+	if reviewer := &l.Secrets[len(l.Secrets)-1]; reviewer.From == run.FromNowhere {
+		reviewer.From = run.FromServeAlone
 	}
 	at := now()
 	for _, key := range cfg.AccountKeys() {

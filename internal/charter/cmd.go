@@ -159,7 +159,8 @@ of each Claude login of the layout before logins/claude/ left directly in
 logins/ under saasy's root, a folder holding Claude Code's own files or a
 file of an account's times or lock, with how to clear it. From the
 Architect's session, whose floor closes both folders, it says it does not
-look at either login.
+look at either login. It warns where the commit's [reviewer] sets
+unseen_requests = true, naming what the opt-in allows, as sync and apply do.
 
 It says which instructions the Architect's session is given: saasy's
 built-in ones, at this saasy's version, or the charter's own
@@ -324,6 +325,9 @@ func printStatus(w io.Writer, c cli.Palette, st Status) {
 	for _, said := range st.Accounts {
 		fmt.Fprintf(w, "  %s %s\n", c.Yellow("warning:"), said)
 	}
+	if st.UnseenRequests != "" {
+		fmt.Fprintf(w, "  %s %s\n", c.Yellow("warning:"), st.UnseenRequests)
+	}
 	if n := len(st.Uncommitted); n > 0 {
 		fmt.Fprintf(w, "  %s %d file(s) differ from the commit, and nothing goes by them until `saasy charter sync` commits them\n", c.Yellow("uncommitted:"), n)
 		for _, path := range st.Uncommitted {
@@ -466,6 +470,9 @@ line of its own; every command reads either shape until then.`,
 			}
 			if res.PushWarning != "" {
 				out.Warnf("%s", res.PushWarning)
+			}
+			if res.UnseenRequests != "" {
+				out.Warnf("%s", res.UnseenRequests)
 			}
 			return out.Emit(res, func(w io.Writer) {
 				col := out.Color

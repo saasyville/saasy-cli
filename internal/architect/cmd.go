@@ -44,11 +44,15 @@ GITHUB_ENTERPRISE_TOKEN, GITHUB_PASSWORD, GITLAB_ACCESS_TOKEN, OAUTH_TOKEN,
 LAB_CORE_TOKEN, and CI_JOB_TOKEN), each left out by its exact name and named
 in a warning: the session logs in with your own login, and holds none of
 these names, while a token under any other name is passed through. The setup
-token's variable, CLAUDE_CODE_OAUTH_TOKEN, and the publishing App's key are
+token's variable, CLAUDE_CODE_OAUTH_TOKEN, the publishing App's key, and saasy's
+reviewer App's key, SAASY_GITHUB_REVIEWER_KEY and its _FILE variable, are
 taken out at this command's start, as at that of every command that does not
-publish, and are not named. CLAUDE_CODE_TMPDIR and CLAUDE_TMPDIR are left out
+read them, and are not named. CLAUDE_CODE_TMPDIR and CLAUDE_TMPDIR are left out
 too, each named in a warning, so the session's temp folder is the harness's
-own under /tmp, where the floor closes every agent folder.
+own under /tmp, where the floor closes every agent folder. Where the
+charter's [reviewer] sets unseen_requests = true, it warns at every start
+that the daemon posts the Architect's requests for changes with no person's
+look at them.
 
 Nothing is started while the config is at its old place, while the charter
 does not check, while the workspace's files are not what the charter's commit

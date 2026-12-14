@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
@@ -38,8 +39,11 @@ func newServeCmd(out *cli.Output, version string) *cobra.Command {
 	var projectName string
 	var take bool
 	cmd := &cobra.Command{
-		Use:         "serve",
-		Annotations: map[string]string{cli.OwnSecrets: "read at its start"},
+		Use: "serve",
+		// The one command that reads the reviewer App's key's variables, which
+		// every other command's start takes out unread; `credentials list`
+		// reads the credentials folder's copy alone, to name where it is.
+		Annotations: map[string]string{cli.OwnSecrets: "read at its start", cli.ReviewerKey: "read at its start"},
 		Short:       "Run the project's daemon: hold its lease and start its runs",
 		Long: `Run in the foreground until stopped. The daemon takes the project's lease at
 the records remote, one per project across every machine, renews it every ten
@@ -180,8 +184,24 @@ before its claim. It says at start, per host, "host <name>: <kind>,
 <mode>", and nothing of any secret; in app mode the mode is followed by the
 App's client ID, which is not one, that its key was read and taken by
 GitHub, and the App's bot, or "its key read; GitHub not reached at start:"
-and why. It hands each child the secrets it holds, the App's key by its
-value whichever way it came, and the credentials folder's key where it
+and why.
+
+For each github host whose table names reviewer_app_client_id, saasy's
+reviewer App, it asks GitHub at start, with a token the reviewer's key signs,
+who the App is and what it is registered with, and does not start, naming
+the host and the App, when GitHub does not take the key, when the host's
+table names an App saasy cannot ask about, or when the App holds Contents at
+any level but read, or at one saasy cannot read: with Contents write its
+approval could count toward a merge, so take Contents off on the App's
+settings page. A permission beyond Pull requests and Metadata,
+GitHub's answer naming none, and GitHub not reached are each a warning in
+the reviewer's line, "host <name>: reviewer App <client ID>", which names
+the App's bot and its user ID, as the charter's [reviewer] names them. With
+no key of the reviewer held, the App is unused, said as a warning. Its key is
+the daemon's alone: it reaches no child, on the pipe or in the environment.
+
+It hands each child the secrets it holds but the reviewer's, the App's key
+by its value whichever way it came, and the credentials folder's key where it
 opened it, on a pipe the child inherits and reads once at its start, never
 in the child's environment, which holds none of the secrets' variables; a
 pipe it cannot write starts no child, and it says so. Each child reads the
@@ -228,12 +248,19 @@ command reads either shape until then.`,
 			if config.InSession() {
 				return fmt.Errorf("saasy serve is not started from the Architect's session or any other (%s is set); start it from a terminal, where %s is not set", config.EnvSession, config.EnvSession)
 			}
-			// First, so that nothing started below inherits them.
+			// First, so that nothing started below inherits them: the
+			// reviewer App's key before the rest, whose read takes its
+			// variables out with every other of run.EnvNames.
+			reviewerKey, reviewerFrom, err := run.ReviewerFromEnv()
+			if err != nil {
+				return err
+			}
 			sources := run.SecretSources()
 			secrets, err := run.SecretsFromEnv()
 			if err != nil {
 				return err
 			}
+			secrets.GitHubReviewerKey, sources = reviewerKey, append(sources, reviewerFrom)
 			root, err := config.Root()
 			if err != nil {
 				return err
@@ -329,6 +356,7 @@ command reads either shape until then.`,
 				Paths: p, Project: name, Proj: proj, Take: take, Version: version,
 				VerifyPin: func() error { return pin.Verify(p, pinned) },
 				Secrets:   secrets, Credentials: folder, Hosts: hosts, AskApp: run.AskApp(version, secrets), HostFor: run.HostFor(version, secrets),
+				AskReviewer: run.AskReviewer(version, secrets), ReviewerFor: run.ReviewerFor(version, secrets),
 				Cap: cfg.Daemon.Cap(), Children: children, Wake: wake,
 				Log: log,
 			})
@@ -463,7 +491,10 @@ value: the ChatGPT account it is signed in as and when, whether plan usage
 was granted, the consent to background use and its time, its last renewal
 and the next one due, and whether its Builders run on the plan, why not
 and how to mend it where they do not; or that it is not signed in, naming
-` + "`saasy login chatgpt <account>`" + `.`,
+` + "`saasy login chatgpt <account>`" + `. Between the holds and the sign-ins' lines
+it warns of each registered project whose charter, at the commit its clone here
+is on, sets [reviewer] unseen_requests = true, by which the daemon posts the
+Architect's requests for changes with no person's look at them.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root, err := config.Root()
@@ -487,9 +518,13 @@ and how to mend it where they do not; or that it is not signed in, naming
 			full := serveStatus(st, p, name, config.Machine(), now)
 			full.SignIns = signInsSaid(p, cfg, now)
 			full.ChatGPT = chatgptSaid(cmd.Context(), p, cfg)
+			full.UnseenRequests = unseenRequests(cmd.Context(), p, cfg)
 			return out.Emit(full, func(w io.Writer) {
 				printStatus(w, out.Color, st, now)
 				printHolds(w, out.Color, full)
+				for _, said := range full.UnseenRequests {
+					fmt.Fprintf(w, "%s %s\n", out.Color.Yellow("warning:"), said)
+				}
 				for _, said := range full.SignIns {
 					fmt.Fprintf(w, "%s %s\n", out.Color.Yellow("warning:"), cli.WrittenOut(said))
 				}
@@ -536,6 +571,28 @@ type ServeStatus struct {
 	// ChatGPT is one line of each openai subscription account's Sign in with
 	// ChatGPT (chatgptSaid).
 	ChatGPT []string `json:"chatgpt_sign_ins"`
+	// UnseenRequests are the warnings of each project whose charter sets
+	// [reviewer] unseen_requests (unseenRequests).
+	UnseenRequests []string `json:"unseen_requests"`
+}
+
+// unseenRequests is the warning of each registered project whose charter,
+// at the commit its clone on this machine is on, read with no fetch, sets
+// [reviewer] unseen_requests (charter.Reviewer.Warning): the opt-in by which
+// the daemon posts the Architect's requests unseen is named wherever its
+// state is shown. A charter that cannot be read here names nothing: its own
+// commands say why. Each is read quiet, so that serve status says nothing
+// else of it, its roster's warnings among them.
+func unseenRequests(ctx context.Context, p config.Paths, cfg *config.Config) []string {
+	said := []string{}
+	for _, name := range cfg.ProjectNames() {
+		if ch, err := charter.At(p, name, cfg.Projects[name]).Quiet().Open(ctx); err == nil {
+			if warning := ch.Reviewer.Warning(name); warning != "" {
+				said = append(said, warning)
+			}
+		}
+	}
+	return said
 }
 
 // chatgptSaid is one line of each openai subscription account of the

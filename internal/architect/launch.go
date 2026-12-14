@@ -117,10 +117,11 @@ func Start(ctx context.Context, out *cli.Output, opts Options) error {
 	if err != nil {
 		return err
 	}
-	// saasy's own secrets (run.EnvNames: a run's, and the setup token's and
-	// the publishing App's key, which the root's start took out already, so
-	// they are never named here) and every account's secret the config
-	// names, whatever its server, each with its _FILE variable, reach neither
+	// saasy's own secrets (run.EnvNames: a run's, and the setup token's, the
+	// publishing App's key, and the reviewer App's, which the root's start
+	// took out already, so they are never named here) and every account's
+	// secret the config names, whatever its server, each with its _FILE
+	// variable, reach neither
 	// the harness nor tmux, whose server takes its environment from the
 	// client that starts it, nor any program started before them: a session
 	// this start makes holds none of them, and logs in with the person's own
@@ -262,6 +263,11 @@ func prepare(ctx context.Context, out *cli.Output, p config.Paths, cfg *config.C
 	if warning := ch.Warning(); warning != "" {
 		out.Warnf("%s", warning)
 	}
+	// The opt-in that lets the daemon post the session's requests unseen,
+	// said at every start, as the charter's commands say it.
+	if warning := ch.Reviewer.Warning(name); warning != "" {
+		out.Warnf("%s", warning)
+	}
 	// A missing, inactive, or retired entry the charter's check has refused;
 	// one below the project's threat level is the person's choice, said once.
 	if e, ok := ch.ArchitectEntry(); ok && e.Tier < ch.ThreatLevel && starts {
@@ -372,8 +378,9 @@ func localHolds(path string) error {
 }
 
 // withoutSecrets is environ less the secrets of names, each with its _FILE
-// variable: saasy's own secrets (run.EnvNames, a run's and the publishing
-// App's key) and every account's, with the names of those it left out.
+// variable: saasy's own secrets (run.EnvNames, a run's, the setup token's, and
+// the publishing and reviewer Apps' keys) and every account's, with the names
+// of those it left out.
 func withoutSecrets(environ, names []string) (env, dropped []string) {
 	for _, kv := range environ {
 		if name, _, _ := strings.Cut(kv, "="); slices.Contains(names, name) || slices.Contains(names, strings.TrimSuffix(name, "_FILE")) {

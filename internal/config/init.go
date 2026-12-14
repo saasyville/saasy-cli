@@ -105,6 +105,17 @@ const configHeader = `# saasy config (schema_version %d), created by ` + "`saasy
 #                         # files; its key SAASY_GITHUB_PUBLISHER_KEY or the
 #                         # file SAASY_GITHUB_PUBLISHER_KEY_FILE names, which
 #                         # no run and no daemon reads.
+#   reviewer_app_client_id = "..."
+#                         # optional, a github host in either mode: saasy's
+#                         # reviewer App's client ID, an App of its own that
+#                         # the daemon alone uses to request changes,
+#                         # registered with Pull requests write and Metadata
+#                         # read and never Contents write; its key
+#                         # SAASY_GITHUB_REVIEWER_KEY or the file
+#                         # SAASY_GITHUB_REVIEWER_KEY_FILE names, which
+#                         # saasy serve alone reads, or the credentials
+#                         # folder's file of that name, which saasy serve
+#                         # reads and saasy credentials list names.
 # With no hosts table, github.com in token mode is the one host, as before the
 # table. A run whose builder's remote is on a host the table does not name is
 # refused before it claims anything; ` + "`saasy run --help`" + ` has the secrets.

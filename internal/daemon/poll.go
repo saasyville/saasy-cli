@@ -100,10 +100,13 @@ type saidReview struct {
 	at time.Time
 }
 
-// keptHost is an adapter the poll made, and the entry it was made from.
+// keptHost is an adapter the poll made, and the entry it was made from; and
+// the reviewer App's adapter the entry names, nil where it names none or
+// the App is unused (reviewerAdapter), made, kept, and dropped with it.
 type keptHost struct {
-	entry config.Host
-	host  codehost.Host
+	entry    config.Host
+	host     codehost.Host
+	reviewer codehost.Reviewer
 }
 
 // latestKept is a ticket's newest record as the records' run files said it,
@@ -234,6 +237,7 @@ func (s *server) readHosts() map[string]config.Host {
 			removed = append(removed, name)
 			delete(p.adapters, name)
 			delete(p.said, "host "+name)
+			delete(p.said, reviewerOf+name)
 		}
 	}
 	if len(added)+len(removed)+len(changed) > 0 {
@@ -517,8 +521,43 @@ func (s *server) adapter(name string, entry config.Host) codehost.Host {
 		return nil
 	}
 	delete(p.said, subject)
-	p.adapters[name] = keptHost{entry: entry, host: host}
+	p.adapters[name] = keptHost{entry: entry, host: host, reviewer: s.reviewerAdapter(name, entry)}
 	return host
+}
+
+// reviewerOf leads the subject a reviewer App's fault is said under.
+const reviewerOf = "reviewer of host "
+
+// reviewerAdapter is the reviewer App's adapter for host name, whose entry
+// is entry, made with the host's own: nil where the entry names none. One
+// whose key the daemon lacks, since the secrets are read once at start, or
+// whose entry or key is refused, is nil too, the host's poll going on as it
+// is and the App unused, said once until its reason changes.
+func (s *server) reviewerAdapter(name string, entry config.Host) codehost.Reviewer {
+	subject := reviewerOf + name
+	if entry.Kind != config.HostGitHub || entry.ReviewerAppClientID == "" {
+		delete(s.polls.said, subject)
+		return nil
+	}
+	unused := fmt.Sprintf("host `%s`'s reviewer App `%s` is unused, and the host's pull requests are asked as before", name, entry.ReviewerAppClientID)
+	if s.o.Secrets.GitHubReviewerKey == "" {
+		s.pollSay(subject, fmt.Sprintf("%s: the daemon holds no key of it; %s", unused, reviewerKeyAt(s.o.Secrets.Sealed(run.EnvGitHubReviewerKey))), "lacks "+run.EnvGitHubReviewerKey)
+		return nil
+	}
+	if s.o.ReviewerFor == nil {
+		s.pollSay(subject, unused+": the daemon was started with no way to make its adapter; that is a mistake in how it was started", "no reviewer maker")
+		return nil
+	}
+	r, err := s.o.ReviewerFor(name, entry)
+	if err == nil && r == nil {
+		err = errors.New("no adapter was made, and no reason given")
+	}
+	if err != nil {
+		s.pollSay(subject, unused+": its entry or its key is refused, until the config or the key is mended", err.Error(), "host", name)
+		return nil
+	}
+	delete(s.polls.said, subject)
+	return r
 }
 
 // pollFailed says why an ask of the host about the pull request at url

@@ -32,6 +32,13 @@ const OwnSecrets = "saasy:own-secrets"
 // is.
 const PublishingKey = "saasy:publishing-key"
 
+// ReviewerKey is the annotation of `saasy serve` alone, the one command that
+// reads saasy's reviewer App's key's variables: every other command that runs
+// has the two taken out unread at its start, as PublishingKey's are, so that no
+// run, session, or other command ever holds them. It is read on the command
+// that runs alone, so `serve status` under serve has them taken out.
+const ReviewerKey = "saasy:reviewer-key"
+
 // Output is the single place a command prints through. When JSON is set
 // (the global --json flag), Emit writes the value as indented JSON and the
 // human renderer is skipped.

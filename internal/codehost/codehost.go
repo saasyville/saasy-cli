@@ -173,8 +173,11 @@ type Review struct {
 	// ID is the host's own, as text.
 	ID string `json:"id"`
 	// Author is the reviewer's login, "" when the host gave none that reads
-	// as a login.
-	Author string `json:"author"`
+	// as a login, and AuthorID the account's numeric user ID, 0 when the host
+	// gave none above zero: an App's bot is told by both, as the charter's
+	// [reviewer] names it.
+	Author   string `json:"author"`
+	AuthorID int64  `json:"author_id"`
 	// Standing is true when the host confirms the author may write to the
 	// repository; Permission is what it answered, as it gave it.
 	Standing   bool   `json:"standing"`

@@ -56,6 +56,10 @@ type ApplyResult struct {
 	PushWarning string `json:"push_warning,omitempty"`
 	// Workspace is what was written into the workspace from the new commit.
 	Workspace *WorkspaceResult `json:"workspace,omitempty"`
+	// UnseenRequests is the warning of [reviewer] unseen_requests in the
+	// charter as the draft would leave it, where it is set, said before the
+	// question (Reviewer.Warning).
+	UnseenRequests string `json:"unseen_requests,omitempty"`
 }
 
 // Apply is the Chief's command: it reads the draft, lays it over the
@@ -212,6 +216,9 @@ func (c Clone) Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error
 		for _, path := range got.unexamined {
 			fmt.Fprintf(opts.Out, "    %s\n", whole(path))
 		}
+	}
+	if res.UnseenRequests = got.contents.Reviewer.Warning(c.Project); res.UnseenRequests != "" {
+		fmt.Fprintf(opts.Out, "  warning: %s\n", res.UnseenRequests)
 	}
 	fmt.Fprint(opts.Out, "Commit this as you, push it, and write the workspace from it? Type yes to apply, anything else to stop: ")
 	answer, err := bufio.NewReader(opts.In).ReadString('\n')

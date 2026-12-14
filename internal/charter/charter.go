@@ -43,6 +43,15 @@ type Clone struct {
 	// render with (workspace.go) and its session is launched with
 	// (SessionFolders).
 	grants []config.Grant
+	// quiet keeps the roster's warnings unsaid at a read (Quiet).
+	quiet bool
+}
+
+// Quiet is the clone, read without saying the roster's warnings: for a
+// command that shows one key of the charter, and not the charter's state.
+func (c Clone) Quiet() Clone {
+	c.quiet = true
+	return c
 }
 
 // At names the charter clone of a registered project. Commits made through
@@ -89,6 +98,9 @@ type Charter struct {
 	// Mirror is charter.toml's [mirror], empty for a charter that publishes
 	// nothing.
 	Mirror Mirror
+	// Reviewer is charter.toml's [reviewer], empty for a charter that names
+	// no reviewer App.
+	Reviewer Reviewer
 	// Roster is roster.toml at the commit, every table's entry in it, and
 	// Warnings what its load warned of, each said once at the read too.
 	Roster   *Roster
@@ -229,13 +241,16 @@ func (c Clone) read(ctx context.Context) (*Charter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the charter of project %s: %w", c.Project, err)
 	}
-	// The roster's warnings, at every load, each once a command, and each
-	// naming its project, so that two projects' alike are each said.
+	// The roster's warnings, at every load but a quiet one, each once a
+	// command, and each naming its project, so that two projects' alike are
+	// each said.
 	warnings := ofProject(c.Project, got.warnings)
-	sayOnce(warnings)
+	if !c.quiet {
+		sayOnce(warnings)
+	}
 	perWindow, usageMax := got.contents.Shadows()
 	return &Charter{
-		ShadowsPerWindow: perWindow, ShadowUsageMax: usageMax, PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror,
+		ShadowsPerWindow: perWindow, ShadowUsageMax: usageMax, PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror, Reviewer: got.contents.Reviewer,
 		Project: c.Project, Dir: c.Dir, Commit: head,
 		TicketPrefix: got.contents.TicketPrefix, Builders: got.contents.Builders, Architect: got.contents.Architect,
 		ThreatLevel: got.contents.ThreatLevel, Tags: got.contents.Tags, Roster: got.roster, Warnings: warnings,
