@@ -1547,7 +1547,9 @@ type Hit struct {
 	Commit string `json:"commit,omitempty"`
 	Path   string `json:"path,omitempty"`
 	// In is what was searched: "the commit's message or author", "the file",
-	// "the name of a file", "the pull request's text".
+	// "the name of a file", "the pull request's text", or, for the daemon's
+	// scan before it posts a request for changes (ScanRequest), "the
+	// request's body".
 	In string `json:"in"`
 }
 
@@ -1619,6 +1621,26 @@ func scanText(text string, secrets []held) []Hit {
 		hits = append(hits, Hit{Secret: nd.secret, Form: nd.form, In: "the pull request's text"})
 	}
 	return hits
+}
+
+// ScanRequest searches body, which the daemon is about to post on the code
+// host as saasy's reviewer App, the Architect's request for changes, as a
+// pull request's text is searched before a run sends it (scanText): for every
+// secret s holds, in each form the scan knows, and for an Anthropic token by
+// its form, in the body as it is and, where they differ, with every character
+// that draws nothing made a space (printable), so that a secret broken by one
+// is found as one broken by white space is. It names each find by the secret
+// and the form alone, never the text; "" for none.
+func (s Secrets) ScanRequest(body string) string {
+	secrets := s.held()
+	hits := scanText(body, secrets)
+	if flat := printable(body); len(hits) == 0 && flat != body {
+		hits = scanText(flat, secrets)
+	}
+	for i := range hits {
+		hits[i].In = "the request's body"
+	}
+	return describeHits(hits)
 }
 
 // describeHits is a scan's findings in one line, bounded.

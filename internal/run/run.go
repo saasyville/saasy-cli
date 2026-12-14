@@ -1006,7 +1006,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		runDir: runDir, cache: cache, home: home,
 		session: runID, model: ran, effort: effort,
 		turns: session.Turns, costUSD: session.CostUSD, equivalent: rec.CostEquivalent(), denials: len(session.Denials),
-		warn: warn, rule: rule, change: changeIDs(t, rows), scanList: list, apple: apple,
+		warn: warn, rule: rule, change: changeIDs(t, rows), scanList: list, apple: apple, app: ch.Reviewer,
 	}
 	if round != nil {
 		j.round, j.review = rec.Round, round.review
@@ -1669,6 +1669,10 @@ type judged struct {
 	// host, which that review is held to as the round's claim held it.
 	reask bool
 	login string
+	// app is the charter's [reviewer]: a review of the reviewer App's starts a
+	// round as the charter and its request vouch for it, and is asked again
+	// of no one (askAgain).
+	app charter.Reviewer
 	// open is the pull request the host answers open for the branch into its
 	// base, asked after the push and before the gate (openPull), which the run
 	// keeps in place of opening one; nil where none is. After a gate that
@@ -2415,8 +2419,13 @@ func baseNamed(base string, secrets []held) string {
 // askAgain requests review r again of its author on pull request number,
 // with the credential of the moment, best effort, and returns
 // the line the kept pull request's comment ends with: that it is requested
-// again, or why not, said as a warning too.
+// again, or why not, said as a warning too. A review is asked again of a
+// person alone: one by saasy's reviewer App, the bot the charter's [reviewer]
+// names, is asked of no one, and the line says so.
 func (a *attempt) askAgain(j judged, number int, r codehost.Review) string {
+	if j.app.Is(r.Author, r.AuthorID) {
+		return "\n" + printable(fmt.Sprintf("Review %s by %s is saasy's reviewer App's, and no review is asked again of it: a review is asked again of a person alone.", r.ID, r.Author))
+	}
 	if err := j.host.RequestReview(a.ctx, j.hostRepo, number, r.Author); err != nil {
 		note := redact(printable(fmt.Sprintf("Review %s by %s was not requested again: %v", r.ID, r.Author, err)), a.secrets)
 		j.warn("%s", note)
@@ -2428,14 +2437,15 @@ func (a *attempt) askAgain(j judged, number int, r codehost.Review) string {
 // markedAgain is askAgain for a gate-again of a round its claim took from
 // changes_requested (judged.reask): the review the ticket's mark
 // names, read on the kept pull request from the start (Reviews) and judged as
-// the round's claim judged it (MarkedReview, with the run's own login and the
-// Builder's reviewers), then requested again of its author. A refusal of the
-// read or of the review is a warning and the comment's line, never a failure.
+// the round's claim judged it (MarkedReviewOf, with the run's own login, the
+// Builder's reviewers, and the charter's [reviewer]), then requested again of
+// its author where that is a person (askAgain). A refusal of the read or of
+// the review is a warning and the comment's line, never a failure.
 func (a *attempt) markedAgain(j judged, number int) string {
 	list, err := j.host.Reviews(a.ctx, j.hostRepo, number, "")
 	var r codehost.Review
 	if err == nil {
-		r, err = MarkedReview(j.ticket, list, j.login, j.builder.Reviewers, func(s string) string { return redact(s, a.secrets) })
+		r, err = MarkedReviewOf(j.ticket, list, j.login, j.builder.Reviewers, j.app, func(s string) string { return redact(s, a.secrets) })
 	}
 	if err != nil {
 		why := err.Error()

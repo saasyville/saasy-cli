@@ -139,7 +139,11 @@ moves the ticket to done, a close without merging to failed, and a review
 that requests changes moves a ticket in review to changes_requested when the
 host confirms its author holds write or more on the repository, the author is
 not the run's own login, and the Builder's entry in the charter names the
-author among its reviewers when it names any. That move starts the ticket's
+author among its reviewers when it names any; or when it is saasy's reviewer
+App's post of the ticket's request, by the bot the charter's [reviewer] names
+by login and user ID, whose last line names the request the ticket's
+review_post records, whatever the host and the reviewers say, the run's own
+login still never acted on. That move starts the ticket's
 next round, its rounds raised by one, round 1 being its opening pull
 request; a round past the Builder's rounds_before_approval (2 by default, in
 its table of the charter) waits for the Chief, the ticket written blocked in
@@ -152,6 +156,22 @@ changes_requested, so the round answers the review it marks; nothing of a
 review's text is written anywhere. A host the config gained whose secret
 was not set when the daemon started is skipped until it is restarted with the
 variable set.
+
+On the same answer of an open pull request, after its reviews are judged,
+it posts the request for changes the Architect filed on the ticket (saasy
+ticket request-changes) as saasy's reviewer App, once, with no person's look:
+only while the ticket is in review, neither the project nor its Builder
+paused, in round 1 or 2 and the request's own, on the commit the request was
+written on as the pull request's head, where the charter's [reviewer] names
+the App's bot and sets unseen_requests = true, the host names a reviewer App
+whose key it holds and whose bot is the charter's, the repository is private,
+the App's installation holds no contents write, and the body holds none of
+its secrets, no credential by a form its scan knows, and at most 20,000
+characters. Else it posts nothing and says on the ticket, once until the
+reason changes, what the request waits for. It records the post before it
+sends and the review after; a post cut short between the two is looked for
+among the pull request's reviews read whole, and, where they cannot be read
+whole, left to a person, never posted twice.
 
 It takes the secrets a run takes, by name, from its environment, and one the
 environment lacks from the credentials folder's secrets/<NAME>, and is

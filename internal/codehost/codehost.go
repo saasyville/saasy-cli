@@ -179,7 +179,10 @@ type Review struct {
 	Author   string `json:"author"`
 	AuthorID int64  `json:"author_id"`
 	// Standing is true when the host confirms the author may write to the
-	// repository; Permission is what it answered, as it gave it.
+	// repository; Permission is what it answered, as it gave it. The daemon's
+	// poll sets Standing on its own copy of a review for saasy's reviewer
+	// App's post of a ticket's request too, which the charter and the request
+	// vouch for where the host confirms no App's (internal/daemon/poll.go).
 	Standing   bool   `json:"standing"`
 	Permission string `json:"permission"`
 	// Verdict is VerdictChangesRequested, VerdictApproved, VerdictCommented,

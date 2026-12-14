@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://saasyville.dev/schema/ticket.v6.schema.json",
   "title": "saasy ticket, version 6",
-  "description": "One ticket in a project's records repo; saasy owns this schema. Version 5's shape, with a task's rounds counted by the ticket, as the person who reads its pull request counts them. A version 5 ticket is read as version 6 with nothing changed but its number, its rounds kept as written, in version 5's meaning: the runs on its branch since a person's last ready. A task's approved, the highest round the Chief approved to start past its Builder's threshold, is added at version 6 in place, as returned_by was at version 5: a version 6 ticket without it holds no round approved. A ticket's acceptance, the criteria a task held in a field of its own before its body's Acceptance list took them, is no longer required at version 6, changed in place as approved was added: a version 6 ticket without it holds no such field, and one that holds it keeps it as written, read for no run. A task's public_line and track are added at version 6 in place, as approved was: a version 6 ticket without them holds no line and no track. A task's contract_allowance is added at version 6 in place, as approved was: a version 6 ticket without it allows no contract file.",
+  "description": "One ticket in a project's records repo; saasy owns this schema. Version 5's shape, with a task's rounds counted by the ticket, as the person who reads its pull request counts them. A version 5 ticket is read as version 6 with nothing changed but its number, its rounds kept as written, in version 5's meaning: the runs on its branch since a person's last ready. A task's approved, the highest round the Chief approved to start past its Builder's threshold, is added at version 6 in place, as returned_by was at version 5: a version 6 ticket without it holds no round approved. A ticket's acceptance, the criteria a task held in a field of its own before its body's Acceptance list took them, is no longer required at version 6, changed in place as approved was added: a version 6 ticket without it holds no such field, and one that holds it keeps it as written, read for no run. A task's public_line and track are added at version 6 in place, as approved was: a version 6 ticket without them holds no line and no track. A task's contract_allowance is added at version 6 in place, as approved was: a version 6 ticket without it allows no contract file. A task's review_request and review_post are added at version 6 in place, as approved was: a version 6 ticket without them holds no request for changes and no post of one.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -79,6 +79,31 @@
       "description": "The claims of the task's current round that would start a session, a new run's and a round's, each counted at its claim; counted again from 0 at a request for changes and at a person's ready."
     },
     "last_review": { "$ref": "ticket.v5.schema.json#/properties/last_review" },
+    "review_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "text", "commit", "round"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^rq-[0-9a-f]{16}$" },
+        "text": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "round": { "type": "integer", "minimum": 1 }
+      },
+      "description": "The Architect's request for changes on a task's pull request, added at version 6 in place, absent for none: its ID, its text, the commit it was written on, and the round it is for, written by saasy ticket request-changes or by any change from the Architect's clone the take passes, and held to the command's checks again by the daemon before any post."
+    },
+    "review_post": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "posting_at"],
+      "properties": {
+        "request": { "type": "string", "pattern": "^rq-[0-9a-f]{16}$" },
+        "posting_at": { "type": "string", "format": "date-time" },
+        "review": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,100}$" },
+        "posted_at": { "type": "string", "format": "date-time" },
+        "left": { "type": "string", "minLength": 1 }
+      },
+      "description": "The daemon's post of a task's request for changes, added at version 6 in place, absent where no post has begun: the request's ID and when its post began, then the review that posted it and when, or why it was left to a person; written by the daemon alone."
+    },
     "request": { "$ref": "ticket.v5.schema.json#/properties/request" },
     "comments": { "$ref": "ticket.v5.schema.json#/properties/comments" },
     "version": { "$ref": "ticket.v5.schema.json#/properties/version" },

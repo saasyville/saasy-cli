@@ -41,7 +41,16 @@ import (
 // changes_requested, so that it names the review the round answers
 // (judgeReviews); a mark that names no review of the pull request is cleared
 // (clearMark), at either status. A ticket blocked waiting for the Chief's
-// approval is watched for a merge or a close alone, no review read on it.
+// approval is watched for a merge or a close, no review read on it for a
+// round. On the answer of an open pull request, once the reviews read on it
+// have gone to judgeReviews, or on a blocked ticket's with none read, the
+// Architect's request for changes the ticket holds is posted under saasy's
+// reviewer App where the charter allows, or said to wait (post.go); a
+// request whose post began is first looked for among the pull request's
+// reviews read whole, a blocked ticket's too. No answer whose reviews could
+// not be read, are for a person, or have lost the mark reaches the post. The
+// App's post of the ticket's request starts a round as a person's review
+// would.
 // Each write is made only while the ticket stands where the poll read it,
 // that run still its latest by its comments, and the whole poll, its writes
 // with it, is held to pollBound. A ticket at changes_requested waits there
@@ -323,6 +332,7 @@ func (s *server) watched(ctx context.Context, tick *pollTick) []watch {
 			delete(p.said, "mark of ticket "+id)
 			delete(p.said, "repository of ticket "+id)
 			delete(p.said, "head of ticket "+id)
+			delete(p.said, requestOf+id)
 			delete(p.waiting, id)
 		}
 	}
@@ -458,10 +468,13 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 		return
 	}
 	// A ticket that waits for the Chief's approval is watched for its merge or
-	// its close alone: no review is read on it, and its mark stays at the
-	// review its round would answer.
+	// its close: no review is read on it for a round, and its mark stays at
+	// the review its round would answer. A request it holds is said to wait,
+	// or, where its post began, looked for among the pull request's reviews
+	// read whole, and recorded as posted or left to a person (post.go).
 	if w.t.Status == ticket.StatusBlocked {
 		delete(p.said, subject)
+		s.postRequest(ctx, w, pr, repo, number, tick, attrs)
 		return
 	}
 	list, err := host.Reviews(ctx, repo, number, w.t.LastReview)
@@ -478,6 +491,14 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 		return
 	}
 	s.judgeReviews(ctx, w, list.Reviews, repo, host, tick, b, attrs)
+	// The Architect's request for changes, posted on this answer of the open
+	// pull request where every condition holds, or said to wait (post.go):
+	// after judgeReviews, so that no request is posted on a ticket a review
+	// has just moved on, whose round it would not be. Where judgeReviews
+	// left the reviews unjudged, the run's own login not read, the post
+	// comes all the same, as on an answer whose new review is under a minute
+	// old and unseen.
+	s.postRequest(ctx, w, pr, repo, number, tick, attrs)
 }
 
 // adapter is the poll's adapter for host name, whose entry in the table is
@@ -685,7 +706,9 @@ func (s *server) clearMark(ctx context.Context, w watch, attrs []any) {
 // judgeReviews judges the reviews read after w's mark, in their order: the
 // first that requests changes, from an author the host confirms holds write
 // or more, who is not the run's own login, and who is among the Builder's
-// reviewers when the charter names any, moves a ticket at in_review to
+// reviewers when the charter names any, or from saasy's reviewer App posting
+// the request the ticket's review_post names (ticket.Ticket.AppsReview),
+// whatever the reviewers name, moves a ticket at in_review to
 // changes_requested, which starts its next round, the comment saying which;
 // or, where that round is past the rounds of the Builder that start on their
 // own and not approved, to blocked in the same write, the round waiting for
@@ -707,14 +730,32 @@ func (s *server) clearMark(ctx context.Context, w watch, attrs []any) {
 // reviews after it are read again once a round has pushed and the ticket is
 // at in_review. A review passed over there, or after the one acted on, is
 // said once by ticket (saidWaiting), not at every poll while the ticket
-// waits. The poll's one write on a ticket that waits, beside a merge or a
-// close, is the clear of a mark that names no review of the pull request
-// (clearMark, before this is called), made at either status: such a mark
-// names no review a round could answer, and the round's refusal of an empty
-// mark sends the ticket to a person.
+// waits. The poll's writes on a ticket that waits, beside a merge or a
+// close, are the clear of a mark that names no review of the pull request
+// (clearMark, before this is called), made at either status, since such a
+// mark names no review a round could answer, and the round's refusal of an
+// empty mark sends the ticket to a person; and the post's, after this
+// (post.go): the comment that its request waits, a posting mark the reviews
+// read whole show never went out cleared with it, the record of a post found
+// among them, or the request left to a person.
 func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.Review, repo codehost.Repo, host codehost.Host, tick *pollTick, b config.Builder, attrs []any) {
 	allowed := b.Reviewers
 	inReview := w.t.Status == ticket.StatusInReview
+	// The reviewer App's post of the request the ticket's review_post names,
+	// by the bot the charter's [reviewer] names: its standing confirmed by
+	// the charter and the request, since the host confirms no App's, and its
+	// author held to no Builder's reviewers, which name no App.
+	var app charter.Reviewer
+	if tick.charter != nil {
+		app = tick.charter.Reviewer
+	}
+	reviews = slices.Clone(reviews)
+	vouched := make([]bool, len(reviews))
+	for i, r := range reviews {
+		if vouched[i] = w.t.AppsReview(r.Author, r.AuthorID, r.Body, app); vouched[i] {
+			reviews[i].Standing = true
+		}
+	}
 	var own string
 	if inReview && slices.ContainsFunc(reviews, func(r codehost.Review) bool { return r.Verdict == codehost.VerdictChangesRequested && r.Standing }) {
 		var ok bool
@@ -740,7 +781,7 @@ func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.R
 			why = "the host does not confirm that its author holds write or more on the repository"
 		case strings.EqualFold(r.Author, own):
 			why = "its author is the run's own login"
-		case len(allowed) > 0 && !slices.ContainsFunc(allowed, func(l string) bool { return strings.EqualFold(l, r.Author) }):
+		case !vouched[i] && len(allowed) > 0 && !slices.ContainsFunc(allowed, func(l string) bool { return strings.EqualFold(l, r.Author) }):
 			why = "its author is not among the Builder's reviewers"
 		default:
 			acted = i

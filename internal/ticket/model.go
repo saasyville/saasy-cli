@@ -225,6 +225,19 @@ type Ticket struct {
 	// run's write that opens one clears it (Service.TransitionOpened), and
 	// nothing a person does.
 	LastReview string `json:"last_review,omitempty"`
+	// ReviewRequest is the Architect's request for changes on the pull
+	// request of the task's latest run, each replacing the one before; nil
+	// for none. `saasy ticket request-changes` writes it, and the take passes
+	// any other write of it from the Architect's clone but those that touch
+	// the request review_post names (requestTaken in take.go), so the daemon
+	// holds its text to CheckRequest again before it posts it as saasy's
+	// reviewer App where the charter allows (internal/daemon/post.go). A task
+	// only.
+	ReviewRequest *ReviewRequest `json:"review_request,omitempty"`
+	// ReviewPost is the daemon's post of a request: written by the daemon's
+	// poll alone, and held by the take as the run is; nil where no post has
+	// begun. A task only.
+	ReviewPost *ReviewPost `json:"review_post,omitempty"`
 	// Request is set on a note that asks for a policy change, filed by a
 	// Builder's run through the bridge (`request_access`). Every field is
 	// required when it is present.
@@ -260,6 +273,35 @@ type AccessRequest struct {
 	Purpose string `json:"purpose"`
 	Rule    string `json:"rule"`
 }
+
+// ReviewRequest is a request for changes the Architect filed on a task's
+// pull request: ID, rq- and 16 lowercase hex digits; Text, what it asks;
+// Commit, the latest record's verified commit when it was filed, which it was
+// written on; and Round, the ticket's round then. The daemon posts it on that
+// commit, in that round, alone.
+type ReviewRequest struct {
+	ID     string `json:"id"`
+	Text   string `json:"text"`
+	Commit string `json:"commit"`
+	Round  int    `json:"round"`
+}
+
+// ReviewPost is the daemon's post of a request: Request, the ID of the
+// request it is for; PostingAt, written before anything is sent; Review, the
+// host's ID of the review that posted it, with PostedAt, when that was
+// written; or, in place of them, Left, why the request was left to a person
+// to post, where whether it went out could not be told.
+type ReviewPost struct {
+	Request   string    `json:"request"`
+	PostingAt time.Time `json:"posting_at"`
+	Review    string    `json:"review,omitempty"`
+	PostedAt  time.Time `json:"posted_at,omitzero"`
+	Left      string    `json:"left,omitempty"`
+}
+
+// Posting reports whether the post is under way: no review recorded and
+// none left to a person.
+func (p *ReviewPost) Posting() bool { return p != nil && p.Review == "" && p.Left == "" }
 
 // PublicLine is a task's public line: Text, the one past-tense sentence for
 // a reader with no context that its public commit carries, and Kind, one of
@@ -1062,6 +1104,8 @@ var (
 	idRe = regexp.MustCompile(`^[a-z][a-z0-9]{1,7}-[0-9a-f]{7}$`)
 	// reviewIDRe is a review's ID as a host gives it and a mark holds it.
 	reviewIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	// requestIDRe is a request for changes' ID (NewRequestID).
+	requestIDRe = regexp.MustCompile(`^rq-[0-9a-f]{16}$`)
 	// commitRe is a commit's ID, SHA-1 or SHA-256, as the schema holds every
 	// commit of a run's record.
 	commitRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
@@ -1138,6 +1182,9 @@ func (t *Ticket) Validate() error {
 	if t.LastReview != "" && !reviewIDRe.MatchString(t.LastReview) {
 		return fmt.Errorf("ticket %s: last_review %q is not a review's ID as a host gives one", t.ID, t.LastReview)
 	}
+	if err := t.checkReview(); err != nil {
+		return err
+	}
 	if t.TestsForExistingCode && t.Type != TypeTask {
 		return fmt.Errorf("ticket %s: tests_for_existing_code is said of a run's tests, and only a task is run; a %s has none", t.ID, t.Type)
 	}
@@ -1210,6 +1257,23 @@ func (t *Ticket) checkLevelAndTags() error {
 		if !config.ValidTag(tag) || slices.Contains(t.Tags[:i], tag) {
 			return fmt.Errorf("ticket %s: tag %q is not a tag, or is named twice: lowercase letters, digits, and hyphens, at most 50 characters, each once", t.ID, tag)
 		}
+	}
+	return nil
+}
+
+// checkReview holds a ticket's review_request and review_post to a task's,
+// each in its form: the request's ID, a text that is not blank, a commit's
+// ID, and a round of 1 or above; the post's request ID and posting_at, and
+// either a review's ID with posted_at, or left, or neither while it posts.
+func (t *Ticket) checkReview() error {
+	if (t.ReviewRequest != nil || t.ReviewPost != nil) && t.Type != TypeTask {
+		return fmt.Errorf("ticket %s: review_request and review_post are a request for changes on a run's pull request and its post, and only a task is run; a %s has none", t.ID, t.Type)
+	}
+	if r := t.ReviewRequest; r != nil && (!requestIDRe.MatchString(r.ID) || strings.TrimSpace(r.Text) == "" || !commitRe.MatchString(r.Commit) || r.Round < 1) {
+		return fmt.Errorf("ticket %s: review_request holds its ID, rq- and 16 lowercase hex digits, a text that is not blank, the commit's ID it was written on, and its round, 1 or above", t.ID)
+	}
+	if p := t.ReviewPost; p != nil && (!requestIDRe.MatchString(p.Request) || p.PostingAt.IsZero() || p.Review != "" && !reviewIDRe.MatchString(p.Review) || (p.Review == "") != p.PostedAt.IsZero() || p.Review != "" && p.Left != "") {
+		return fmt.Errorf("ticket %s: review_post names its request by ID and when its post began (posting_at), and then either the review that posted it with posted_at, or why it was left to a person (left), never both", t.ID)
 	}
 	return nil
 }
@@ -1362,6 +1426,9 @@ func (t *Ticket) Normalize() {
 	t.UpdatedAt = t.UpdatedAt.UTC()
 	for i := range t.Comments {
 		t.Comments[i].At = t.Comments[i].At.UTC()
+	}
+	if p := t.ReviewPost; p != nil {
+		p.PostingAt, p.PostedAt = p.PostingAt.UTC(), p.PostedAt.UTC()
 	}
 }
 

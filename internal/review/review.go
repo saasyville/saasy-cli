@@ -52,6 +52,11 @@ type pull struct {
 	// nothing in unheld.
 	mark   string
 	polled bool
+	// app reports whether a review is saasy's reviewer App's post of the
+	// request the ticket's review_post names, by the charter's [reviewer]
+	// (ticket.Ticket.AppsReview): its standing confirmed, as the poll judges
+	// it.
+	app func(codehost.Review) bool
 }
 
 // notActedOn is what is said of a ticket whose pull request the daemon's
@@ -136,7 +141,8 @@ func (w world) pullOf(ctx context.Context, out *cli.Output, project, ref string)
 	}
 	polled := (t.Status == ticket.StatusInReview || t.Status == ticket.StatusChangesRequested) && len(unheld) == 0
 	return pull{ticket: t.ID, run: runID, url: rec.PRURL, repo: repo, number: number, host: h, unheld: strings.Join(unheld, "; and "), held: held,
-		rounds: t.Round(), waits: t.WaitsForApproval(b.Threshold()), mark: t.LastReview, polled: polled}, nil
+		rounds: t.Round(), waits: t.WaitsForApproval(b.Threshold()), mark: t.LastReview, polled: polled,
+		app: func(r codehost.Review) bool { return t.AppsReview(r.Author, r.AuthorID, r.Body, ch.Reviewer) }}, nil
 }
 
 // shortCommit is a commit's ID as saasy says one, its first ten characters.
@@ -174,10 +180,16 @@ type review struct {
 	ID     string `json:"id"`
 	Author string `json:"author"`
 	// Standing is true when the host confirmed that the author may write to
-	// the repository; Permission is what it answered, "" when it answered
-	// none or was not asked.
-	Standing    bool      `json:"standing"`
-	Permission  string    `json:"permission"`
+	// the repository, or, for saasy's reviewer App's post of the ticket's
+	// request (ReviewerApp), when the charter and the request vouch for it;
+	// Permission is what the host answered, "" when it answered none or was
+	// not asked.
+	Standing   bool   `json:"standing"`
+	Permission string `json:"permission"`
+	// ReviewerApp is true for saasy's reviewer App's post of the request the
+	// ticket's review_post names, whose standing the charter's [reviewer] and
+	// the request confirm where the host confirms none.
+	ReviewerApp bool      `json:"reviewer_app,omitempty"`
 	Verdict     string    `json:"verdict"`
 	SubmittedAt time.Time `json:"submitted_at"`
 	FirstLine   string    `json:"first_line"`
@@ -262,8 +274,9 @@ func (w world) show(ctx context.Context, out *cli.Output, secrets run.Secrets, p
 	}
 	facts := shown{Ticket: pr.ticket, Run: pr.run, URL: pr.url, PullRequest: state, Rounds: pr.rounds, Waiting: pr.waits, ReadAs: id, Reviews: []review{}, TooMany: list.ForAPerson}
 	for _, r := range list.Reviews {
+		app := pr.app != nil && pr.app(r)
 		facts.Reviews = append(facts.Reviews, review{
-			ID: r.ID, Author: r.Author, Standing: r.Standing, Permission: run.Printable(r.Permission),
+			ID: r.ID, Author: r.Author, Standing: r.Standing || app, Permission: run.Printable(r.Permission), ReviewerApp: app,
 			Verdict: r.Verdict, SubmittedAt: r.SubmittedAt, FirstLine: firstLine(r.Body),
 		})
 	}
@@ -358,6 +371,9 @@ func printShown(w io.Writer, c cli.Palette, s shown) {
 		return r.Author
 	}
 	standing := func(r review) string {
+		if r.ReviewerApp {
+			return "reviewer App"
+		}
 		if r.Permission == "" {
 			return "unconfirmed"
 		}

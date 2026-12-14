@@ -816,7 +816,7 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 		session: first.RunID, model: ran, effort: first.Effort,
 		turns: first.Turns, costUSD: first.CostUSD, equivalent: first.CostEquivalent(), denials: denials, denialsOrMore: more,
 		warn: warn, rule: rule, atOrigin: atOrigin, ended: sessionEnded(first),
-		reask: first.ClaimedFrom == ticket.StatusChangesRequested, login: login, change: changeIDs(t, rows), scanList: list, apple: apple,
+		reask: first.ClaimedFrom == ticket.StatusChangesRequested, login: login, app: ch.Reviewer, change: changeIDs(t, rows), scanList: list, apple: apple,
 	})
 }
 

@@ -37,6 +37,7 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 		newScheduleCmd(out, &project),
 		newUpdateCmd(out, &project),
 		newApproveCmd(out, &project),
+		newRequestChangesCmd(out, &project),
 		newCloseCmd(out, &project),
 		newSearchCmd(out, &project),
 		newNoteCmd(out, &project),
@@ -384,10 +385,54 @@ func printTicket(w io.Writer, c cli.Palette, t *Ticket, conflict *ErrConflict, c
 			fmt.Fprintf(w, "  - %s\n", a)
 		}
 	}
+	printRequest(w, c, field, t.ReviewRequest, t.ReviewPost)
 	if len(t.Comments) > 0 {
 		fmt.Fprintf(w, "\n  %s\n", c.Bold("comments"))
 		for _, cm := range t.Comments {
 			fmt.Fprintf(w, "  %s\n%s\n", c.Dim(cm.Author+", "+cm.At.Format("2006-01-02 15:04")+":"), indent("  "+strings.ReplaceAll(strings.TrimRight(cm.Text, "\n"), "\n", "\n  ")))
+		}
+	}
+}
+
+// printRequest prints a task's request for changes and its post, for the
+// person a request is left to: the request's ID, its round, its commit, and
+// its text whole, each line written out (cli.WrittenOut), since a request
+// the take passed from the Architect's clone may hold any text; and the
+// post's state, posting since its time, posted as its review at its time,
+// or left with why. A post of an earlier request is named by that request.
+func printRequest(w io.Writer, c cli.Palette, field func(label, value string), r *ReviewRequest, p *ReviewPost) {
+	if r == nil && p == nil {
+		return
+	}
+	fmt.Fprintf(w, "\n  %s\n", c.Bold("request for changes"))
+	if r != nil {
+		field("request", r.ID)
+		field("round", fmt.Sprint(r.Round))
+		field("commit", r.Commit)
+	}
+	post := "not begun"
+	if p != nil {
+		state := "posting since " + p.PostingAt.UTC().Format(time.RFC3339)
+		switch {
+		case p.Review != "":
+			state = fmt.Sprintf("posted as review %s at %s", cli.WrittenOut(p.Review), p.PostedAt.UTC().Format(time.RFC3339))
+		case p.Left != "":
+			state = "left to a person to post: " + cli.WrittenOut(p.Left)
+		}
+		switch {
+		case r != nil && p.Request == r.ID:
+			post = state
+		case r != nil:
+			post = fmt.Sprintf("not begun; the last, of request %s, %s", cli.WrittenOut(p.Request), state)
+		default:
+			post = fmt.Sprintf("of request %s, %s", cli.WrittenOut(p.Request), state)
+		}
+	}
+	field("post", post)
+	if r != nil {
+		fmt.Fprintf(w, "  %s\n", c.Dim("text"))
+		for _, l := range strings.Split(r.Text, "\n") {
+			fmt.Fprintf(w, "    %s\n", cli.WrittenOut(l))
 		}
 	}
 }
@@ -1126,6 +1171,64 @@ ticket is left by an approval or by ` + "`saasy ticket close`" + ` alone; a
 			})
 		},
 	}
+}
+
+// requestFiled is what `request-changes` prints of the request it filed.
+type requestFiled struct {
+	Ticket  string `json:"ticket"`
+	Request string `json:"request"`
+	Commit  string `json:"commit"`
+	Round   int    `json:"round"`
+}
+
+func newRequestChangesCmd(out *cli.Output, project *string) *cobra.Command {
+	var body string
+	cmd := &cobra.Command{
+		Use:   "request-changes <id>",
+		Short: "File a request for changes on a task's pull request, which the daemon posts as saasy's reviewer App",
+		Long: `File a request for changes on the pull request of a task at in_review: a
+new request, its text, the commit the ticket's latest run verified, and the
+ticket's round, in place of any earlier request on the ticket. From the
+Architect's session it writes the session's records clone, as every ticket
+command there does.
+
+The daemon posts it as saasy's reviewer App, once, within a few minutes, where
+the project's charter allows it ([reviewer] with unseen_requests = true), on a
+private repository, in rounds 1 and 2, while that commit is the pull
+request's head; else it says on the ticket why the request waits, at its
+poll's ask of the pull request. What keeps the poll from reaching the post
+is said in the daemon's log alone: the take refusing the session's clone, a
+ticket or a pull request the poll leaves alone or cannot ask, and reviews it
+cannot read or that are for a person; and so is a send the host refuses.
+saasy ticket get <id> shows the request and its post.
+
+Refused, with nothing written, on a ticket that is no task at in_review or
+whose latest run names no pull request and verified commit; for a text that
+is blank, not UTF-8, or holds a control character but a line break or a tab,
+or whose body as posted is past 20,000 characters, the most a Builder's round
+is given of a review; and while the ticket's request is posting.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := readBodyFromStdin(&body); err != nil {
+				return err
+			}
+			return withService(out, project, cmd, func(svc *Service) error {
+				t, err := svc.FileRequest(cmd.Context(), args[0], body)
+				if err != nil {
+					return err
+				}
+				r := t.ReviewRequest
+				filed := requestFiled{Ticket: t.ID, Request: r.ID, Commit: r.Commit, Round: r.Round}
+				return out.Emit(filed, func(w io.Writer) {
+					fmt.Fprintf(w, "request %s filed on ticket %s, on commit %s in round %d\n", out.Color.Bold(r.ID), t.ID, short(r.Commit), r.Round)
+					fmt.Fprintf(w, "The daemon posts it as saasy's reviewer App within a few minutes where the project's charter allows, or says why it waits: on the ticket at its poll's ask of the pull request, and in its log alone where something keeps the poll from the post. `saasy ticket get %s` shows the request and its post.\n", t.ID)
+				})
+			})
+		},
+	}
+	cmd.Flags().StringVar(&body, "body", "", "the request's text; '-' reads standard input")
+	_ = cmd.MarkFlagRequired("body")
+	return cmd
 }
 
 func newCloseCmd(out *cli.Output, project *string) *cobra.Command {

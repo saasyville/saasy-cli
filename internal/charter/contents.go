@@ -77,7 +77,9 @@ type Contents struct {
 // the daemon's log names at its start; and UnseenRequests, the opt-in by
 // which the daemon posts the Architect's request for changes as that App with
 // no person's look, on a private repository, in rounds 1 and 2. It is no
-// Builder's reviewers entry: an App's bot is never one.
+// Builder's reviewers entry: an App's bot is never one, and the App's review
+// of the request the ticket's review_post names sends a Builder back
+// whatever its reviewers name (Is).
 type Reviewer struct {
 	Login          string `toml:"login,omitempty"`
 	UserID         int64  `toml:"user_id,omitempty"`
@@ -114,6 +116,13 @@ func (r Reviewer) Warning(project string) string {
 		return ""
 	}
 	return fmt.Sprintf("project %s: the charter's [reviewer] sets unseen_requests = true, an opt-in: the daemon posts the Architect's request for changes as saasy's reviewer App %s with no person's look at it, on a private repository, in rounds 1 and 2", project, r.Login)
+}
+
+// Is reports whether an account of login and user ID id is the bot r names:
+// its login in any letter case, as GitHub matches one, and its user ID
+// exactly; false for a [reviewer] that names none.
+func (r Reviewer) Is(login string, id int64) bool {
+	return r.Login != "" && r.UserID > 0 && strings.EqualFold(login, r.Login) && id == r.UserID
 }
 
 // Mirror is charter.toml's [mirror]: Remote, the public repository, on
@@ -586,7 +595,10 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #                                # folders, and a gate stage's temp folders
 #                                # are its own. Said on every run
 #   reviewers = ["octocat"]      # who may send it back with a request for
-#                                # changes; any login with write when absent
+#                                # changes; any login with write when absent.
+#                                # The App [reviewer] names sends it back
+#                                # too, by the request the daemon posted,
+#                                # whatever this names
 #   rounds_before_approval = 2   # the rounds of a ticket that start on their
 #                                # own, 2 when left out; a later round waits
 #                                # for the Chief's saasy ticket approve, and no

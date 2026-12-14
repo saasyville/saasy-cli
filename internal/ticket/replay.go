@@ -24,7 +24,7 @@ import (
 
 // daemonsOwn are the fields only the daemon's side writes: never replayed,
 // and held by the take as a ticket's run is (sessionsWords).
-var daemonsOwn = []string{"run", "retries", "rounds", "returned_by", "round_runs", "last_review", "request", "author"}
+var daemonsOwn = []string{"run", "retries", "rounds", "returned_by", "round_runs", "last_review", "review_post", "request", "author"}
 
 // personsOwn are the fields a person alone sets: the gate's two anti-cheat
 // fields, whether tests that pass on the base commit fail the gate, and which

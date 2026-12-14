@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
@@ -791,8 +792,19 @@ func outputFile(p config.Paths, runID, recorded string) (string, bool) {
 // stops on such a list at in_review too. Every text of the host's or the
 // ticket's in a refusal is made one line, then has the run's secrets taken out
 // (redact, which must be set), then is cut, so a caller may print it as it is.
-// A refusal is a *ReviewRefusal.
+// A refusal is a *ReviewRefusal. It is MarkedReviewOf with no reviewer App
+// named.
 func MarkedReview(t *ticket.Ticket, list codehost.ReviewList, own string, reviewers []string, redact func(string) string) (codehost.Review, error) {
+	return MarkedReviewOf(t, list, own, reviewers, charter.Reviewer{}, redact)
+}
+
+// MarkedReviewOf is MarkedReview with app, the charter's [reviewer]: the
+// reviewer App's review of the request the ticket's review_post names
+// (ticket.Ticket.AppsReview) has its standing confirmed by the charter and
+// the request whatever the host says, and starts a round whatever the
+// Builder's reviewers name, as the poll judges it; the run's own login and
+// the rest hold over it as over any review.
+func MarkedReviewOf(t *ticket.Ticket, list codehost.ReviewList, own string, reviewers []string, app charter.Reviewer, redact func(string) string) (codehost.Review, error) {
 	if redact == nil {
 		return codehost.Review{}, errors.New("the review a round answers is not picked without the run's redaction: a refusal says the host's words")
 	}
@@ -813,6 +825,7 @@ func MarkedReview(t *ticket.Ticket, list codehost.ReviewList, own string, review
 	}
 	r := list.Reviews[i]
 	by := span(redact, r.Author)
+	vouched := t.AppsReview(r.Author, r.AuthorID, r.Body, app)
 	switch {
 	case r.Verdict != codehost.VerdictChangesRequested:
 		return refuse("review %s, which the ticket's mark names, does not request changes: its verdict is %s, so it is no review for a round to answer (a request for changes dismissed on the host, a mark an older daemon left past the request, or a status a person set by hand)", mark, span(redact, r.Verdict))
@@ -820,13 +833,13 @@ func MarkedReview(t *ticket.Ticket, list codehost.ReviewList, own string, review
 		return refuse("review %s has %d inline comments, more than the %d a round's input gives, and a round answers a review whole or not at all", mark, len(r.Comments), inlineShown)
 	case r.Author == "":
 		return refuse("the host names no author of review %s, so whether its author may send the Builder back cannot be told", mark)
-	case !r.Standing:
+	case !r.Standing && !vouched:
 		return refuse("the host no longer confirms that %s, the author of review %s, holds write or more on the repository, so the review may not send the Builder back", by, mark)
 	case own == "":
 		return refuse("the run's own login on the host is not known, so review %s by %s cannot be told from the run's own", mark, by)
 	case strings.EqualFold(r.Author, own):
 		return refuse("review %s is by %s, the run's own login on the host, which never sends its own Builder back", mark, by)
-	case len(reviewers) > 0 && !slices.ContainsFunc(reviewers, func(l string) bool { return strings.EqualFold(l, r.Author) }):
+	case !vouched && len(reviewers) > 0 && !slices.ContainsFunc(reviewers, func(l string) bool { return strings.EqualFold(l, r.Author) }):
 		return refuse("review %s is by %s, who is not among the Builder's reviewers in the charter", mark, by)
 	}
 	return r, nil

@@ -101,6 +101,12 @@ type TakeRefusedError struct {
 	// Waits is a ticket the records hold waiting for the Chief's approval,
 	// whose Builder the branch changes.
 	Waits string
+	// Request is a ticket whose review_post in the records names its request
+	// for changes (requestTaken), which the branch changes, files again under
+	// that ID, or replaces while it posts; Rewrites says it changes that
+	// request, and not only files a new one while that one posts.
+	Request  string
+	Rewrites bool
 }
 
 func (e *TakeRefusedError) Error() string {
@@ -112,12 +118,17 @@ func (e *TakeRefusedError) Error() string {
 }
 
 // until says what the refusal stands until: its branch or the records moving,
-// when the take judges the branch again, and for a waiting ticket's change of
+// when the take judges the branch again; for a waiting ticket's change of
 // Builder, which is judged at every take, a threshold of the charter's that
-// lets the round start on its own too.
+// lets the round start on its own too; and for the request review_post
+// names, judged at every take as well, the daemon's post of it or its
+// leaving it.
 func (e *TakeRefusedError) until() string {
-	if e.Waits != "" {
+	switch {
+	case e.Waits != "":
 		return "its branch or the records move, or the charter lets the ticket's round start on its own"
+	case e.Request != "":
+		return "its branch or the records move, or the daemon posts the ticket's request or leaves it to a person"
 	}
 	return "its branch or the records move"
 }
@@ -129,6 +140,10 @@ func (e *TakeRefusedError) WayOut() string {
 		return fmt.Sprintf("`%s` in the Architect's session puts its to back as the records' branch has it, and its commit moves the branch on: the clone's copy does not wait, since the Builder it names lets the round start on its own", e.PutBack)
 	case e.Waits != "":
 		return fmt.Sprintf("a waiting ticket is approved first, then readdressed: the Chief's `saasy ticket approve %s`, from a terminal, approves its round, and the records' move has the take judge the branch again", e.Waits)
+	case e.Request != "" && e.Rewrites:
+		return fmt.Sprintf("once the daemon has posted ticket %s's request or left it to a person, `saasy ticket request-changes %s --body -` in the Architect's session files a new request in place of the change, which the take passes, and its commit moves the branch on", e.Request, e.Request)
+	case e.Request != "":
+		return fmt.Sprintf("the daemon posts ticket %s's request, or leaves it to a person, at its next ask of the pull request, and the take judges the branch again at every take: the new request passes once the one before it is posted or left", e.Request)
 	case e.Conflict != "":
 		return fmt.Sprintf("`saasy ticket resolve %s --keep local|remote` in the Architect's session settles the conflict in the clone, and its commit takes the file away again", e.Conflict)
 	case e.PutBack != "":
@@ -168,7 +183,9 @@ type TakeResult struct {
 // earlier one could not. A branch refused once is not judged again until it
 // or the records' branch moves, but for a refusal of a waiting ticket's
 // change of Builder, judged again at every take, since a change to the
-// charter can lift the wait with neither moving. A merge whose commit could
+// charter can lift the wait with neither moving, and one of the request for
+// changes the records' review_post names, judged again at every take as
+// well (requestTaken). A merge whose commit could
 // not be read after it was made is held: the take pushes nothing while the
 // records' branch descends from it, and the first take that can read it
 // looks for it and judges it, before anything else (judgeUnjudged); any other
@@ -250,7 +267,9 @@ func (s *Service) TakeJudging(ctx context.Context, clone string, threshold Thres
 	// again (the judgement depends on both). A refusal of a waiting ticket's
 	// change of Builder depends on a threshold of the charter's too, which
 	// moves with neither, so it is not remembered: the branch is judged again
-	// at every take, the daemon saying the refusal once all the same.
+	// at every take, the daemon saying the refusal once all the same. A
+	// refusal of a change to the request the records' review_post names, or
+	// of a new request while it posts, is not remembered either.
 	if s.refusedTip != "" && tip == s.refusedTip && head == s.refusedHead {
 		return res, errors.Join(s.refusedErr, s.pushTaken(ctx))
 	}
@@ -453,11 +472,12 @@ func (s *Service) Untaken(ctx context.Context, clone string) (int, error) {
 // refuseTake says a refusal of the clone's branch at tip, judged against the
 // records at head, and keeps it, so that the branch is not judged again while
 // neither moves (refusedTip), but for a refusal of a waiting ticket's change
-// of Builder; what an earlier take could not push is pushed all the same.
+// of Builder or of the request review_post names, the two that turn on a
+// ticket's state; what an earlier take could not push is pushed all the same.
 func (s *Service) refuseTake(ctx context.Context, err *TakeRefusedError, clone, tip, head string) error {
 	err.Clone, err.Tip = clone, tip
 	s.refusedTip, s.refusedHead, s.refusedErr = "", "", nil
-	if err.Waits == "" {
+	if err.Waits == "" && err.Request == "" {
 		s.refusedTip, s.refusedHead, s.refusedErr = tip, head, err
 	}
 	return errors.Join(err, s.pushTaken(ctx))
@@ -896,9 +916,12 @@ func (s *Service) checkTaken(ctx context.Context, j *takeJudge, i int, base, tip
 // main's version of it (main's entry, held when main has one), read by ID as
 // the change's own is (sessionsWords), a person's fields as main has them
 // (personsWords), refused with the session's command that puts the field
-// back, and its to as main has it where main's version waits for the Chief's
-// approval (waitsAtTake), since another Builder's threshold could lift the
-// wait. Where main's entry is the base's, git takes the tip's version whole,
+// back, its request for changes as main has it where main's review_post names
+// it, no new one while it posts, and none filed again under the ID
+// review_post names (requestTaken), and its to as main has it
+// where main's version waits for the Chief's approval (waitsAtTake), since
+// another Builder's threshold could lift the wait. Where main's entry is the
+// base's, git takes the tip's version whole,
 // and the tip's version is what is judged; where main moved the path since
 // the base (moved), the merge replays the tip's version onto main's against
 // the fold of the merge bases (replayTaken), and that replay is what is
@@ -1022,6 +1045,11 @@ func (s *Service) checkTakenEntry(ctx context.Context, j *takeJudge, e vcs.Chang
 		err.Person, err.PutBack = field, putBack(id, field, was)
 		return err
 	}
+	if why, rewrites := requestTaken(was, t); why != "" {
+		err := refuse(why)
+		err.Request, err.Rewrites = id, rewrites
+		return err
+	}
 	if was != nil && t.To != was.To {
 		waits, threshold, err := s.waitsAtTake(ctx, j, was)
 		if err != nil {
@@ -1044,6 +1072,46 @@ func (s *Service) checkTakenEntry(ctx context.Context, j *takeJudge, e vcs.Chang
 		}
 	}
 	return nil
+}
+
+// requestTaken holds a ticket's request for changes from was, main's version
+// of it, to now, where main's review_post names main's request, whose post
+// the daemon began: its text, its commit, and its round as main has them,
+// and no new request in its place while it posts (Posting); one filed once
+// main's is posted or left passes. Where main's review_post names an earlier
+// request, any change of the request passes but one filed under the ID
+// review_post names, and where main has no review_post, any change passes:
+// the take holds the one request review_post names, and no earlier one,
+// whose ID nothing keeps. It says what the change
+// does, or "", and whether it changes the request review_post names. Like a
+// waiting ticket's change of Builder, it turns on the ticket's state, and the
+// take keeps no refusal of it (refuseTake).
+func requestTaken(was, now *Ticket) (why string, rewrites bool) {
+	if was == nil || was.ReviewPost == nil {
+		return "", false
+	}
+	old, post, req := was.ReviewRequest, was.ReviewPost, now.ReviewRequest
+	takenUp := old != nil && old.ID == post.Request
+	taken := "which the daemon has begun to post"
+	switch {
+	case post.Review != "":
+		taken = "which the daemon posted as review " + post.Review
+	case post.Left != "":
+		taken = "which the daemon left to a person to post"
+	}
+	switch {
+	case req != nil && old != nil && *req == *old:
+		return "", false
+	case !takenUp && req != nil && req.ID == post.Request:
+		return fmt.Sprintf("which files a request for changes on ticket %s under the ID of request %s, %s, and the request review_post names is filed once", was.ID, post.Request, taken), true
+	case !takenUp:
+		return "", false
+	case req == nil || req.ID == old.ID:
+		return fmt.Sprintf("which changes or takes away ticket %s's request for changes %s, %s, and the request review_post names keeps its text, its commit, and its round, so that what is posted is what was filed, once", was.ID, old.ID, taken), true
+	case post.Posting():
+		return fmt.Sprintf("which files a new request for changes on ticket %s while its request %s is posting, and no request takes the place of one the daemon is posting, which it posts once or leaves to a person", was.ID, old.ID), false
+	}
+	return "", false
 }
 
 // waitsAtTake reports whether was, the records' version of a ticket, waits
@@ -1079,6 +1147,7 @@ var whyOwn = map[string]string{
 	"returned_by": "a ticket's returned_by is the run whose return sent it back, written by the daemon's side alone and cleared by a person's move of its status alone, to whatever status",
 	"round_runs":  "a ticket's round_runs are the daemon's count of the claims of its round, started again by the poll's move to changes_requested on a request for changes and cleared by a person's move to ready alone, which clears its retries, returned_by, and round_runs and leaves its rounds",
 	"last_review": "a ticket's last_review is the daemon's poll's mark, which belongs to the pull request and is cleared by the run that opens one alone",
+	"review_post": "a ticket's review_post is the daemon's post of its request for changes, written by the daemon alone before and after it posts, so that no request is posted twice",
 	"request":     "a ticket's access request is a Builder's run's, filed through the bridge alone",
 	"author":      "a ticket's author is who filed it",
 }

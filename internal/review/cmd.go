@@ -97,14 +97,18 @@ func newCmd(out *cli.Output, w world) *cobra.Command {
 URL, its state (for a merged one the commit, who merged it, and when), the
 identity it was read as, each review on it (its ID, its author, the standing on
 the repository the host confirmed, its verdict, its time, and the first line of
-its text), and then its diff. A review is listed once it is a minute old by
-the host's clock. Whatever of the host's text a terminal would obey is taken
-out of every line, and out of every error. Nothing is paged: pipe it, saasy
-review <ticket> | less. --json prints the same facts as one object, without
-the diff, and --diff-only prints the diff alone. A diff the host does not
-give, whatever the failure (a 406, which GitHub answers past the size it
-renders, a 5xx, a throttle, a timeout), is one line in its place, after the
-facts, and the command exits non-zero.
+its text), and then its diff. saasy's reviewer App's post of the ticket's
+request for changes, by the bot the charter's [reviewer] names, whose last
+line names the request the ticket's review_post records, is shown with its
+standing as the charter and the request vouch for it, as the daemon's poll
+judges it, where the host confirms none. A review is listed once it is a
+minute old by the host's clock. Whatever of the host's text a terminal would
+obey is taken out of every line, and out of every error. Nothing is paged:
+pipe it, saasy review <ticket> | less. --json prints the same facts as one
+object, without the diff, and --diff-only prints the diff alone. A diff the
+host does not give, whatever the failure (a 406, which GitHub answers past
+the size it renders, a 5xx, a throttle, a timeout), is one line in its place,
+after the facts, and the command exits non-zero.
 
 The ticket's pull request is the one the daemon's poll watches: the run of
 saasy's last comment on the ticket that carries a run, which must also be the

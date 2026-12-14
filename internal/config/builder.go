@@ -114,6 +114,9 @@ type Builder struct {
 	// pull request sends it back, each still confirmed by the host to hold
 	// write or more on the repository; none means any login the host confirms
 	// so. The run's own login never does, whether it is named here or not.
+	// saasy's reviewer App's post of a ticket's request, by the bot the
+	// charter's [reviewer] names, sends it back whatever these name, since
+	// they name no App's bot.
 	Reviewers []string `toml:"reviewers,omitempty"`
 	// RoundsBeforeApproval is how many rounds of a ticket start on their own
 	// after a request for changes, round 1 its opening pull request: a later

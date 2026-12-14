@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -290,8 +291,9 @@ func (d *Driver) readRound(ctx context.Context, t *ticket.Ticket, on map[string]
 // (OpenPullFor, on the repository of the Builder's remote), held as the poll
 // holds it (ticket.LatestPull's OtherHead), and refused where none is open, a
 // merge or a close, or a person's work; its reviews read from the start
-// (Reviews with the mark ""), and picked by MarkedReview with the run's own
-// login, the Builder's reviewers, and the run's redaction. It returns the
+// (Reviews with the mark ""), and picked by MarkedReviewOf with the run's own
+// login, the Builder's reviewers, the charter's [reviewer], and the run's
+// redaction. It returns the
 // review and the URL of the pull request it was read on, which a round sent
 // back keeps (branchRound.kept).
 func (d *Driver) markedReview(ctx context.Context, t *ticket.Ticket, rec *ticket.RunRecord, b config.Builder, host codehost.Host, login string, redact func(string) string) (codehost.Review, string, error) {
@@ -309,7 +311,11 @@ func (d *Driver) markedReview(ctx context.Context, t *ticket.Ticket, rec *ticket
 	if err != nil {
 		return refused(err.Error())
 	}
-	review, err := MarkedReview(t, list, login, b.Reviewers, redact)
+	var app charter.Reviewer
+	if d.Charter != nil {
+		app = d.Charter.Reviewer
+	}
+	review, err := MarkedReviewOf(t, list, login, b.Reviewers, app, redact)
 	return review, pr.URL, err
 }
 
