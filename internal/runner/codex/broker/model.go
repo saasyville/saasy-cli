@@ -26,7 +26,7 @@ const longContext = 272_000
 // completed answer's.
 var lastEvents = []string{"response.completed", "response.incomplete", "response.failed"}
 
-// bodyKeys are the top-level keys of a model request Codex 0.164.0 sends; a
+// bodyKeys are the top-level keys of a model request Codex 0.177.4 sends; a
 // body with another, one of another case among them, fails.
 var bodyKeys = []string{"access_programs", "client_metadata", "include", "input", "model", "parallel_tool_calls", "prompt_cache_key", "reasoning", "store", "stream", "text", "tool_choice", "tools"}
 
@@ -54,9 +54,13 @@ func twinWhy(at, name string) string {
 }
 
 // prices is saasy's price table, per model and dated, in dollars per million
-// tokens: gpt-6-astra's from OpenAI's model page. The machine's config
+// tokens: each from OpenAI's model page, gpt-6.3-astra's cache write the
+// 30-minute one, since a run asks no cache lifetime. The machine's config
 // replaces a model's entry whole (Setup.Prices).
 var prices = map[string][]dated{
+	"gpt-6.3-astra": {{from: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC), price: config.Price{
+		Input: 8, Cached: 0.40, CacheWrite: 10, Output: 40, LongInput: 16, LongCached: 0.80, LongCacheWrite: 20, LongOutput: 60,
+	}}},
 	"gpt-6-astra": {{from: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), price: config.Price{
 		Input: 10, Cached: 1, CacheWrite: 12.5, Output: 50, LongInput: 20, LongCached: 2, LongCacheWrite: 25, LongOutput: 75,
 	}}},

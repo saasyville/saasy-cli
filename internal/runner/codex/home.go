@@ -57,7 +57,7 @@ func closedIn(home string) (files, dirs []string) {
 var features = []string{
 	"apps", "plugins", "remote_plugin", "tool_suggest", "skill_mcp_dependency_install", "goals", "system_proxy_fallback",
 	"daemon_auto_start", "enable_request_compression", "image_generation", "reasoning_effort_override",
-	"unbounded_connection_retries", "shell_snapshot",
+	"unbounded_connection_retries", "shell_snapshot", "daemon_updates", "mcp_connection_sharing", "mcp_shared_repl_cwd",
 }
 
 // hookEntry is one of saasy's three hooks under Codex: its event, matcher,
@@ -117,7 +117,7 @@ func (h hookEntry) trustKey(hooks string) string {
 	return hooks + ":" + snake(h.event) + ":0:0"
 }
 
-// trustHash is the hash Codex 0.164.0 trusts a hook by: sha256: and the hex
+// trustHash is the hash Codex 0.177.4 trusts a hook by: sha256: and the hex
 // of the SHA-256 of the compact JSON, keys sorted, of the event's name and
 // its group, the handler with async and its timeout written out.
 func (h hookEntry) trustHash() string {

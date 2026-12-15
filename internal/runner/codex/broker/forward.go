@@ -259,7 +259,7 @@ func (p *Proxy) send(ctx context.Context, rt *route, query string, body []byte, 
 // short where the stream did. A model request's answer goes with no length,
 // chunked, so that its end is written once serve returns, after settle has
 // counted it: a client that reads an answer to its end, as the tests' does,
-// finds it counted and its reservation gone. Codex 0.164.0 stops at
+// finds it counted and its reservation gone. Codex 0.177.4 stops at
 // response.completed, so its next request may come while the last is still
 // going: the turn cap counts that one (reserve), and the dollar cap does not
 // yet. A model request's 2xx answer is passed on an event at a time, each

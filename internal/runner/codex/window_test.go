@@ -9,13 +9,14 @@ import (
 	"github.com/saasyville/saasy-cli/internal/config"
 )
 
-// saasy's list holds each Codex model's largest context window, Codex
-// 0.164.0's bundled max_context_window; a Codex run's config.toml sets
-// model_context_window at it, as the golden holds it and as a launch writes it
-// from the list, compaction left to Codex's own; and no Claude model has one,
-// so a Claude run's settings, which read none, are unchanged.
+// saasy's list holds each Codex model's largest context window, the bundled
+// max_context_window of Codex 0.177.4 (gpt-6.3-astra's) and 0.164.0 (the
+// rest's); a Codex run's config.toml sets model_context_window at it, as the
+// golden holds it and as a launch writes it from the list, compaction left to
+// Codex's own; and no Claude model has one, so a Claude run's settings, which
+// read none, are unchanged.
 func TestACodexRunAtItsModelsLargestWindow(t *testing.T) {
-	for _, id := range []string{"gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"} {
+	for _, id := range []string{"gpt-6.3-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"} {
 		if m, ok := config.ListedModel(config.VendorCodex, id); !ok || m.ContextWindow != 872000 || config.ContextWindow(config.VendorCodex, id) != 872000 {
 			t.Errorf("%s: %+v, %v", id, m, ok)
 		}

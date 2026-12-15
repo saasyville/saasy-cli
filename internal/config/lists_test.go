@@ -27,6 +27,7 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 		{VendorClaudeCode, "claude-sonnet-5", "anthropic", five, "2027-06-30"},
 		{VendorClaudeCode, "claude-opus-4-6", "anthropic", "low medium high max", "2027-02-05"},
 		{VendorClaudeCode, "claude-sonnet-4-6", "anthropic", "low medium high max", "2027-02-17"},
+		{VendorCodex, "gpt-6.3-astra", "openai", five, ""},
 		{VendorCodex, "gpt-6-astra", "openai", five, ""},
 		{VendorCodex, "gpt-6.1-sol", "openai", five, ""},
 		{VendorCodex, "gpt-6-luna", "openai", five, ""},
@@ -36,8 +37,20 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 			t.Errorf("%s %s: %+v, %v", m.harness, m.id, got, ok)
 		}
 	}
-	if n := len(Models[VendorClaudeCode]) + len(Models[VendorCodex]); n != 14 {
-		t.Errorf("the list holds %d models, and the ticket's table 14", n)
+	if n := len(Models[VendorClaudeCode]) + len(Models[VendorCodex]); n != 15 {
+		t.Errorf("the list holds %d models, and the rows above 15", n)
+	}
+	// Codex's models in the order `saasy roster` prints them, gpt-6.3-astra
+	// first, each at its largest context window.
+	var codex []string
+	for _, m := range Models[VendorCodex] {
+		codex = append(codex, m.ID)
+		if m.ContextWindow != 872000 {
+			t.Errorf("%s's context window is %d", m.ID, m.ContextWindow)
+		}
+	}
+	if got := strings.Join(codex, " "); got != "gpt-6.3-astra gpt-6-astra gpt-6.1-sol gpt-6-luna" {
+		t.Errorf("Codex's models, in order: %s", got)
 	}
 	for _, left := range []string{"gpt-6.1-terra", "claude-opus-4-5", "claude-haiku-4-5", "claude-sonnet-4-5"} {
 		if _, ok := ListedModel(VendorCodex, left); ok {
@@ -131,6 +144,10 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 		"builder;code;claudecode;claude-fable-5-1;low":        {2, ReasonBoard},
 		"builder;contracts;codex;gpt-6.1-sol;xhigh":           {3, ReasonBoard},
 		"builder;code;codex;gpt-6-astra;low":                  {2, ReasonBoard},
+		"builder;code;codex;gpt-6.3-astra;max":                {3, ReasonBoard},
+		"builder;code;codex;gpt-6.3-astra;low":                {2, ReasonBoard},
+		"inspector;review;codex;gpt-6.3-astra;max":            {3, ReasonBoard},
+		"inspector;review;codex;gpt-6.3-astra;medium":         {2, ReasonBoard},
 		"builder;code;claudecode;claude-haiku-5-5;high":       {2, "our estimate, no results yet"},
 		"builder;code;claudecode;claude-haiku-5-5;low":        {1, ReasonEstimate},
 		"inspector;review;claudecode;claude-opus-4-6;max":     {2, ReasonEstimate},
@@ -151,10 +168,20 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 			t.Errorf("%s: tier %d, %v", k, tier, ok)
 		}
 	}
-	// 5 roles and kinds, each over 9 models at five efforts, 2 at four, and 3
+	// 5 roles and kinds, each over 9 models at five efforts, 2 at four, and 4
 	// of Codex's at five.
-	if len(keys) != 5*(9*5+2*4+3*5) {
+	if len(keys) != 5*(9*5+2*4+4*5) {
 		t.Errorf("saasy's list holds %d keys", len(keys))
+	}
+	// No key of gpt-6.3-astra is of our results or our own estimate, nor
+	// among a first commit's entries: each takes the model's tier.
+	for _, k := range keys {
+		if _, results := startingResults[k.String()]; k.Model == "gpt-6.3-astra" && (results || slices.Contains(SaasyvilleEntries, k.String())) {
+			t.Errorf("%s has a starting tier of its own", k)
+		}
+	}
+	if len(startingResults) != 8 {
+		t.Errorf("our results and our own estimate hold %d keys", len(startingResults))
 	}
 	for _, s := range []string{"builder;code;claudecode;claude-opus-4-6;xhigh", "builder;code;codex;gpt-6-astra;ultra", "builder;design;claudecode;claude-opus-5-5;high", "builder;code;codex;claude-opus-5-5;high", "researcher;code;claudecode;claude-opus-5-5;high", "builder;code;claudecode;opus;high"} {
 		if tier, _, ok := StartingTier(key(s)); ok {
@@ -187,7 +214,7 @@ func TestEveryStartingReasonIsSaasysOwn(t *testing.T) {
 
 // Each listed model's starting tier at high, for a key our results do not
 // hold, is pinned with its reason, one row a model: 3 by Terminal-Bench 4.0
-// for five, 1 for gpt-6-luna, and 2 by our estimate for the other eight; at
+// for six, 1 for gpt-6-luna, and 2 by our estimate for the other eight; at
 // medium and low it is one lower, never below 1.
 func TestEachListedModelsStartingTierIsPinned(t *testing.T) {
 	const board, estimate = "our estimate from Terminal-Bench 4.0, no results yet", "our estimate, no results yet"
@@ -200,6 +227,7 @@ func TestEachListedModelsStartingTierIsPinned(t *testing.T) {
 		{VendorClaudeCode, "claude-fable-5-1", 3, 2, board},
 		{VendorClaudeCode, "claude-opus-5-5", 3, 2, board},
 		{VendorClaudeCode, "claude-sonnet-5-5", 3, 2, board},
+		{VendorCodex, "gpt-6.3-astra", 3, 2, board},
 		{VendorCodex, "gpt-6-astra", 3, 2, board},
 		{VendorCodex, "gpt-6.1-sol", 3, 2, board},
 		{VendorCodex, "gpt-6-luna", 1, 1, board},

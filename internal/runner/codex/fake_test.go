@@ -53,7 +53,7 @@ func planted(record, name string) string {
 // environment.
 func fakeCodex(record string, args []string) int {
 	if slices.Contains(args, "debug") && slices.Contains(args, "--strict-config") {
-		// As Codex 0.164.0 answers it.
+		// As Codex 0.177.4 answers it.
 		fmt.Fprintln(os.Stderr, "Error: `--strict-config` is not supported for `codex debug`")
 		return 2
 	}

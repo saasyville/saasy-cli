@@ -56,7 +56,7 @@ func UntestedNotice(p config.Pin) string {
 
 // TestedCodex is the Codex version this saasy's release was built and tested
 // for: `saasy pin set` pins that version, and another only with --untested.
-const TestedCodex = "0.164.0"
+const TestedCodex = "0.177.4"
 
 // RuntimeSOCKSFixed is the first sandbox runtime release that sends a SOCKS
 // connection to a mitmProxy host through its MITM socket, the proxy of

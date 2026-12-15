@@ -43,6 +43,32 @@ func TestTheTablesAreReadTrimmedAndByExactWords(t *testing.T) {
 	}
 }
 
+// astra-6.3's read and finding are taken as Codex's gpt-6.3-astra, and
+// astra's still as gpt-6-astra, each at its row's effort.
+func TestAstra63IsReadAsGPT63AstraAndAstraStillAsGPT6Astra(t *testing.T) {
+	reads := readsHead +
+		"1,astra,max,2026-12-14,1,0,0,yes\n" +
+		"2,astra-6.3,high,2026-12-15,0,1,0,yes\n"
+	findings := "pr,finding,grade,reader,effort,found,outcome,date\n" +
+		"2,a race,medium-high,astra-6.3,high,yes,fixed,2026-12-15\n"
+	tables := tablesOf(t, reads, findings)
+	astra := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: config.VendorCodex, Model: "gpt-6-astra", Effort: "max"}
+	astra63 := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: config.VendorCodex, Model: "gpt-6.3-astra", Effort: "high"}
+	want := []Read{
+		{Line: 2, Day: "2026-12-14", PR: 1, Reader: "astra", Key: astra, Held: 1, Outcomes: true},
+		{Line: 3, Day: "2026-12-15", PR: 2, Reader: "astra-6.3", Key: astra63, Held: 1, Outcomes: true},
+	}
+	if !slices.Equal(tables.Reads, want) || len(tables.LeftOut) != 0 {
+		t.Errorf("the reads %+v, left out %q; want %+v", tables.Reads, tables.LeftOut, want)
+	}
+	if len(tables.Findings) != 1 || !tables.Findings[0].Counted || tables.Findings[0].Key != astra63 {
+		t.Errorf("astra-6.3's finding: %+v", tables.Findings)
+	}
+	if r := Readers["astra-6.3"]; r.Harness != config.VendorCodex || r.Model != "gpt-6.3-astra" {
+		t.Errorf("astra-6.3 stands for %+v", r)
+	}
+}
+
 // The readers' tables are each read as a regular file of one name, within
 // 16 MiB: a reads.csv with a second name and a folder at reads.csv are
 // refused, naming the table; a table of 16,777,216 bytes of good rows is

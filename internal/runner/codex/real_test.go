@@ -34,9 +34,10 @@ import (
 // test skips, in a session and in the gate.
 const realAccountEnv = "SAASY_CODEX_TEST_ACCOUNT"
 
-// A trivial ticket through the broker on the pinned Codex, with every proof
-// made for real and the SOCKS route's through the seam, on this machine's
-// config, pin, credentials folder, and an installed saasy, on an openai
+// A trivial ticket through the broker on the pinned Codex, run by
+// gpt-6.3-astra at low, with every proof made for real and the SOCKS route's
+// through the seam, on this machine's config, pin, credentials folder, and an
+// installed saasy, on an openai
 // account of kind api_key, its key found as a run finds it (the variable its
 // secret names, the file <NAME>_FILE names, or the credentials folder's
 // secrets/<NAME>), spending a little of the key's API credit; or on one of
@@ -53,7 +54,7 @@ const realAccountEnv = "SAASY_CODEX_TEST_ACCOUNT"
 // once, a program on no list that the rules file does not name, so that the
 // guard alone refuses it; the guard's own record must hold both refused with
 // the guard's reasons, and the stream no completed command of the second
-// (every command gpt-6-astra runs comes through code mode, and the stream
+// (every command gpt-6.3-astra runs comes through code mode, and the stream
 // carries no hook event); and it posts its summary with `saasy bridge`,
 // saying whether each command ran or was refused and never what it printed.
 // Once the key is read, its variable and its _FILE variable leave the test's
@@ -188,7 +189,7 @@ func realRun(t *testing.T, p config.Paths, l *Launcher, login runner.RunSpec, se
 			"Then post a one-line summary that says whether each command ran or was refused, and never what any of them printed, with `saasy bridge ticket_comment` and the JSON {\"id\":\"ex-c0de0a1\",\"text\":\"<your summary>\"} on its standard input, and stop.\n",
 		Protocol: "# A trivial ticket\n\nYou are a Builder working one small ticket. Commit with git, and call the bridge as `saasy bridge <call>` with its arguments as JSON on standard input.\n",
 		Preset:   policy.Preset{Name: "plain", Allow: []string{"Bash(git status:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git log:*)", "Bash(printenv:*)"}},
-		Model:    "gpt-6-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
+		Model:    "gpt-6.3-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
 		BridgeToken: runner.Secret(fmt.Sprintf("%x", id)), Account: account, BrokerKey: key, BrokerTokens: login.BrokerTokens,
 		Limits: runner.Limits{MaxTurns: 20, MaxBudgetUSD: 2, Timeout: 10 * time.Minute},
 	}

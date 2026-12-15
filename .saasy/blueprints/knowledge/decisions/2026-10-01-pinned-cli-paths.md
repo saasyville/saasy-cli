@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # Where a pinned CLI lives, how its copy is checked, and what a pinned run is told
 
-*Status: intact.*
+*Status: revised: point 9's tested Codex is `pin.TestedCodex`, its number written there alone; by `2026-12-15-the-tested-codex-version-in-one-place`.*
 
 **Decision:**
 

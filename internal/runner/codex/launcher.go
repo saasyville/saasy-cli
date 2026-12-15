@@ -554,7 +554,7 @@ func (w *work) prove(ctx context.Context, spec runner.RunSpec, l *Launcher) erro
 		return untrusted(proofBoundary, filepath.Join(run, sandboxFile), "%v", err)
 	}
 	// The input the model would be given.
-	// Codex 0.164.0 refuses --strict-config for debug, and takes it for exec
+	// Codex 0.177.4 refuses --strict-config for debug, and takes it for exec
 	// and the bare app-server.
 	_, out, errOut, err = w.box.call(ctx, w.clone, nil, w.box.codex, "-C", w.clone, "debug", "prompt-input", "saasy's proof of the run's input")
 	keep(run, "prompt-input.json", out+errOut)

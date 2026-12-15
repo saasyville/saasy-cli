@@ -269,7 +269,7 @@ const (
 	modelsPath    = "/v1/models?client_version=0.164.0"
 )
 
-// modelBody is a model request as Codex 0.164.0 sends one for a responses-lite
+// modelBody is a model request as Codex 0.177.4 sends one for a responses-lite
 // model: its tools in an additional_tools item of input, folded into a
 // namespace, one whose parameters name a file_url, which a tool's definition
 // may; and a prompt the record must never hold.

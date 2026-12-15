@@ -30,6 +30,33 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files")
 
+// A run's config.toml pins 16 of Codex's features off and names no other:
+// the 13 it pinned at Codex 0.164.0, which 0.177.4 still holds, and
+// daemon_updates, mcp_connection_sharing, and mcp_shared_repl_cwd, on by
+// default at 0.177.4, each starting, updating, or sharing a process beyond
+// the run's own.
+func TestARunsConfigPinsSixteenOfCodexsFeaturesOff(t *testing.T) {
+	var parsed struct {
+		Features map[string]any `toml:"features"`
+	}
+	if _, err := toml.Decode(configTOML(homeConfig{Model: "gpt-6.3-astra", Effort: "low", Clone: "/r/clone"}), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"apps", "plugins", "remote_plugin", "tool_suggest", "skill_mcp_dependency_install", "goals", "system_proxy_fallback",
+		"daemon_auto_start", "enable_request_compression", "image_generation", "reasoning_effort_override",
+		"unbounded_connection_retries", "shell_snapshot", "daemon_updates", "mcp_connection_sharing", "mcp_shared_repl_cwd",
+	}
+	for _, name := range want {
+		if v, ok := parsed.Features[name]; !ok || v != false {
+			t.Errorf("features.%s is %v, not pinned off", name, v)
+		}
+	}
+	if len(parsed.Features) != len(want) || len(want) != 16 {
+		t.Errorf("config.toml names %d features, and 16 are pinned off: %v", len(parsed.Features), parsed.Features)
+	}
+}
+
 // config.toml as its golden file, every key the launch writes; each hook's
 // trust hash the one worked out by hand from Codex's rule; and of a launch:
 // AGENTS.md the instructions whole, the run's skills copied and the
@@ -396,7 +423,7 @@ func TestEachCodexProofRefusesAPlantedFault(t *testing.T) {
 		if got := strings.Contains(read(filepath.Join(record, "check-args")), "--socks-open"); got != seam {
 			t.Errorf("with the seam %v the check is told to expect the route open: %v", seam, got)
 		}
-		// The input proof without --strict-config, which Codex 0.164.0 refuses
+		// The input proof without --strict-config, which Codex 0.177.4 refuses
 		// for debug (the fake as well), -C before debug; exec and the bare
 		// app-server with it.
 		calls := strings.Split(read(filepath.Join(record, "codex-calls")), "\n")

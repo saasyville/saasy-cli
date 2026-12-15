@@ -62,7 +62,7 @@ const GhReason = "pull requests are the daemon's: it opens them after the gate t
 // rules file takes as it is (rulesString).
 var NeverRun = neverRun()
 
-// CodexShells are the shells Codex 0.164.0 runs a command in: the guard
+// CodexShells are the shells Codex 0.177.4 runs a command in: the guard
 // refuses each as a wrapper, and the rules file names none
 // (Forbidden.GuardOnly).
 var CodexShells = []string{"sh", "bash", "zsh"}

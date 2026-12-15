@@ -322,7 +322,7 @@ func TestTheTallyCountsEachEntrysReadsAndResults(t *testing.T) {
 	}
 
 	_, studio = fixture(t, strings.Replace(readsCSV(), ",fable-5.1,", ",gemini-3,", 1), findingsCSV())
-	if _, err := readTables(studio); err == nil || !strings.Contains(err.Error(), ReadsFile+`, row 13: reader "gemini-3" is not a name the tally knows (astra, fable-5.1, opus-5.5, sonnet-5.5)`) {
+	if _, err := readTables(studio); err == nil || !strings.Contains(err.Error(), ReadsFile+`, row 13: reader "gemini-3" is not a name the tally knows (astra, astra-6.3, fable-5.1, opus-5.5, sonnet-5.5)`) {
 		t.Errorf("a reader's name the table lacks: %v", err)
 	}
 	_, studio = fixture(t, readsCSV(), "pr,reader,severity,held\n1,astra,high,yes\n")
@@ -526,7 +526,7 @@ func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
 	}
 
 	refused := strings.Replace(findings, ",fable-5.1,high,yes,wrong,", ",gemini-3,high,yes,wrong,", 1)
-	if _, err := readTables(studioOf(t, reads.String(), refused)); err == nil || !strings.Contains(err.Error(), "the studio's "+FindingsFile+`, row 5: reader "gemini-3" is not a name the tally knows (astra, fable-5.1, opus-5.5, sonnet-5.5)`) {
+	if _, err := readTables(studioOf(t, reads.String(), refused)); err == nil || !strings.Contains(err.Error(), "the studio's "+FindingsFile+`, row 5: reader "gemini-3" is not a name the tally knows (astra, astra-6.3, fable-5.1, opus-5.5, sonnet-5.5)`) {
 		t.Errorf("a row with an outcome and a reader's name the table lacks: %v", err)
 	}
 }

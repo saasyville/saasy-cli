@@ -257,8 +257,8 @@ func pinRun(t *testing.T, m *machine, asJSON bool, args ...string) (string, erro
 	return buf.String(), err
 }
 
-// Codex 0.164.0, found through `codex` on the PATH and asked its version, is
-// copied into tools/codex/0.164.0/ with its package's digest and verified; a
+// Codex 0.177.4, found through `codex` on the PATH and asked its version, is
+// copied into tools/codex/0.177.4/ with its package's digest and verified; a
 // copy that changed is refused; another version is refused unless --untested,
 // and `saasy pin` then says untested; a machine without Codex pins the rest.
 func TestCodexIsPinned(t *testing.T) {

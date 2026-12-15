@@ -17,12 +17,13 @@ import (
 )
 
 // route is one of the two requests Codex is let make, with the request
-// headers it takes as they came, those Codex 0.164.0 sends on its path on an
+// headers it takes as they came, those Codex 0.177.4 sends on its path on an
 // API key; Authorization is the broker's own, the account's key, and
 // Content-Length the body's. Any other header is dropped, never refused:
 // OpenAI-Organization and OpenAI-Project among them, which would bill another
-// organization or project than the key's own. query is the one query it
-// takes.
+// organization or project than the key's own, and Accept-Encoding, so that
+// every answer comes uncompressed and its events are read as they pass. query
+// is the one query it takes.
 type route struct {
 	method, path, query string
 	headers             []string
@@ -32,8 +33,9 @@ type route struct {
 var routes = []route{
 	{method: http.MethodPost, path: "/v1/responses", model: true, headers: []string{
 		"Accept", "Content-Type", "Originator", "Session-Id", "Thread-Id", "User-Agent", "Version",
-		"X-Client-Request-Id", "X-Codex-Beta-Features", "X-Codex-Turn-Metadata",
-		"X-Codex-Turn-State", "X-Codex-Window-Id", "X-Openai-Subagent",
+		"X-Client-Request-Id", "X-Codex-Beta-Features", "X-Codex-Exclude", "X-Codex-Exclude-Stream-Fields",
+		"X-Codex-Installation-Id", "X-Codex-Turn-Metadata", "X-Codex-Turn-State", "X-Codex-Window-Id",
+		"X-Openai-Internal-Codex-Responses-Lite", "X-Openai-Subagent",
 	}},
 	{method: http.MethodGet, path: "/v1/models", query: "client_version", headers: []string{
 		"Originator", "User-Agent", "Version",

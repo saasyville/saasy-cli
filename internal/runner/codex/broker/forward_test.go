@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,11 +32,12 @@ func TestTheBrokerForwardsTheAPIsTwoPathsAlone(t *testing.T) {
 		answers(usage(10, 0, 0, 5, 0))(rw, r)
 	}, nil)
 	responses := []string{"Accept", "Content-Type", "Originator", "Session-Id", "Thread-Id", "User-Agent", "Version", "X-Client-Request-Id", "X-Codex-Beta-Features",
-		"X-Codex-Turn-Metadata", "X-Codex-Turn-State", "X-Codex-Window-Id", "X-Openai-Subagent"}
+		"X-Codex-Exclude", "X-Codex-Exclude-Stream-Fields", "X-Codex-Installation-Id", "X-Codex-Turn-Metadata", "X-Codex-Turn-State", "X-Codex-Window-Id",
+		"X-Openai-Internal-Codex-Responses-Lite", "X-Openai-Subagent"}
 	models := []string{"Originator", "User-Agent", "Version"}
 	sent := http.Header{"Authorization": {"Bearer codex-placeholder"}, "Cookie": {"c=1"}, "Accept-Encoding": {"gzip, zstd"}, "X-Elsewhere": {"1"}, "Proxy-Authorization": {"Basic codex"},
 		"Openai-Organization": {"org-other"}, "Openai-Project": {"proj-other"}, "Chatgpt-Account-Id": {"acct-1"}, "X-Codex-Routing-Hint": {"model=" + model},
-		"X-Openai-Internal-Codex-Responses-Lite": {"true"}, "X-Openai-Account-Routing-Override": {"us"}}
+		"X-Openai-Account-Routing-Override": {"us"}}
 	for _, name := range responses {
 		sent[name] = []string{"value of " + name}
 	}
@@ -75,7 +78,7 @@ func TestTheBrokerForwardsTheAPIsTwoPathsAlone(t *testing.T) {
 		}
 		// A model answer is passed on as it streams: no length is passed.
 		if c.method == http.MethodPost && resp.ContentLength != -1 {
-			t.Errorf("a model answer is passed on with a length, %d: the broker held it whole before passing it on, where it streams it as it comes (Codex 0.164.0 reads to response.completed and not to the body's end, so a length holds back no request of Codex's)", resp.ContentLength)
+			t.Errorf("a model answer is passed on with a length, %d: the broker held it whole before passing it on, where it streams it as it comes (Codex 0.177.4 reads to response.completed and not to the body's end, so a length holds back no request of Codex's)", resp.ContentLength)
 		}
 	}
 
@@ -181,6 +184,47 @@ func TestTheBrokerForwardsTheAPIsTwoPathsAlone(t *testing.T) {
 	close(release)
 	if all := <-rest; !strings.Contains(all, "response.completed") {
 		t.Errorf("the rest of the answer: %q", all)
+	}
+}
+
+// Each header Codex 0.177.4 sent on a model request on an API key reaches
+// OpenAI as it came, X-Codex-Exclude, X-Codex-Exclude-Stream-Fields,
+// X-Codex-Installation-Id, and X-Openai-Internal-Codex-Responses-Lite among
+// them, with Content-Length the body's and Authorization the account's key
+// alone; Accept-Encoding, and an organization or a project, never do.
+func TestEachHeaderCodexSendsOnAModelRequestReachesOpenAIAsItCame(t *testing.T) {
+	w := newWorld(t, answers(usage(10, 0, 0, 5, 0)), nil)
+	passed := []string{"Accept", "Content-Type", "Originator", "Session-Id", "Thread-Id", "User-Agent", "Version", "X-Client-Request-Id",
+		"X-Codex-Beta-Features", "X-Codex-Exclude", "X-Codex-Exclude-Stream-Fields", "X-Codex-Installation-Id", "X-Codex-Turn-Metadata",
+		"X-Codex-Window-Id", "X-Openai-Internal-Codex-Responses-Lite"}
+	dropped := []string{"Accept-Encoding", "Openai-Organization", "Openai-Project"}
+	sent := http.Header{"Authorization": {"Bearer " + PlaceholderKey}}
+	for _, name := range append(slices.Clone(passed), dropped...) {
+		sent[name] = []string{"value of " + name}
+	}
+	if resp, _ := w.do(http.MethodPost, responsesPath, modelBody(nil), sent); resp.StatusCode != http.StatusOK {
+		t.Fatalf("the model request: %s", resp.Status)
+	}
+	asked := w.host.Asked()
+	if len(asked) != 1 {
+		t.Fatalf("the upstream was asked %d times", len(asked))
+	}
+	got := asked[0].Header
+	for _, name := range passed {
+		if v := got.Values(name); len(v) != 1 || v[0] != "value of "+name {
+			t.Errorf("%s reached OpenAI as %q, not as it came", name, v)
+		}
+	}
+	for _, name := range dropped {
+		if v, ok := got[name]; ok {
+			t.Errorf("%s reached OpenAI: %q", name, v)
+		}
+	}
+	if v := got.Values("Authorization"); len(v) != 1 || v[0] != "Bearer "+testKey {
+		t.Error("Authorization is not the account's key alone")
+	}
+	if got.Get("Content-Length") != strconv.Itoa(len(asked[0].Body)) || len(got) != len(passed)+2 {
+		t.Errorf("OpenAI was sent %v, not the headers listed, Authorization, and Content-Length alone", slices.Sorted(maps.Keys(got)))
 	}
 }
 

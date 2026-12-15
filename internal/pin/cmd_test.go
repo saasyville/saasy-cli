@@ -14,21 +14,23 @@ import (
 )
 
 // The versions saasy is tested on are Claude Code's 2.1.292 and Codex's
-// 0.164.0: the two pin with no flag, and 2.1.293 beside the one and 0.164.1
-// beside the other are each refused without --untested, nothing pinned.
+// 0.177.4: the two pin with no flag, and 2.1.293 beside the one, and 0.177.5
+// beside the other and 0.164.0 before it, are each refused without
+// --untested, nothing pinned.
 func TestOnlyTheTestedVersionsPinWithNoFlag(t *testing.T) {
 	m := newMachine(t)
 	m.claudeAt(t, "2.1.292")
-	m.withCodex(t, "0.164.0")
+	m.withCodex(t, "0.177.4")
 	if said, err := pinCommand(t, m, "set"); err != nil {
 		t.Fatalf("pin set of the tested versions: %v\n%s", err, said)
 	}
-	if cfg, err := config.Read(m.paths); err != nil || cfg.Pin == nil || cfg.Pin.Claude.Version != "2.1.292" || cfg.Pin.Codex == nil || cfg.Pin.Codex.Version != "0.164.0" {
+	if cfg, err := config.Read(m.paths); err != nil || cfg.Pin == nil || cfg.Pin.Claude.Version != "2.1.292" || cfg.Pin.Codex == nil || cfg.Pin.Codex.Version != "0.177.4" {
 		t.Errorf("the pin of the tested versions: %+v, %v", cfg.Pin, err)
 	}
 	for name, c := range map[string]struct{ claude, codex, says string }{
-		"Claude Code 2.1.293": {"2.1.293", "0.164.0", "the vendor CLI installed is version 2.1.293, and this saasy was tested with 2.1.292"},
-		"Codex 0.164.1":       {"2.1.292", "0.164.1", "Codex installed is version 0.164.1, and this saasy was tested with 0.164.0"},
+		"Claude Code 2.1.293": {"2.1.293", "0.177.4", "the vendor CLI installed is version 2.1.293, and this saasy was tested with 2.1.292"},
+		"Codex 0.177.5":       {"2.1.292", "0.177.5", "Codex installed is version 0.177.5, and this saasy was tested with 0.177.4"},
+		"Codex 0.164.0":       {"2.1.292", "0.164.0", "Codex installed is version 0.164.0, and this saasy was tested with 0.177.4"},
 	} {
 		m := newMachine(t)
 		m.claudeAt(t, c.claude)

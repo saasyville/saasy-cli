@@ -11,7 +11,7 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-09-30-the-clones-git-mechanics.md` | How the daemon's clones and a run's checkout are made and read | 2026-09-30 | intact |
 | `2026-09-30-the-run-paths-mechanics.md` | How a run's path is held together in the code | 2026-09-30 | intact |
 | `2026-10-01-one-policy-package.md` | The boundary's rules described once, in `internal/policy`, with the names the clone keeps closed | 2026-10-01 | intact |
-| `2026-10-01-pinned-cli-paths.md` | Where a pinned CLI lives, how its copy is checked, and what a pinned run is told | 2026-10-01 | intact |
+| `2026-10-01-pinned-cli-paths.md` | Where a pinned CLI lives, how its copy is checked, and what a pinned run is told | 2026-10-01 | revised |
 | `2026-10-01-the-launch-self-checks-in-the-code.md` | How a launch's self-checks prove its settings and its boundary, and how its sweep runs | 2026-10-01 | revised |
 | `2026-10-02-rendering-the-builder-protocol.md` | How the Builder's protocol is rendered into a run's instructions, capped, and kept apart from the repository's files | 2026-10-02 | intact |
 | `2026-10-02-the-bridges-call-files.md` | How a bridge call is written, signed, and read | 2026-10-02 | intact |
@@ -43,3 +43,4 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-11-23-the-json-schema-checks-code.md` | How the gate's JSON Schema check is built: saasy's own code, its library, and its read bounds | 2026-11-23 | intact |
 | `2026-11-24-a-sync-job-is-a-function-of-its-own.md` | A studio sync job is a function of its own, and the layout's home keeps the gotchas' two names | 2026-11-24 | intact |
 | `2026-12-02-the-launch-checks-socks-route-and-credentials-in-the-code.md` | How a launch's boundary check asks each SOCKS route for a host off the list and lists the credentials folder, and what each of its probes holds on | 2026-12-02 | intact |
+| `2026-12-15-the-tested-codex-version-in-one-place.md` | The Codex version saasy is tested on is written in one place, the pin's constant | 2026-12-15 | intact |

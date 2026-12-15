@@ -72,9 +72,11 @@ var Models = map[string][]Model{
 		{ID: "claude-opus-4-6", Maker: "anthropic", Efforts: noXhigh, Retires: "2027-02-05", tier: 2, reason: ReasonEstimate},
 		{ID: "claude-sonnet-4-6", Maker: "anthropic", Efforts: noXhigh, Retires: "2027-02-17", tier: 2, reason: ReasonEstimate},
 	},
-	// The windows are Codex 0.164.0's bundled models.json, max_context_window,
-	// read 2026-10-29.
+	// The windows are the bundled models.json's max_context_window: Codex
+	// 0.164.0's, read 2026-10-29; gpt-6.3-astra's is Codex 0.177.4's, whose
+	// catalog gives gpt-6-astra the same.
 	VendorCodex: {
+		{ID: "gpt-6.3-astra", Maker: "openai", Efforts: allFive, ContextWindow: 872000, tier: 3, reason: ReasonBoard},
 		{ID: "gpt-6-astra", Maker: "openai", Efforts: allFive, ContextWindow: 872000, tier: 3, reason: ReasonBoard},
 		{ID: "gpt-6.1-sol", Maker: "openai", Efforts: allFive, ContextWindow: 872000, tier: 3, reason: ReasonBoard},
 		{ID: "gpt-6-luna", Maker: "openai", Efforts: allFive, ContextWindow: 872000, tier: 1, reason: ReasonBoard},

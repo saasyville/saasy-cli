@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -545,6 +546,65 @@ func TestTheBrokerCountsAndCapsARun(t *testing.T) {
 	json.Compact(&bad, []byte(usage(-1, 0, 0, 5, 0)))
 	if tokensOf(bad.Bytes()) != nil || tokensOf([]byte(`{"output_tokens":5}`)) != nil {
 		t.Error("a negative or missing count is read as usage")
+	}
+}
+
+// A run on gpt-6.3-astra, with no price in the machine's config, is priced
+// from saasy's table from 2026-12-11 on: an answer at the short rates, input
+// 8, cached 0.40, cache write 10, and output 40 dollars a million tokens, and
+// one past 272,000 input tokens at the long rates, 16, 0.80, 20, and 60. A
+// run started the day before has no price, and is refused.
+func TestARunOnGPT63AstraIsPricedFromSaasysTable(t *testing.T) {
+	const astra = "gpt-6.3-astra"
+	day := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	usages := []string{usage(1000, 200, 100, 500, 300), usage(300_000, 100_000, 50_000, 1000, 0)}
+	var mu sync.Mutex
+	n := 0
+	w := newWorld(t, func(rw http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		u := usages[min(n, len(usages)-1)]
+		n++
+		mu.Unlock()
+		io.WriteString(rw, stream(astra, u))
+	}, func(s *Setup) { s.Model, s.Now = astra, func() time.Time { return day } })
+	if w.s.Prices != nil {
+		t.Fatalf("the machine's config prices the run: %v", w.s.Prices)
+	}
+	// The run's CA is made by its own clock, so Codex trusts it by that day.
+	conf := w.tlsConf()
+	conf.Time = w.s.Now
+	client := &http.Client{Transport: &http.Transport{
+		DialTLSContext:     func(context.Context, string, string) (net.Conn, error) { return w.tunnel(conf) },
+		TLSNextProto:       map[string]func(string, *tls.Conn) http.RoundTripper{},
+		DisableCompression: true,
+	}}
+	for range usages {
+		body := modelBody(func(b map[string]any) { b["model"] = astra })
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+Host+responsesPath, bytes.NewReader(body))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("a model request of %s: %s", astra, resp.Status)
+		}
+	}
+	short := (700*8 + 200*0.40 + 100*10 + 500*40) / 1e6
+	long := (150_000*16 + 100_000*0.80 + 50_000*20 + 1000*60) / 1e6
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+	if got := w.Totals(); got.Turns != 2 || !near(got.USD, short+long) || got.Estimated != 0 {
+		t.Errorf("the run's totals: %+v; want $%v", got, short+long)
+	}
+	if lines := w.lines(); len(lines) != 2 || lines[0].Swap || lines[1].Swap || !near(lines[0].USD, short) || !near(lines[1].USD, long) {
+		t.Errorf("each answer's dollars: %+v; want $%v at the short rates and $%v at the long", lines, short, long)
+	}
+
+	s := w.s
+	s.RunDir, s.Now = t.TempDir(), func() time.Time { return time.Date(2026, 12, 10, 23, 59, 59, 0, time.UTC) }
+	if _, err := Start(t.Context(), s); err == nil || !strings.Contains(err.Error(), `[prices."gpt-6.3-astra"]`) {
+		t.Errorf("a run of %s the day before its price: %v", astra, err)
 	}
 }
 
