@@ -2,12 +2,16 @@ package pin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -224,6 +228,366 @@ func TestACodexThatIsNotAPackageIsLeftOut(t *testing.T) {
 	}
 }
 
+// olderMend is the way past an older Codex, as each word of one says it.
+const olderMend = "install Codex " + TestedCodex + " and run `saasy pin set`, or a newer Codex with `saasy pin set --untested`"
+
+// A Codex older than the tested one, or whose version is not three dotted
+// numbers (a pre-release's, though its numbers are newer), is left out of the
+// pin with no flag, an earlier [pin.codex] gone with the rewrite, and Claude
+// Code, the sandbox runtime, and the interpreter pinned beside it; the reason
+// names the version, the tested one, and the mend, in pin set's output and
+// JSON and in `saasy pin`'s. With --untested it is left out the same way:
+// TestAnOlderCodexIsLeftOutWithUntestedToo, since --untested makes the
+// Architect's proof, which takes a project's charter.
+func TestACodexOlderThanTheTestedOneIsLeftOut(t *testing.T) {
+	for _, version := range []string{"0.164.0", "0.177.3", "0.177.4-alpha.2", "0.178.0-beta.1"} {
+		t.Run(version, func(t *testing.T) {
+			m := testedMachine(t)
+			m.withCodex(t, TestedCodex)
+			if said, err := pinCommand(t, m, "set"); err != nil {
+				t.Fatalf("pin set of the tested Codex first: %v\n%s", err, said)
+			}
+			m.withCodex(t, version)
+			said, err := pinCommand(t, m, "set")
+			for _, says := range []string{"Codex is left out of the pin", "is version " + version + ", which", TestedCodex + ", the version this saasy was tested with", olderMend} {
+				if err != nil || !strings.Contains(said, says) {
+					t.Errorf("pin set: %v, want %q said\n%s", err, says, said)
+				}
+			}
+			cfg, err := config.Read(m.paths)
+			if err != nil || cfg.Pin == nil || cfg.Pin.Codex != nil || cfg.Pin.Claude.Version != TestedClaude || cfg.Pin.Runtime.SHA256 == "" || cfg.Pin.Node.SHA256 == "" {
+				t.Fatalf("the pin: %+v, %v", cfg.Pin, err)
+			}
+			if said, err := pinCommand(t, m); err != nil || !strings.Contains(said, "Codex is left out of what `saasy pin set` would pin") || !strings.Contains(said, "is version "+version) || !strings.Contains(said, olderMend) {
+				t.Errorf("saasy pin: %v\n%s", err, said)
+			}
+			for _, args := range [][]string{{}, {"set"}} {
+				var got struct {
+					CodexLeftOut string `json:"codex_left_out"`
+				}
+				said, err := pinJSON(t, m, args...)
+				if err != nil || json.Unmarshal([]byte(said), &got) != nil || !strings.Contains(got.CodexLeftOut, "is version "+version) || !strings.Contains(got.CodexLeftOut, olderMend) {
+					t.Errorf("pin %v --json: %v\n%s", args, err, said)
+				}
+			}
+		})
+	}
+}
+
+// unreadableCodexes are Codex programs whose version the pin cannot read: the
+// script each runs when asked, whether it hangs, and what the leave-out says
+// of it.
+var unreadableCodexes = []struct {
+	name, script string
+	hangs        bool
+	says         string
+}{
+	{"a build suffix", "echo 'codex-cli 0.180.0+abc'\n", false, `was asked its version and printed "codex-cli 0.180.0+abc", which is not codex-cli and a version`},
+	{"four parts", "echo 'codex-cli 0.177.4.1'\n", false, `was asked its version and printed "codex-cli 0.177.4.1", which is not codex-cli and a version`},
+	{"another wording", "echo 'OpenAI Codex v0.177.4'\n", false, `was asked its version and printed "OpenAI Codex v0.177.4", which is not codex-cli and a version`},
+	{"a long line with a control character", "echo 'codex-cli " + string(rune(0x1b)) + "[31m" + strings.Repeat("0", 300) + "'\n", false,
+		`was asked its version and printed "codex-cli \x1b[31m` + strings.Repeat("0", 185) + `"..., which is not codex-cli and a version`},
+	{"a failure", "echo 'unknown option --version' >&2\nexit 3\n", false, `was asked its version and failed (exit status 3), writing "unknown option --version" on its standard error`},
+	{"no answer", "exec sleep 30\n", true, "was asked its version and did not answer within 500ms"},
+}
+
+// unreadableCodex installs the cask's Codex package whose bin/codex runs
+// script, and, where it hangs, bounds the version's answer at 500ms for the
+// test.
+func (m *machine) unreadableCodex(t *testing.T, script string, hangs bool) {
+	t.Helper()
+	write(t, m.withCodex(t, TestedCodex), "#!/bin/sh\n"+script, 0o755)
+	if hangs {
+		old := versionTimeout
+		t.Cleanup(func() { versionTimeout = old })
+		versionTimeout = 500 * time.Millisecond
+	}
+}
+
+// A Codex whose version the pin cannot read, one printing a version with a
+// build suffix, of four parts, or in other words, a long line holding a
+// control character, one that fails, and one that does not answer within the
+// bound, is left out of the pin as an older one is, never the whole pin:
+// Claude Code, the sandbox runtime, and the interpreter pinned beside it, the
+// output naming what it printed, cut at 200 bytes and written out, or how it
+// failed, and the mend with the daemon's restart; `saasy pin` shows the rest
+// installed and says why Codex is left out. With --untested it is left out
+// the same way: TestAnUnreadableCodexIsLeftOutWithUntestedToo, since
+// --untested makes the Architect's proof, which takes a project's charter.
+func TestACodexWhoseVersionCannotBeReadIsLeftOut(t *testing.T) {
+	for _, c := range unreadableCodexes {
+		t.Run(c.name, func(t *testing.T) {
+			m := testedMachine(t)
+			m.unreadableCodex(t, c.script, c.hangs)
+			said, err := pinCommand(t, m, "set")
+			for _, says := range []string{"Codex is left out of the pin", c.says, "so it counts as older than " + TestedCodex + ", the version this saasy was tested with", olderMend + "; " + restartMend} {
+				if err != nil || !strings.Contains(said, says) {
+					t.Errorf("pin set: %v, want %q said\n%s", err, says, said)
+				}
+			}
+			cfg, err := config.Read(m.paths)
+			if err != nil || cfg.Pin == nil || cfg.Pin.Codex != nil || cfg.Pin.Claude.Version != TestedClaude || cfg.Pin.Runtime.SHA256 == "" || cfg.Pin.Node.SHA256 == "" {
+				t.Fatalf("the pin: %+v, %v", cfg.Pin, err)
+			}
+			if said, err := pinCommand(t, m); err != nil || !strings.Contains(said, "installed now") || !strings.Contains(said, TestedClaude) || !strings.Contains(said, "Codex is left out of what `saasy pin set` would pin") || !strings.Contains(said, c.says) {
+				t.Errorf("saasy pin: %v\n%s", err, said)
+			}
+			var got struct {
+				CodexLeftOut string `json:"codex_left_out"`
+			}
+			if said, err := pinJSON(t, m); err != nil || json.Unmarshal([]byte(said), &got) != nil || !strings.Contains(got.CodexLeftOut, c.says) {
+				t.Errorf("saasy pin --json: %v\n%s", err, said)
+			}
+			if strings.ContainsRune(said, 0x1b) {
+				t.Errorf("pin set printed a control character raw: %q", said)
+			}
+		})
+	}
+	// A command cut short while Codex answers finds nothing, so pin set pins
+	// nothing, rather than a pin without the Codex it held.
+	m := testedMachine(t)
+	m.withCodex(t, TestedCodex)
+	ctx, cancel := context.WithCancel(t.Context())
+	m.finder.CodexVersion = func(ctx context.Context, _ string) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	}
+	if _, leftOut, err := m.finder.Look(ctx); !errors.Is(err, context.Canceled) || leftOut != "" {
+		t.Errorf("Look cut short: %q, %v", leftOut, err)
+	}
+}
+
+// A `codex` on the PATH that cannot be followed to a file, and a package
+// holding something that is neither a file, a folder, nor a link, which
+// cannot be hashed, are left out of the pin, the rest pinned, each said with
+// the cask's install.
+func TestACodexThePinCannotFollowOrHashIsLeftOut(t *testing.T) {
+	for name, c := range map[string]struct {
+		plant func(t *testing.T, m *machine, cask string)
+		says  string
+	}{
+		"a link to nothing": {func(t *testing.T, m *machine, _ string) {
+			link := filepath.Join(m.base, "bin", "codex")
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(m.base, "gone", "codex"), link); err != nil {
+				t.Fatal(err)
+			}
+		}, "the codex on the PATH cannot be followed to the file it runs"},
+		"a pipe in the package": {func(t *testing.T, _ *machine, cask string) {
+			if err := syscall.Mkfifo(filepath.Join(filepath.Dir(filepath.Dir(cask)), "codex-resources", "pipe"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "is neither a file, a folder, nor a link"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := testedMachine(t)
+			c.plant(t, m, m.withCodex(t, TestedCodex))
+			said, err := pinCommand(t, m, "set")
+			if err != nil || !strings.Contains(said, "Codex is left out of the pin") || !strings.Contains(said, c.says) || !strings.Contains(said, CodexInstall) {
+				t.Errorf("pin set: %v\n%s", err, said)
+			}
+			if cfg, err := config.Read(m.paths); err != nil || cfg.Pin == nil || cfg.Pin.Codex != nil || cfg.Pin.Claude.Version != TestedClaude {
+				t.Errorf("the pin: %+v, %v", cfg.Pin, err)
+			}
+		})
+	}
+}
+
+// pinnedBefore writes the pin an earlier saasy may have written: the tested
+// Claude Code, the runtime, and the interpreter, and Codex at version, its
+// package copied where `saasy pin set` keeps one, which this saasy's pin set
+// would leave out where it is older.
+func pinnedBefore(t *testing.T, m *machine, version string) config.Pin {
+	t.Helper()
+	cask := m.withCodex(t, version)
+	installed, err := m.finder.Installed(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := HashTree(filepath.Dir(filepath.Dir(cask)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed.Codex = &config.PinnedTool{Version: version, Path: cask, SHA256: sum}
+	pinned, err := Set(m.paths, installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Pin = &pinned
+	if err := config.Save(m.paths, cfg); err != nil {
+		t.Fatal(err)
+	}
+	return pinned
+}
+
+// A pin whose Codex is older than the tested one, as an earlier saasy pinned
+// it, fails no verify, so a Claude Builder's run and the daemon's start go on,
+// and refuses a Codex Builder's run (CodexFloor), naming the pinned and
+// tested versions, the mend, and the daemon's restart; `saasy pin` shows it as
+// refused with its mend, never as untested, in text and in JSON. A newer
+// pinned Codex is untested by saasy, never refused, and a Codex Builder's run
+// goes on on it.
+func TestSaasyPinShowsAnOlderPinnedCodexAsRefused(t *testing.T) {
+	for version, older := range map[string]bool{"0.164.0": true, "0.177.3": true, "0.177.5": false} {
+		t.Run(version, func(t *testing.T) {
+			m := testedMachine(t)
+			pinned := pinnedBefore(t, m, version)
+			if err := Verify(m.paths, pinned); err != nil {
+				t.Errorf("the pin's verify: %v", err)
+			}
+			floor := CodexFloor(pinned)
+			said, err := pinCommand(t, m)
+			var got struct {
+				CodexUntested bool   `json:"codex_untested"`
+				CodexRefused  string `json:"codex_refused"`
+			}
+			raw, jerr := pinJSON(t, m)
+			if err != nil || jerr != nil || json.Unmarshal([]byte(raw), &got) != nil || !strings.Contains(said, "ok every pinned file is what it was") {
+				t.Fatalf("saasy pin: %v, %v\n%s\n%s", err, jerr, said, raw)
+			}
+			if !older {
+				if floor != nil || !strings.Contains(said, "untested by saasy: Codex is pinned at version "+version) || strings.Contains(said, "refused") || !got.CodexUntested || got.CodexRefused != "" {
+					t.Errorf("a newer pinned Codex: %v\n%s\n%s", floor, said, raw)
+				}
+				return
+			}
+			for _, says := range []string{"the pinned Codex is version " + version, TestedCodex + ", the version this saasy was tested with", olderMend, "restart `saasy serve`, so that the tickets it held are taken"} {
+				if floor == nil || !strings.Contains(floor.Error(), says) {
+					t.Errorf("a Codex Builder's run on this pin: %v, want %q said", floor, says)
+				}
+			}
+			if !strings.Contains(said, "refused: Codex is pinned at version "+version+", which is older than "+TestedCodex) || !strings.Contains(said, olderMend) || strings.Contains(said, "untested by saasy") {
+				t.Errorf("saasy pin on an older Codex:\n%s", said)
+			}
+			if got.CodexUntested || !strings.Contains(got.CodexRefused, "pinned at version "+version) || !strings.Contains(got.CodexRefused, olderMend) {
+				t.Errorf("saasy pin --json on an older Codex:\n%s", raw)
+			}
+		})
+	}
+}
+
+// restartMend is the daemon's restart, which every mend of an older Codex
+// ends with.
+const restartMend = "then restart `saasy serve`, so that the tickets it held are taken"
+
+// Every text that gives an older Codex's mend names the daemon's restart:
+// saasy pin's refused line in text and JSON, the leave-out line of pin set and
+// of saasy pin, and a Codex Builder's refusal (CodexFloor). pin set, where it
+// pins a Codex the pin did not hold at that version before, a first Codex or
+// one in place of an older, says that a running daemon takes the tickets it
+// held once restarted; where the pin held that version, or Codex is left
+// out, it does not.
+func TestEveryMendOfAnOlderCodexNamesTheDaemonsRestart(t *testing.T) {
+	m := testedMachine(t)
+	pinned := pinnedBefore(t, m, "0.164.0")
+	said, err := pinCommand(t, m)
+	raw, jerr := pinJSON(t, m)
+	var got struct {
+		CodexRefused string `json:"codex_refused"`
+	}
+	if err != nil || jerr != nil || json.Unmarshal([]byte(raw), &got) != nil || !strings.Contains(said, "refused: Codex is pinned at version 0.164.0") {
+		t.Fatalf("saasy pin: %v, %v\n%s\n%s", err, jerr, said, raw)
+	}
+	for text, mend := range map[string]string{"saasy pin": said, "saasy pin --json": got.CodexRefused, "the notice": OlderCodexNotice(pinned), "a Codex Builder's refusal": fmt.Sprint(CodexFloor(pinned))} {
+		if !strings.Contains(mend, olderMend+"; "+restartMend) {
+			t.Errorf("%s does not name the restart after the mend: %s", text, mend)
+		}
+	}
+	// The same machine with Codex 0.164.0 installed: left out, said with the
+	// restart, and no Codex pinned to say a restart takes it.
+	said, err = pinCommand(t, m, "set")
+	if err != nil || !strings.Contains(said, "Codex is left out of the pin") || !strings.Contains(said, olderMend+"; "+restartMend) || strings.Contains(said, "was not pinned before") {
+		t.Errorf("pin set beside an older Codex: %v\n%s", err, said)
+	}
+	if said, err := pinCommand(t, m); err != nil || !strings.Contains(said, "Codex is left out of what `saasy pin set` would pin") || !strings.Contains(said, olderMend+"; "+restartMend) {
+		t.Errorf("saasy pin beside an older Codex: %v\n%s", err, said)
+	}
+	// The tested Codex in its place, then again, then a newer one.
+	newly := func(version string) string {
+		return "Codex " + version + " was not pinned before: a running `saasy serve` takes the tickets it held for want of it once it is restarted."
+	}
+	for _, c := range []struct {
+		version string
+		args    []string
+		says    bool
+	}{{TestedCodex, []string{"set"}, true}, {TestedCodex, []string{"set"}, false}, {"0.177.5", []string{"set", "--untested"}, true}} {
+		m.withCodex(t, c.version)
+		said, err := pinCommand(t, m, c.args...)
+		if err != nil || strings.Contains(said, newly(c.version)) != c.says {
+			t.Errorf("pin %v of Codex %s, saying a restart takes the tickets %v: %v\n%s", c.args, c.version, c.says, err, said)
+		}
+	}
+}
+
+// The floor is said as what is known: each text that refuses an older Codex
+// says the version this saasy is tested on and that a run's config names keys
+// an older Codex may not know, which its app server refuses under
+// --strict-config, and none says that an older Codex refuses the config.
+func TestTheFloorIsSaidAsWhatIsKnown(t *testing.T) {
+	m := testedMachine(t)
+	m.withCodex(t, "0.177.3")
+	_, leftOut, err := m.finder.Look(t.Context())
+	if err != nil || leftOut == "" {
+		t.Fatalf("Look beside Codex 0.177.3: %q, %v", leftOut, err)
+	}
+	root := &cobra.Command{Use: "saasy"}
+	RegisterCommands(root, &cli.Output{})
+	set, _, err := root.Find([]string{"pin", "set"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	help := strings.Join(strings.Fields(set.Long), " ")
+	p := config.Pin{Codex: &config.PinnedTool{Version: "0.177.3"}}
+	for text, c := range map[string]struct{ said, tested string }{
+		"the leave-out":             {leftOut, "older than " + TestedCodex + ", the version this saasy was tested with"},
+		"saasy pin's refused line":  {OlderCodexNotice(p), "older than " + TestedCodex + ", the version this saasy was tested with"},
+		"a Codex Builder's refusal": {fmt.Sprint(CodexFloor(p)), "older than " + TestedCodex + ", the version this saasy was tested with"},
+		"pin set's help":            {help, "this saasy is tested on Codex " + TestedCodex},
+	} {
+		if !strings.Contains(c.said, c.tested) || !strings.Contains(c.said, "keys an older") || !strings.Contains(c.said, "may not know, which its app server refuses under --strict-config") || strings.Contains(c.said, "older Codex refuses") || strings.Contains(c.said, "older one refuses") {
+			t.Errorf("%s does not say the floor as what is known: %s", text, c.said)
+		}
+	}
+}
+
+// A Codex version is older than the tested one part by part, never by its
+// text: 0.177.10 is newer than 0.177.4, and 0.99.0 older than 0.177.0; one of
+// another form counts as older. Each part is a number of any length, its
+// leading zeros dropped: 0.177.04 is the tested version, neither older nor
+// untested, and pins with no flag; a part past any integer's range is newer,
+// never older; older, newer, and the tested one are one comparison.
+func TestACodexVersionIsComparedPartByPart(t *testing.T) {
+	for version, older := range map[string]bool{
+		TestedCodex: false, "0.177.5": false, "0.177.10": false, "0.178.0": false, "1.0.0": false,
+		"0.177.3": true, "0.99.0": true, "0.164.0": true, "0.177.4-alpha.2": true, "0.177": true, "0.177.4.1": true, "v0.177.4": true, "": true,
+	} {
+		if got := CodexOlder(version); got != older {
+			t.Errorf("CodexOlder(%q) = %v, want %v", version, got, older)
+		}
+	}
+	for version, want := range map[string]struct{ older, untested bool }{
+		"0.177.04": {false, false}, "00.0177.004": {false, false}, TestedCodex: {false, false},
+		"0.177.99999999999999999999": {false, true}, "99999999999999999999.0.0": {false, true}, "0.177.0000000000000000000005": {false, true},
+		"0.177.0000000000000000000003": {true, false}, "0.99999999999999999999.0": {false, true},
+	} {
+		p := config.Pin{Codex: &config.PinnedTool{Version: version}}
+		if older, untested := CodexOlder(version), UntestedCodex(p); older != want.older || untested != want.untested || OlderCodex(p) != want.older {
+			t.Errorf("Codex %s: older %v, untested %v; want %+v", version, older, untested, want)
+		}
+	}
+	m := testedMachine(t)
+	m.withCodex(t, "0.177.04")
+	if said, err := pinCommand(t, m, "set"); err != nil || strings.Contains(said, "untested") || strings.Contains(said, "left out") {
+		t.Fatalf("pin set of Codex 0.177.04: %v\n%s", err, said)
+	}
+	if cfg, err := config.Read(m.paths); err != nil || cfg.Pin == nil || cfg.Pin.Codex == nil || cfg.Pin.Codex.Version != "0.177.04" || CodexFloor(*cfg.Pin) != nil {
+		t.Errorf("the pin of Codex 0.177.04: %+v, %v", cfg.Pin, err)
+	}
+}
+
 // pinCommand runs `saasy pin` with args on the machine and returns what it
 // printed.
 func pinCommand(t *testing.T, m *machine, args ...string) (string, error) {
@@ -259,7 +623,7 @@ func pinRun(t *testing.T, m *machine, asJSON bool, args ...string) (string, erro
 
 // Codex 0.177.4, found through `codex` on the PATH and asked its version, is
 // copied into tools/codex/0.177.4/ with its package's digest and verified; a
-// copy that changed is refused; another version is refused unless --untested,
+// copy that changed is refused; a newer version is refused unless --untested,
 // and `saasy pin` then says untested; a machine without Codex pins the rest.
 func TestCodexIsPinned(t *testing.T) {
 	m := testedMachine(t)
@@ -311,20 +675,20 @@ func TestCodexIsPinned(t *testing.T) {
 		t.Errorf("a pin with no Codex: %v", err)
 	}
 
-	// Another version: refused, naming both; pinned with --untested.
+	// A newer version: refused, naming both; pinned with --untested.
 	m = testedMachine(t)
-	m.withCodex(t, "0.165.0")
+	m.withCodex(t, "0.178.0")
 	said, err = pinCommand(t, m, "set")
-	if err == nil || !strings.Contains(err.Error(), "Codex installed is version 0.165.0, and this saasy was tested with "+TestedCodex) || !strings.Contains(err.Error(), "--untested") {
+	if err == nil || !strings.Contains(err.Error(), "Codex installed is version 0.178.0, and this saasy was tested with "+TestedCodex) || !strings.Contains(err.Error(), "--untested") {
 		t.Fatalf("pin set of another Codex: %v\n%s", err, said)
 	}
 	if cfg, _ := config.Read(m.paths); cfg.Pin != nil {
 		t.Fatal("the refusal pinned something")
 	}
-	if said, err = pinCommand(t, m, "set", "--untested"); err != nil || !strings.Contains(said, "untested by saasy: Codex is pinned at version 0.165.0") {
+	if said, err = pinCommand(t, m, "set", "--untested"); err != nil || !strings.Contains(said, "untested by saasy: Codex is pinned at version 0.178.0") {
 		t.Fatalf("pin set --untested: %v\n%s", err, said)
 	}
-	if said, err = pinCommand(t, m); err != nil || !strings.Contains(said, "untested by saasy: Codex is pinned at version 0.165.0") {
+	if said, err = pinCommand(t, m); err != nil || !strings.Contains(said, "untested by saasy: Codex is pinned at version 0.178.0") {
 		t.Errorf("saasy pin on an untested Codex: %v\n%s", err, said)
 	}
 

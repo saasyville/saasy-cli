@@ -228,6 +228,44 @@ func TestEachHeaderCodexSendsOnAModelRequestReachesOpenAIAsItCame(t *testing.T) 
 	}
 }
 
+// PassedOn names, of the headers a request's line records, those that reached
+// OpenAI on each route, Authorization and Content-Length aside, and none on a
+// method and path no route is; the real-CLI test logs it.
+func TestPassedOnNamesTheHeadersThatReachOpenAI(t *testing.T) {
+	sent := []string{"Accept", "Accept-Encoding", "Content-Type", "Openai-Organization", "Originator", "Session-Id", "User-Agent", "Version", "X-Codex-Turn-State", "X-Not-Listed"}
+	for _, c := range []struct {
+		method, target string
+		body           []byte
+	}{{http.MethodPost, responsesPath, modelBody(nil)}, {http.MethodGet, modelsPath, nil}} {
+		w := newWorld(t, answers(usage(10, 0, 0, 5, 0)), nil)
+		h := http.Header{"Authorization": {"Bearer " + PlaceholderKey}}
+		for _, name := range sent {
+			h[name] = []string{"value of " + name}
+		}
+		if resp, _ := w.do(c.method, c.target, c.body, h); resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s %s: %s", c.method, c.target, resp.Status)
+		}
+		asked := w.host.Asked()
+		if len(asked) != 1 {
+			t.Fatalf("the upstream was asked %d times", len(asked))
+		}
+		reached := []string{}
+		for name := range asked[0].Header {
+			if name != "Authorization" && name != "Content-Length" {
+				reached = append(reached, name)
+			}
+		}
+		slices.Sort(reached)
+		path, _, _ := strings.Cut(c.target, "?")
+		if got := PassedOn(c.method, path, append([]string{"Authorization"}, sent...)); len(got) == 0 || !slices.Equal(got, reached) {
+			t.Errorf("%s %s: PassedOn says %v, and %v reached OpenAI", c.method, path, got, reached)
+		}
+	}
+	if got := PassedOn(http.MethodGet, responsesPath, sent); got != nil {
+		t.Errorf("a method and path no route is: %v", got)
+	}
+}
+
 // A 401 or a 403 upstream, the key refused, and a 429 whose error names a
 // spent quota by its type or one of its codes, on either path, are answered
 // 400 with saasy's words and no code, OpenAI's answer never passed on, sent

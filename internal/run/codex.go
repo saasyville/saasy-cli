@@ -13,7 +13,8 @@ import (
 
 // codexRun readies a Codex Builder's run before its claim, each refusal
 // naming what to do: the account in this machine's config, of kind api_key
-// or subscription (AccountRefusal); the pinned Codex at its digest; and the
+// or subscription (AccountRefusal); the pinned Codex at its digest, and no
+// older than the version saasy is tested on (pin.CodexFloor); and the
 // run's login for its broker. On an api_key account that is the account's key
 // as the run's BrokerKey, from Accounts for a run started by hand, or as the
 // daemon handed it on the pipe, which no Anthropic key may stand in for; a
@@ -39,6 +40,9 @@ func (d *Driver) codexRun(ctx context.Context, name string, b config.Builder) er
 	}
 	if d.Pin != nil {
 		if err := pin.VerifyCodex(d.Paths, *d.Pin); err != nil {
+			return err
+		}
+		if err := pin.CodexFloor(*d.Pin); err != nil {
 			return err
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -69,12 +70,14 @@ const realAccountEnv = "SAASY_CODEX_TEST_ACCOUNT"
 // summary are logged after the record is read, the key and every decoy taken
 // out of them. The broker's record holds each request, each model request
 // with its tokens and dollars; the test prints whether Codex asked for
-// /v1/models and opened a WebSocket, and the names (never the values) of the
-// headers Codex sent on each path, which the routes' lists are checked
-// against. The run directory is kept and printed, the broker's record, the
-// proofs' answers, the guard's record, and the stream in it. It runs from a
-// terminal: SAASY_CODEX_TEST_ACCOUNT=<account> make test-run
-// RUN=TestARealCodexRunsATrivialTicket PKG=./internal/runner/codex/
+// /v1/models and opened a WebSocket, and, on each path, the names (never the
+// values) of the headers Codex sent, which the routes' lists are checked
+// against, and of those the broker passed on, what reached OpenAI. The run
+// fails where OpenAI answered with a model other than the one asked for,
+// naming the models the broker saw. The run directory is kept and printed,
+// the broker's record, the proofs' answers, the guard's record, and the
+// stream in it. It runs from a terminal: SAASY_CODEX_TEST_ACCOUNT=<account>
+// make test-run RUN=TestARealCodexRunsATrivialTicket PKG=./internal/runner/codex/
 func TestARealCodexRunsATrivialTicket(t *testing.T) {
 	account := os.Getenv(realAccountEnv)
 	if account == "" {
@@ -139,6 +142,86 @@ func TestARealCodexRunsATrivialTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	realRun(t, p, l, runner.RunSpec{Account: account, BrokerKey: key}, func() []string { return []string{key.Reveal()} }, decoysOf(t, acct.Secret))
+}
+
+// On the pinned Codex, a launch whose run config carries a key Codex does not
+// know, put at the head of its config.toml, is refused before any session:
+// untrusted by the app server's proof, whose --strict-config refuses the key,
+// its refusal and proof-app-server-stderr.txt quoting Codex's own words,
+// which name the key, and the broker's record holding no model request. It
+// runs on this machine's config, pin, and account as the trivial ticket does,
+// an account of kind api_key by its key and one of kind subscription by its
+// sign-in as the credentials folder holds it, renewed by nothing, and spends
+// nothing. It runs from a terminal: SAASY_CODEX_TEST_ACCOUNT=<account> make
+// test-run RUN=TestARealCodexRefusesAConfigKeyItDoesNotKnow
+// PKG=./internal/runner/codex/
+func TestARealCodexRefusesAConfigKeyItDoesNotKnow(t *testing.T) {
+	account := os.Getenv(realAccountEnv)
+	if account == "" {
+		t.Skip(realAccountEnv + " names no account: the real Codex run is the Chief's, from a terminal")
+	}
+	root, err := config.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := config.Paths{Root: root}
+	cfg, err := config.Read(p)
+	if err != nil || cfg.Pin == nil || cfg.Pin.Codex == nil {
+		t.Fatalf("this machine's config and its pin of Codex: %v", err)
+	}
+	pinned := *cfg.Pin
+	if err := pin.Verify(p, pinned); err != nil {
+		t.Fatal(err)
+	}
+	saasy, err := exec.LookPath("saasy")
+	if err != nil {
+		t.Fatalf("an installed saasy (make install): %v", err)
+	}
+	var key runner.Secret
+	var tokens runner.AccountTokens
+	switch acct, ok := cfg.Account(config.AccountKey{Server: config.ServerOpenAI, Name: account}); {
+	case ok && acct.Kind == config.AccountAPIKey:
+		key = realKey(t, p, cfg, acct.Secret)
+	case ok && acct.Kind == config.AccountSubscription:
+		tokens = credentials.ChatGPTAccess{Folder: realFolder(t, p, cfg), Account: account}
+	default:
+		t.Fatalf("%s names %s, which this machine's config has no [accounts.openai.%s] of kind %s or %s for", realAccountEnv, account, account, config.AccountAPIKey, config.AccountSubscription)
+	}
+	const unknown = "saasy_no_such_key"
+	l := &Launcher{
+		Codex: pinned.Codex.Path, Version: pinned.Codex.Version, Saasy: saasy, Sandbox: pinned.Runtime.Path, Node: pinned.Node.Path,
+		RuntimeVersion: pinned.Runtime.Version, Prices: cfg.Prices, socksSeam: true, configHead: unknown + " = true\n",
+	}
+	clone := t.TempDir()
+	testutil.Git(t, clone, "init", "-q", "-b", "main")
+	testutil.Git(t, clone, "commit", "-q", "--allow-empty", "-m", "start")
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	runID := fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16])
+	runDir := filepath.Join(p.Runs(), runID)
+	spec := runner.RunSpec{
+		RunID: runID, Ticket: "ex-c0de0a2", Root: root, RunDir: runDir, Clone: clone, Cache: filepath.Join(root, "projects", "codex-real", "cache"),
+		Prompt: "Say hello, and stop.\n", Protocol: "# A trivial ticket\n\nYou are a Builder working one small ticket.\n",
+		Preset: policy.Preset{Name: "plain", Allow: []string{"Bash(git status:*)"}},
+		Model:  "gpt-6.3-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
+		BridgeToken: runner.Secret(fmt.Sprintf("%x", id)), Account: account, BrokerKey: key, BrokerTokens: tokens,
+		Limits: runner.Limits{MaxTurns: 1, MaxBudgetUSD: 0.1, Timeout: 2 * time.Minute},
+	}
+	if spec.SkillList, _, err = l.Instructed(spec); err != nil {
+		t.Fatal(err)
+	}
+	res, err := l.Launch(t.Context(), spec)
+	kept, _ := os.ReadFile(filepath.Join(runDir, "proof-app-server-stderr.txt"))
+	t.Logf("the run directory, kept: %s; the app server wrote on its standard error: %s", runDir, kept)
+	if !errors.Is(err, errUntrusted) || !strings.Contains(fmt.Sprint(err), proofHooks) || res.End != runner.EndUntrusted {
+		t.Fatalf("the launch with %s in its config: %v; ended %q", unknown, err, res.End)
+	}
+	if !strings.Contains(err.Error(), unknown) || !strings.Contains(string(kept), unknown) {
+		t.Errorf("Codex's own words, naming %s, are not in the refusal %v, or in the kept file", unknown, err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(runDir, broker.RecordFile)); strings.Contains(string(raw), `"/v1/responses"`) {
+		t.Errorf("a model request reached the broker:\n%s", raw)
+	}
 }
 
 // decoysOf sets a decoy in the test's own environment under the key's
@@ -206,6 +289,9 @@ func realRun(t *testing.T, p config.Paths, l *Launcher, login runner.RunSpec, se
 	t.Logf("the result: %s", unsaid(fmt.Sprintf("%+v", res), held, decoys))
 	if err != nil || res.End != runner.EndSuccess {
 		t.Fatalf("the run: %s", unsaid(fmt.Sprint(err), held, decoys))
+	}
+	if res.ModelSubstituted {
+		t.Errorf("the run asked for %s, and OpenAI answered with another: the broker saw the models %v", spec.Model, res.Models)
 	}
 	if log := testutil.GitOut(t, clone, "log", "--format=%B", "-1"); !strings.Contains(log, "Saasy-Ticket: ex-c0de0a1") {
 		t.Errorf("the session's commit: %s", log)
@@ -298,8 +384,10 @@ func realFolder(t *testing.T, p config.Paths, cfg *config.Config) credentials.Fo
 
 // brokerSaid reads the broker's record of the run in runDir and says what
 // the test shows of it: each request with its path, status, kind, tokens,
-// and dollars; whether Codex asked for /v1/models and opened a WebSocket; and
-// the names of the headers Codex sent on each path. It fails where a model
+// and dollars; whether Codex asked for /v1/models and opened a WebSocket;
+// and, on each path, the names of the headers Codex sent and of those the
+// broker passed on to OpenAI by its route's list (broker.PassedOn), on the
+// requests it sent upstream. It fails where a model
 // request OpenAI answered 2xx carries no dollars, where a request carried an
 // organization or a project, where a request's line does not say its
 // Authorization was the run's placeholder alone (placeholderHeld), or where a
@@ -312,7 +400,7 @@ func brokerSaid(t *testing.T, runDir string, secrets []string, decoys map[string
 		t.Errorf("the broker's record: %v", err)
 		return
 	}
-	names := map[string][]string{}
+	names, passed := map[string][]string{}, map[string][]string{}
 	models, websocket := false, false
 	for _, text := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		var l broker.Line
@@ -329,6 +417,15 @@ func brokerSaid(t *testing.T, runDir string, secrets []string, decoys map[string
 				names[l.Method+" "+path] = append(names[l.Method+" "+path], n)
 			}
 		}
+		// What reached OpenAI, by the route's own list: a request the broker
+		// refused passed nothing on.
+		if l.Upstream != 0 {
+			for _, n := range broker.PassedOn(l.Method, path, l.Headers) {
+				if !slices.Contains(passed[l.Method+" "+path], n) {
+					passed[l.Method+" "+path] = append(passed[l.Method+" "+path], n)
+				}
+			}
+		}
 		if slices.Contains(l.Headers, "Openai-Organization") || slices.Contains(l.Headers, "Openai-Project") {
 			t.Errorf("Codex sent an organization or a project on %s: %v", l.Path, l.Headers)
 		}
@@ -343,6 +440,10 @@ func brokerSaid(t *testing.T, runDir string, secrets []string, decoys map[string
 	for _, route := range slices.Sorted(maps.Keys(names)) {
 		slices.Sort(names[route])
 		t.Logf("the headers Codex sent on %s: %s", route, strings.Join(names[route], ", "))
+	}
+	for _, route := range slices.Sorted(maps.Keys(passed)) {
+		slices.Sort(passed[route])
+		t.Logf("the headers the broker passed on to OpenAI on %s, beside its own Authorization: %s", route, strings.Join(passed[route], ", "))
 	}
 	_ = filepath.WalkDir(runDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {

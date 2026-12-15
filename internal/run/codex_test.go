@@ -1,6 +1,7 @@
 package run
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/runner"
 )
 
@@ -78,6 +80,57 @@ func TestRunTakesACodexBuilder(t *testing.T) {
 		for _, says := range c.says {
 			if err == nil || !strings.Contains(err.Error(), says) || d.Launcher != nil || d.Secrets.BrokerKey != "" {
 				t.Errorf("%s: %v, want it refused saying %q", name, err, says)
+			}
+		}
+	}
+}
+
+// pinnedCodexAt is a pin whose Codex is at version, its package in p's tools
+// folder where `saasy pin set` keeps one, at the pin's digest, as an earlier
+// saasy may have pinned it: pin.VerifyCodex passes it.
+func pinnedCodexAt(t *testing.T, p config.Paths, version string) *config.PinnedTool {
+	t.Helper()
+	codex := p.PinnedCodex(version)
+	pkg := filepath.Dir(filepath.Dir(codex))
+	for name, text := range map[string]string{"codex-package.json": "{}\n", "bin/codex": "#!/bin/sh\n", "bin/codex-code-mode-host": "#!/bin/sh\n"} {
+		path := filepath.Join(pkg, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum, err := pin.HashTree(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &config.PinnedTool{Version: version, Path: codex, SHA256: sum}
+}
+
+// A Codex Builder's run on a pin whose Codex is older than the tested one,
+// every file of its package what it was, is refused before its claim, naming
+// the pinned and tested versions, the Codex to install, `saasy pin set`, and
+// the daemon's restart, and given no launcher; one on the tested Codex or a
+// newer one goes on. A run, a shadow, and a Claude Builder's run on such a
+// pin are TestAnOlderPinnedCodexStopsCodexRunsAlone's.
+func TestAnOlderPinnedCodexRefusesACodexBuildersRun(t *testing.T) {
+	t.Parallel()
+	builder := config.Builder{Harness: config.VendorCodex, Account: "keyed"}
+	for version, refused := range map[string]bool{"0.164.0": true, "0.177.3": true, "0.177.4-alpha.2": true, pin.TestedCodex: false, "0.177.5": false} {
+		p := config.Paths{Root: filepath.Join(t.TempDir(), ".saasy")}
+		d := &Driver{
+			Paths: p, Pin: &config.Pin{Codex: pinnedCodexAt(t, p, version)}, Codex: &fakeLauncher{},
+			Config:  &config.Config{Accounts: config.Accounts{config.ServerOpenAI: {"keyed": {Kind: config.AccountAPIKey, Secret: "TEAM_OPENAI_KEY"}}}},
+			Secrets: Secrets{Accounts: map[string]runner.Secret{"TEAM_OPENAI_KEY": "sk-proj-the-accounts-key-0123456789"}},
+		}
+		err := d.codexRun(t.Context(), "api", builder)
+		if !refused {
+			if err != nil || d.Launcher == nil {
+				t.Errorf("Codex %s: %v", version, err)
+			}
+			continue
+		}
+		for _, says := range []string{"the pinned Codex is version " + version, pin.TestedCodex + ", the version this saasy was tested with", "install Codex " + pin.TestedCodex + " and run `saasy pin set`", "a newer Codex with `saasy pin set --untested`", "restart `saasy serve`"} {
+			if err == nil || !strings.Contains(err.Error(), says) || d.Launcher != nil {
+				t.Errorf("Codex %s: %v, want it refused saying %q", version, err, says)
 			}
 		}
 	}

@@ -14,7 +14,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/policy"
 )
 
@@ -239,21 +241,26 @@ func judgeSkills(answer any, names []string, home string) error {
 
 // appServer asks the pinned Codex's app server, in the clone, for its hooks
 // and skills, which makes no model request: one JSON object a line, stdin
-// closed once both are answered.
-func (b boxed) appServer(ctx context.Context, clone string) (hooks, skills any, said string, err error) {
+// closed once both are answered. errOut is what it wrote on its standard
+// error, at most a MiB, the supervisor's sweep line taken out: where it exits
+// without answering, a config it refused among the reasons, Codex says why
+// there alone.
+func (b boxed) appServer(ctx context.Context, clone string) (hooks, skills any, said, errOut string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, proofTimeout)
 	defer cancel()
 	cmd := b.start(ctx, clone, []string{b.codex, "--strict-config", "app-server"})
+	stderr := &capped{max: 1 << 20}
+	cmd.Stderr = stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", "", err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", "", err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", "", err
 	}
 	defer policy.StopGroup(cmd.Process.Pid, time.Now().Add(2*time.Second))
 	cwds := map[string]any{"cwds": []string{clone}}
@@ -265,7 +272,9 @@ func (b boxed) appServer(ctx context.Context, clone string) (hooks, skills any, 
 	} {
 		raw, _ := json.Marshal(m)
 		if _, err := in.Write(append(raw, '\n')); err != nil {
-			return nil, nil, "", fmt.Errorf("the app server took no request: %w", err)
+			in.Close()
+			_ = cmd.Wait()
+			return nil, nil, "", policy.WithoutSweepLines(stderr.String()), fmt.Errorf("the app server took no request: %w", err)
 		}
 	}
 	var log strings.Builder
@@ -291,10 +300,43 @@ func (b boxed) appServer(ctx context.Context, clone string) (hooks, skills any, 
 	}
 	in.Close()
 	_ = cmd.Wait()
+	errOut = policy.WithoutSweepLines(stderr.String())
 	if len(answers) < 2 {
-		return nil, nil, log.String(), errors.New("the app server did not answer both")
+		return nil, nil, log.String(), errOut, errors.New("the app server did not answer both")
 	}
-	return answers[2], answers[3], log.String(), nil
+	return answers[2], answers[3], log.String(), errOut, nil
+}
+
+// stderrShown bounds what is kept and quoted of the app server's standard
+// error, in bytes.
+const stderrShown = 2000
+
+// appServerSaid is the app server's standard error as it is kept and quoted:
+// made one printable line, every run's secret of secrets taken out before
+// and after, then cut at stderrShown bytes, so that no secret is cut into a
+// piece that stays.
+func appServerSaid(errOut string, secrets []string) string {
+	out := strings.Join(strings.Fields(withoutSecrets(errOut, secrets)), " ")
+	out = withoutSecrets(cli.WrittenOut(out), secrets)
+	if len(out) <= stderrShown {
+		return out
+	}
+	n := stderrShown
+	for n > 0 && !utf8.RuneStart(out[n]) {
+		n--
+	}
+	return out[:n] + "..."
+}
+
+// withoutSecrets is s with each secret of secrets, "" among them skipped,
+// taken out.
+func withoutSecrets(s string, secrets []string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "[a secret of the run, removed]")
+		}
+	}
+	return s
 }
 
 // rulesCheck is one row of the rules' proof: the vector checked, with

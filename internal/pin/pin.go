@@ -13,6 +13,8 @@
 package pin
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/runner"
 )
@@ -51,12 +54,85 @@ func Untested(p config.Pin) bool { return p.Claude.Version != TestedClaude }
 
 // UntestedNotice is what saasy says of such a pin.
 func UntestedNotice(p config.Pin) string {
-	return fmt.Sprintf("untested by saasy: the vendor CLI is pinned at version %s, and this saasy was tested with %s; `saasy pin set` with %s installed pins that again", p.Claude.Version, TestedClaude, TestedClaude)
+	return fmt.Sprintf("untested by saasy: the vendor CLI is pinned at version %s, and this saasy was tested with %s; `saasy pin set` with %s installed pins it", p.Claude.Version, TestedClaude, TestedClaude)
 }
 
 // TestedCodex is the Codex version this saasy's release was built and tested
-// for: `saasy pin set` pins that version, and another only with --untested.
+// for: `saasy pin set` pins that version, and a newer one only with
+// --untested. It is the floor too, the one version every key of a run's
+// config is known to load on: an older Codex may not know a key, which its
+// app server refuses under --strict-config, so no flag pins an older one
+// (Finder.Look), and no Codex Builder's run starts on one an earlier saasy
+// pinned (CodexFloor).
 const TestedCodex = "0.177.4"
+
+// codexReleaseRe is a Codex version of the one form compared with
+// TestedCodex: three dotted numbers.
+var codexReleaseRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// CodexOlder reports whether a Codex version is older than TestedCodex
+// (compareCodex); a version of any other form than three dotted numbers, a
+// pre-release's among them, counts as older.
+func CodexOlder(version string) bool {
+	return !codexReleaseRe.MatchString(version) || compareCodex(version, TestedCodex) < 0
+}
+
+// compareCodex compares two Codex versions of three dotted numbers part by
+// part, -1, 0, or 1, each part as a number of any length: never as text, so
+// 0.177.10 is newer than 0.177.4 and 0.177.04 the same, and never through a
+// parse that a long number overflows.
+func compareCodex(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range as {
+		x, y := strings.TrimLeft(as[i], "0"), strings.TrimLeft(bs[i], "0")
+		switch {
+		case len(x) != len(y):
+			return cmp.Compare(len(x), len(y))
+		case x != y:
+			return strings.Compare(x, y)
+		}
+	}
+	return 0
+}
+
+// olderThan says why a Codex version counts as older than TestedCodex.
+func olderThan(version string) string {
+	if !codexReleaseRe.MatchString(version) {
+		return fmt.Sprintf("is not three dotted numbers, and counts as older than %s, the version this saasy was tested with", TestedCodex)
+	}
+	return fmt.Sprintf("is older than %s, the version this saasy was tested with", TestedCodex)
+}
+
+// codexFloorWhy is why a Codex older than TestedCodex is refused, as each
+// word of one says it: what is known of an older Codex, never that every one
+// refuses the config, which no run has shown.
+const codexFloorWhy = "a run's config names keys an older Codex may not know, which its app server refuses under --strict-config"
+
+// codexMend is the way past a Codex older than TestedCodex, which each word
+// of one says: the pin moved, then the daemon restarted, since it holds a
+// Codex Builder's ticket that such a pin refused until it starts again.
+const codexMend = "install Codex " + TestedCodex + " and run `saasy pin set`, or a newer Codex with `saasy pin set --untested`; then restart `saasy serve`, so that the tickets it held are taken"
+
+// OlderCodex reports whether a pin names a Codex older than TestedCodex,
+// which an earlier saasy pinned: no Codex Builder's run starts on it, and a
+// Claude Builder's goes on, since Verify does not check it.
+func OlderCodex(p config.Pin) bool { return p.Codex != nil && CodexOlder(p.Codex.Version) }
+
+// OlderCodexNotice is what `saasy pin` says of such a pin, with its mend.
+func OlderCodexNotice(p config.Pin) string {
+	return fmt.Sprintf("Codex is pinned at version %s, which %s, and no Codex Builder's run starts on it, since %s: %s", p.Codex.Version, olderThan(p.Codex.Version), codexFloorWhy, codexMend)
+}
+
+// CodexFloor refuses a Codex Builder's run, before its claim, on a pin whose
+// Codex is older than TestedCodex, and passes any other: the check is a Codex
+// Builder's own, beside VerifyCodex, and never Verify's, which a Claude
+// Builder's run and the daemon's start make too.
+func CodexFloor(p config.Pin) error {
+	if !OlderCodex(p) {
+		return nil
+	}
+	return fmt.Errorf("the pinned Codex is version %s, which %s, and %s, so no Codex Builder's run starts on it: %s", p.Codex.Version, olderThan(p.Codex.Version), codexFloorWhy, codexMend)
+}
 
 // RuntimeSOCKSFixed is the first sandbox runtime release that sends a SOCKS
 // connection to a mitmProxy host through its MITM socket, the proxy of
@@ -86,12 +162,15 @@ func RuntimeRoutesSOCKS(version string) bool {
 	return true
 }
 
-// UntestedCodex reports whether a pin names a Codex other than TestedCodex.
-func UntestedCodex(p config.Pin) bool { return p.Codex != nil && p.Codex.Version != TestedCodex }
+// UntestedCodex reports whether a pin names a Codex newer than TestedCodex
+// (compareCodex), which --untested pins; an older one is OlderCodex.
+func UntestedCodex(p config.Pin) bool {
+	return p.Codex != nil && codexReleaseRe.MatchString(p.Codex.Version) && compareCodex(p.Codex.Version, TestedCodex) > 0
+}
 
 // UntestedCodexNotice is what saasy says of such a pin.
 func UntestedCodexNotice(p config.Pin) string {
-	return fmt.Sprintf("untested by saasy: Codex is pinned at version %s, and this saasy was tested with %s; `saasy pin set` with %s installed pins that again", p.Codex.Version, TestedCodex, TestedCodex)
+	return fmt.Sprintf("untested by saasy: Codex is pinned at version %s, and this saasy was tested with %s; `saasy pin set` with %s installed pins it", p.Codex.Version, TestedCodex, TestedCodex)
 }
 
 // The bounds of a package folder that is hashed whole. The sandbox runtime's
@@ -135,11 +214,16 @@ func (f Finder) Installed(ctx context.Context) (config.Pin, error) {
 	return f.look(ctx, new(string))
 }
 
-// Look is Installed, saying why Codex was left out where a `codex` on the
-// PATH is not the bin/codex of a whole package (npm's, a binary copied alone,
-// a package missing a file): the rest is found as on a machine with no Codex,
-// and leftOut names the reason and the cask. It is "" where Codex is found,
-// or no `codex` is on the PATH.
+// Look is Installed, saying why Codex was left out where the pin cannot use
+// the `codex` on the PATH: one that cannot be followed to a file, is not the
+// bin/codex of a whole package (npm's, a binary copied alone, a package
+// missing a file), does not answer its version as `codex-cli` and a version
+// (it prints another line, fails, or passes the bound), is older than
+// TestedCodex (CodexOlder), or whose package cannot be hashed. The rest is
+// found as on a machine with no Codex, and leftOut names the reason and the
+// mend. It is "" where Codex is found, or no `codex` is on the PATH. A failure
+// of Claude Code, the sandbox runtime, or the interpreter is err, and pins
+// nothing.
 func (f Finder) Look(ctx context.Context) (p config.Pin, leftOut string, err error) {
 	p, err = f.look(ctx, &leftOut)
 	return p, leftOut, err
@@ -198,13 +282,16 @@ func (f Finder) look(ctx context.Context, leftOut *string) (config.Pin, error) {
 	// Codex, where `codex` is on the PATH: a machine with no Codex Builder
 	// needs none. It resolves to its real file, on macOS the cask's bin/codex,
 	// is asked its version, and is pinned by its whole package's digest; one
-	// that is not a whole package is left out, as on a machine with none.
+	// the pin cannot use, for any reason, is left out, as on a machine with
+	// none, whatever the flag, so that a machine with no Codex Builder still
+	// pins the rest.
 	if _, err := look("codex"); err != nil {
 		return p, nil
 	}
 	codex, err := realFile(look, "codex")
 	if err != nil {
-		return p, fmt.Errorf("Codex: %w", err)
+		*leftOut = fmt.Sprintf("the codex on the PATH cannot be followed to the file it runs (%v): install Codex %s from Homebrew's cask, %s, then set the pin", err, TestedCodex, CodexInstall)
+		return p, nil
 	}
 	pkg, err := codexPackage(codex)
 	if err != nil {
@@ -216,10 +303,21 @@ func (f Finder) look(ctx context.Context, leftOut *string) (config.Pin, error) {
 		codexVersion = askCodex
 	}
 	if version, err = codexVersion(ctx, codex); err != nil {
-		return p, err
+		// A command cut short pins nothing, rather than a pin without the
+		// Codex it held.
+		if ctx.Err() != nil {
+			return p, ctx.Err()
+		}
+		*leftOut = fmt.Sprintf("Codex %s was asked its version and %v, so it counts as older than %s, the version this saasy was tested with, and %s: %s", codex, err, TestedCodex, codexFloorWhy, codexMend)
+		return p, nil
+	}
+	if CodexOlder(version) {
+		*leftOut = fmt.Sprintf("Codex %s is version %s, which %s, and %s: %s", codex, version, olderThan(version), codexFloorWhy, codexMend)
+		return p, nil
 	}
 	if sum, err = HashTree(pkg); err != nil {
-		return p, err
+		*leftOut = fmt.Sprintf("Codex's package %s cannot be pinned (%v): install Codex %s from Homebrew's cask, %s, then set the pin", pkg, err, TestedCodex, CodexInstall)
+		return p, nil
 	}
 	p.Codex = &config.PinnedTool{Version: version, Path: codex, SHA256: sum}
 	return p, nil
@@ -254,7 +352,8 @@ func codexPackage(codex string) (string, error) {
 // askCodex runs Codex once for its version, as askNode runs node: a bare
 // environment, an empty folder, a bound; and the empty folder as its
 // CODEX_HOME, where Codex writes its alias links at every start, never the
-// user's ~/.codex.
+// user's ~/.codex. Its error finishes a sentence that begins "Codex was asked
+// its version and": what it printed, cut and written out, or how it failed.
 func askCodex(ctx context.Context, codex string) (string, error) {
 	out, err := ask(ctx, codex, "--version")
 	if err != nil {
@@ -262,9 +361,23 @@ func askCodex(ctx context.Context, codex string) (string, error) {
 	}
 	m := codexVersionRe.FindStringSubmatch(out)
 	if m == nil {
-		return "", fmt.Errorf("%s --version printed something that is not codex-cli and a version", codex)
+		return "", fmt.Errorf("printed %s, which is not codex-cli and a version", shown(out))
 	}
 	return m[1], nil
+}
+
+// maxShown bounds what a program printed, as a message quotes it (shown).
+const maxShown = 200
+
+// shown is what a program of the machine's printed, for a message on one
+// line: cut at maxShown bytes, quoted, and every character that draws nothing
+// written out (cli.WrittenOut), so that nothing it holds reaches a terminal
+// raw.
+func shown(s string) string {
+	if len(s) > maxShown {
+		return cli.WrittenOut(strconv.Quote(s[:maxShown])) + "..."
+	}
+	return cli.WrittenOut(strconv.Quote(s))
 }
 
 // realFile finds a program on the PATH and follows every link to the file
@@ -305,7 +418,7 @@ func regular(path string) error {
 func askNode(ctx context.Context, node string) (string, error) {
 	version, err := ask(ctx, node, "--version")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("asking %s for its version: it %w", node, err)
 	}
 	if len(version) > 40 || !strings.HasPrefix(version, "v") {
 		return "", fmt.Errorf("%s --version printed something that is not a version", node)
@@ -314,11 +427,13 @@ func askNode(ctx context.Context, node string) (string, error) {
 }
 
 // ask runs program once with args, with a bare environment and in an empty
-// folder, and returns what it printed, trimmed.
+// folder, and returns what it printed, trimmed. Its error finishes a sentence
+// about the program: that it did not answer within the bound, or that it
+// failed, how, and what it wrote on its standard error (shown).
 func ask(ctx context.Context, program string, args ...string) (string, error) {
 	dir, err := os.MkdirTemp("", "saasy-pin-")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to start (no empty folder to ask it in: %v)", err)
 	}
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
@@ -331,8 +446,15 @@ func ask(ctx context.Context, program string, args ...string) (string, error) {
 	cmd.Env = runner.EnvList(env)
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("asking %s for its version: %w", program, err)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "", fmt.Errorf("did not answer within %s", versionTimeout)
+	case errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0:
+		return "", fmt.Errorf("failed (%v), writing %s on its standard error", err, shown(string(bytes.TrimSpace(exit.Stderr))))
+	case err != nil:
+		return "", fmt.Errorf("failed (%v)", err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }

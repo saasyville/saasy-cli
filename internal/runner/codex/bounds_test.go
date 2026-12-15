@@ -323,6 +323,61 @@ func TestAnAppServerThatDoesNotAnswerBothIsUntrusted(t *testing.T) {
 	}
 }
 
+// An app server that writes its refusal of a config key it does not know on
+// its standard error and exits, as Codex under --strict-config does: the run
+// is refused as untrusted by the hooks' proof, as any app server that does
+// not answer both, and its refusal and proof-app-server-stderr.txt hold
+// Codex's words, made one line; one that answers both is refused by nothing,
+// the file kept empty. A secret of the run in the words is taken out before
+// the cut, so that no piece of it stays.
+func TestAnAppServersRefusalIsSaidInCodexsWords(t *testing.T) {
+	refused := "Error: unknown configuration field `saasy_no_such_key`"
+	l, spec, _, _ := fixture(t)
+	wrap(t, l.Codex, `case "$*" in *app-server*) echo 'loading the config:' >&2; echo '`+refused+`' >&2; exit 1;; esac`)
+	res, err := l.Launch(t.Context(), spec)
+	if !errors.Is(err, errUntrusted) || !strings.Contains(err.Error(), proofHooks) || res.End != runner.EndUntrusted {
+		t.Fatalf("an app server that refused its config: %v; ended %q", err, res.End)
+	}
+	if said := "loading the config: " + refused; !strings.Contains(err.Error(), said) || read(filepath.Join(spec.RunDir, "proof-app-server-stderr.txt")) != said {
+		t.Errorf("the refusal %v, and the kept file %q, want each to hold %q", err, read(filepath.Join(spec.RunDir, "proof-app-server-stderr.txt")), said)
+	}
+
+	l, spec, _, _ = fixture(t)
+	if _, err := l.Launch(t.Context(), spec); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := os.ReadFile(filepath.Join(spec.RunDir, "proof-app-server-stderr.txt")); err != nil || len(kept) != 0 {
+		t.Errorf("an app server that answered both: kept %q, %v", kept, err)
+	}
+
+	for _, secret := range []string{testKey, testBridge, testClaude} {
+		l, spec, _, _ = fixture(t)
+		wrap(t, l.Codex, `case "$*" in *app-server*) head -c 1990 /dev/zero | tr '\0' x >&2; echo '`+secret+` and more' >&2; exit 1;; esac`)
+		_, err := l.Launch(t.Context(), spec)
+		kept := read(filepath.Join(spec.RunDir, "proof-app-server-stderr.txt"))
+		if !errors.Is(err, errUntrusted) || !strings.Contains(kept, strings.Repeat("x", 1990)) || strings.Contains(kept, secret[:8]) || strings.Contains(err.Error(), secret[:8]) {
+			t.Errorf("a secret of the run on the app server's standard error at the cut: %v\nkept %q", err, kept)
+		}
+	}
+}
+
+// What is kept and quoted of the app server's standard error is one
+// printable line, a line feed, a tab, and an escape among what it wrote, cut
+// at 2,000 bytes, whole up to them, never in a character's middle.
+func TestAnAppServersStandardErrorIsKeptToTwoThousandBytes(t *testing.T) {
+	for wrote, want := range map[string]string{
+		strings.Repeat("e", 2000):                          strings.Repeat("e", 2000),
+		strings.Repeat("e", 2001):                          strings.Repeat("e", 2000) + "...",
+		strings.Repeat("e", 1999) + "é":                    strings.Repeat("e", 1999) + "...",
+		"first\n\tsecond\x1b[31m red\n":                    `first second\u{001b}[31m red`,
+		"no secret " + testKey + " here " + testKey + "\n": "no secret [a secret of the run, removed] here [a secret of the run, removed]",
+	} {
+		if got := appServerSaid(wrote, []string{"", testKey}); got != want {
+			t.Errorf("of %q kept %q, want %q", wrote, got, want)
+		}
+	}
+}
+
 // Each proof's answers are kept in the run directory, and after an execpolicy
 // refusal the rows up to the refused one.
 func TestEachProofsAnswersAreKept(t *testing.T) {

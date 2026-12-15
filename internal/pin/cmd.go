@@ -24,8 +24,11 @@ type status struct {
 	// this saasy was tested with (TestedClaude), which is TestedClaude.
 	Untested     bool   `json:"untested,omitempty"`
 	TestedClaude string `json:"tested_claude"`
-	// CodexUntested is the same for Codex, against TestedCodex.
+	// CodexUntested is the same for a Codex newer than TestedCodex;
+	// CodexRefused why no Codex Builder's run starts on one older, and its
+	// mend (OlderCodexNotice), "" for any other.
 	CodexUntested bool   `json:"codex_untested,omitempty"`
+	CodexRefused  string `json:"codex_refused,omitempty"`
 	TestedCodex   string `json:"tested_codex"`
 	// Installed is what is on this machine now, and NotFound why it could not
 	// be told; CodexLeftOut why the codex on the PATH is left out of it (Look).
@@ -53,7 +56,9 @@ is refused before it claims a ticket when one of them is gone or has changed.
 
 Beside the pin it shows what is installed on this machine now, which is what
 ` + "`saasy pin set`" + ` would pin. It changes nothing. A vendor CLI other than the
-version this saasy was tested with is "untested by saasy".`,
+version this saasy was tested with is "untested by saasy", and so is a newer
+Codex; a pinned Codex older than that version is shown as refused, with how
+to move the pin.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths, cfg, err := load()
@@ -66,6 +71,9 @@ version this saasy was tested with is "untested by saasy".`,
 					st.Problem = err.Error()
 				}
 				st.Untested, st.CodexUntested = Untested(*cfg.Pin), UntestedCodex(*cfg.Pin)
+				if OlderCodex(*cfg.Pin) {
+					st.CodexRefused = OlderCodexNotice(*cfg.Pin)
+				}
 			}
 			if installed, leftOut, err := finder.Look(cmd.Context()); err != nil {
 				st.NotFound = err.Error()
@@ -102,9 +110,14 @@ digest over every file in it. A codex that is not the bin/codex of a package
 holding its manifest and bin/codex-code-mode-host (npm's, a binary copied
 alone) is left out, the rest pinned, and said: no Codex Builder's run starts
 until the cask's Codex is pinned. A run starts the copy's bin/codex.
-It must be the version this saasy was tested with (` + TestedCodex + `), or
-another with --untested, which makes no proof for Codex; ` + "`saasy pin`" + ` then
-says "untested by saasy" for it. A machine without Codex pins the rest.
+It must be the version this saasy was tested with (` + TestedCodex + `), or a
+newer one with --untested, which makes no proof for Codex; ` + "`saasy pin`" + ` then
+says "untested by saasy" for it. An older Codex, or one whose version is not
+three dotted numbers or cannot be read (it prints another line, fails, or
+does not answer within 10 seconds), is left out with or without --untested,
+the rest pinned, and said: this saasy is tested on Codex ` + TestedCodex + `, and a run's config
+names keys an older one may not know, which its app server refuses under
+--strict-config. A machine without Codex pins the rest.
 
 The launcher rests on vendor behaviour that a release can change, and the
 real-CLI tests (SAASY_RUNNER_TEST=1 make test-integration, in saasy's source)
@@ -148,6 +161,7 @@ runs them on the pinned files themselves.`,
 					return fmt.Errorf("version %s is not pinned: %w. The config is as it was; the copy at %s stays, unused", pinned.Claude.Version, err, pinned.Claude.Path)
 				}
 			}
+			newCodex := codexMoved(cfg.Pin, pinned)
 			cfg.Pin = &pinned
 			if err := config.Save(paths, cfg); err != nil {
 				return err
@@ -160,6 +174,9 @@ runs them on the pinned files themselves.`,
 				}
 				if UntestedCodex(pinned) {
 					fmt.Fprintf(w, "%s\n", out.Color.Yellow(UntestedCodexNotice(pinned)))
+				}
+				if newCodex {
+					fmt.Fprintf(w, "Codex %s was not pinned before: a running `saasy serve` takes the tickets it held for want of it once it is restarted.\n", pinned.Codex.Version)
 				}
 				switch {
 				case leftOut != "":
@@ -230,6 +247,14 @@ func printPin(w io.Writer, c cli.Palette, p config.Pin) {
 	}
 }
 
+// codexMoved reports whether pinned holds a Codex that before, the pin it
+// replaces (nil for none), did not hold at that version: the daemon, which
+// holds a Codex Builder's ticket that its pin refused, takes it only once it
+// starts again on the new one.
+func codexMoved(before *config.Pin, pinned config.Pin) bool {
+	return pinned.Codex != nil && (before == nil || before.Codex == nil || before.Codex.Version != pinned.Codex.Version)
+}
+
 // codexSum is a pin's Codex hash, "" for none.
 func codexSum(p config.Pin) string {
 	if p.Codex == nil {
@@ -254,6 +279,9 @@ func printStatus(w io.Writer, c cli.Palette, st status) {
 		}
 		if st.CodexUntested {
 			fmt.Fprintf(w, "%s\n", c.Yellow(UntestedCodexNotice(*st.Pinned)))
+		}
+		if st.CodexRefused != "" {
+			fmt.Fprintf(w, "%s %s\n", c.Red("refused:"), st.CodexRefused)
 		}
 	}
 	if st.Installed == nil {

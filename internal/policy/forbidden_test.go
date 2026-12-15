@@ -104,7 +104,7 @@ func TestTheCommandRulesComeFromOneList(t *testing.T) {
 	golden(t, "codex-rules.golden.rules", []byte(got))
 
 	// Each line is a comment, blank, or one rule of exactly the form Codex
-	// 0.164.0 reads, its strings plain double-quoted ones.
+	// 0.164.0 and 0.177.4 read, its strings plain double-quoted ones.
 	str := `"(?:[ !#-\[\]-~]|\\\\|\\")*"`
 	rule := regexp.MustCompile(`^prefix_rule\(pattern = \[` + str + `(?:, ` + str + `)*\], decision = "forbidden", justification = ` + str + `\)$`)
 	rules := 0

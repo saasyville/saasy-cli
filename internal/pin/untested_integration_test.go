@@ -367,6 +367,69 @@ func TestUntestedWithTheTestedVersionsStillMakesTheProof(t *testing.T) {
 	}
 }
 
+// --untested pins no Codex older than the tested one: 0.164.0 and 0.177.3 are
+// left out as with no flag, said with the mend, Claude Code, the sandbox
+// runtime, and the interpreter pinned beside it once the Architect's proof
+// passes. TestACodexOlderThanTheTestedOneIsLeftOut is the same with no flag.
+//
+// Each version is written out at the row that prints it, since this file's
+// prints take a literal or a text through testutil.Shown alone.
+func TestAnOlderCodexIsLeftOutWithUntestedToo(t *testing.T) {
+	t.Run("0.164.0", func(t *testing.T) {
+		m, _ := harnessMachine(t, TestedClaude)
+		m.withCodex(t, "0.164.0")
+		olderLeftOutWithUntested(t, m, "0.164.0")
+	})
+	t.Run("0.177.3", func(t *testing.T) {
+		m, _ := harnessMachine(t, TestedClaude)
+		m.withCodex(t, "0.177.3")
+		olderLeftOutWithUntested(t, m, "0.177.3")
+	})
+}
+
+// olderLeftOutWithUntested runs `saasy pin set --untested` on m, whose Codex
+// is version, and fails unless that Codex is left out with its mend and the
+// rest pinned.
+func olderLeftOutWithUntested(t *testing.T, m *machine, version string) {
+	t.Helper()
+	finder = m.finder
+	said, err := command(t, "pin", "set", "--untested")
+	pinned := pinnedNow(t, m.paths)
+	if err != nil || pinned == nil || pinned.Codex != nil || pinned.Claude.Version != TestedClaude || pinned.Runtime.SHA256 == "" || pinned.Node.SHA256 == "" {
+		t.Fatal(testutil.Shown("pin set --untested beside Codex %s: %v, %+v\n%s", version, err, pinned, said))
+	}
+	for _, says := range []string{"Codex is left out of the pin", "is version " + version + ", which is older than " + TestedCodex, olderMend} {
+		if !strings.Contains(said, says) {
+			t.Error(testutil.Shown("pin set --untested beside Codex %s does not say %q:\n%s", version, says, said))
+		}
+	}
+}
+
+// --untested leaves out a Codex whose version cannot be read as it does an
+// older one, each row of TestACodexWhoseVersionCannotBeReadIsLeftOut's:
+// Claude Code, the sandbox runtime, and the interpreter pinned once the
+// Architect's proof passes, said with what Codex printed or how it failed,
+// and the mend with the daemon's restart.
+func TestAnUnreadableCodexIsLeftOutWithUntestedToo(t *testing.T) {
+	for _, c := range unreadableCodexes {
+		t.Run(testutil.ByForm(c.name), func(t *testing.T) {
+			m, _ := harnessMachine(t, TestedClaude)
+			m.unreadableCodex(t, c.script, c.hangs)
+			finder = m.finder
+			said, err := command(t, "pin", "set", "--untested")
+			pinned := pinnedNow(t, m.paths)
+			if err != nil || pinned == nil || pinned.Codex != nil || pinned.Claude.Version != TestedClaude || pinned.Runtime.SHA256 == "" || pinned.Node.SHA256 == "" {
+				t.Fatal(testutil.Shown("pin set --untested beside %s: %v, %+v\n%s", c.name, err, pinned, said))
+			}
+			for _, says := range []string{"Codex is left out of the pin", c.says, olderMend + "; " + restartMend} {
+				if !strings.Contains(said, says) {
+					t.Error(testutil.Shown("pin set --untested beside %s does not say %q:\n%s", c.name, says, said))
+				}
+			}
+		})
+	}
+}
+
 // With two projects registered, --untested without --project is refused,
 // saying several are, with nothing pinned and no proof made; with --project
 // naming one, the proof is made on that project's charter's settings, not the

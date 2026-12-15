@@ -73,12 +73,15 @@ type Launcher struct {
 	// is the test seam that expects the SOCKS route open on a runtime without
 	// its fix; tmpRoot and tmpLimit place the run's temp directory, as the
 	// Claude launcher's; markerWait bounds a model request's wait for the
-	// marker. Tests set them.
+	// marker; configHead is put at the head of the run's config.toml, a key
+	// the pinned Codex does not know, which its app server must refuse. Tests
+	// set them.
 	startBroker func(context.Context, broker.Setup) (proxy, error)
 	socksSeam   bool
 	tmpRoot     string
 	tmpLimit    int
 	markerWait  time.Duration
+	configHead  string
 }
 
 // proxy is the run's broker as the launcher uses it (broker.Proxy).
@@ -407,7 +410,7 @@ func (l *Launcher) prepare(ctx context.Context, spec *runner.RunSpec) (w *work, 
 		Clone: spec.Clone, Hooks: hooksPath, Entries: w.entries, RepoSkills: repo, Env: env, Proxy: len(w.preset.Hosts) > 0,
 	})
 	for name, text := range map[string][]byte{
-		configFile: []byte(conf), agentsFile: []byte(w.agents), authFile: placeholderAuth(), hooksFile: hooksJSON(w.entries),
+		configFile: []byte(l.configHead + conf), agentsFile: []byte(w.agents), authFile: placeholderAuth(), hooksFile: hooksJSON(w.entries),
 		filepath.Join(rulesDir, policy.RulesFile): []byte(rules),
 	} {
 		if err := writeNew(filepath.Join(w.codexHome, name), text, 0o600); err != nil {
@@ -564,10 +567,21 @@ func (w *work) prove(ctx context.Context, spec runner.RunSpec, l *Launcher) erro
 	if err := judgePrompt(out, w.agents, filepath.Join(w.codexHome, agentsFile)); err != nil {
 		return err
 	}
-	// The hooks and the skills, as the app server lists them.
-	hooks, skills, said, err := w.box.appServer(ctx, w.clone)
+	// The hooks and the skills, as the app server lists them, and what it
+	// wrote on its standard error, kept for people and quoted where it did
+	// not answer: Codex's own words, a key of the config it refused among
+	// them. The refusal is judged by its stage alone, as any proof's.
+	hooks, skills, said, errOut, err := w.box.appServer(ctx, w.clone)
 	keep(run, "app-server.jsonl", said)
+	stderr := ""
+	if errOut != "" {
+		stderr = appServerSaid(errOut, runSecrets(ctx, spec))
+	}
+	keep(run, "app-server-stderr.txt", stderr)
 	if err != nil {
+		if stderr != "" {
+			return untrusted(proofHooks, filepath.Join(w.codexHome, hooksFile), "%v; on its standard error it wrote %q", err, stderr)
+		}
 		return untrusted(proofHooks, filepath.Join(w.codexHome, hooksFile), "%v", err)
 	}
 	if err := judgeHooks(hooks, w.entries, filepath.Join(w.codexHome, hooksFile)); err != nil {
@@ -599,6 +613,19 @@ func (w *work) prove(ctx context.Context, spec runner.RunSpec, l *Launcher) erro
 	// does not take; any more during the session is the session's.
 	w.peers = w.broker.Totals().Refusals[broker.KindPeer]
 	return nil
+}
+
+// runSecrets are the run's secrets the launcher holds, which nothing it keeps
+// or quotes of Codex's words may carry: the bridge's token, a login, the
+// account's key, and its current access token where the run holds a sign-in.
+func runSecrets(ctx context.Context, spec runner.RunSpec) []string {
+	secrets := []string{spec.BridgeToken.Reveal(), spec.LoginToken.Reveal(), spec.BrokerKey.Reveal()}
+	if spec.BrokerTokens != nil {
+		if access, err := spec.BrokerTokens.AccessToken(ctx); err == nil {
+			secrets = append(secrets, access)
+		}
+	}
+	return secrets
 }
 
 // callSaasy runs the boundary check, saasy in place of Codex, from the run's

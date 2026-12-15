@@ -17,9 +17,13 @@ import (
 )
 
 // route is one of the two requests Codex is let make, with the request
-// headers it takes as they came, those Codex 0.177.4 sends on its path on an
-// API key; Authorization is the broker's own, the account's key, and
-// Content-Length the body's. Any other header is dropped, never refused:
+// headers it takes as they came, those Codex is known to send on its path:
+// what a run on an API key at 0.177.4 sent, and on the model's path
+// X-Codex-Turn-State, which runs on a ChatGPT sign-in sent, and
+// X-Openai-Subagent, which no run has sent and Codex's source gives for a
+// sub-agent (.saasy/blueprints/knowledge/gotchas.md says how each is known);
+// Authorization is the broker's own, the account's key, and Content-Length
+// the body's. Any other header is dropped, never refused:
 // OpenAI-Organization and OpenAI-Project among them, which would bill another
 // organization or project than the key's own, and Accept-Encoding, so that
 // every answer comes uncompressed and its events are read as they pass. query
@@ -40,6 +44,28 @@ var routes = []route{
 	{method: http.MethodGet, path: "/v1/models", query: "client_version", headers: []string{
 		"Originator", "User-Agent", "Version",
 	}},
+}
+
+// PassedOn is what the broker passes on to OpenAI of the headers named sent,
+// as a request's line records them, on the route of method and path: those
+// its list takes, sorted, less any a Connection value named, which the line
+// does not tell; nil where no route is method and path's. Authorization, the
+// broker's own, is not among them.
+func PassedOn(method, path string, sent []string) []string {
+	for _, rt := range routes {
+		if rt.method != method || rt.path != path {
+			continue
+		}
+		passed := []string{}
+		for _, name := range sent {
+			if slices.Contains(rt.headers, name) && !slices.Contains(passed, name) {
+				passed = append(passed, name)
+			}
+		}
+		slices.Sort(passed)
+		return passed
+	}
+	return nil
 }
 
 // clientVersionRe is a client_version the models path takes.

@@ -16,6 +16,9 @@ It keeps the run directory and logs where: `broker.jsonl`, `proof-*`, `stream.js
 - where a request carried an organization or a project;
 - where a request's line does not say its `Authorization` was the run's placeholder alone: the broker's record says so on each request's line, `authorization_placeholder`, and on no line of a peer's, a CONNECT's, or a TLS refusal; `placeholderHeld`, which a fast test holds, judges each line;
 - where the stream shows no completed `printenv`, which the trivial ticket runs once so that the commands' environment lands in the stream;
-- where a model request answered 2xx has no dollars in the broker's record.
+- where a model request answered 2xx has no dollars in the broker's record;
+- where OpenAI answered with a model other than the one asked for (the result's `ModelSubstituted`), naming the models the broker saw.
 
-It logs each line of the broker's record, whether Codex asked for `/v1/models` and opened a WebSocket, and the names, never the values, of the headers Codex sent on each path, which the broker's header lists are checked against.
+It logs each line of the broker's record, whether Codex asked for `/v1/models` and opened a WebSocket, and, on each path, the names, never the values, of the headers Codex sent, which the broker's header lists are checked against, and of those the broker passed on to OpenAI by its route's list (`broker.PassedOn`).
+
+`TestARealCodexRefusesAConfigKeyItDoesNotKnow` launches on the pinned Codex with a key Codex does not know at the head of the run's `config.toml` (the launcher's `configHead` seam), on the same machine and account, and spends nothing: it fails unless the app server's proof refuses the run as untrusted before any session, its refusal and `proof-app-server-stderr.txt` naming the key in Codex's own words, and no model request reaches the broker. `make test-run RUN=TestARealCodex PKG=./internal/runner/codex/`, with the same variable, runs both.
