@@ -109,9 +109,13 @@ func olderThan(version string) string {
 const codexFloorWhy = "a run's config names keys an older Codex may not know, which its app server refuses under --strict-config"
 
 // codexMend is the way past a Codex older than TestedCodex, which each word
-// of one says: the pin moved, then the daemon restarted, since it holds a
-// Codex Builder's ticket that such a pin refused until it starts again.
-const codexMend = "install Codex " + TestedCodex + " and run `saasy pin set`, or a newer Codex with `saasy pin set --untested`; then restart `saasy serve`, so that the tickets it held are taken"
+// of one says: the pin moved, then the daemon restarted (restartServe).
+const codexMend = "install Codex " + TestedCodex + " and run `saasy pin set`, or a newer Codex with `saasy pin set --untested`; then " + restartServe
+
+// restartServe ends each mend of a pin that refuses a Codex Builder's run, an
+// older Codex or none: the daemon holds such a Builder's ticket until it
+// starts again.
+const restartServe = "restart `saasy serve`, so that the tickets it held are taken"
 
 // OlderCodex reports whether a pin names a Codex older than TestedCodex,
 // which an earlier saasy pinned: no Codex Builder's run starts on it, and a
@@ -180,9 +184,15 @@ const (
 	maxTreeBytes = 512 << 20
 )
 
-// versionTimeout bounds a tool's answer to "which version are you" (ask), the
-// interpreter's and Codex's; a test shortens it.
-var versionTimeout = 10 * time.Second
+// nodeTimeout and codexTimeout bound a tool's answer to "which version are
+// you" (ask): the interpreter's, which every run needs, and Codex's, asked of
+// any package not known by its files (knownCodex), one the pin does not hold
+// or whose copy fails its verify, where macOS checks a program as it first
+// starts, which has taken past ten seconds. A test shortens either.
+var (
+	nodeTimeout  = 10 * time.Second
+	codexTimeout = 60 * time.Second
+)
 
 // claudeVersionRe is the name the vendor's installer gives a version's file.
 var claudeVersionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
@@ -191,18 +201,39 @@ var claudeVersionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+
 // version.
 var codexVersionRe = regexp.MustCompile(`^codex-cli ([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$`)
 
-// Finder looks the tools up on this machine. LookPath is exec.LookPath, and
-// NodeVersion and CodexVersion ask an interpreter and Codex for their
-// versions, unless a test replaces them.
+// Finder looks the tools up on this machine. LookPath is exec.LookPath,
+// NodeVersion asks an interpreter for its version, and CodexAnswer is what
+// `codex --version` printed, its error how Codex failed to answer, unless a
+// test replaces them.
 type Finder struct {
-	LookPath     func(name string) (string, error)
-	NodeVersion  func(ctx context.Context, node string) (string, error)
-	CodexVersion func(ctx context.Context, codex string) (string, error)
+	LookPath    func(name string) (string, error)
+	NodeVersion func(ctx context.Context, node string) (string, error)
+	CodexAnswer func(ctx context.Context, codex string) (string, error)
 }
 
-// Installed is what is installed on this machine now: each tool resolved to
-// its real file, with its version and its hash. It is what `saasy pin set`
-// would pin, and what `saasy pin` compares the pin with.
+// Found is what Finder.Look finds: what is installed, and what became of the
+// codex on the PATH.
+type Found struct {
+	// Pin is what is installed, its Codex the one read or known by its files
+	// and fit to pin, nil otherwise.
+	Pin config.Pin
+	// LeftOut is why the codex on the PATH is left out, read or known by its
+	// files or no package the pin can use, with the mend; "" where it is not.
+	LeftOut string
+	// Unread is how the version of the Codex asked could not be read: it
+	// failed to start, failed, was ended, or did not answer within its bound;
+	// "" where it was read or not asked. UnreadPath is its bin/codex.
+	Unread, UnreadPath string
+	// Digest is the installed Codex package's (HashTree) wherever it was
+	// hashed, whatever became of that Codex after; "" where it was not.
+	Digest string
+}
+
+// Installed is Look beside no pin, its Pin alone: each tool resolved to its
+// real file, with its version and its hash, a Codex whose package is whole,
+// holds no link out of it, and can be hashed always asked its version, and
+// one left out or unread absent.
+// `saasy pin set` and `saasy pin` call Look with the pin in the config.
 //
 // The vendor CLI is found through `claude` on the PATH, and its version is
 // read from the file's name, which is how the vendor's own installer keeps
@@ -211,26 +242,34 @@ type Finder struct {
 // message names its version, and a launch refuses one that is not the pin's,
 // so a file under a wrong name is found out at the first run.
 func (f Finder) Installed(ctx context.Context) (config.Pin, error) {
-	return f.look(ctx, new(string))
+	found, err := f.Look(ctx, config.Paths{}, nil)
+	return found.Pin, err
 }
 
-// Look is Installed, saying why Codex was left out where the pin cannot use
-// the `codex` on the PATH: one that cannot be followed to a file, is not the
+// Look is what is installed on this machine now beside held, the pin in the
+// config (nil for none), which `saasy pin` compares the pin with. Its Pin is
+// what `saasy pin set` pins from, but where the installed Codex's version
+// could not be read (Found.Unread): Pin then holds no Codex, and `saasy pin
+// set` keeps a sound Codex held in its place (keepUnread). Codex's package is
+// hashed before Codex is asked anything: where its digest is the Codex
+// held's, and that copy passes VerifyCodex, the installed Codex is the pinned
+// one, its version the pin's, and Codex is not started; any other is asked
+// `codex --version` within codexTimeout. A Codex the pin cannot use is left
+// out (Found.LeftOut): one that cannot be followed to a file, is not the
 // bin/codex of a whole package (npm's, a binary copied alone, a package
-// missing a file), does not answer its version as `codex-cli` and a version
-// (it prints another line, fails, or passes the bound), is older than
-// TestedCodex (CodexOlder), or whose package cannot be hashed. The rest is
-// found as on a machine with no Codex, and leftOut names the reason and the
-// mend. It is "" where Codex is found, or no `codex` is on the PATH. A failure
-// of Claude Code, the sandbox runtime, or the interpreter is err, and pins
-// nothing.
-func (f Finder) Look(ctx context.Context) (p config.Pin, leftOut string, err error) {
-	p, err = f.look(ctx, &leftOut)
-	return p, leftOut, err
-}
-
-func (f Finder) look(ctx context.Context, leftOut *string) (config.Pin, error) {
-	var p config.Pin
+// missing a file or holding a link whose way, followed step by step inside
+// the package, would leave it at any step, or stops inside it short of its
+// end for anything but a missing part: leadsOut), whose package cannot be
+// hashed, that prints its version in another form than `codex-cli` and three
+// dotted numbers, or is older than TestedCodex (CodexOlder). One that fails
+// to start, fails, is ended, or does not answer is unread: nothing is known
+// of it but its package's digest (Found.Digest). The rest is found as on a
+// machine with no Codex. A failure of Claude Code, the sandbox runtime, or
+// the interpreter is err, and pins nothing; so is a context cut short while
+// Codex is asked.
+func (f Finder) Look(ctx context.Context, paths config.Paths, held *config.Pin) (Found, error) {
+	var found Found
+	p := &found.Pin
 	look := f.LookPath
 	if look == nil {
 		look = exec.LookPath
@@ -242,85 +281,163 @@ func (f Finder) look(ctx context.Context, leftOut *string) (config.Pin, error) {
 
 	claude, err := realFile(look, "claude")
 	if err != nil {
-		return p, fmt.Errorf("the vendor CLI: %w", err)
+		return found, fmt.Errorf("the vendor CLI: %w", err)
 	}
 	version := filepath.Base(claude)
 	if !claudeVersionRe.MatchString(version) {
-		return p, fmt.Errorf("the vendor CLI on the PATH is %s, which is not a file named for its version; the pin takes the vendor's native install, which keeps each version as one file (versions/<version>)", claude)
+		return found, fmt.Errorf("the vendor CLI on the PATH is %s, which is not a file named for its version; the pin takes the vendor's native install, which keeps each version as one file (versions/<version>)", claude)
 	}
 	sum, err := HashFile(claude)
 	if err != nil {
-		return p, err
+		return found, err
 	}
 	p.Claude = config.PinnedTool{Version: version, Path: claude, SHA256: sum}
 
 	runtime, err := realFile(look, "srt")
 	if err != nil {
-		return p, fmt.Errorf("the sandbox runtime: %w", err)
+		return found, fmt.Errorf("the sandbox runtime: %w", err)
 	}
 	root, version, err := RuntimeRoot(runtime)
 	if err != nil {
-		return p, err
+		return found, err
 	}
 	if sum, err = HashTree(root); err != nil {
-		return p, err
+		return found, err
 	}
 	p.Runtime = config.PinnedTool{Version: version, Path: runtime, SHA256: sum}
 
 	node, err := realFile(look, "node")
 	if err != nil {
-		return p, fmt.Errorf("the interpreter the sandbox runtime runs under: %w", err)
+		return found, fmt.Errorf("the interpreter the sandbox runtime runs under: %w", err)
 	}
 	if version, err = nodeVersion(ctx, node); err != nil {
-		return p, err
+		return found, err
 	}
 	if sum, err = HashInterpreter(node); err != nil {
-		return p, err
+		return found, err
 	}
 	p.Node = config.PinnedTool{Version: version, Path: node, SHA256: sum}
 
 	// Codex, where `codex` is on the PATH: a machine with no Codex Builder
 	// needs none. It resolves to its real file, on macOS the cask's bin/codex,
-	// is asked its version, and is pinned by its whole package's digest; one
-	// the pin cannot use, for any reason, is left out, as on a machine with
-	// none, whatever the flag, so that a machine with no Codex Builder still
-	// pins the rest.
+	// and is pinned by its whole package's digest, taken before Codex is asked
+	// anything; one the pin cannot use, for any reason, is left out, as on a
+	// machine with none, whatever the flag, so that a machine with no Codex
+	// Builder still pins the rest.
 	if _, err := look("codex"); err != nil {
-		return p, nil
+		return found, nil
 	}
 	codex, err := realFile(look, "codex")
 	if err != nil {
-		*leftOut = fmt.Sprintf("the codex on the PATH cannot be followed to the file it runs (%v): install Codex %s from Homebrew's cask, %s, then set the pin", err, TestedCodex, CodexInstall)
-		return p, nil
+		found.LeftOut = fmt.Sprintf("the codex on the PATH cannot be followed to the file it runs (%v): install Codex %s from Homebrew's cask, %s, then set the pin", err, TestedCodex, CodexInstall)
+		return found, nil
 	}
 	pkg, err := codexPackage(codex)
 	if err != nil {
-		*leftOut = err.Error()
-		return p, nil
+		found.LeftOut = err.Error()
+		return found, nil
 	}
-	codexVersion := f.CodexVersion
-	if codexVersion == nil {
-		codexVersion = askCodex
+	// A link out of the package would refuse its copy (copyTree), and with it
+	// the whole pin; found here, it leaves Codex out alone.
+	link, target, err := linkOut(pkg)
+	if err == nil && link == "" {
+		sum, err = HashTree(pkg)
 	}
-	if version, err = codexVersion(ctx, codex); err != nil {
-		// A command cut short pins nothing, rather than a pin without the
-		// Codex it held.
-		if ctx.Err() != nil {
-			return p, ctx.Err()
+	switch {
+	case err != nil:
+		found.LeftOut = fmt.Sprintf("Codex's package %s cannot be pinned (%v): install Codex %s from Homebrew's cask, %s, then set the pin", pkg, err, TestedCodex, CodexInstall)
+		return found, nil
+	case link != "":
+		found.LeftOut = fmt.Sprintf("Codex's package %s holds %s, a link that leads out of the package, to %s, so it is not the cask's whole package, which saasy pins: install Codex %s from Homebrew's cask, %s, then set the pin", pkg, link, shown(target), TestedCodex, CodexInstall)
+		return found, nil
+	}
+	found.Digest = sum
+	version, known := knownCodex(paths, held, sum)
+	if !known {
+		answer := f.CodexAnswer
+		if answer == nil {
+			answer = askCodex
 		}
-		*leftOut = fmt.Sprintf("Codex %s was asked its version and %v, so it counts as older than %s, the version this saasy was tested with, and %s: %s", codex, err, TestedCodex, codexFloorWhy, codexMend)
-		return p, nil
+		printed, err := answer(ctx, codex)
+		if err != nil {
+			// A command cut short pins nothing, rather than a pin without the
+			// Codex it held.
+			if ctx.Err() != nil {
+				return found, ctx.Err()
+			}
+			found.Unread, found.UnreadPath = fmt.Sprintf("Codex %s was asked its version and %v", codex, err), codex
+			return found, nil
+		}
+		m := codexVersionRe.FindStringSubmatch(printed)
+		if m == nil {
+			found.LeftOut = fmt.Sprintf("Codex %s was asked its version and printed %s, which is not of the form `codex-cli` and three dotted numbers, so it counts as older than %s, the version this saasy was tested with, and %s: %s", codex, shown(printed), TestedCodex, codexFloorWhy, codexMend)
+			return found, nil
+		}
+		version = m[1]
 	}
 	if CodexOlder(version) {
-		*leftOut = fmt.Sprintf("Codex %s is version %s, which %s, and %s: %s", codex, version, olderThan(version), codexFloorWhy, codexMend)
-		return p, nil
-	}
-	if sum, err = HashTree(pkg); err != nil {
-		*leftOut = fmt.Sprintf("Codex's package %s cannot be pinned (%v): install Codex %s from Homebrew's cask, %s, then set the pin", pkg, err, TestedCodex, CodexInstall)
-		return p, nil
+		whose := ""
+		if known {
+			whose = ", the package the pin holds,"
+		}
+		found.LeftOut = fmt.Sprintf("Codex %s%s is version %s, which %s, and %s: %s", codex, whose, version, olderThan(version), codexFloorWhy, codexMend)
+		return found, nil
 	}
 	p.Codex = &config.PinnedTool{Version: version, Path: codex, SHA256: sum}
-	return p, nil
+	return found, nil
+}
+
+// knownCodex is the version of the Codex held, the pin in the config, where
+// sum, an installed package's digest, is that Codex's and its copy passes
+// VerifyCodex: equal digests (HashTree) hold the same path for each file and
+// link, each file's content, and each link's target, though not a file's
+// mode nor an empty folder, so the programs are the same bytes, the version
+// Codex printed when it was pinned is that package's, and it need not be
+// started. A held pin that fails its verify lends its version to nothing, so
+// a pin edited by hand cannot name another package's.
+func knownCodex(paths config.Paths, held *config.Pin, sum string) (string, bool) {
+	if held == nil || held.Codex == nil || held.Codex.SHA256 != sum || VerifyCodex(paths, *held) != nil {
+		return "", false
+	}
+	return held.Codex.Version, true
+}
+
+// keepUnread is what `saasy pin set` pins of Codex where the version of the
+// one installed could not be read (Found.Unread): the Codex held, the pin in
+// the config, kept as it is where it is no older than TestedCodex and passes
+// VerifyCodex, since nothing read says it should move; one older or failing
+// its verify dropped, dropped saying why; none where none was held.
+func keepUnread(paths config.Paths, held *config.Pin) (kept *config.PinnedTool, dropped string) {
+	if held == nil || held.Codex == nil {
+		return nil, ""
+	}
+	version := held.Codex.Version
+	if CodexOlder(version) {
+		return nil, fmt.Sprintf("The Codex the pin held, version %s, is dropped: it %s, and %s.", version, olderThan(version), codexFloorWhy)
+	}
+	if err := VerifyCodex(paths, *held); err != nil {
+		return nil, fmt.Sprintf("The Codex the pin held, version %s, is dropped, since it fails its verify: %v.", version, err)
+	}
+	codex := *held.Codex
+	return &codex, ""
+}
+
+// unreadMend is the way past a Codex whose version could not be read.
+const unreadMend = "run `saasy pin set` again once `codex --version` answers"
+
+// unreadNotice is what `saasy pin set` says of a Codex whose version could
+// not be read (Found.Unread), with what it pins of Codex for it: kept, the
+// Codex the pin held; or the one dropped and why; or none. It says how the ask
+// failed and never that such a Codex counts as older: nothing of it was read.
+func unreadNotice(unread string, kept *config.PinnedTool, dropped string) string {
+	said := unread + ", so its version could not be read. "
+	switch {
+	case kept != nil:
+		return said + fmt.Sprintf("The pin keeps Codex %s, as it held it: %s.", kept.Version, unreadMend)
+	case dropped != "":
+		said += dropped + " "
+	}
+	return said + "No Codex is pinned, and no Codex Builder's run starts on this machine until one is: " + unreadMend + "."
 }
 
 // CodexInstall is the install of the cask whose package saasy pins, which
@@ -350,20 +467,13 @@ func codexPackage(codex string) (string, error) {
 }
 
 // askCodex runs Codex once for its version, as askNode runs node: a bare
-// environment, an empty folder, a bound; and the empty folder as its
-// CODEX_HOME, where Codex writes its alias links at every start, never the
-// user's ~/.codex. Its error finishes a sentence that begins "Codex was asked
-// its version and": what it printed, cut and written out, or how it failed.
+// environment, an empty folder, a bound of its own (codexTimeout); and the
+// empty folder as its CODEX_HOME, where Codex writes its alias links at every
+// start, never the user's ~/.codex. It returns what Codex printed, which
+// Finder.Look reads; its error finishes a sentence that begins "Codex was
+// asked its version and": how it failed.
 func askCodex(ctx context.Context, codex string) (string, error) {
-	out, err := ask(ctx, codex, "--version")
-	if err != nil {
-		return "", err
-	}
-	m := codexVersionRe.FindStringSubmatch(out)
-	if m == nil {
-		return "", fmt.Errorf("printed %s, which is not codex-cli and a version", shown(out))
-	}
-	return m[1], nil
+	return ask(ctx, codexTimeout, codex, "--version")
 }
 
 // maxShown bounds what a program printed, as a message quotes it (shown).
@@ -416,7 +526,7 @@ func regular(path string) error {
 // and in an empty folder. It is a program of the machine's own, the same file
 // every run then starts.
 func askNode(ctx context.Context, node string) (string, error) {
-	version, err := ask(ctx, node, "--version")
+	version, err := ask(ctx, nodeTimeout, node, "--version")
 	if err != nil {
 		return "", fmt.Errorf("asking %s for its version: it %w", node, err)
 	}
@@ -428,15 +538,15 @@ func askNode(ctx context.Context, node string) (string, error) {
 
 // ask runs program once with args, with a bare environment and in an empty
 // folder, and returns what it printed, trimmed. Its error finishes a sentence
-// about the program: that it did not answer within the bound, or that it
-// failed, how, and what it wrote on its standard error (shown).
-func ask(ctx context.Context, program string, args ...string) (string, error) {
+// about the program: that it did not answer within bound, or that it failed,
+// how, and what it wrote on its standard error (shown).
+func ask(ctx context.Context, bound time.Duration, program string, args ...string) (string, error) {
 	dir, err := os.MkdirTemp("", "saasy-pin-")
 	if err != nil {
 		return "", fmt.Errorf("failed to start (no empty folder to ask it in: %v)", err)
 	}
 	defer os.RemoveAll(dir)
-	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir
@@ -450,13 +560,71 @@ func ask(ctx context.Context, program string, args ...string) (string, error) {
 	switch {
 	case err == nil:
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return "", fmt.Errorf("did not answer within %s", versionTimeout)
+		return "", fmt.Errorf("did not answer within %s", boundSaid(bound))
 	case errors.As(err, &exit) && len(bytes.TrimSpace(exit.Stderr)) > 0:
 		return "", fmt.Errorf("failed (%v), writing %s on its standard error", err, shown(string(bytes.TrimSpace(exit.Stderr))))
 	case err != nil:
 		return "", fmt.Errorf("failed (%v)", err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// boundSaid is a bound as a person reads it: whole seconds as seconds, so
+// that a minute is not "1m0s", and a shorter one as Go writes it.
+func boundSaid(d time.Duration) string {
+	if d >= time.Second && d%time.Second == 0 {
+		return fmt.Sprintf("%d seconds", d/time.Second)
+	}
+	return d.String()
+}
+
+// linkOut finds a link in a package folder that leads out of it, as copyTree
+// would refuse it (leadsOut): its path and its target, "" for none. The
+// folder is opened through any link to it, as the cask's is reached, and
+// walked inside it alone, held to the hash's bound on files (maxTreeFiles).
+func linkOut(pkg string) (link, target string, err error) {
+	root, err := os.OpenRoot(pkg)
+	if err != nil {
+		return "", "", err
+	}
+	defer root.Close()
+	files := 0
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if files++; files > maxTreeFiles {
+			return fmt.Errorf("%s holds more than %d files", pkg, maxTreeFiles)
+		}
+		if d.Type()&fs.ModeSymlink == 0 {
+			return nil
+		}
+		to, err := root.Readlink(rel)
+		if err != nil {
+			return err
+		}
+		if leadsOut(root, rel) {
+			link, target = filepath.Join(pkg, filepath.FromSlash(rel)), to
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return link, target, err
+}
+
+// leadsOut reports whether the link at rel in root, a package folder, leads
+// out of it. The link's way is followed one part at a time from its own
+// folder, every link on the way followed, inside the package alone, nothing
+// outside it looked at (os.Root): it leads out where any step would leave
+// the package, an absolute target, a `..` above the package's folder, though
+// the text then comes back in, or a link on the way that does either, as
+// `x -> a/../<the package's name>/y` beside `a -> .` does; and where the way
+// cannot finish inside it for any other reason, a loop, too many links, a
+// part that is no folder. A way that stays inside and ends at a part that is
+// missing leads to nothing, and so not out.
+func leadsOut(root *os.Root, rel string) bool {
+	_, err := root.Stat(rel)
+	return err != nil && !errors.Is(err, fs.ErrNotExist)
 }
 
 // RuntimeRoot finds the package folder a sandbox runtime file belongs to, the
@@ -649,35 +817,39 @@ func keepPackage(paths config.Paths, tool config.PinnedTool) (string, error) {
 
 // copyTree copies a package folder to dst through a folder beside it, so
 // that dst is either absent or whole, and refuses a copy whose digest
-// (HashTree) is not want. A link is copied as it is where it leads inside
-// the package; anything else that is not a file or a folder is refused.
+// (HashTree) is not want. The package is opened through any link to it, and
+// read inside it alone, as linkOut walks it. A link is copied as it is where
+// its way stays inside the package; one that leads out of it (leadsOut),
+// which Finder.Look leaves out before any copy, and anything else that is not
+// a file or a folder is refused.
 func copyTree(src, dst, want string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return fmt.Errorf("making %s: %w", filepath.Dir(dst), err)
 	}
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".copy-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	err = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
+	err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil || rel == "." {
 			return err
 		}
-		to := filepath.Join(tmp, rel)
+		path, to := filepath.Join(src, filepath.FromSlash(rel)), filepath.Join(tmp, filepath.FromSlash(rel))
 		switch mode := d.Type(); {
 		case mode.IsDir():
 			return os.Mkdir(to, 0o700)
 		case mode&fs.ModeSymlink != 0:
-			target, err := os.Readlink(path)
+			target, err := root.Readlink(rel)
 			if err != nil {
 				return err
 			}
-			if filepath.IsAbs(target) || !within(src, filepath.Join(filepath.Dir(path), target)) {
+			if leadsOut(root, rel) {
 				return fmt.Errorf("%s is a link that leads out of the package, to %s", path, target)
 			}
 			return os.Symlink(target, to)
@@ -686,7 +858,7 @@ func copyTree(src, dst, want string) error {
 			if err != nil {
 				return err
 			}
-			return copyPlain(path, to, 0o644|info.Mode().Perm()&0o111)
+			return copyPlain(root, rel, to, 0o644|info.Mode().Perm()&0o111)
 		}
 		return fmt.Errorf("%s is neither a file, a folder, nor a link", path)
 	})
@@ -699,9 +871,9 @@ func copyTree(src, dst, want string) error {
 	return os.Rename(tmp, dst)
 }
 
-// copyPlain copies one file to a new dst with mode.
-func copyPlain(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(src)
+// copyPlain copies the file at rel in root to a new dst with mode.
+func copyPlain(root *os.Root, rel, dst string, mode os.FileMode) error {
+	in, err := root.Open(rel)
 	if err != nil {
 		return err
 	}
@@ -712,10 +884,6 @@ func copyPlain(src, dst string, mode os.FileMode) error {
 	}
 	_, err = io.Copy(out, in)
 	return errors.Join(err, out.Close())
-}
-
-func within(dir, path string) bool {
-	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 // keepCopy puts saasy's copy of tool at dst: a copy that is there and holds
@@ -868,10 +1036,11 @@ func VerifyClaude(paths config.Paths, pin config.Pin) error {
 // where `saasy pin set` keeps it, the package holding what it held when it
 // was pinned, every file by its path and content. A pin with no Codex, or
 // of the shape an older saasy wrote (its copy of codex alone), is refused,
-// saying how one is made.
+// saying how one is made, and for none the daemon's restart, since this is
+// the refusal before a Codex Builder's claim.
 func VerifyCodex(paths config.Paths, pin config.Pin) error {
 	if pin.Codex == nil {
-		return fmt.Errorf("the pin names no Codex: install Codex (the cask on macOS, version %s), then `saasy pin set`", TestedCodex)
+		return fmt.Errorf("the pin names no Codex: install Codex %s from Homebrew's cask, %s, and run `saasy pin set`; then %s", TestedCodex, CodexInstall, restartServe)
 	}
 	if lone, err := loneCodexPath(paths, pin.Codex.Version); err == nil && pin.Codex.Path == lone {
 		return fmt.Errorf("the pinned Codex is saasy's copy of codex alone, %s, as an older saasy pinned it; code mode, through which gpt-6-astra runs every command, needs the cask's whole package: run `saasy pin set` again, which copies it", lone)

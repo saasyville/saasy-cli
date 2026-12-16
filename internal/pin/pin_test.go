@@ -354,10 +354,11 @@ func TestTheRuntimesVersionIsTheNearestPackageNamingIt(t *testing.T) {
 
 // Node is asked its version with saasy's PATH, HOME, and TMPDIR alone and
 // CODEX_HOME at an empty folder of its own, in that folder; a node that
-// answers past the bound, 10 seconds unless a test shortens it, is refused.
+// answers past its bound, 10 seconds unless a test shortens it, is refused.
+// Codex's bound is its own, 60 seconds (TestCodexIsAskedWithinItsOwnBound).
 func TestNodeIsAskedItsVersionBareInAnEmptyFolderWithinItsBound(t *testing.T) {
-	if versionTimeout != 10*time.Second {
-		t.Errorf("the bound on the answer is %s", versionTimeout)
+	if nodeTimeout != 10*time.Second || codexTimeout != 60*time.Second {
+		t.Errorf("the bounds on the answer are %s for node and %s for Codex", nodeTimeout, codexTimeout)
 	}
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -392,9 +393,9 @@ func TestNodeIsAskedItsVersionBareInAnEmptyFolderWithinItsBound(t *testing.T) {
 	if listing := recorded("listing"); listing != "" {
 		t.Errorf("the folder node was asked in holds %q", listing)
 	}
-	old := versionTimeout
-	t.Cleanup(func() { versionTimeout = old })
-	versionTimeout = 200 * time.Millisecond
+	old := nodeTimeout
+	t.Cleanup(func() { nodeTimeout = old })
+	nodeTimeout = 200 * time.Millisecond
 	hung, _ := testutil.FakeCLIWith(t, "node", "exec sleep 30\n", "v25.9.0\n", 0)
 	began := time.Now()
 	if version, err := askNode(t.Context(), hung); err == nil || !strings.Contains(err.Error(), "asking "+hung+" for its version") || time.Since(began) > 5*time.Second {

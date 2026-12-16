@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -54,10 +55,11 @@ func (m *machine) withCodex(t *testing.T, version string) string {
 }
 
 // linkCodex writes a Codex of version at codex, and `codex` on the PATH
-// linking to it.
+// linking to it. Asked, it keeps its CODEX_HOME in codex-home, a record that
+// it ran, and hangs where codex-hangs is beside it, both outside its package.
 func (m *machine) linkCodex(t *testing.T, codex, version string) string {
 	t.Helper()
-	write(t, codex, "#!/bin/sh\n[ -d \"$CODEX_HOME\" ] || exit 1\necho \"$CODEX_HOME\" > "+filepath.Join(m.base, "codex-home")+"\necho codex-cli "+version+"\n", 0o755)
+	write(t, codex, "#!/bin/sh\n[ -d \"$CODEX_HOME\" ] || exit 1\necho \"$CODEX_HOME\" > "+filepath.Join(m.base, "codex-home")+"\n[ ! -e "+filepath.Join(m.base, "codex-hangs")+" ] || exec sleep 30\necho codex-cli "+version+"\n", 0o755)
 	link := filepath.Join(m.base, "bin", "codex")
 	_ = os.Remove(link)
 	if err := os.Symlink(codex, link); err != nil {
@@ -78,7 +80,8 @@ func (m *machine) linkCodex(t *testing.T, codex, version string) string {
 // a link, one digest over every file; [pin.codex]'s path the copy's
 // bin/codex, which a run starts; a
 // package without its manifest, bin/codex, or code mode's host refused, and
-// one with a link out of it; a copy whose digest matches kept, any other
+// one with a link out of it left out, the rest pinned, nothing copied for it
+// and Codex not asked; a copy whose digest matches kept, any other
 // refused; a file added, removed, or changed in the copy failing VerifyCodex;
 // a pin of the old shape refused, naming `saasy pin set`, and the lone codex
 // an older saasy kept left alone.
@@ -150,25 +153,138 @@ func TestCodexIsPinnedAsItsPackage(t *testing.T) {
 		t.Errorf("a pin of the old shape: %v", err)
 	}
 
-	// The package refused: a whole one with a link out of it. One that is not
-	// whole is left out of the pin (TestACodexThatIsNotAPackageIsLeftOut).
+	// A whole package with a link out of it is left out, found before it is
+	// hashed or asked, the rest pinned. One that is not whole is left out too
+	// (TestACodexThatIsNotAPackageIsLeftOut).
 	for name, c := range map[string]struct {
 		plant func(m *machine, pkg string)
 		says  string
 	}{
 		"a link out of it": {func(_ *machine, pkg string) {
 			os.Symlink("../../../../../etc", filepath.Join(pkg, "codex-path", "etc"))
-		}, "leads out of the package"},
+		}, "a link that leads out of the package, to \"../../../../../etc\""},
 	} {
 		m := testedMachine(t)
 		cask := m.withCodex(t, TestedCodex)
 		c.plant(m, filepath.Dir(filepath.Dir(cask)))
-		if said, err := pinCommand(t, m, "set"); err == nil || !strings.Contains(err.Error(), c.says) {
+		said, err := pinCommand(t, m, "set")
+		if err != nil || !strings.Contains(said, "Codex is left out of the pin") || !strings.Contains(said, filepath.Join(filepath.Dir(filepath.Dir(cask)), "codex-path", "etc")+", "+c.says) || !strings.Contains(said, CodexInstall) {
 			t.Errorf("%s: %v\n%s", name, err, said)
 		}
-		if cfg, _ := config.Read(m.paths); cfg.Pin != nil {
+		if cfg, _ := config.Read(m.paths); cfg.Pin == nil || cfg.Pin.Codex != nil || cfg.Pin.Claude.Version != TestedClaude {
 			t.Errorf("%s: pinned %+v", name, cfg.Pin)
 		}
+		if _, err := os.Lstat(filepath.Join(m.paths.Tools(), "codex")); !os.IsNotExist(err) {
+			t.Errorf("%s: a copy was made for it: %v", name, err)
+		}
+		if _, err := os.Lstat(filepath.Join(m.base, "codex-home")); !os.IsNotExist(err) {
+			t.Errorf("%s: Codex was asked its version: %v", name, err)
+		}
+	}
+}
+
+// backDown, in a link's target in a row of
+// TestACodexPackageLinkLeadsOutWhereAnyStepOfItsWayLeavesThePackage, climbs
+// past / and comes back down by the package's own absolute path.
+const backDown = "<past / and back down to the package>"
+
+// A link in the Codex package leads out of it where any step of its way,
+// followed one part at a time from its own folder inside the package, every
+// link on the way followed, would leave the package, or where the way cannot
+// finish inside it: a chain through a link to the package's parent, `d/b ->
+// ..` beside `e -> d/b/..`; one through a link to its own folder, `a -> .`
+// beside `x -> a/a/a/../../..`; one link that climbs past / and comes back
+// down by the package's own absolute path; `a -> .` beside a link that climbs
+// out through a and comes back in by the package's folder name, and beside
+// one that climbs out through a to a path that does not exist; and two links
+// that point at each other. For each, the look leaves Codex out, the rest
+// pinned, the reason naming the link, Codex not asked and nothing copied, and
+// the copy refuses the package. A chain that stays inside, a link to a file
+// that is not there, and a package reached through a link to its folder, as
+// the cask's is, are pinned and copied.
+func TestACodexPackageLinkLeadsOutWhereAnyStepOfItsWayLeavesThePackage(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		links [][2]string // each link's path in the package, and its target
+		out   string      // the link that leads out, "" where none does
+		via   bool        // the package reached through a link to its folder
+	}{
+		{"a chain through a link to its parent", [][2]string{{"d/b", ".."}, {"e", "d/b/.."}}, "e", false},
+		{"a chain through a link to its own folder", [][2]string{{"a", "."}, {"x", "a/a/a/../../.."}}, "x", false},
+		{"a climb past / back down by the package's path", [][2]string{{"codex-path/back", backDown + "/codex-path/rg"}}, "codex-path/back", false},
+		{"a climb out through a link to its own folder back in by its name", [][2]string{{"a", "."}, {"x", "a/../" + TestedCodex + "/codex-path/rg"}}, "x", false},
+		{"a climb out through a link to its own folder to nothing", [][2]string{{"a", "."}, {"x", "a/../no-such-folder/codex"}}, "x", false},
+		{"two links that point at each other", [][2]string{{"p", "q"}, {"q", "p"}}, "p", false},
+		{"a chain inside", [][2]string{{"c/up", ".."}, {"codex-path/ripgrep", "rg"}, {"y", "c/up/codex-path/ripgrep"}}, "", false},
+		{"a link to a file that is not there", [][2]string{{"codex-path/gone", "no-such-file"}}, "", false},
+		{"a package reached through a link to its folder", [][2]string{{"codex-path/ripgrep", "rg"}}, "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := testedMachine(t)
+			pkg := filepath.Dir(filepath.Dir(m.withCodex(t, TestedCodex)))
+			down := strings.Repeat("../", strings.Count(pkg, "/")+3) + strings.TrimPrefix(pkg, "/")
+			for _, l := range c.links {
+				link := filepath.Join(pkg, l[0])
+				if err := errors.Join(os.MkdirAll(filepath.Dir(link), 0o755), os.Symlink(strings.ReplaceAll(l[1], backDown, down), link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			src := pkg
+			if c.via {
+				src = filepath.Join(m.base, "codex-latest")
+				codex := filepath.Join(m.base, "bin", "codex")
+				if err := errors.Join(os.Symlink(pkg, src), os.Remove(codex), os.Symlink(filepath.Join(src, "bin", "codex"), codex)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sum, err := HashTree(pkg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOut := ""
+			if c.out != "" {
+				wantOut = filepath.Join(src, c.out)
+			}
+			if got, _, err := linkOut(src); err != nil || got != wantOut {
+				t.Errorf("the look's walk of %s finds the link %q, %v; want %q", src, got, err, wantOut)
+			}
+			copyErr := copyTree(src, filepath.Join(t.TempDir(), "package"), sum)
+			said, err := pinCommand(t, m, "set")
+			cfg, _ := config.Read(m.paths)
+			copied := tree(t, filepath.Join(m.paths.Tools(), "codex"))
+			if c.out == "" {
+				if copyErr != nil || err != nil || cfg.Pin == nil || cfg.Pin.Codex == nil || cfg.Pin.Codex.SHA256 != sum || copied == "" {
+					t.Errorf("a package whose links stay inside it: the copy %v, pin set %v, the pin %+v\n%s", copyErr, err, cfg.Pin, said)
+				}
+				return
+			}
+			link := filepath.Join(pkg, c.out)
+			if copyErr == nil || !strings.Contains(copyErr.Error(), link+" is a link that leads out of the package") {
+				t.Errorf("the copy: %v", copyErr)
+			}
+			if err != nil || !strings.Contains(said, "Codex is left out of the pin") || !strings.Contains(said, link+", a link that leads out of the package") || cfg.Pin == nil || cfg.Pin.Codex != nil || cfg.Pin.Claude.Version != TestedClaude || m.asked() || copied != "" {
+				t.Errorf("pin set, Codex started %v: %v, the pin %+v, copied:\n%s\n%s", m.asked(), err, cfg.Pin, copied, said)
+			}
+		})
+	}
+}
+
+// The look's walk of a Codex package for a link that leads out of it is held
+// to the hash's bound on files: one file past it is refused, as hashing it
+// would be.
+func TestTheWalkForALinkOutOfACodexPackageIsHeldToTheHashsBoundOnFiles(t *testing.T) {
+	pkg := t.TempDir()
+	for i := range maxTreeFiles + 1 {
+		if err := os.WriteFile(filepath.Join(pkg, fmt.Sprint(i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := fmt.Sprintf("holds more than %d files", maxTreeFiles)
+	if _, err := HashTree(pkg); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the hash of a package past the bound: %v", err)
+	}
+	if link, _, err := linkOut(pkg); err == nil || !strings.Contains(err.Error(), want) || link != "" {
+		t.Errorf("the walk of a package past the bound: %q, %v", link, err)
 	}
 }
 
@@ -274,51 +390,65 @@ func TestACodexOlderThanTheTestedOneIsLeftOut(t *testing.T) {
 	}
 }
 
-// unreadableCodexes are Codex programs whose version the pin cannot read: the
-// script each runs when asked, whether it hangs, and what the leave-out says
-// of it.
-var unreadableCodexes = []struct {
-	name, script string
-	hangs        bool
-	says         string
-}{
-	{"a build suffix", "echo 'codex-cli 0.180.0+abc'\n", false, `was asked its version and printed "codex-cli 0.180.0+abc", which is not codex-cli and a version`},
-	{"four parts", "echo 'codex-cli 0.177.4.1'\n", false, `was asked its version and printed "codex-cli 0.177.4.1", which is not codex-cli and a version`},
-	{"another wording", "echo 'OpenAI Codex v0.177.4'\n", false, `was asked its version and printed "OpenAI Codex v0.177.4", which is not codex-cli and a version`},
-	{"a long line with a control character", "echo 'codex-cli " + string(rune(0x1b)) + "[31m" + strings.Repeat("0", 300) + "'\n", false,
-		`was asked its version and printed "codex-cli \x1b[31m` + strings.Repeat("0", 185) + `"..., which is not codex-cli and a version`},
-	{"a failure", "echo 'unknown option --version' >&2\nexit 3\n", false, `was asked its version and failed (exit status 3), writing "unknown option --version" on its standard error`},
-	{"no answer", "exec sleep 30\n", true, "was asked its version and did not answer within 500ms"},
+// otherFormCodexes are Codex programs that print a version of another form
+// than `codex-cli` and three dotted numbers: the script each runs when asked,
+// and what the leave-out says of it.
+var otherFormCodexes = []struct{ name, script, says string }{
+	{"a build suffix", "echo 'codex-cli 0.180.0+abc'\n", `was asked its version and printed "codex-cli 0.180.0+abc", which is not of the form ` + "`codex-cli`" + ` and three dotted numbers`},
+	{"four parts", "echo 'codex-cli 0.177.4.1'\n", `was asked its version and printed "codex-cli 0.177.4.1", which is not of the form ` + "`codex-cli`" + ` and three dotted numbers`},
+	{"another wording", "echo 'OpenAI Codex v0.177.4'\n", `was asked its version and printed "OpenAI Codex v0.177.4", which is not of the form ` + "`codex-cli`" + ` and three dotted numbers`},
+	{"a long line with a control character", "echo 'codex-cli " + string(rune(0x1b)) + "[31m" + strings.Repeat("0", 300) + "'\n",
+		`was asked its version and printed "codex-cli \x1b[31m` + strings.Repeat("0", 185) + `"..., which is not of the form ` + "`codex-cli`" + ` and three dotted numbers`},
 }
+
+// unreadCodexes are Codex programs whose version is unread: the whole
+// program each is, and how the ask says it failed. The one that hangs is
+// asked within unreadBound (unreadCodex).
+var unreadCodexes = []struct{ name, program, says string }{
+	{"a failure", "#!/bin/sh\necho 'unknown option --version' >&2\nexit 3\n", `was asked its version and failed (exit status 3), writing "unknown option --version" on its standard error`},
+	{"ended by a signal", "#!/bin/sh\nkill -KILL $$\n", "was asked its version and failed (signal: killed)"},
+	{"no answer", "#!/bin/sh\nexec sleep 30\n", "was asked its version and did not answer within 300ms"},
+	{"no interpreter to start it", "#!/no/such/interpreter\n", "was asked its version and failed (fork/exec "},
+}
+
+// unreadBound is Codex's bound in a test whose Codex may hang.
+const unreadBound = 300 * time.Millisecond
 
 // unreadableCodex installs the cask's Codex package whose bin/codex runs
-// script, and, where it hangs, bounds the version's answer at 500ms for the
-// test.
-func (m *machine) unreadableCodex(t *testing.T, script string, hangs bool) {
+// script, a package no pin holds, and bounds Codex's answer at unreadBound.
+func (m *machine) unreadableCodex(t *testing.T, script string) {
 	t.Helper()
-	write(t, m.withCodex(t, TestedCodex), "#!/bin/sh\n"+script, 0o755)
-	if hangs {
-		old := versionTimeout
-		t.Cleanup(func() { versionTimeout = old })
-		versionTimeout = 500 * time.Millisecond
-	}
+	m.unreadCodex(t, "#!/bin/sh\n"+script)
 }
 
-// A Codex whose version the pin cannot read, one printing a version with a
-// build suffix, of four parts, or in other words, a long line holding a
-// control character, one that fails, and one that does not answer within the
-// bound, is left out of the pin as an older one is, never the whole pin:
-// Claude Code, the sandbox runtime, and the interpreter pinned beside it, the
-// output naming what it printed, cut at 200 bytes and written out, or how it
-// failed, and the mend with the daemon's restart; `saasy pin` shows the rest
-// installed and says why Codex is left out. With --untested it is left out
-// the same way: TestAnUnreadableCodexIsLeftOutWithUntestedToo, since
-// --untested makes the Architect's proof, which takes a project's charter.
-func TestACodexWhoseVersionCannotBeReadIsLeftOut(t *testing.T) {
-	for _, c := range unreadableCodexes {
+// unreadCodex is unreadableCodex with the whole program.
+func (m *machine) unreadCodex(t *testing.T, program string) {
+	t.Helper()
+	write(t, m.withCodex(t, TestedCodex), program, 0o755)
+	old := codexTimeout
+	t.Cleanup(func() { codexTimeout = old })
+	codexTimeout = unreadBound
+}
+
+// A Codex that prints its version in another form, with a build suffix, of
+// four parts, in other words, or a long line holding a control character, is
+// left out of the pin as an older one is, never the whole pin, the tested
+// Codex the pin held dropped: Claude Code, the sandbox runtime, and the
+// interpreter pinned beside it, the output naming what it printed, cut at 200
+// bytes and written out, and the mend with the daemon's restart; `saasy pin`
+// shows the rest installed and says why Codex is left out. With --untested it
+// is left out the same way: TestACodexThatPrintsAnotherFormIsLeftOutWithUntestedToo,
+// since --untested makes the Architect's proof, which takes a project's
+// charter.
+func TestACodexThatPrintsAnotherFormIsLeftOut(t *testing.T) {
+	for _, c := range otherFormCodexes {
 		t.Run(c.name, func(t *testing.T) {
 			m := testedMachine(t)
-			m.unreadableCodex(t, c.script, c.hangs)
+			m.withCodex(t, TestedCodex)
+			if said, err := pinCommand(t, m, "set"); err != nil {
+				t.Fatalf("pin set of the tested Codex first: %v\n%s", err, said)
+			}
+			m.unreadableCodex(t, c.script)
 			said, err := pinCommand(t, m, "set")
 			for _, says := range []string{"Codex is left out of the pin", c.says, "so it counts as older than " + TestedCodex + ", the version this saasy was tested with", olderMend + "; " + restartMend} {
 				if err != nil || !strings.Contains(said, says) {
@@ -348,31 +478,32 @@ func TestACodexWhoseVersionCannotBeReadIsLeftOut(t *testing.T) {
 	m := testedMachine(t)
 	m.withCodex(t, TestedCodex)
 	ctx, cancel := context.WithCancel(t.Context())
-	m.finder.CodexVersion = func(ctx context.Context, _ string) (string, error) {
+	m.finder.CodexAnswer = func(ctx context.Context, _ string) (string, error) {
 		cancel()
 		return "", ctx.Err()
 	}
-	if _, leftOut, err := m.finder.Look(ctx); !errors.Is(err, context.Canceled) || leftOut != "" {
-		t.Errorf("Look cut short: %q, %v", leftOut, err)
+	if found, err := m.finder.Look(ctx, m.paths, nil); !errors.Is(err, context.Canceled) || found.LeftOut != "" || found.Unread != "" {
+		t.Errorf("Look cut short: %+v, %v", found, err)
 	}
 }
 
-// A `codex` on the PATH that cannot be followed to a file, and a package
-// holding something that is neither a file, a folder, nor a link, which
-// cannot be hashed, are left out of the pin, the rest pinned, each said with
-// the cask's install.
+// A `codex` on the PATH that cannot be followed to a file, a link to a pipe
+// that the real finder (exec.LookPath) passes, and a package holding
+// something that is neither a file, a folder, nor a link, which cannot be
+// hashed, are left out of the pin, the rest pinned, each said with the cask's
+// install.
 func TestACodexThePinCannotFollowOrHashIsLeftOut(t *testing.T) {
 	for name, c := range map[string]struct {
 		plant func(t *testing.T, m *machine, cask string)
 		says  string
 	}{
-		"a link to nothing": {func(t *testing.T, m *machine, _ string) {
-			link := filepath.Join(m.base, "bin", "codex")
-			if err := os.Remove(link); err != nil {
+		"a link to a pipe the real finder passes": {func(t *testing.T, m *machine, _ string) {
+			link, pipe := filepath.Join(m.base, "bin", "codex"), filepath.Join(m.base, "pipe", "codex")
+			if err := errors.Join(os.Remove(link), os.MkdirAll(filepath.Dir(pipe), 0o755), syscall.Mkfifo(pipe, 0o755), os.Chmod(pipe, 0o755), os.Symlink(pipe, link)); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(filepath.Join(m.base, "gone", "codex"), link); err != nil {
-				t.Fatal(err)
+			if _, err := exec.LookPath(link); err != nil {
+				t.Fatalf("the real finder refuses the plant: %v", err)
 			}
 		}, "the codex on the PATH cannot be followed to the file it runs"},
 		"a pipe in the package": {func(t *testing.T, _ *machine, cask string) {
@@ -529,7 +660,8 @@ func TestEveryMendOfAnOlderCodexNamesTheDaemonsRestart(t *testing.T) {
 func TestTheFloorIsSaidAsWhatIsKnown(t *testing.T) {
 	m := testedMachine(t)
 	m.withCodex(t, "0.177.3")
-	_, leftOut, err := m.finder.Look(t.Context())
+	found, err := m.finder.Look(t.Context(), m.paths, nil)
+	leftOut := found.LeftOut
 	if err != nil || leftOut == "" {
 		t.Fatalf("Look beside Codex 0.177.3: %q, %v", leftOut, err)
 	}
@@ -603,6 +735,12 @@ func pinJSON(t *testing.T, m *machine, args ...string) (string, error) {
 
 func pinRun(t *testing.T, m *machine, asJSON bool, args ...string) (string, error) {
 	t.Helper()
+	return pinRunIn(t.Context(), t, m, asJSON, args...)
+}
+
+// pinRunIn is pinRun with the command's context ctx.
+func pinRunIn(ctx context.Context, t *testing.T, m *machine, asJSON bool, args ...string) (string, error) {
+	t.Helper()
 	t.Setenv(config.EnvHome, m.paths.Root)
 	t.Setenv(config.EnvSession, "")
 	if _, err := os.Stat(m.paths.Config()); errors.Is(err, os.ErrNotExist) {
@@ -616,7 +754,7 @@ func pinRun(t *testing.T, m *machine, asJSON bool, args ...string) (string, erro
 	root := &cobra.Command{Use: "saasy", SilenceUsage: true, SilenceErrors: true}
 	RegisterCommands(root, &cli.Output{Stdout: &buf, Stderr: &buf, JSON: asJSON})
 	root.SetArgs(append([]string{"pin"}, args...))
-	root.SetContext(t.Context())
+	root.SetContext(ctx)
 	err := root.Execute()
 	return buf.String(), err
 }

@@ -85,6 +85,25 @@ func TestRunTakesACodexBuilder(t *testing.T) {
 	}
 }
 
+// A Codex Builder's run on a pin that names no Codex is refused before its
+// claim, naming the Codex to install, `saasy pin set`, and the daemon's
+// restart, since the daemon holds the ticket until it starts again, as it
+// does for an older pinned Codex; it is given no launcher.
+func TestACodexBuildersRunOnAPinWithNoCodexNamesTheInstallAndTheRestart(t *testing.T) {
+	t.Parallel()
+	d := &Driver{
+		Paths: config.Paths{Root: filepath.Join(t.TempDir(), ".saasy")}, Pin: &config.Pin{}, Codex: &fakeLauncher{},
+		Config:  &config.Config{Accounts: config.Accounts{config.ServerOpenAI: {"keyed": {Kind: config.AccountAPIKey, Secret: "TEAM_OPENAI_KEY"}}}},
+		Secrets: Secrets{Accounts: map[string]runner.Secret{"TEAM_OPENAI_KEY": "sk-proj-the-accounts-key-0123456789"}},
+	}
+	err := d.codexRun(t.Context(), "api", config.Builder{Harness: config.VendorCodex, Account: "keyed"})
+	for _, says := range []string{"the pin names no Codex", "install Codex " + pin.TestedCodex + " from Homebrew's cask, " + pin.CodexInstall, "run `saasy pin set`", "restart `saasy serve`, so that the tickets it held are taken"} {
+		if err == nil || !strings.Contains(err.Error(), says) || d.Launcher != nil {
+			t.Errorf("a Codex Builder's run on a pin with no Codex: %v, want it refused saying %q", err, says)
+		}
+	}
+}
+
 // pinnedCodexAt is a pin whose Codex is at version, its package in p's tools
 // folder where `saasy pin set` keeps one, at the pin's digest, as an earlier
 // saasy may have pinned it: pin.VerifyCodex passes it.

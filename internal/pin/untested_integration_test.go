@@ -405,16 +405,16 @@ func olderLeftOutWithUntested(t *testing.T, m *machine, version string) {
 	}
 }
 
-// --untested leaves out a Codex whose version cannot be read as it does an
-// older one, each row of TestACodexWhoseVersionCannotBeReadIsLeftOut's:
+// --untested leaves out a Codex that prints its version in another form as
+// it does an older one, each row of TestACodexThatPrintsAnotherFormIsLeftOut's:
 // Claude Code, the sandbox runtime, and the interpreter pinned once the
-// Architect's proof passes, said with what Codex printed or how it failed,
-// and the mend with the daemon's restart.
-func TestAnUnreadableCodexIsLeftOutWithUntestedToo(t *testing.T) {
-	for _, c := range unreadableCodexes {
+// Architect's proof passes, said with what Codex printed, and the mend with
+// the daemon's restart.
+func TestACodexThatPrintsAnotherFormIsLeftOutWithUntestedToo(t *testing.T) {
+	for _, c := range otherFormCodexes {
 		t.Run(testutil.ByForm(c.name), func(t *testing.T) {
 			m, _ := harnessMachine(t, TestedClaude)
-			m.unreadableCodex(t, c.script, c.hangs)
+			m.unreadableCodex(t, c.script)
 			finder = m.finder
 			said, err := command(t, "pin", "set", "--untested")
 			pinned := pinnedNow(t, m.paths)
@@ -427,6 +427,69 @@ func TestAnUnreadableCodexIsLeftOutWithUntestedToo(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// --untested keeps the tested Codex the pin held beside a new package whose
+// version is unread, each row of unreadCodexes, as with no flag
+// (TestAnUnreadCodexKeepsASoundPinAndDropsAnyOther): Claude Code, the sandbox
+// runtime, and the interpreter pinned once the Architect's proof passes, the
+// Codex kept as it was, said with how the ask failed and the run again.
+func TestAnUnreadCodexKeepsASoundPinWithUntestedToo(t *testing.T) {
+	for _, c := range unreadCodexes {
+		t.Run(testutil.ByForm(c.name), func(t *testing.T) {
+			m, record := harnessMachine(t, TestedClaude)
+			m.withCodex(t, TestedCodex)
+			finder = m.finder
+			if said, err := command(t, "pin", "set"); err != nil {
+				t.Fatal(testutil.Shown("pin set of the tested Codex first: %v\n%s", err, said))
+			}
+			held := pinnedNow(t, m.paths).Codex
+			m.unreadCodex(t, c.program)
+			finder = m.finder
+			said, err := command(t, "pin", "set", "--untested")
+			pinned := pinnedNow(t, m.paths)
+			if err != nil || pinned == nil || pinned.Codex == nil || *pinned.Codex != *held || pinned.Claude.Version != TestedClaude || len(testutil.HarnessCalls(t, record)) != 3 {
+				t.Fatal(testutil.Shown("pin set --untested beside %s: %v, %+v\n%s", c.name, err, pinned, said))
+			}
+			for _, says := range []string{c.says, ", so its version could not be read. The pin keeps Codex " + TestedCodex + ", as it held it: " + unreadMend} {
+				if !strings.Contains(said, says) {
+					t.Error(testutil.Shown("pin set --untested beside %s does not say %q:\n%s", c.name, says, said))
+				}
+			}
+		})
+	}
+}
+
+// --untested beside an untested Claude Code makes the Architect's proof
+// before it pins a newer Codex, whether that Codex is read, known by its
+// files (never started), or kept beside a new package whose version is
+// unread, each said untested by saasy.
+func TestANewerCodexReadKnownOrKeptBesideAnUntestedClaudeIsProven(t *testing.T) {
+	m, record := harnessMachine(t, "2.1.300")
+	m.withCodex(t, "0.177.5")
+	for _, c := range []struct{ name, says string }{
+		{"read", ""}, {"known by its files", ""}, {"kept", "The pin keeps Codex 0.177.5, as it held it"},
+	} {
+		starts := len(testutil.HarnessCalls(t, record))
+		switch c.name {
+		case "known by its files":
+			if err := os.Remove(filepath.Join(m.base, "codex-home")); err != nil {
+				t.Fatal(testutil.Shown("%v", err))
+			}
+		case "kept":
+			m.unreadCodex(t, unreadCodexes[0].program)
+		}
+		finder = m.finder
+		said, err := command(t, "pin", "set", "--untested")
+		pinned := pinnedNow(t, m.paths)
+		if err != nil || pinned == nil || pinned.Claude.Version != "2.1.300" || pinned.Codex == nil || pinned.Codex.Version != "0.177.5" || len(testutil.HarnessCalls(t, record)) != starts+3 ||
+			!strings.Contains(said, "untested by saasy: Codex is pinned at version 0.177.5") || !strings.Contains(said, c.says) {
+			t.Fatal(testutil.Shown("pin set --untested of a newer Codex %s beside Claude Code 2.1.300: %v, %+v\n%s", c.name, err, pinned, said))
+		}
+		if _, err := os.Lstat(filepath.Join(m.base, "codex-home")); c.name == "known by its files" && !os.IsNotExist(err) {
+			t.Error(testutil.Shown("Codex known by its files was started: %v", err))
+		}
 	}
 }
 

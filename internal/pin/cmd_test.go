@@ -2,6 +2,7 @@ package pin
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -106,6 +107,95 @@ func TestAPinThatFailsItsVerifyLeavesTheConfigAsItWas(t *testing.T) {
 	}
 }
 
+// pin set cut short writes nothing, each of its checks of its context found
+// out by rows of its own. Cancelled after the look, as Codex answers, it
+// copies nothing and leaves the config as it was, where the tested Codex
+// answered, which the copy would follow without the check, and where a newer
+// one did with no --untested, whose refusal would. Cancelled before the
+// write, as the pin is verified, it leaves the config as it was, and so where
+// the codex died first, its version unread, and the context was cancelled
+// only after the look.
+func TestAPinSetCutShortWritesNothing(t *testing.T) {
+	cancelInVerify := func(t *testing.T, cancel context.CancelFunc) {
+		old := verify
+		t.Cleanup(func() { verify = old })
+		verify = func(config.Paths, config.Pin) error {
+			cancel()
+			return nil
+		}
+	}
+	for name, cut := range map[string]func(t *testing.T, m *machine, cancel context.CancelFunc){
+		"after the look": func(_ *testing.T, m *machine, cancel context.CancelFunc) {
+			m.finder.CodexAnswer = func(context.Context, string) (string, error) {
+				cancel()
+				return "codex-cli " + TestedCodex, nil
+			}
+		},
+		"after the look, a newer Codex": func(_ *testing.T, m *machine, cancel context.CancelFunc) {
+			m.finder.CodexAnswer = func(context.Context, string) (string, error) {
+				cancel()
+				return "codex-cli 0.177.5", nil
+			}
+		},
+		"before the write": func(t *testing.T, _ *machine, cancel context.CancelFunc) { cancelInVerify(t, cancel) },
+		"before the write, the codex dying first": func(t *testing.T, m *machine, cancel context.CancelFunc) {
+			m.finder.CodexAnswer = func(context.Context, string) (string, error) {
+				return "", errors.New("failed (signal: interrupt)")
+			}
+			cancelInVerify(t, cancel)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := testedMachine(t)
+			mustPin(t, m)
+			m.withCodex(t, TestedCodex)
+			before, err := os.ReadFile(m.paths.Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cut(t, m, cancel)
+			said, err := pinRunIn(ctx, t, m, false, "set")
+			if after, _ := os.ReadFile(m.paths.Config()); !errors.Is(err, context.Canceled) || !bytes.Equal(before, after) {
+				t.Errorf("pin set cut short %s: %v\n%s\nthe config:\n%s", name, err, said, after)
+			}
+			if copied := tree(t, filepath.Join(m.paths.Tools(), "codex")); strings.HasPrefix(name, "after the look") && copied != "" {
+				t.Errorf("pin set cut short after the look copied Codex:\n%s", copied)
+			}
+		})
+	}
+}
+
+// pin set says the daemon's restart where the Codex it pins was not held at
+// that version: versions are compared as numbers, so one written two ways is
+// the same; another form is compared by its text.
+func TestCodexMovedComparesVersionsAsNumbers(t *testing.T) {
+	at := func(version string) *config.Pin { return &config.Pin{Codex: &config.PinnedTool{Version: version}} }
+	for _, c := range []struct {
+		before *config.Pin
+		now    string
+		moved  bool
+	}{
+		{at("0.177.4"), "0.177.04", false}, {at("00.177.4"), "0.177.4", false}, {at("0.177.4"), "0.177.5", true},
+		{at("0.177.4-alpha.2"), "0.177.4-alpha.2", false}, {at("0.177"), "0.177.4", true}, {&config.Pin{}, "0.177.4", true}, {nil, "0.177.4", true},
+	} {
+		if got := codexMoved(c.before, *at(c.now)); got != c.moved {
+			t.Errorf("Codex %s, then %s: moved %v, want %v", codexSaid(c.before), c.now, got, c.moved)
+		}
+	}
+	if codexMoved(at(TestedCodex), config.Pin{}) {
+		t.Error("a pin with no Codex moved Codex")
+	}
+}
+
+// codexSaid is a pin's Codex version for a message, "none" for none.
+func codexSaid(p *config.Pin) string {
+	if p == nil || p.Codex == nil {
+		return "none"
+	}
+	return p.Codex.Version
+}
+
 // `saasy pin` with no pin says there is none; with saasy's copy of the vendor
 // CLI changed, it names the problem and why.
 func TestSaasyPinSaysThereIsNoPinOrWhatFailsItsVerify(t *testing.T) {
@@ -138,6 +228,63 @@ func TestSaasyPinSaysWhatIsInstalledDiffersFromThePin(t *testing.T) {
 	said, err := pinCommand(t, m)
 	if err != nil || !strings.Contains(said, "what is installed differs from the pin") || strings.Contains(said, "the pin is what is installed") || !strings.Contains(said, "ok every pinned file is what it was") {
 		t.Errorf("saasy pin with the installed CLI changed: %v\n%s", err, said)
+	}
+}
+
+// `saasy pin` tells Codex's part of the pin by what `saasy pin set` would pin:
+// with no Codex pinned and an older one installed, which it would leave out,
+// the pin is what is installed, beside the "not pinned:" line; with no Codex
+// pinned and the tested one installed, what is installed differs, with the
+// real-CLI tests' mend; and with a Codex pinned and an older one installed
+// under another digest, or one whose version cannot be read, what is
+// installed differs, pointing at the "not pinned:" or the "unread:" line, with
+// no real-CLI tests' mend.
+func TestSaasyPinComparesCodexsPartAsPinSetWouldPinIt(t *testing.T) {
+	realCLI := "run the real-CLI tests on it before `saasy pin set` moves the pin to it"
+	leftOut := "not pinned: Codex is left out of what `saasy pin set` would pin"
+	for _, c := range []struct {
+		name      string
+		pinned    bool   // the tested Codex pinned before the installed one
+		installed string // the version of the Codex installed after, "" for one unread
+		says, not []string
+	}{
+		{"no Codex pinned and an older one installed", false, "0.164.0",
+			[]string{leftOut, "the pin is what is installed"}, []string{"differs from the pin", "real-CLI tests"}},
+		{"no Codex pinned and the tested one installed", false, TestedCodex,
+			[]string{"what is installed differs from the pin; " + realCLI}, []string{"the pin is what is installed", "not pinned:"}},
+		{"a Codex pinned and an older one installed", true, "0.164.0",
+			[]string{leftOut, "what is installed differs from the pin: the codex on the PATH is left out of what `saasy pin set` would pin, as the \"not pinned:\" line above says, with its mend"},
+			[]string{"the pin is what is installed", "real-CLI tests"}},
+		{"a Codex pinned and an unread one installed", true, "",
+			[]string{"unread: Codex ", "what is installed differs from the pin: the codex on the PATH is no package the pin holds, and its version could not be read, as the \"unread:\" line above says, with its mend"},
+			[]string{"the pin is what is installed", "real-CLI tests"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := testedMachine(t)
+			if c.pinned {
+				m.withCodex(t, TestedCodex)
+			}
+			mustPin(t, m)
+			if c.installed == "" {
+				m.unreadCodex(t, unreadCodexes[0].program)
+			} else {
+				m.withCodex(t, c.installed)
+			}
+			said, err := pinCommand(t, m)
+			if err != nil {
+				t.Fatalf("saasy pin: %v\n%s", err, said)
+			}
+			for _, s := range c.says {
+				if !strings.Contains(said, s) {
+					t.Errorf("saasy pin does not say %q:\n%s", s, said)
+				}
+			}
+			for _, s := range c.not {
+				if strings.Contains(said, s) {
+					t.Errorf("saasy pin says %q:\n%s", s, said)
+				}
+			}
+		})
 	}
 }
 
