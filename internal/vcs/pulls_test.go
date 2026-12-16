@@ -94,6 +94,50 @@ func TestNothingIsRemovedThroughALinkAtThePullsFolder(t *testing.T) {
 	}
 }
 
+// The removal of a shadow's folder removes nothing through a link at the
+// pulls folder or at its shadows folder, where the link leads, and says so;
+// with both folders of their own it removes the shadow's folder whole, and
+// one that is not there is no error. The merge's and the sweep's half is
+// daemon's test of this name.
+func TestNothingIsRemovedThroughALinkAtTheShadowsFolder(t *testing.T) {
+	for _, at := range []string{"pulls", ShadowsDir} {
+		elsewhere, pulls := t.TempDir(), filepath.Join(t.TempDir(), "pulls")
+		link, held := pulls, filepath.Join(elsewhere, ShadowsDir, "ex-3f9a1c2", HistoryDir)
+		if at == ShadowsDir {
+			if err := os.Mkdir(pulls, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link, held = filepath.Join(pulls, ShadowsDir), filepath.Join(elsewhere, "ex-3f9a1c2", HistoryDir)
+		}
+		if err := os.MkdirAll(held, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere, link); err != nil {
+			t.Fatal(err)
+		}
+		err := RemovePulls(filepath.Join(pulls, ShadowsDir, "ex-3f9a1c2"))
+		if err == nil || !strings.Contains(err.Error(), "nothing is removed: "+link+" is not a folder of its own") {
+			t.Errorf("RemovePulls through a link at %s: %v", at, err)
+		}
+		if _, err := os.Lstat(held); err != nil {
+			t.Errorf("the folder the link at %s leads to lost the shadow's folder: %v", at, err)
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "pulls", ShadowsDir, "ex-3f9a1c2")
+	if err := os.MkdirAll(filepath.Join(dir, HistoryDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemovePulls(dir); err != nil {
+		t.Errorf("RemovePulls of a shadow's folder: %v", err)
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the shadow's folder is there: %v", err)
+	}
+	if err := RemovePulls(dir); err != nil {
+		t.Errorf("RemovePulls of a shadow's folder that is not there: %v", err)
+	}
+}
+
 // A later round's copy takes the pull request's text of the ticket's newest
 // copy that holds one, and none where no copy does.
 func TestARoundsCopyTakesTheNewestCopysText(t *testing.T) {

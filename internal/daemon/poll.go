@@ -615,8 +615,9 @@ func (s *server) pollFailed(err error, name, url, msg string, tick *pollTick, at
 // caught the same way. The record written done names no failure, whatever
 // the record read carried: a round whose session the machine cut short
 // leaves a failed record with the pull request on it, which the poll watches
-// as any other. Once the move is written, the ticket's copies for the reads
-// are removed (removePulls).
+// as any other. Once the move is written, the ticket's copies for the reads,
+// and its shadow's, are removed where its shadow keeps them not
+// (removePulls).
 func (s *server) pollMerged(ctx context.Context, w watch, pr codehost.PullState, attrs []any) {
 	rec := *w.rec
 	rec.MergedCommit, rec.Failure = pr.MergeCommit, nil
@@ -626,7 +627,7 @@ func (s *server) pollMerged(ctx context.Context, w watch, pr codehost.PullState,
 	comment := fmt.Sprintf("merged as `%s` by `%s` at `%s`", orUnknown(pr.MergeCommit), orUnknown(pr.MergedBy), timeOrUnknown(pr.MergedAt))
 	if s.pollMove(ctx, w, ticket.StatusDone, comment, &rec, attrs) {
 		s.log.Info("the pull request was merged; the ticket is done", append(attrs, "commit", pr.MergeCommit, "by", pr.MergedBy, "at", timeOrUnknown(pr.MergedAt))...)
-		s.removePulls(w.t.ID, attrs)
+		s.removePulls(w.t, attrs)
 	}
 }
 

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
 // EnvHome overrides the config root. Tests and scratch runs set it; normal
@@ -370,9 +372,10 @@ func (p Paths) Checkout(project, repo string) string {
 func (p Paths) Mirror(project string) string { return filepath.Join(p.Project(project), "mirror") }
 
 // Pulls is the parent of what a run leaves for the reads of its pull request,
-// one folder per ticket named by its ID (PullsOf), and nothing else at its
-// top: the Architect's session is handed it to read alone, and the harness
-// takes up a .claude folder at the top of a folder it is handed.
+// one folder per ticket named by its ID (PullsOf), and of ShadowPulls, and
+// nothing else at its top: the Architect's session is handed it to read
+// alone, and the harness takes up a .claude folder at the top of a folder it
+// is handed.
 func (p Paths) Pulls(project string) string { return filepath.Join(p.Project(project), "pulls") }
 
 // PullsOf is one ticket's folder under Pulls: a copy of each verified commit
@@ -380,6 +383,21 @@ func (p Paths) Pulls(project string) string { return filepath.Join(p.Project(pro
 // ticket's history beside them (vcs.BuilderRepo.ForReads).
 func (p Paths) PullsOf(project, ticket string) string {
 	return filepath.Join(p.Pulls(project), ticket)
+}
+
+// ShadowPulls is the folder under Pulls of what shadows leave for their
+// grades, one folder per shadowed ticket named by its ID (ShadowPullsOf), and
+// nothing else at its top.
+func (p Paths) ShadowPulls(project string) string {
+	return filepath.Join(p.Pulls(project), vcs.ShadowsDir)
+}
+
+// ShadowPullsOf is one ticket's folder under ShadowPulls: the copy of the
+// verified commit of its shadow that ended done, with the pull request it
+// would have opened, and its history beside it, apart from the ticket's own
+// folder, which the reads of the real pull request read.
+func (p Paths) ShadowPullsOf(project, ticket string) string {
+	return filepath.Join(p.ShadowPulls(project), ticket)
 }
 
 // Runs is the parent of per-run working directories (settings, transcripts,

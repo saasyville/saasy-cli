@@ -14,8 +14,9 @@ import (
 // start. It is the run context's deadline, so every stage that honours the
 // context honours it as it honours an interrupt: the session by the launcher's
 // stop, a gate command by its own, a git call by its context. The records
-// writes are not cut short by it (attempt.records). The daemon's backstop is
-// for a run that does not end at its bound all the same.
+// writes are not cut short by it (attempt.records), nor a shadow's copy for
+// its grade, made once its record reads done (shadowBound). The daemon's
+// backstop is for a run that does not end at its bound all the same.
 //
 // The deadline is the monotonic clock's, which stands still while a Mac
 // sleeps, and the time rule of the recovery fails a run by

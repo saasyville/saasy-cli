@@ -208,3 +208,60 @@ func TestACallNamingAKeyTwiceIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A shadow's comment on its own ticket is kept whole in the run's summary
+// file, by its place among the filings and the filing kept there, the last
+// one replacing an earlier; a comment on another ticket leaves it as it was,
+// and one refused at the filings' count replaces it with the refusal.
+func TestAShadowKeepsItsLastCommentOnItsTicketWhole(t *testing.T) {
+	b, tk := fixture(t)
+	own := tk["own"].ID
+	b.Run.Builder, b.Shadow = "web", true
+	webs, err := b.Service.Create(t.Context(), ticket.Ticket{Type: ticket.TypeNote, To: "web", Title: "a note to web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("a word ", 1500)
+	for _, args := range []string{`{"id":"` + own + `","text":"first"}`, `{"id":"` + own + `","text":"` + long + `"}`, `{"id":"` + webs.ID + `","text":"another's"}`} {
+		result(t, b.Handle(t.Context(), call(ToolTicketComment, args)), new(ticket.Ticket))
+	}
+	kept, _ := ReadFilings(filepath.Dir(b.Folders.Dir))
+	if got, err := ReadSummary(filepath.Dir(b.Folders.Dir)); err != nil || got == nil || got.Text != long || got.Filing != 1 || !got.Of(kept) {
+		t.Errorf("the summary kept: %+v, %v; want the second comment whole, at its place", got, err)
+	}
+	for ; len(kept) < ticket.MaxFilings; kept = append(kept, ticket.RunFiling{}) {
+		if err := b.Folders.keepFiling(ticket.RunFiling{Tool: ToolNoteSend, Args: "{}"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refusal(t, b.Handle(t.Context(), call(ToolTicketComment, `{"id":"`+own+`","text":"one too many"}`)), "as many as its record holds")
+	if got, err := ReadSummary(filepath.Dir(b.Folders.Dir)); err != nil || got == nil || !got.Refused || got.Text != "" {
+		t.Errorf("the summary after a comment refused at the count: refused %v, %v; want the refusal", got != nil && got.Refused, err)
+	}
+}
+
+// A shadow's comment on its own ticket whose summary cannot be written, the
+// bridge's folder closed to writes, is refused, and neither the summary file
+// nor the filings file changes.
+func TestAShadowsCommentWhoseSummaryCannotBeWrittenIsRefused(t *testing.T) {
+	b, tk := fixture(t)
+	own := tk["own"].ID
+	b.Run.Builder, b.Shadow = "web", true
+	result(t, b.Handle(t.Context(), call(ToolTicketComment, `{"id":"`+own+`","text":"first"}`)), new(ticket.Ticket))
+	read := func() (got []string) {
+		for _, name := range []string{SummaryFile, FilingsFile} {
+			raw, _ := os.ReadFile(filepath.Join(b.Folders.Dir, name))
+			got = append(got, string(raw))
+		}
+		return got
+	}
+	before := read()
+	if err := os.Chmod(b.Folders.Dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(b.Folders.Dir, 0o700) })
+	refusal(t, b.Handle(t.Context(), call(ToolTicketComment, `{"id":"`+own+`","text":"second"}`)), "the comment could not be kept on the shadow run's record, so nothing was done")
+	if after := read(); before[0] == "" || before[1] == "" || after[0] != before[0] || after[1] != before[1] {
+		t.Errorf("the files before the refusal %q, after it %q", before, after)
+	}
+}

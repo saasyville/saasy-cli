@@ -32,7 +32,13 @@ const (
 	reasonGone = "the run's process is gone"
 	// deadPast is how long past its bound a run is dead on any machine: more
 	// than the backstop's kill, backstopGrace and childStopBound past the
-	// bound, after which a run that ends itself has ended.
+	// bound, by which a run the daemon started has ended. A shadow run by
+	// hand, with no backstop, may go on past it making its copy for its grade
+	// (internal/run/shadow.go), within the copy's own bound, once its record
+	// reads done: where the records took that end, no judgement of a dead run
+	// takes it up; where this machine's copy alone kept it, the records read
+	// it in_progress still, and another machine's daemon fails it once its
+	// bound and this one have passed, its copy perhaps still being made.
 	deadPast = 30 * time.Minute
 	// groupPoll is how often a session's group is looked at during its grace.
 	groupPoll = 100 * time.Millisecond

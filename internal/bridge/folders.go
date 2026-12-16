@@ -42,6 +42,10 @@ const (
 	// and acknowledgements it answered in place of the board, for the run
 	// command to read into the shadow's record.
 	FilingsFile = "filings.json"
+	// SummaryFile is where a shadow run's broker keeps its Builder's last
+	// comment on its own ticket whole, its summary, which the filings file
+	// keeps cut, for the pull request the shadow would have opened.
+	SummaryFile = "summary.json"
 	// TrippedFile is left by the broker once the run's calls cap has tripped:
 	// the proxy reads it and answers further calls itself instead of waiting
 	// for answers that will not come.
@@ -422,14 +426,19 @@ func (f Folders) keepFiling(filing ticket.RunFiling) error {
 	if len(kept) >= ticket.MaxFilings {
 		return fmt.Errorf("the shadow run has kept %d filings, comments, and acknowledgements, as many as its record holds", ticket.MaxFilings)
 	}
-	if runes := []rune(filing.Args); len(runes) > ticket.MaxFilingArgs {
-		filing.Args = string(runes[:ticket.MaxFilingArgs]) + "..."
-	}
-	raw, err := json.Marshal(append(kept, filing))
+	raw, err := json.Marshal(append(kept, keptAs(filing)))
 	if err != nil {
 		return err
 	}
 	return replaceWhole(f.Dir, FilingsFile, raw)
+}
+
+// keptAs is filing as keepFiling keeps it, its arguments cut.
+func keptAs(filing ticket.RunFiling) ticket.RunFiling {
+	if runes := []rune(filing.Args); len(runes) > ticket.MaxFilingArgs {
+		filing.Args = string(runes[:ticket.MaxFilingArgs]) + "..."
+	}
+	return filing
 }
 
 // ReadFilings returns what a shadow run's broker kept (keepFiling), none
@@ -448,6 +457,73 @@ func ReadFilings(runDir string) ([]ticket.RunFiling, error) {
 		return nil, fmt.Errorf("the shadow run's filings file cannot be read as at most %d filings (%v)", ticket.MaxFilings, err)
 	}
 	return kept, nil
+}
+
+// Summary is the last comment a shadow's Builder made on its own ticket:
+// Text whole, Filing its place among the run's filings (keepFiling), and
+// Digest the filing it was kept for there (FilingDigest). Refused, with no
+// text, says instead that the last such comment was refused at the filings'
+// count.
+type Summary struct {
+	Filing  int    `json:"filing"`
+	Digest  string `json:"digest,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Refused bool   `json:"refused,omitempty"`
+}
+
+// Of reports whether filings hold at s's place the very comment s was kept
+// for: a place another filing took, the comment's own not kept, vouches for
+// nothing.
+func (s Summary) Of(filings []ticket.RunFiling) bool {
+	return s.Filing >= 0 && s.Filing < len(filings) && filings[s.Filing].Tool == ToolTicketComment && FilingDigest(filings[s.Filing]) == s.Digest
+}
+
+// FilingDigest is a digest of filing as the filings file keeps it, its tool
+// and its arguments; a tool's name holds no newline.
+func FilingDigest(filing ticket.RunFiling) string {
+	sum := sha256.Sum256([]byte(filing.Tool + "\n" + filing.Args))
+	return hex.EncodeToString(sum[:])
+}
+
+// writeSummary keeps text, a comment of a shadow's Builder on its own ticket
+// made by the call filing, whole in the summary file, replacing an earlier
+// one, before the comment is kept among the filings: by the place it takes
+// there and the filing kept at it (Summary.Of). Where keepFiling refuses the
+// comment for the count, the file says the refusal instead, and no earlier
+// comment stands for the last.
+func (f Folders) writeSummary(text string, filing ticket.RunFiling) error {
+	kept, err := ReadFilings(filepath.Dir(f.Dir))
+	if err != nil {
+		return err
+	}
+	s := Summary{Filing: len(kept), Digest: FilingDigest(keptAs(filing)), Text: text}
+	if len(kept) >= ticket.MaxFilings {
+		s = Summary{Filing: len(kept), Refused: true}
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return replaceWhole(f.Dir, SummaryFile, raw)
+}
+
+// ReadSummary returns the last comment a shadow's Builder made on its own
+// ticket (writeSummary), nil where it made none. The run command calls it
+// after the session; the file is the broker's own, read as a plain file
+// within the bound a call's text has, escaped.
+func ReadSummary(runDir string) (*Summary, error) {
+	raw, err := safefs.Read(filepath.Join(FoldersIn(runDir).Dir, SummaryFile), 6*MaxCall+256)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var s Summary
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, fmt.Errorf("the shadow run's summary file cannot be read: %w", err)
+	}
+	return &s, nil
 }
 
 // replaceWhole writes content to dir/name whole, replacing what is there.

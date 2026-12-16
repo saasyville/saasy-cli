@@ -1880,14 +1880,6 @@ func (d *Driver) judge(a *attempt, j judged, filed *ticket.Ticket, summary strin
 		}
 		return d.keepPull(a, j, change)
 	}
-	// The places on this machine a pull request must not name, each also by
-	// the path its files really have: the gate names its files that way.
-	hidden := []Hidden{{repo.Clone, "<clone>"}}
-	for dir, as := range map[string]string{repo.Clone: "<clone>", j.runDir: "<run>", j.home: "~"} {
-		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
-			hidden = append(hidden, Hidden{real, as})
-		}
-	}
 	pr := codehost.PullRequest{
 		Repo: j.hostRepo, Head: br.Name, Base: baseBranch, Title: Title(filed),
 		Body: Body(Summary{
@@ -1895,7 +1887,7 @@ func (d *Driver) judge(a *attempt, j judged, filed *ticket.Ticket, summary strin
 			BuilderSummary: summary,
 			Gate:           report, Contract: change, Denials: j.denials, DenialsOrMore: j.denialsOrMore,
 			Model: j.model, Effort: j.effort, Turns: j.turns, CostUSD: j.costUSD, CostEquivalent: j.equivalent,
-			RunDir: j.runDir, Home: j.home, Hidden: hidden, Weaker: j.rule.weaker, Apple: j.apple.On(),
+			RunDir: j.runDir, Home: j.home, Hidden: hiddenPlaces(repo.Clone, j.runDir, j.home), Weaker: j.rule.weaker, Apple: j.apple.On(),
 			Uncommitted: rec.Uncommitted, Ended: j.ended, Level: rec.PRLevel, TicketLevel: rec.Level,
 			Statements: rec.Statements, Change: j.change,
 		}),
@@ -1974,6 +1966,20 @@ func (d *Driver) judge(a *attempt, j judged, filed *ticket.Ticket, summary strin
 	}
 	res.Status, res.PRURL = ticket.StatusInReview, opened.URL
 	return afterPull(a, j, change, opened.URL)
+}
+
+// hiddenPlaces are the places on this machine a pull request must not name
+// besides the run directory and the home directory, which Summary names
+// itself: the Builder's clone, and each of the three by the path its files
+// really have, since the gate names its files that way.
+func hiddenPlaces(clone, runDir, home string) []Hidden {
+	hidden := []Hidden{{clone, "<clone>"}}
+	for dir, as := range map[string]string{clone: "<clone>", runDir: "<run>", home: "~"} {
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+			hidden = append(hidden, Hidden{real, as})
+		}
+	}
+	return hidden
 }
 
 // afterPull is what a run does once its ticket is in_review with the pull
@@ -2365,11 +2371,13 @@ func (d *Driver) keepPull(a *attempt, j judged, change gate.ContractChange) (Res
 // must be the run's base branch, since a pull request into another is
 // nothing anyone reads; text is the pull request's title and body as this run
 // opened it, nil for one it keeps, whose copy takes the ticket's earlier
-// copy's (vcs.PullText), since a round writes none. A copy or a history not
-// made is never the run's failure, and the Chief fetches the branch as
-// before: it returns the lines the ticket's comment adds for them, after its
-// others and before keepPull's notes of what the pull request was not told,
-// each said as a warning too, "" where everything was made.
+// copy's (vcs.PullText), since a round writes none. A run whose context has
+// ended, by its time limit or a stop, makes none, and says which (stopped). A
+// copy or a history not made is never the run's failure, and the Chief
+// fetches the branch as before: it returns the lines the ticket's comment
+// adds for them, after its others and before keepPull's notes of what the
+// pull request was not told, each said as a warning too, "" where everything
+// was made.
 //
 // The pulls folder is project add's and the daemon's start's to make, and a
 // run writes into it where it is there: a project added before the folder
@@ -2385,6 +2393,10 @@ func (d *Driver) forReads(a *attempt, j judged, base string, text []byte) string
 		untold("No copy of commit %s was made for the reads: the host answers the pull request's base as %s, not %s.", commit, baseNamed(base, a.secrets), baseBranch)
 		return said
 	}
+	if a.ctx.Err() != nil {
+		untold("No copy of commit %s and no history were made for the reads: %s.", commit, stopped(a.ctx))
+		return said
+	}
 	dir := d.Paths.PullsOf(d.Project, j.ticket.ID)
 	if text == nil {
 		text = vcs.PullText(dir)
@@ -2395,15 +2407,25 @@ func (d *Driver) forReads(a *attempt, j judged, base string, text []byte) string
 		return said
 	}
 	if made.History != nil {
-		untold("The ticket's history for the reads was not made or grown with commit %s: %v.", commit, made.History)
+		untold("The ticket's history for the reads was not made or grown with commit %s: %v.", commit, readsSaid(a.ctx, made.History))
 	}
 	switch {
 	case made.Copy != nil:
-		untold("No copy of commit %s was made for the reads: %v.", commit, made.Copy)
+		untold("No copy of commit %s was made for the reads: %v.", commit, readsSaid(a.ctx, made.Copy))
 	case !made.Kept && text == nil:
 		untold("The copy of commit %s for the reads holds no %s: neither this run's text nor an earlier copy's was found.", commit, vcs.CopyText)
 	}
 	return said
+}
+
+// readsSaid is err, why a copy or a history for the reads was not made, as a
+// run says it: one a stop of ctx ended (vcs.ErrStopped) by the stop, in
+// stopped's words.
+func readsSaid(ctx context.Context, err error) any {
+	if errors.Is(err, vcs.ErrStopped) {
+		return stopped(ctx)
+	}
+	return err
 }
 
 // baseNamed is the host's name of a pull request's base as a run says it:

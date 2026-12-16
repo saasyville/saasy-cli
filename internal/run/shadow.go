@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,7 +36,9 @@ import (
 // and a pass pushes shadow/<builder>/<ticket>, once. Its record, attempt
 // shadow and shadow_of the real run, stands in_progress while it runs and ends
 // done once the gate passed and the branch was pushed, blocked where the
-// session declared it could not go on, and failed otherwise. One attempt and
+// session declared it could not go on, and failed otherwise; a shadow done
+// leaves, as its last act, a copy of its verified commit for its grade
+// (shadowCopy), and one failed or blocked none. One attempt and
 // no round: a try a real run's table would send again is tried again by the
 // daemon, counted from the shadow's own records (ShadowTries).
 func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
@@ -122,13 +125,11 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		limits = *shadowed.Limits
 	}
 	limits = limits.WithDefaults()
-	ctx, cancel, err := bound(ctx, started, t, limits)
+	ctx, copying, stop, cancel, err := shadowBound(ctx, started, t, limits)
 	if err != nil {
 		return refuse("%v", err)
 	}
 	defer cancel()
-	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
 	repoName, err := vcs.RepoName(builder.Remote)
 	if err != nil {
 		return res, err
@@ -486,10 +487,118 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		return a.shadowEnd(StagePush, err.Error())
 	}
 	rec.Pushed = true
+	// The pull request the shadow would have opened, composed as a real run's
+	// is (judge), before its clone is gone: the body hides the clone by the
+	// path its files really have too.
+	ran := model
+	if session.Model != "" {
+		ran = session.Model
+	}
+	summary, unread := shadowSummary(runDir, rec.Filings)
+	title, body := Title(t), Body(Summary{
+		Ticket: t.ID, RunID: runID, Builder: name, BuilderSummary: summary, Shadow: true, SummaryUnread: unread,
+		Gate:     report,
+		Contract: gate.ContractChange{Producer: name, Consumers: builder.Consumers, Files: report.ContractFiles, Ticket: t.ID, RunID: runID},
+		Denials:  len(session.Denials), Model: ran, Effort: effort, Turns: session.Turns, CostUSD: session.CostUSD, CostEquivalent: rec.CostEquivalent(),
+		RunDir: runDir, Home: home, Hidden: hiddenPlaces(repo.Clone, runDir, home), Weaker: rule.weaker, Apple: apple.On(),
+		Uncommitted: rec.Uncommitted, Level: rec.PRLevel, TicketLevel: rec.Level, Statements: rec.Statements, Change: changeIDs(t, rows),
+	})
 	if err := repo.RemoveClone(); err == nil {
 		res.Clone = ""
 	}
-	return a.shadowEnd("", "")
+	// Its record reads done before the copy, whether the records' write took
+	// it or this machine's copy alone kept it: a shadow's branch is pushed
+	// once, so a shadow that died during a copy made before would be failed
+	// and refused at its push on every try, where now it loses its copy
+	// alone.
+	_, err = a.shadowEnd("", "")
+	d.shadowCopy(copying, a, repo, collected, title, body)
+	return res, err
+}
+
+// shadowBound makes, from given, the context a shadow was handed, the two it
+// runs on: ctx, given bounded at the shadow's time limit (bound), with stop,
+// which ends it at the wall clock's (pastBound); and copying, the context its
+// copy for its grade runs on once its record reads done (shadowCopy), given
+// itself, so that every stop ends the copy, whenever it comes, before the
+// time limit or after it, and the time limit, which may have passed by then,
+// never does.
+func shadowBound(given context.Context, started time.Time, t *ticket.Ticket, limits config.Limits) (ctx, copying context.Context, stop context.CancelCauseFunc, cancel context.CancelFunc, err error) {
+	bounded, cancelBound, err := bound(given, started, t, limits)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	ctx, stop = context.WithCancelCause(bounded)
+	return ctx, given, stop, func() {
+		stop(nil)
+		cancelBound()
+	}, nil
+}
+
+// shadowCopy is a shadow's last act, once its record reads done: where the
+// project's pulls folder is there, the copy of its verified commit for its
+// grade and its history (vcs.BuilderRepo.ForReads), in its ticket's folder
+// under the pulls folder's shadows folder, apart from the ticket's own, which
+// the reads of the real pull request read. The copy's pull-request.md is
+// title and body, the pull request the shadow would have opened, searched
+// for the run's secrets as a real run's is before it opens one, and left out
+// where the search finds one. The copy runs on ctx, which no time limit of
+// the shadow's ends and every stop does (shadowBound), within the copy's own
+// bound; a stop come before it makes none, and a stop before it or during it
+// is said in stopped's words (readsSaid). No host is asked anything. What is
+// not made is a warning of the shadow's, never its failure: its record, done
+// already, and its ticket are not touched for it.
+func (d *Driver) shadowCopy(ctx context.Context, a *attempt, repo vcs.BuilderRepo, c vcs.Collected, title, body string) {
+	if _, err := os.Lstat(d.Paths.Pulls(d.Project)); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	commit := shortCommit(c.Tip)
+	say := func(format string, args ...any) {
+		a.warn("%s", redact(printable(fmt.Sprintf(format, args...)), a.secrets))
+	}
+	text := []byte(title + "\n\n" + body)
+	if hits := scanText(title+"\n"+body, a.secrets); len(hits) > 0 {
+		text = nil
+		say("The copy of the shadow's commit %s for its grade holds no %s: the pull request's text was not written: %s. Make a new secret.", commit, vcs.CopyText, describeHits(hits))
+	}
+	if ctx.Err() != nil {
+		say("No copy of the shadow's commit %s and no history were made for its grade: %s.", commit, stopped(ctx))
+		return
+	}
+	made := repo.ForReads(ctx, c, d.Paths.ShadowPullsOf(d.Project, c.Branch.Ticket), text)
+	if made.Refused != nil {
+		say("No copy of the shadow's commit %s and no history were made for its grade: %v.", commit, made.Refused)
+		return
+	}
+	if made.History != nil {
+		say("The shadow's history for its grade was not made or grown with commit %s: %v.", commit, readsSaid(ctx, made.History))
+	}
+	if made.Copy != nil {
+		say("No copy of the shadow's commit %s was made for its grade: %v.", commit, readsSaid(ctx, made.Copy))
+	}
+}
+
+// shadowSummary is the summary of the pull request a shadow would have
+// opened: the last comment its Builder made on its own ticket during the
+// shadow, whole, as its bridge kept it in runDir (bridge.ReadSummary), and
+// never as its record's filings keep it, cut. It is "" where the Builder made
+// none; unread says why that comment cannot be read, where it cannot, its
+// file unread, its place among the shadow's filings holding not the comment
+// it was kept for (bridge.Summary.Of), or the comment refused at the
+// filings' count, and no earlier comment stands in for it.
+func shadowSummary(runDir string, filings []ticket.RunFiling) (text, unread string) {
+	s, err := bridge.ReadSummary(runDir)
+	switch {
+	case err != nil:
+		return "", err.Error()
+	case s == nil:
+		return "", ""
+	case s.Refused:
+		return "", fmt.Sprintf("it was refused, as the shadow run had kept %d filings, comments, and acknowledgements, as many as its record holds", ticket.MaxFilings)
+	case !s.Of(filings):
+		return "", "the shadow's record does not keep the comment where its text was kept"
+	}
+	return s.Text, ""
 }
 
 // shadowEnd ends a shadow run: failed at stage, with reason,

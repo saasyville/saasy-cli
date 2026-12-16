@@ -89,7 +89,9 @@ type Broker struct {
 	// acknowledgement is checked and capped as a real run's, answered with
 	// what it would have given, and kept, the tool and its arguments, in the
 	// run's filings file (FilingsFile), never written to the board. The run's
-	// own ticket, another Builder's, is its own to comment on. SeenBefore is
+	// own ticket, another Builder's, is its own to comment on, its last
+	// comment there kept whole in SummaryFile as well, or its refusal at the
+	// filings' count said there. SeenBefore is
 	// when the real run it shadows started: the run's own ticket, in every
 	// answer, holds only the comments written before it (shown), as the real
 	// run first saw it.
@@ -584,6 +586,11 @@ func (b *Broker) dispatch(ctx context.Context, c Call) (any, error) {
 		if b.Shadow {
 			t = b.shown(t)
 			t.Comments = append(t.Comments, ticket.Comment{Author: b.Service.Actor, At: time.Now().UTC(), Text: a.Text, Run: b.Run.RunID})
+			if t.ID == b.Run.Ticket {
+				if err := b.Folders.writeSummary(a.Text, ticket.RunFiling{Tool: c.Tool, Args: string(c.Args)}); err != nil {
+					return nil, fmt.Errorf("the comment could not be kept on the shadow run's record, so nothing was done: %v", err)
+				}
+			}
 			return b.kept(c, t)
 		}
 		return b.Service.Comment(ctx, t.ID, a.Text)

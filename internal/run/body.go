@@ -27,6 +27,12 @@ type Summary struct {
 	// BuilderSummary is the summary the Builder posted on its ticket during
 	// this run (BuilderSummary), or "" when it posted none.
 	BuilderSummary string
+	// Shadow is set for the pull request a shadow would have opened, whose
+	// Builder's comments are kept in its run's folder and never reach the
+	// ticket; SummaryUnread is why its last comment, its summary, cannot be
+	// read there, where it cannot (shadowSummary).
+	Shadow        bool
+	SummaryUnread string
 	// Gate is the gate's report; a pull request is opened only for one that
 	// passed.
 	Gate gate.Report
@@ -166,7 +172,13 @@ func Body(s Summary) string {
 		b.WriteString(aboveLine(s.Level, s.TicketLevel) + "\n\n")
 	}
 	b.WriteString("## Builder's summary\n\n")
-	if text := strings.TrimSpace(s.BuilderSummary); text == "" {
+	rest := "on the ticket"
+	if s.Shadow {
+		rest = "in the shadow's run folder"
+	}
+	if text := strings.TrimSpace(s.BuilderSummary); s.SummaryUnread != "" {
+		fmt.Fprintf(&b, "The Builder's last comment on the ticket during this run cannot be read: %s.\n\n", s.placeless(s.SummaryUnread))
+	} else if text == "" {
 		if again {
 			fmt.Fprintf(&b, "The Builder posted no summary on the ticket during run `%s`, whose session made the commit.\n\n", inline(session))
 		} else {
@@ -176,7 +188,7 @@ func Body(s Summary) string {
 		// The Builder's words, with nothing changed but the places on this
 		// machine they may name: a session knows its clone's path.
 		fmt.Fprintf(&b, "Written by the session of `%s`, shown as text. The risk levels in it are the Builder's own rating of its files (`risk-levels.md`).\n\n", inline(s.Builder))
-		b.WriteString(fenced(clipRunes(s.placeless(text), maxBuilderSummary, "\n[the summary is longer; the rest is on the ticket]")))
+		b.WriteString(fenced(clipRunes(s.placeless(text), maxBuilderSummary, "\n[the summary is longer; the rest is "+rest+"]")))
 		b.WriteString("\n")
 	}
 	b.WriteString(s.statements())

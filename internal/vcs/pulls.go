@@ -27,10 +27,17 @@ import (
 // in tree/ and the pull request's text; and the ticket's history in git/. The
 // Architect's session and its readers read them and write neither, and no
 // code host's credential is in either: they read the change from here in
-// place of a person's checkout of the branch.
+// place of a person's checkout of the branch. A shadow that ends done leaves
+// the same, a copy of its verified commit and a history of its own, in its
+// ticket's folder under the pulls folder's ShadowsDir, apart from the
+// ticket's own folder, which the reads of the real pull request read.
 
 // The names in a ticket's folder and in a commit's copy.
 const (
+	// ShadowsDir is the folder at the pulls folder's top that holds a folder
+	// per shadowed ticket, named by its ID, as the pulls folder does per
+	// ticket: no ticket's ID is this name, since every ID holds a hyphen.
+	ShadowsDir = "shadows"
 	// HistoryDir is the ticket's history, a bare repository.
 	HistoryDir = "git"
 	// CopyTree is the commit's files in a copy, CopyText the pull request's
@@ -113,11 +120,16 @@ type ForReads struct {
 // ticket's history with it, text being the pull request's title and body,
 // left out where nil. It reads the daemon checkout and nothing of the
 // Builder's clone, and only the commit Collect verified, built on its base
-// (verified). Nothing is made unless the pulls folder, dir's parent, is a
-// folder of its own, no link; the ticket's folder is made where it is
-// missing, and must be one too. The history and the copy are made within
-// readsBound, held by the wall clock as well as by the process's clock
-// (wallBound), past which nothing more is made and nothing is left staged.
+// (verified). A shadow's repository, its Prefix ShadowPrefix, writes in its
+// ticket's folder under the pulls folder's ShadowsDir, and no other writes
+// there. Nothing is made unless the pulls folder, dir's parent or a shadow's
+// grandparent, is a folder of its own, no link; ShadowsDir and the ticket's
+// folder are made where they are missing, and must be ones too. The check of
+// the commit, the history, and the copy are made within readsBound, held by
+// the wall clock as well as by the process's clock (wallBound), past which
+// nothing more is made and nothing is left staged; a context that ends by its
+// caller's cause leaves what it stops unmade for ErrStopped, as the commit is
+// checked the history and the copy both.
 //
 // The history is a bare repository saasy alone writes, made at the ticket's
 // first copy, its config set then (historyAttributes, historyConfig) with no
@@ -140,29 +152,46 @@ func (r BuilderRepo) ForReads(ctx context.Context, c Collected, dir string, text
 	if err := r.validate(); err != nil {
 		return ForReads{Refused: err}
 	}
-	if err := r.verified(ctx, c); err != nil {
-		return ForReads{Refused: err}
-	}
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Base(dir) != c.Branch.Ticket {
-		return ForReads{Refused: fmt.Errorf("%q is not the absolute path of ticket %s's folder for the reads", dir, c.Branch.Ticket)}
-	}
-	// A link on the way would have the copy written, and later removed,
-	// wherever it leads.
-	if err := ownFolder(filepath.Dir(dir)); err != nil {
-		return ForReads{Refused: err}
-	}
-	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-		return ForReads{Refused: err}
-	}
-	if err := ownFolder(dir); err != nil {
-		return ForReads{Refused: err}
-	}
 	until := readsNow().Round(0).Add(readsBound)
 	ctx, cancel := context.WithTimeoutCause(ctx, readsBound, errReadsBound)
 	defer cancel()
 	inner, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	ctx = wallBound{Context: inner, until: until, stop: stop}
+	if err := r.verified(ctx, c); err != nil {
+		// A context ended as the commit was checked is said in place of the
+		// check's words, which would blame the branch.
+		if ctx.Err() != nil {
+			err = bounded(ctx, context.Cause(ctx))
+			return ForReads{History: err, Copy: err}
+		}
+		return ForReads{Refused: err}
+	}
+	shadow := r.prefix() == ShadowPrefix
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Base(dir) != c.Branch.Ticket || shadow != (filepath.Base(filepath.Dir(dir)) == ShadowsDir) {
+		whose := "ticket " + c.Branch.Ticket + "'s folder for the reads"
+		if shadow {
+			whose = "the folder for the reads of ticket " + c.Branch.Ticket + "'s shadow, in the pulls folder's " + ShadowsDir
+		}
+		return ForReads{Refused: fmt.Errorf("%q is not the absolute path of %s", dir, whose)}
+	}
+	folders := []string{dir}
+	if shadow {
+		folders = []string{filepath.Dir(dir), dir}
+	}
+	// A link on the way would have the copy written, and later removed,
+	// wherever it leads.
+	if err := ownFolder(filepath.Dir(folders[0])); err != nil {
+		return ForReads{Refused: err}
+	}
+	for _, folder := range folders {
+		if err := os.Mkdir(folder, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return ForReads{Refused: err}
+		}
+		if err := ownFolder(folder); err != nil {
+			return ForReads{Refused: err}
+		}
+	}
 	var f ForReads
 	f.History = bounded(ctx, r.growHistory(ctx, c, dir))
 	f.Kept, f.Copy = r.copyCommit(ctx, c.Tip, dir, text)
@@ -170,14 +199,14 @@ func (r BuilderRepo) ForReads(ctx context.Context, c Collected, dir string, text
 	return f
 }
 
-// readsBound bounds the making of a ticket's history and copy together, well
-// under the hour after which the daemon's sweep takes a staging folder, which
-// it judges by the wall clock against the folder's own time of change, for a
-// half-made one (internal/daemon/pulls.go): so that none is taken while it is
-// written. It is held by the wall clock too (wallBound), since the context's
-// deadline stretches while a Mac sleeps. Past it, nothing more is made and the
-// staging folder is removed. A test sets it, and readsNow, the wall clock it
-// is read by.
+// readsBound bounds the check of a commit and the making of its ticket's
+// history and copy together, well under the hour after which the daemon's
+// sweep takes a staging folder, which it judges by the wall clock against the
+// folder's own time of change, for a half-made one (internal/daemon/pulls.go):
+// so that none is taken while it is written. It is held by the wall clock too
+// (wallBound), since the context's deadline stretches while a Mac sleeps.
+// Past it, nothing more is made and the staging folder is removed. A test
+// sets it, and readsNow, the wall clock it is read by.
 var (
 	readsBound = 30 * time.Minute
 	readsNow   = time.Now
@@ -204,13 +233,26 @@ func (w wallBound) Err() error {
 	return w.Context.Err()
 }
 
+// ErrStopped is why a copy for the reads, or its history, was not made where
+// the context ForReads was handed ended first, by a cause of its caller's,
+// which the caller says in its own words: Go's would name no stop.
+var ErrStopped = errors.New("stopped before it was made")
+
 // bounded is err, said as the bound's where the copy's context ended at
-// readsBound.
+// readsBound, and ErrStopped where it ended by its caller's cause. The cause
+// is asked only of an err: a context not ended gives its Err for it, which
+// reads the wall clock (wallBound.Err).
 func bounded(ctx context.Context, err error) error {
-	if err != nil && errors.Is(context.Cause(ctx), errReadsBound) {
+	if err == nil {
+		return nil
+	}
+	switch cause := context.Cause(ctx); {
+	case cause == nil:
+		return err
+	case errors.Is(cause, errReadsBound):
 		return fmt.Errorf("not made within its bound of %s: %w", readsBound, err)
 	}
-	return err
+	return ErrStopped
 }
 
 // ownFolder refuses path unless Lstat finds a folder there, no link.
@@ -575,16 +617,24 @@ func PullText(dir string) []byte {
 	return newest
 }
 
-// RemovePulls removes a ticket's folder for the reads whole, a link in it
-// removed and never followed; one that is not there is no error. Nothing is
-// removed unless the pulls folder, dir's parent, is a folder of its own,
-// since through a link at it the removal would reach wherever it leads.
+// RemovePulls removes a ticket's folder for the reads whole, dir, under the
+// pulls folder or under its ShadowsDir, a link in it removed and never
+// followed; one that is not there is no error. Nothing is removed unless the
+// pulls folder, and for a shadow's folder ShadowsDir too, is a folder of its
+// own, since through a link at either the removal would reach wherever it
+// leads.
 func RemovePulls(dir string) error {
-	if _, err := os.Lstat(filepath.Dir(dir)); errors.Is(err, fs.ErrNotExist) {
-		return nil
+	parents := []string{filepath.Dir(dir)}
+	if filepath.Base(parents[0]) == ShadowsDir {
+		parents = []string{filepath.Dir(parents[0]), parents[0]}
 	}
-	if err := ownFolder(filepath.Dir(dir)); err != nil {
-		return fmt.Errorf("nothing is removed: %w", err)
+	for _, parent := range parents {
+		if _, err := os.Lstat(parent); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err := ownFolder(parent); err != nil {
+			return fmt.Errorf("nothing is removed: %w", err)
+		}
 	}
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -593,8 +643,9 @@ func RemovePulls(dir string) error {
 }
 
 // SweepHalfMade removes each half-made copy or history in a ticket's folder
-// for the reads, dir, last changed before before: what a run stopped while
-// it wrote one left under its staging name. It returns the names removed.
+// for the reads, dir, its own or its shadow's, last changed before before:
+// what a run stopped while it wrote one left under its staging name. It
+// returns the names removed.
 func SweepHalfMade(dir string, before time.Time) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

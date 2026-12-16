@@ -544,6 +544,18 @@ func TestProjectAddBeforeInitMakesNothing(t *testing.T) {
 	}
 }
 
+// A shadow's copies for its grade are under the pulls folder's shadows
+// folder, a folder per shadowed ticket named by its ID.
+func TestAShadowsCopiesAreInThePullsFoldersShadowsFolder(t *testing.T) {
+	p := Paths{Root: "/r"}
+	if got := filepath.ToSlash(p.ShadowPulls("p")); got != "/r/projects/p/pulls/shadows" {
+		t.Errorf("ShadowPulls = %q", got)
+	}
+	if got := filepath.ToSlash(p.ShadowPullsOf("p", "ex-3f9a1c2")); got != "/r/projects/p/pulls/shadows/ex-3f9a1c2" {
+		t.Errorf("ShadowPullsOf = %q", got)
+	}
+}
+
 // The copies for the reads are under the project's pulls folder, a folder per
 // ticket named by its ID, and project add makes the pulls folder empty with
 // the project's other folders.
