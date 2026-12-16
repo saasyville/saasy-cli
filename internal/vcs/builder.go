@@ -217,7 +217,8 @@ func SplitRemote(remote string) (host, path string, ok bool) {
 // one repository, github.com/org/api; a remote that names no code host, a
 // folder on this machine, is its own key, its trailing slashes taken off. Two
 // Builders whose remotes give one key share the repository's checkout and its
-// lock, carry the same tags, and are counted together by the tier rule.
+// lock and carry the same tags, and the tier rule counts them together where
+// both take tasks.
 func RepoKey(remote string) string {
 	host, path, ok := SplitRemote(remote)
 	if !ok {

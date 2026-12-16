@@ -24,12 +24,12 @@ func placed(tier, top int) func(string, string, string) (charter.Placement, erro
 }
 
 // A task above its entry's tier is refused at schedule, naming what mends it
-// and the Builders on its repository at its tier, where one is, and nothing is
-// written; taken where none on its repository is, the schedule warning that it
-// runs below its tier; taken under a person's allow_below_tier, warned so too;
-// and one at its tier taken, said as such. Preflight's half is run's test of
-// this name, the lookup's charter's, and the commands' ticket's integration
-// test.
+// and the Builders on its repository that take tasks at its tier, where one
+// is, and nothing is written; taken where none of them is, the schedule
+// warning that it runs below its tier; taken under a person's
+// allow_below_tier, warned so too; and one at its tier taken, said as such.
+// Preflight's half is run's test of this name, the lookup's charter's, and
+// the commands' ticket's integration test.
 func TestPreflightsLevelAndTierRule(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -42,8 +42,8 @@ func TestPreflightsLevelAndTierRule(t *testing.T) {
 		said      string
 	}{
 		{name: "at its tier", level: 3, tier: 3, top: 5, said: "is level 3, on entry builder;code;claudecode;claude-fable-5-1;high at tier 3"},
-		{name: "above, a Builder at its tier", level: 4, tier: 3, top: 5, refused: "is level 4, and its entry builder;code;claudecode;claude-fable-5-1;high is at tier 3: a level-4 ticket goes to an entry of tier 4 or above, which the Builders on its repository reach (web). Address it to a Builder of its repository at that tier"},
-		{name: "above, no Builder at its tier", level: 5, tier: 3, top: 4, warned: "is taken below its tier, on entry builder;code;claudecode;claude-fable-5-1;high at tier 3, since no Builder on its repository is at tier 5 or above (the highest there is at 4)"},
+		{name: "above, a Builder at its tier", level: 4, tier: 3, top: 5, refused: "is level 4, and its entry builder;code;claudecode;claude-fable-5-1;high is at tier 3: a level-4 ticket goes to an entry of tier 4 or above, which the Builders on its repository that take tasks reach (web). Address it to a Builder of its repository that takes tasks at that tier"},
+		{name: "above, no Builder at its tier", level: 5, tier: 3, top: 4, warned: "is taken below its tier, on entry builder;code;claudecode;claude-fable-5-1;high at tier 3, since no Builder on its repository that takes tasks is at tier 5 or above (the highest there is at 4)"},
 		{name: "above, allow_below_tier", level: 4, allow: true, tier: 3, top: 5, warned: "is taken below its tier, on entry builder;code;claudecode;claude-fable-5-1;high at tier 3, by a person's allow_below_tier"},
 	} {
 		svc := newTestService(t, "p")

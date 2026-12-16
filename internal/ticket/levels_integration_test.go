@@ -40,7 +40,7 @@ func tierCharter(t *testing.T, p config.Paths, more string) {
 func TestTheTierRuleCountsTheTicketsRepository(t *testing.T) {
 	p := charterHome(t, strings.Replace(doctorCharter, "{check}", "", 1))
 	tierCharter(t, p, "")
-	below := "is level 5, and is taken below its tier, on entry builder;code;claudecode;claude-sonnet-5-5;high at tier 2, since no Builder on its repository is at tier 5 or above (the highest there is at 2)"
+	below := "is level 5, and is taken below its tier, on entry builder;code;claudecode;claude-sonnet-5-5;high at tier 2, since no Builder on its repository that takes tasks is at tier 5 or above (the highest there is at 2)"
 	out, warned, err := command(t, true, "ticket", "create", "--to", "api", "--title", "five", "--level", "5")
 	if err != nil || !strings.Contains(warned, "ticket ") || !strings.Contains(warned, below) || strings.Contains(warned, "web") || !strings.Contains(out, `"status": "ready"`) {
 		t.Errorf("create at ready below its tier: %v, warned %q\n%s", err, warned, out)
@@ -59,7 +59,7 @@ func TestTheTierRuleCountsTheTicketsRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reach := "a level-5 ticket goes to an entry of tier 5 or above, which the Builders on its repository reach (ops)"
+	reach := "a level-5 ticket goes to an entry of tier 5 or above, which the Builders on its repository that take tasks reach (ops)"
 	if _, _, err := command(t, true, "ticket", "create", "--to", "api", "--title", "refused five", "--level", "5"); err == nil || !strings.Contains(err.Error(), "the task is level 5") || !strings.Contains(err.Error(), reach) || !strings.Contains(err.Error(), "Nothing was filed") || strings.Contains(err.Error(), "web") {
 		t.Errorf("create at ready above its tier: %v", err)
 	}

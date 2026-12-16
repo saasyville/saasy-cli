@@ -45,6 +45,11 @@ type Service struct {
 	// be addressed to beside the reserved roles. The list comes from the
 	// project's charter; with none registered no task can be filed.
 	Builders []string
+	// KeptForShadowing are the Builders the charter keeps for shadowing, by
+	// name (config.Builders.KeptForShadowing): no task is addressed to one, at
+	// filing, at an update of its Builder, at a schedule, or at a move to
+	// ready; a note may be.
+	KeptForShadowing map[string]bool
 	// Harnesses are the Builders' harnesses by name, from the charter, whose
 	// aliases and efforts a ticket's override is held to where Place is not
 	// set (checkModel).
@@ -191,15 +196,19 @@ func landedAnyway(id, to, where string) string {
 
 // checkAddressee refuses a ticket addressed to a name that is neither a
 // registered Builder of the project nor a role that reads its notes. A task
-// goes to a Builder only; a note may also go to the Architect or the Chief; a
-// dispute is ruled by the Architect and may be addressed to a Builder or to
-// the Architect. The Chief's old name is refused, naming the new
-// (refuseOldChief).
+// goes to a Builder only, never one kept for shadowing
+// (KeptForShadowingRefused); a note may also go to the Architect or the
+// Chief; a dispute is ruled by the Architect and may be addressed to a
+// Builder or to the Architect. The Chief's old name is refused, naming the
+// new (refuseOldChief).
 func (s *Service) checkAddressee(typ, to string) error {
 	if err := refuseOldChief(to); err != nil {
 		return err
 	}
 	if contains(s.Builders, to) {
+		if typ == TypeTask && s.KeptForShadowing[to] {
+			return KeptForShadowingRefused("", to)
+		}
 		return nil
 	}
 	switch typ {
@@ -220,7 +229,7 @@ func (s *Service) checkAddressee(typ, to string) error {
 		}
 		return fmt.Errorf("%q is not a registered builder of project %s (%s) nor the architect; a dispute is addressed to one of them", to, s.Project, names(s.Builders))
 	}
-	return fmt.Errorf("%q is not a registered builder of project %s (%s); a task is addressed to the builder that owns the repo it changes", to, s.Project, names(s.Builders))
+	return fmt.Errorf("%q is not a registered builder of project %s (%s); a task is addressed to a builder that takes tasks on the repo it changes", to, s.Project, names(s.Builders))
 }
 
 // refuseOldChief refuses the Chief's old name where a person or a Builder
@@ -985,6 +994,36 @@ func shadowRefused(t *Ticket) error {
 	return fmt.Errorf("%s names %s to shadow it, which is not another registered Builder on the repository of its Builder %s whose entry takes work: a shadow builds the same ticket in a clone of its own, beside the real run. Name such a Builder with --shadow, or clear it with --no-shadow", name, vcs.Printable(t.Shadow, 80), vcs.Printable(t.To, 80))
 }
 
+// KeptForShadowingRefused is the refusal of a task addressed to builder, a
+// Builder the charter keeps for shadowing: its effort was chosen for shadows,
+// and its entry may stand where no real task should run, so it runs shadows of
+// other Builders' tasks and never a task of its own. id is the task's, said
+// with the command that readdresses it; "" says a task being filed or
+// readdressed. Filing and an update of a task's Builder (checkAddressee), and
+// a schedule and a move to ready (checkTier) ask it; preflight, which names
+// the ticket before each problem it lists, asks KeptForShadowingProblem.
+func KeptForShadowingRefused(id, builder string) error {
+	if id == "" {
+		return fmt.Errorf("a task is never addressed to builder %s, which is %s. Address the task to another Builder of its repository that takes tasks", vcs.Printable(builder, 80), keptForShadowing)
+	}
+	return fmt.Errorf("ticket %s is addressed to builder %s, which is %s. %s", id, vcs.Printable(builder, 80), keptForShadowing, readdressKept(id))
+}
+
+// KeptForShadowingProblem is KeptForShadowingRefused of the task id as
+// preflight lists it, after the ticket's ID, which it does not say again.
+func KeptForShadowingProblem(id, builder string) string {
+	return fmt.Sprintf("its builder %s is %s. %s", vcs.Printable(builder, 80), keptForShadowing, readdressKept(id))
+}
+
+// keptForShadowing says, after a Builder's name, why no task goes to it.
+const keptForShadowing = "kept for shadowing (shadow = true in its table in the charter): it runs shadows of other Builders' tasks and never a task of its own"
+
+// readdressKept is the mend of the task id addressed to a Builder kept for
+// shadowing: the command that addresses it to another.
+func readdressKept(id string) string {
+	return fmt.Sprintf("Address it to another Builder of its repository that takes tasks: `saasy ticket update %s --to <builder>`", id)
+}
+
 // checkModel refuses a ticket whose model or effort override makes an entry
 // of its Builder's role, kind, and harness that no table could name: an
 // alias, an effort the model lacks, or an entry the roster does not hold,
@@ -1053,11 +1092,13 @@ func (s *Service) lineMissing(t Ticket) error {
 // TierRule is preflight's level and tier rule, for a task with a level at its
 // placement p: at or below its entry's tier it is taken; above it, it is
 // taken below its tier where a person set its allow_below_tier, or where none
-// of the entries of the Builders on its repository is at its level's tier at
-// all, the Builders on other repositories not counted, and refused otherwise,
-// naming what mends it and the repository's Builders at that tier, or saying
-// there is none. why says which way it went. A task with no ID yet, one being
-// filed, is said as the task, and its refusal's mends are the filing's flags.
+// of the entries of the Builders on its repository that take tasks is at its
+// level's tier at all, the Builders on other repositories not counted, nor
+// those kept for shadowing, which no task is addressed to (p.Top), and
+// refused otherwise, naming what mends it and the repository's Builders that
+// take tasks at that tier (p.Reaching), or saying there is none. why says
+// which way it went. A task with no ID yet, one being filed, is said as the
+// task, and its refusal's mends are the filing's flags.
 func TierRule(t *Ticket, p charter.Placement) (below bool, why string, err error) {
 	k, tier := p.Entry.Key, p.Entry.Tier
 	name := "ticket " + t.ID
@@ -1070,24 +1111,28 @@ func TierRule(t *Ticket, p charter.Placement) (below bool, why string, err error
 	case t.AllowBelowTier:
 		return true, fmt.Sprintf("%s is level %d, and is taken below its tier, on entry %s at tier %d, by a person's allow_below_tier; its pull request is read at its level", name, t.Level, k, tier), nil
 	case p.Top < t.Level:
-		return true, fmt.Sprintf("%s is level %d, and is taken below its tier, on entry %s at tier %d, since no Builder on its repository is at tier %d or above (the highest there is at %d); its pull request is read at its level", name, t.Level, k, tier, t.Level, p.Top), nil
+		return true, fmt.Sprintf("%s is level %d, and is taken below its tier, on entry %s at tier %d, since no Builder on its repository that takes tasks is at tier %d or above (the highest there is at %d); its pull request is read at its level", name, t.Level, k, tier, t.Level, p.Top), nil
 	}
 	at := ""
 	if reaching := p.Reaching(t.Level); len(reaching) > 0 {
 		at = " (" + strings.Join(reaching, ", ") + ")"
 	}
-	mend := fmt.Sprintf("Address it to a Builder of its repository at that tier (`saasy ticket update %s --to <builder>`), or name an entry there with --model or --effort; a person's `saasy ticket update %s --allow-below-tier`, from a terminal, lets this entry take it", t.ID, t.ID)
+	mend := fmt.Sprintf("Address it to a Builder of its repository that takes tasks at that tier (`saasy ticket update %s --to <builder>`), or name an entry there with --model or --effort; a person's `saasy ticket update %s --allow-below-tier`, from a terminal, lets this entry take it", t.ID, t.ID)
 	if t.ID == "" {
-		mend = "Nothing was filed. File it --to a Builder of its repository at that tier, or name an entry there with --model or --effort, or in the backlog with --backlog; a person's --allow-below-tier, from a terminal, lets this entry take it"
+		mend = "Nothing was filed. File it --to a Builder of its repository that takes tasks at that tier, or name an entry there with --model or --effort, or in the backlog with --backlog; a person's --allow-below-tier, from a terminal, lets this entry take it"
 	}
-	return false, "", fmt.Errorf("%s is level %d, and its entry %s is at tier %d: a level-%d ticket goes to an entry of tier %d or above, which the Builders on its repository reach%s. %s", name, t.Level, k, tier, t.Level, t.Level, at, mend)
+	return false, "", fmt.Errorf("%s is level %d, and its entry %s is at tier %d: a level-%d ticket goes to an entry of tier %d or above, which the Builders on its repository that take tasks reach%s. %s", name, t.Level, k, tier, t.Level, t.Level, at, mend)
 }
 
-// checkTier is LevelMissing, the shadow's check (checkShadow), and then
-// TierRule, as a schedule and a move to ready ask them, the ticket's placement
-// from Place, none judged where it is nil. said, nil for nothing, says which
-// way it went once the write is made.
+// checkTier is its Builder held to one not kept for shadowing
+// (KeptForShadowingRefused), LevelMissing, the shadow's check (checkShadow),
+// and then TierRule, as a schedule and a move to ready ask them, the ticket's
+// placement from Place, none judged where it is nil. said, nil for nothing,
+// says which way it went once the write is made.
 func (s *Service) checkTier(t Ticket) (said func(), err error) {
+	if t.Type == TypeTask && s.KeptForShadowing[t.To] {
+		return nil, KeptForShadowingRefused(t.ID, t.To)
+	}
 	if err := LevelMissing(&t); err != nil {
 		return nil, err
 	}
@@ -1270,10 +1315,11 @@ func (s *Service) moveByHand(t *Ticket, status string) error {
 }
 
 // readdress is a person's change of t's Builder to to, as `update --to`
-// makes it, the addressee held as at filing (checkAddressee). A task that
-// waits for the Chief's approval (WaitsForApproval) is refused: the wait is
-// judged by the threshold of the Builder the task names, so another
-// Builder's could lift it. It is approved first, then readdressed.
+// makes it, the addressee held as at filing (checkAddressee), a task in any
+// status never to a Builder kept for shadowing. A task that waits for the
+// Chief's approval (WaitsForApproval) is refused: the wait is judged by the
+// threshold of the Builder the task names, so another Builder's could lift
+// it. It is approved first, then readdressed.
 func (s *Service) readdress(t *Ticket, to string) error {
 	if t.WaitsForApproval(s.threshold(t.To)) {
 		return fmt.Errorf("ticket %s is blocked at round %d, which waits for the Chief's approval, and it keeps its Builder %s while it waits, since another Builder's rounds_before_approval could lift the wait: `saasy ticket approve %s` approves that round, after which --to readdresses it, or `saasy ticket close %s` ends it", t.ID, t.Round(), vcs.Printable(t.To, 80), t.ID, t.ID)
@@ -1287,9 +1333,10 @@ func (s *Service) readdress(t *Ticket, to string) error {
 
 // Schedule moves a task from the backlog to ready, a person's move, with the
 // comment "scheduled", in one commit, pushed. A ticket that is not a task in
-// the backlog is refused, naming its status, and so is one that preflight's
-// tier rule would refuse, a task with no level among them (checkTier), or its
-// line rule, a published task with no line (lineMissing); nothing is written.
+// the backlog is refused, naming its status, and so is one addressed to a
+// Builder kept for shadowing, or that preflight's tier rule would refuse, a
+// task with no level among them (checkTier), or its line rule, a published
+// task with no line (lineMissing); nothing is written.
 // Once written, it says which way the tier rule went, a ticket taken below its
 // tier as a warning, and warns of a task with no track (WarnNoTrack).
 func (s *Service) Schedule(ctx context.Context, ref string) (*Ticket, error) {
@@ -1674,7 +1721,7 @@ func (s *Service) Claim(ctx context.Context, ref string) (*Ticket, error) {
 func (s *Service) As(actor, run string) *Service {
 	own := &Service{
 		Project: s.Project, Prefix: s.Prefix, Store: s.Store, Index: s.Index, Repo: s.Repo,
-		Actor: actor, Machine: s.Machine, Run: run, Builders: s.Builders, Harnesses: s.Harnesses, Thresholds: s.Thresholds, Place: s.Place, TagWords: s.TagWords,
+		Actor: actor, Machine: s.Machine, Run: run, Builders: s.Builders, KeptForShadowing: s.KeptForShadowing, Harnesses: s.Harnesses, Thresholds: s.Thresholds, Place: s.Place, TagWords: s.TagWords,
 		Publishes: s.Publishes, Studio: s.Studio, Warn: s.Warn, Say: s.Say, Wake: s.Wake, Now: s.Now, Architect: s.Architect, Unattended: s.Unattended, Alone: s.Alone,
 		claimPush: s.claimPush, fetched: s.fetched,
 	}

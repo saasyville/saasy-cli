@@ -1141,7 +1141,7 @@ func TestAsNeitherCarriesNorReadsTheTakesMemory(t *testing.T) {
 	notCarried := map[string]bool{"refusedTip": true, "refusedHead": true, "refusedMerge": true, "refusedErr": true, "takeMerge": true, "takeHead": true, "unjudgedTip": true, "unjudgedHead": true}
 	svc := &Service{
 		Project: "p", Prefix: "sv", Store: Store{Dir: "/records"}, Index: &Index{}, Repo: &vcs.Repo{Dir: "/records", Held: true},
-		Actor: "mayor", Machine: "host-a", Run: "r", Builders: []string{"b"}, Harnesses: map[string]string{"b": "claudecode"}, Thresholds: map[string]int{"b": 2},
+		Actor: "mayor", Machine: "host-a", Run: "r", Builders: []string{"b"}, KeptForShadowing: map[string]bool{"b": true}, Harnesses: map[string]string{"b": "claudecode"}, Thresholds: map[string]int{"b": 2},
 		Place:    func(string, string, string) (charter.Placement, error) { return charter.Placement{}, nil },
 		TagWords: func(tags []string) ([]string, error) { return tags, nil }, Say: func(string) {},
 		Publishes: func(string) bool { return false }, Studio: vcs.Repo{Dir: "/studio", Held: true},

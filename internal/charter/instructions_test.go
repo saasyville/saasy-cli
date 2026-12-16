@@ -249,7 +249,9 @@ func TestTheStandingComparesTheVersions(t *testing.T) {
 
 // [architect]'s instructions_version is read as a whole number, written back
 // as it was read and left out at 0, and refused when it is negative or not
-// a whole number; the header names it, and says how a Builder is named.
+// a whole number; the header names it, and says how a Builder is named, one
+// kept for shadowing among them, and the length every name is held to, and
+// lists the key that keeps one so.
 func TestTheInstructionsVersionIsReadFromTheArchitectsTable(t *testing.T) {
 	arch := "[architect]\nmodel = \"claude-opus-5-5\"\neffort = \"xhigh\"\n"
 	c := parse(t, headBare+arch+"instructions_version = 3\n")
@@ -282,7 +284,9 @@ func TestTheInstructionsVersionIsReadFromTheArchitectsTable(t *testing.T) {
 	for _, says := range []string{
 		"#   instructions_version = 1     # the version of saasy's built-in\n#                                # instructions architect/AGENTS.md was made\n#                                # from or last brought up to; 0 when left\n#                                # out, and ignored without that file\n",
 		"The instructions file replaces saasy's built-in instructions whole, and\n# saasy renders its safety part after it whatever it says, with a notice\n# where the built-in's version is above instructions_version:\n# `saasy charter status --instructions` prints saasy's change since.\n",
-		"# [builders.<name>]              # unique within the project, and named\n#                                # <repository>-<harness>, as\n#                                # example-claudecode: the harness as\n#                                # harness below writes it, never its model,\n#                                # effort, or provider; a second Builder of\n#                                # one harness on one repository takes one\n#                                # word more\n",
+		"# [builders.<name>]              # unique within the project, and named\n#                                # <repository>-<harness>, as\n#                                # example-claudecode: the harness as\n#                                # harness below writes it, never its model,\n#                                # effort, or provider. A second Builder of\n#                                # one harness on one repository takes one\n#                                # word more. A Builder kept for shadowing\n",
+		"#                                # word more. A Builder kept for shadowing\n#                                # is named <repository>-<harness>-shadow-<N>,\n#                                # as example-claudecode-shadow-1, and\n#                                # carries shadow = true: N counts from 1 on\n#                                # its repository and harness and is never\n#                                # used again there, since its records and\n#                                # branches keep its name. A Builder's whole\n#                                # name, in every form, is at most 32\n#                                # characters, its <repository> part\n#                                # shortened where the whole would pass them.\n#   remote = ",
+		"#   kind = \"code\" | \"integration\" | \"contracts\"\n#   shadow = true                # shadows alone: no task, limits, or caps\n",
 	} {
 		if !strings.Contains(text, says) {
 			t.Errorf("the header does not say %q", says)

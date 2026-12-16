@@ -139,15 +139,16 @@ alone unless --force is given.`,
 	var level int
 	bootstrap := &cobra.Command{
 		Use:   "bootstrap <builder> --level <level>",
-		Short: "File the bootstrap ticket for a newly registered Builder: survey the repo, draft its blueprints and risk areas, fill its gate.toml",
-		Long: `File the bootstrap ticket for a newly registered Builder, ready, as ticket
-create files a task: at its level, --level, required, 1 to 5 from the risk
-levels' table, and held to the tier rule on the Builder's entry, refused above
-its tier, nothing filed, where another Builder of its repository reaches it;
-its public line, --public-line with --public-kind, both or neither, held to
-the line's rules and required where the charter's [mirror] publishes the
-Builder's repository; its track, --track, held to a track the studio's last
-synced commit holds opened. Filed with no track where that commit holds the
+		Short: "File the bootstrap ticket for a newly registered Builder that takes tasks: survey the repo, draft its blueprints and risk areas, fill its gate.toml",
+		Long: `File the bootstrap ticket for a newly registered Builder that takes tasks,
+never one kept for shadowing, ready, as ticket create files a task: at its
+level, --level, required, 1 to 5 from the risk levels' table, and held to the
+tier rule on the Builder's entry, refused above its tier, nothing filed, where
+another Builder of its repository that takes tasks reaches it; its public
+line, --public-line with --public-kind, both or neither, held to the line's
+rules and required where the charter's [mirror] publishes the Builder's
+repository; its track, --track, held to a track the studio's last synced
+commit holds opened. Filed with no track where that commit holds the
 studio's tracks, it is warned of, since the claim refuses it until ticket
 update --track sets one.
 

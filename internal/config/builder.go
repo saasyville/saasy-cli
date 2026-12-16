@@ -110,6 +110,13 @@ type Builder struct {
 	// takes no such key, and a machine that is not macOS refuses a charter
 	// that turns it on.
 	AppleBuildTools bool `toml:"apple_build_tools,omitempty"`
+	// KeptForShadowing, the table's shadow, keeps the Builder for shadowing:
+	// it runs shadows of other Builders' tasks and is never addressed a task
+	// of its own, and the tier rule does not count it among its repository's
+	// Builders. false when absent, and the Builder's own: two tables on one
+	// repository may differ in it. A shadow runs on its real run's limits, so
+	// the charter refuses limits or caps on such a Builder's table.
+	KeptForShadowing bool `toml:"shadow,omitempty"`
 	// Reviewers are the logins whose request for changes on the Builder's
 	// pull request sends it back, each still confirmed by the host to hold
 	// write or more on the repository; none means any login the host confirms
@@ -186,6 +193,18 @@ func (bs Builders) Described() string {
 		return "none"
 	}
 	return strings.Join(names, ", ")
+}
+
+// KeptForShadowing are the names of the Builders kept for shadowing
+// (Builder.KeptForShadowing), each true; none where no Builder is.
+func (bs Builders) KeptForShadowing() map[string]bool {
+	kept := map[string]bool{}
+	for name, b := range bs {
+		if b.KeptForShadowing {
+			kept[name] = true
+		}
+	}
+	return kept
 }
 
 // OnRepository are the Builders whose remotes name the repository of the

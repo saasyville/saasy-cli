@@ -138,11 +138,11 @@ func TestATaskNeedsALevelAndItsRunCarriesItsTags(t *testing.T) {
 
 // A task above its entry's tier is refused at preflight, before its claim, for
 // its Builder's table and for its override, where a Builder on its repository
-// is at its tier; taken where none is, one on another repository at it among
-// them, and taken under a person's allow_below_tier, each record marked
-// below_tier; and a gate judged again is held to the same rule, its override
-// checked too. The schedule's half is ticket's test of this name, the lookup's
-// charter's.
+// that takes tasks is at its tier; taken where none is, one on another
+// repository at it among them, and taken under a person's allow_below_tier,
+// each record marked below_tier; and a gate judged again is held to the same
+// rule, its override checked too. The schedule's half is ticket's test of
+// this name, the lookup's charter's.
 func TestPreflightsLevelAndTierRule(t *testing.T) {
 	t.Parallel()
 	s := newScratch(t, nil)

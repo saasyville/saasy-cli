@@ -18,7 +18,10 @@ type tiered struct {
 
 // tieredAt finds the ticket's place by the charter's one lookup (Place) and
 // judges it by preflight's rule (ticket.TierRule), which preflight passed on
-// the same commit; a read maps the ticket's tags through the current aliases.
+// the same commit: it is taken below its tier where a person allowed it, or
+// where no Builder of its repository that takes tasks reaches its level, one
+// kept for shadowing not counted. A read maps the ticket's tags through the
+// current aliases.
 func tieredAt(ch *charter.Charter, t *ticket.Ticket) (tiered, error) {
 	p, err := ch.Place(t.To, t.Model, t.Effort)
 	if err != nil {

@@ -263,22 +263,27 @@ func (c Clone) read(ctx context.Context) (*Charter, error) {
 // (Place): the entry it runs as, with its tier; its Builder table's tags, each
 // as its word; Tiers, the tier of each Builder on the ticket's Builder's
 // repository (the repository's key, vcs.RepoKey, one however its remote is
-// spelled) whose table's entry takes work, by the Builder's name; and Top, the
-// highest of them, which says whether the repository has a Builder at a
-// ticket's level at all. The Builders on other repositories are not counted.
+// spelled) whose table's entry takes work, by the Builder's name, which the
+// shadow rule reads whole; KeptForShadowing, those of them kept for shadowing,
+// whom the tier rule does not count, since no task is ever addressed to one;
+// and Top, the highest tier of the others, the Builders that take tasks, which
+// says whether the repository has a Builder a ticket at its level can go to at
+// all. The Builders on other repositories are not counted.
 type Placement struct {
-	Entry Entry
-	Tags  []string
-	Top   int
-	Tiers map[string]int
+	Entry            Entry
+	Tags             []string
+	Top              int
+	Tiers            map[string]int
+	KeptForShadowing map[string]bool
 }
 
-// Reaching are the Builders of the placement's repository whose tables'
-// entries are at level's tier or above, sorted.
+// Reaching are the Builders of the placement's repository that take tasks,
+// none kept for shadowing, whose tables' entries are at level's tier or above,
+// sorted.
 func (p Placement) Reaching(level int) []string {
 	var at []string
 	for name, tier := range p.Tiers {
-		if tier >= level {
+		if tier >= level && !p.KeptForShadowing[name] {
 			at = append(at, name)
 		}
 	}
@@ -312,10 +317,17 @@ func (ch *Charter) Place(builder, model, effort string) (Placement, error) {
 		return Placement{}, fmt.Errorf("builder %q: %w", builder, err)
 	}
 	// The repository's Builders alone: a Builder at a ticket's level on
-	// another repository cannot take it.
-	p := Placement{Entry: e, Tags: tags, Tiers: map[string]int{}}
+	// another repository cannot take it, and neither can one kept for
+	// shadowing, which a shadow's mark may still name.
+	p := Placement{Entry: e, Tags: tags, Tiers: map[string]int{}, KeptForShadowing: map[string]bool{}}
 	for _, name := range ch.Builders.OnRepository(builder) {
-		if e, ok := ch.Roster.Find(ch.Builders[name].Key()); ok && e.takes() {
+		other := ch.Builders[name]
+		e, ok := ch.Roster.Find(other.Key())
+		switch {
+		case !ok || !e.takes():
+		case other.KeptForShadowing:
+			p.Tiers[name], p.KeptForShadowing[name] = e.Tier, true
+		default:
 			p.Top, p.Tiers[name] = max(p.Top, e.Tier), e.Tier
 		}
 	}

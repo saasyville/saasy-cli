@@ -73,7 +73,7 @@ The roles' limits and kinds are in [Agent roles](#agent-roles).
 | **Decision** | A design choice written down with why it was made and what was rejected. It is never rewritten: a later decision replaces it. |
 | **Ticket** | One piece of work in the records: a task, with what must be true when it is done; a note; or a dispute between Builders, for the Architect to rule on. |
 | **Risk level** | How far a mistake in a change could reach, from 1 to 5. A ticket's level is set when it is filed, and a pull request's is its riskiest file's. The level sets how deeply the change is reviewed, and which Builders may take the ticket. |
-| **Tier** | How far an agent setup is trusted, from 1 to 5, a setup being one role, kind, harness, model, and effort. A Builder takes tickets up to its tier's risk level: above it, only on your word, or where no Builder on the repository reaches that level, its pull request then reviewed at the ticket's level. You move a tier, from the counts Saasyville keeps of each setup's work; Saasyville moving tiers on its own measures is planned. |
+| **Tier** | How far an agent setup is trusted, from 1 to 5, a setup being one role, kind, harness, model, and effort. A Builder takes tickets up to its tier's risk level: above it, only on your word, or where no Builder on the repository that takes tasks reaches that level, its pull request then reviewed at the ticket's level. You move a tier, from the counts Saasyville keeps of each setup's work; Saasyville moving tiers on its own measures is planned. |
 | **Run** | One go at a ticket: a Builder's session, the gate, and a pull request. |
 
 ### Machinery

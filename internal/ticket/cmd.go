@@ -211,21 +211,22 @@ func NewService(ctx context.Context, out *cli.Output, p config.Paths, proj confi
 		kinds[n], harnesses[n], thresholds[n] = b.Kind, b.Harness, b.Threshold()
 	}
 	svc := &Service{
-		Project:    name,
-		Prefix:     ch.TicketPrefix,
-		Store:      Store{Dir: dir, Kinds: kinds},
-		Actor:      actor,
-		Machine:    machine,
-		Builders:   ch.Builders.Names(),
-		Harnesses:  harnesses,
-		Thresholds: thresholds,
-		Place:      ch.Place,
-		TagWords:   ch.Tags.Canonical,
-		Publishes:  ch.Publishes,
-		Studio:     vcs.Repo{Dir: p.Studio(name), Held: true, Origin: proj.StudioRemote},
-		Warn:       func(msg string) { out.Warnf("%s", msg) },
-		Say:        func(msg string) { fmt.Fprintln(out.Stderr, out.Color.Dim(msg)) },
-		Architect:  architect,
+		Project:          name,
+		Prefix:           ch.TicketPrefix,
+		Store:            Store{Dir: dir, Kinds: kinds},
+		Actor:            actor,
+		Machine:          machine,
+		Builders:         ch.Builders.Names(),
+		KeptForShadowing: ch.Builders.KeptForShadowing(),
+		Harnesses:        harnesses,
+		Thresholds:       thresholds,
+		Place:            ch.Place,
+		TagWords:         ch.Tags.Canonical,
+		Publishes:        ch.Publishes,
+		Studio:           vcs.Repo{Dir: p.Studio(name), Held: true, Origin: proj.StudioRemote},
+		Warn:             func(msg string) { out.Warnf("%s", msg) },
+		Say:              func(msg string) { fmt.Fprintln(out.Stderr, out.Color.Dim(msg)) },
+		Architect:        architect,
 	}
 	if !architect {
 		svc.Wake = func() { wakeDaemon(p, name) }
@@ -635,7 +636,7 @@ func newCreateCmd(out *cli.Output, project *string) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&t.To, "to", "", "who the ticket is for: a builder, or for a note also architect or chief (required)")
+	f.StringVar(&t.To, "to", "", "who the ticket is for: a builder, never for a task one kept for shadowing (shadow = true in its table), or for a note also architect or chief (required)")
 	f.StringVar(&t.Title, "title", "", "one-line title (required)")
 	f.StringVar(&t.Body, "body", "", "description; '-' reads stdin")
 	f.StringVar(&t.Type, "type", TypeTask, "task, note, or dispute")
@@ -1104,7 +1105,7 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 	f.StringVar(&title, "title", "", "new title")
 	f.StringVar(&body, "body", "", "new body; '-' reads stdin")
 	f.StringVar(&status, "status", "", "new status (must be legal for the ticket's type); ready also clears the daemon's retries, the run that sent the ticket back, and the round's runs, and leaves the ticket's round (rounds), which only a request for changes the daemon acts on raises; backlog parks a ready or failed task, which leaves the backlog for ready only; a task blocked at a round past its Builder's rounds_before_approval waits for the Chief, and is refused any move: `saasy ticket approve` or `saasy ticket close` is its way on")
-	f.StringVar(&to, "to", "", "readdress it: to this builder, or for a note also architect or chief; a task waiting for the Chief's approval keeps its builder until `saasy ticket approve`")
+	f.StringVar(&to, "to", "", "readdress it: to this builder, never for a task one kept for shadowing (shadow = true in its table), or for a note also architect or chief; a task waiting for the Chief's approval keeps its builder until `saasy ticket approve`")
 	f.IntVar(&priority, "priority", PriorityNormal, "1 high, 2 normal, 3 low")
 	f.BoolVar(&urgent, "urgent", false, "set the urgent flag")
 	f.BoolVar(&notUrgent, "not-urgent", false, "clear the urgent flag")
@@ -1123,7 +1124,7 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 	f.StringArrayVar(&tags, "tag", nil, tagHelp+"; the tags given replace the ticket's own")
 	f.BoolVar(&clearTags, "clear-tags", false, "remove the ticket's tags, so its runs take its Builder's; with --tag, the tags given replace them")
 	f.BoolVar(&below, "allow-below-tier", false, belowHelp)
-	f.BoolVar(&notBelow, "no-allow-below-tier", false, "take back --allow-below-tier: a Builder below the task's level takes it no more, unless the project has none at that tier. A person's field, never the bridge's nor the Architect's session's")
+	f.BoolVar(&notBelow, "no-allow-below-tier", false, "take back --allow-below-tier: a Builder below the task's level takes it no more, unless no Builder of its repository that takes tasks is at that tier, the Builders kept for shadowing not counted, since no task goes to one. A person's field, never the bridge's nor the Architect's session's")
 	f.StringVar(&shadow, "shadow", "", shadowHelp)
 	f.BoolVar(&notShadow, "no-shadow", false, "clear the task's shadow, the Chief's veto: no shadow run starts for it, one going finishes")
 	f.StringVar(&fixes, "fixes", "", fixesHelp)

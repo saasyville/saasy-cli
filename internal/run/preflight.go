@@ -83,8 +83,11 @@ const indexRefusal = "it is the index `saasy studio sync` writes of the living s
 type Studio struct {
 	// Dir is the studio's top folder (config.Paths.Studio).
 	Dir string
-	// Builders are the project's registered Builders.
-	Builders []string
+	// Builders are the project's registered Builders, and KeptForShadowing
+	// those of them the charter keeps for shadowing
+	// (config.Builders.KeptForShadowing), to whom no task is run.
+	Builders         []string
+	KeptForShadowing map[string]bool
 	// Budgets is the size-budget table.
 	Budgets templates.Budgets
 	// Sections are the sections a living spec holds, each once and in their
@@ -149,16 +152,18 @@ func ReadTracks(ctx context.Context, p config.Paths, project, remote string) Syn
 }
 
 // ClaimStudio is OpenStudio of the project ch is the charter of, with what
-// preflight takes beyond the templates: the charter's one lookup of an entry
-// and its tier (Place) and its [mirror] (Publishes), and what the studio's
-// last synced commit holds of its tracks, its remote the machine config's
-// (ReadTracks). A run's claim, a gate judged again, a shadow, and `saasy spec
-// check --ticket` each check a ticket against it.
+// preflight takes beyond the templates: the Builders it keeps for shadowing,
+// the charter's one lookup of an entry and its tier (Place) and its [mirror]
+// (Publishes), and what the studio's last synced commit holds of its tracks,
+// its remote the machine config's (ReadTracks). A run's claim, a gate judged
+// again, a shadow, and `saasy spec check --ticket` each check a ticket against
+// it.
 func ClaimStudio(ctx context.Context, p config.Paths, remote string, ch *charter.Charter) (Studio, error) {
 	s, err := OpenStudio(p, ch.Templates, ch.Builders.Names(), ch.Project)
 	if err != nil {
 		return s, err
 	}
+	s.KeptForShadowing = ch.Builders.KeptForShadowing()
 	s.Place, s.Publishes, s.Prefix = ch.Place, ch.Publishes, ch.TicketPrefix
 	s.Tracks = ReadTracks(ctx, p, ch.Project, remote)
 	return s, nil
@@ -365,9 +370,10 @@ func inStudio(base, written string) (string, bool) {
 // CheckTicket is the ticket's half of preflight, and the spec's when the
 // ticket names one. It reads the ticket's body through the markdown package,
 // holds it to the ticket template's sections (checkSections), and asks a task
-// for a criterion under its Acceptance heading, for its public line where the
-// charter's [mirror] publishes its Builder's repository, and for its track
-// once the studio's last synced commit holds tracks; a body's spec change it
+// for a Builder not kept for shadowing, for a criterion under its Acceptance
+// heading, for its public line where the charter's [mirror] publishes its
+// Builder's repository, and for its track once the studio's last synced
+// commit holds tracks; a body's spec change it
 // holds to the living spec its spec row names (checkChange). It returns the
 // ticket's Inputs rows, which the run puts into the launch prompt, and every
 // problem found; a ticket may be run when there is none.
@@ -385,9 +391,17 @@ func (s Studio) CheckTicket(t *ticket.Ticket) ([]Row, []Problem) {
 	if level != nil {
 		add("%v", level)
 	}
-	if !contains(s.Builders, t.To) {
+	registered := contains(s.Builders, t.To)
+	if !registered {
 		add("its builder %q is not registered in the project (%s)", t.To, names(s.Builders))
-	} else if s.Place != nil {
+	}
+	// A task's Builder is never one kept for shadowing, whatever the charter
+	// said when the task was addressed: the charter at this run's commit
+	// judges it.
+	if registered && t.Type == ticket.TypeTask && s.KeptForShadowing[t.To] {
+		add("%s", ticket.KeptForShadowingProblem(t.ID, t.To))
+	}
+	if registered && s.Place != nil {
 		p, err := s.Place(t.To, t.Model, t.Effort)
 		switch {
 		case err != nil && (t.Model != "" || t.Effort != ""):

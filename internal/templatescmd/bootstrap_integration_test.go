@@ -103,7 +103,7 @@ func TestABootstrapIsFiledAtItsLevelUnderTheTierRule(t *testing.T) {
 		"":          "a task is filed with its level, --level 1 to 5 from the risk levels' table: the level its pull request is expected at, which picks the Builder",
 		"--level 0": "--level 0: a level is 1 to 5, from the risk levels' table",
 		"--level 6": "--level 6: a level is 1 to 5, from the risk levels' table",
-		"--level 4": "the task is level 4, and its entry builder;code;claudecode;claude-sonnet-5-5;high is at tier 2: a level-4 ticket goes to an entry of tier 4 or above, which the Builders on its repository reach (ops). Nothing was filed.",
+		"--level 4": "the task is level 4, and its entry builder;code;claudecode;claude-sonnet-5-5;high is at tier 2: a level-4 ticket goes to an entry of tier 4 or above, which the Builders on its repository that take tasks reach (ops). Nothing was filed.",
 	} {
 		if _, _, err := runCommandSaying(t, append([]string{"bootstrap", "hall", "--project", "town"}, strings.Fields(args)...)...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("bootstrap %s: %v\nwant an error holding %q", args, err, want)

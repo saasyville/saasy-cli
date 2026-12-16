@@ -361,6 +361,15 @@ func Parse(raw []byte) (*Contents, error) {
 		if b.RoundsBeforeApproval == 0 && md.IsDefined("builders", name, "rounds_before_approval") {
 			return nil, fmt.Errorf("%s: builder %q: rounds_before_approval is zero; it is a whole number of 1 or more, the rounds of a ticket that start on their own. Remove the line to get the default, %d", File, name, config.DefaultRoundsBeforeApproval)
 		}
+		// A Builder kept for shadowing runs no task of its own, and each of its
+		// shadows runs on its real run's limits, so a limits or a caps table on
+		// it, an empty one among them, would bound nothing: only the file tells
+		// an empty table from none.
+		for _, table := range []string{"limits", "caps"} {
+			if b.KeptForShadowing && md.IsDefined("builders", name, table) {
+				return nil, fmt.Errorf("%s: builder %q is kept for shadowing (shadow = true), and its table holds [builders.%s.%s]: a shadow runs on its real run's recorded limits and never on its own Builder's limits or caps, and such a Builder runs nothing else, so the table would bound nothing. Remove it", File, name, name, table)
+			}
+		}
 		if b.Kind == "" {
 			b.Kind = config.KindCode
 			c.Builders[name] = b
@@ -556,12 +565,22 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #                                # <repository>-<harness>, as
 #                                # example-claudecode: the harness as
 #                                # harness below writes it, never its model,
-#                                # effort, or provider; a second Builder of
+#                                # effort, or provider. A second Builder of
 #                                # one harness on one repository takes one
-#                                # word more
+#                                # word more. A Builder kept for shadowing
+#                                # is named <repository>-<harness>-shadow-<N>,
+#                                # as example-claudecode-shadow-1, and
+#                                # carries shadow = true: N counts from 1 on
+#                                # its repository and harness and is never
+#                                # used again there, since its records and
+#                                # branches keep its name. A Builder's whole
+#                                # name, in every form, is at most 32
+#                                # characters, its <repository> part
+#                                # shortened where the whole would pass them.
 #   remote = "git@github.com:<org>/<repo>.git"
 #   harness = "claudecode" | "codex"
 #   kind = "code" | "integration" | "contracts"
+#   shadow = true                # shadows alone: no task, limits, or caps
 #   model = "claude-sonnet-5-5"  # required: the exact model ID, never an alias
 #   effort = "medium"            # required: one the model takes
 #   tags = ["go", "cli"]         # optional: the repository's tags, at most 10,
