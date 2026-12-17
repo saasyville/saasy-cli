@@ -507,7 +507,7 @@ const (
 	tagHelp   = "a tag of the task (repeatable), a word of saasy's list (`saasy tags`) or of the project's own, an alias written as its word; the task's tags replace its Builder's on its runs' records"
 	belowHelp = "let a Builder whose entry's tier is below the task's level take it, its run marked below_tier and its pull request read at its level. A person's field, never the bridge's nor the Architect's session's; say why in the body"
 	// shadowHelp is --shadow's.
-	shadowHelp = "the Builder to shadow the task: another registered Builder on its Builder's repository, whose entry takes work, which the daemon starts a shadow run as once the real run has claimed, opening no pull request and moving nothing of the ticket. The Architect's mark, with a line of reason in the body"
+	shadowHelp = "the Builder to shadow the task: another registered Builder on its Builder's repository, whose entry takes work, which the daemon starts a shadow run as once the real run has claimed, opening no pull request and moving nothing of the ticket. The daemon owes the shadow only inside an open [[shadow_batch]] of that Builder in the charter with room, at the real run's level; with none, no shadow runs. The Architect's mark, with a line of reason in the body"
 	// fixesHelp is --fixes'.
 	fixesHelp = "the task whose pull request's findings this task answers, by its ID or a unique prefix: a task of the same project, never this one, so a chain of fixes can be followed"
 	// The help texts of --public-line and --track.

@@ -156,6 +156,17 @@ func keyOf(id string, shadow bool) string {
 // shadowKey follows a ticket's ID in its shadow's key: no ticket ID holds it.
 const shadowKey = "#shadow"
 
+// hasEnded reports whether the child has ended and its end been handled; one
+// never started has not. On the tick's goroutine, which starts children.
+func (c *child) hasEnded() bool {
+	select {
+	case <-c.ended:
+		return true
+	default:
+		return false
+	}
+}
+
 // RunID is the run's ID, "" until the child has said it.
 func (c *child) RunID() string {
 	c.mu.Lock()

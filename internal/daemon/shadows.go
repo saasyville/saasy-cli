@@ -16,15 +16,16 @@ import (
 
 // Shadow runs, a ticket run again beside its real run. A task marked shadow
 // whose real run has claimed it, its base commit in the records, is owed a
-// shadow from the records, so that a daemon started again owes it still: one
-// per ticket, a try a real run's table would send again tried again, as many
-// times as a real run is (run.ShadowTries). A shadow starts after the real
-// runs, in the room the cap leaves, as its own Builder, while that Builder has
-// no real ticket the pick holds for a busy repository or Builder, held to the
-// charter's shadows_per_window and shadow_usage_max (shadowWindowRefusal,
-// shadowUsageRefusal), and kept apart from the ticket's real run in the
-// daemon's books by its key (child.key), each book letting go of what it no
-// longer needs.
+// shadow from the records, so that a daemon started again owes it still, only
+// inside an open batch of the charter's [[shadow_batch]] tables with room
+// (owedNone): one per ticket, a try a real run's table would send again tried
+// again, as many times as a real run is (run.ShadowTries). A shadow starts
+// after the real runs, in the room the cap leaves, as its own Builder, while
+// that Builder has no real ticket the pick holds for a busy repository or
+// Builder, its batch's room judged again and the charter's shadow_usage_max
+// held (shadowUsageRefusal), and is kept apart from the ticket's real run in
+// the daemon's books by its key (child.key), each book letting go of what it
+// no longer needs.
 
 // shadowOwed is a ticket owed a shadow, and the real run it shadows.
 type shadowOwed struct {
@@ -32,18 +33,20 @@ type shadowOwed struct {
 	shadowed *ticket.RunRecord
 }
 
-// shadowStart is a shadow this daemon started: the roster entry it counts
-// against, when, and its child, which says its run. A started shadow's record
-// lands only after its setup, so the window counts these beside the records
-// until it is there (pruneStarts).
+// shadowStart is a shadow this daemon started: its Builder, the level and the
+// start of the real run it shadows, which place it in a batch, and its child,
+// which says its run. A started shadow's record lands only after its setup,
+// so a batch counts these beside the records until it is there or its child
+// has ended with no run (pruneStarts).
 type shadowStart struct {
-	key   config.Key
-	at    time.Time
-	child *child
+	builder string
+	level   int
+	claimed time.Time
+	child   *child
 }
 
 // notOwedAt is where a marked ticket was judged not owed: its version, and
-// the commit of the charter whose roster judged it (notOwedUnder).
+// the commit of the charter whose batches judged it (notOwedUnder).
 type notOwedAt struct {
 	version int
 	commit  string
@@ -55,14 +58,14 @@ type notOwedAt struct {
 // going here, none held at its version, its shadows settled first
 // (settleShadow: one left in_progress by a run gone is failed), none standing
 // in_progress, no try that ended its shadow (run.ShadowTries), and, judged and
-// said only then, its real run started within the shadow entry's window by
-// the last charter read (notOwedUnder). A ticket judged not owed so, by its
-// tries or its window, none of its shadows in_progress, is kept as not owed
-// at its version under the last charter read (notOwedNow) and passed over
-// before the run files are read, so that, nothing else owed, the tick reads
-// neither them nor the charter; a charter read since judges it again. What
-// was said of a ticket no longer owed, nor judged not owed by its window, is
-// let go.
+// said only then, its real run held by an open batch with room by the last
+// charter read (notOwedUnder), the starts the records now hold, or whose
+// children ended with no run, let go first (pruneStarts). A ticket judged not owed so, by its tries or its batch, none
+// of its shadows in_progress, is kept as not owed at its version under the
+// last charter read (notOwedNow) and passed over before the run files are
+// read, so that, nothing else owed, the tick reads neither them nor the
+// charter; a charter read since judges it again. What was said of a ticket no
+// longer owed, nor judged not owed, is let go.
 func (s *server) shadowsOwed() (owed []shadowOwed) {
 	entries, err := s.svc.Index.List(ticket.Filter{Project: s.o.Project, Type: ticket.TypeTask, IncludeClosed: true})
 	if err != nil {
@@ -102,6 +105,7 @@ func (s *server) shadowsOwed() (owed []shadowOwed) {
 	}
 	all := s.svc.Store.AllRuns()
 	s.shadowRuns = all
+	s.pruneStarts()
 	for _, t := range marked {
 		shadowed := ticket.ShadowedRun(all[t.ID])
 		if shadowed == nil {
@@ -176,15 +180,15 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 // cap, as the shadow's Builder, registered and still another Builder of the
 // ticket's repository whose entry takes work (ticket.ShadowRule), with no
 // real ticket the tick's pick held for a busy repository or Builder
-// (waiting), free of any run and not paused, owed under this charter
-// (notOwedUnder), within the entry's window (shadowWindowRefusal), startable
-// here, with no hold on its server or account, and only then within the
-// account's usage share (shadowUsageRefusal), the one look at the machine's run
-// folders, each record read whole, a history that only grows.
-// One that must wait stays owed; its refusal holds its own key alone, never
-// the ticket's, and is said once a ticket until it changes.
+// (waiting), free of any run and not paused, owed under this charter with
+// room in its batch, every shadow this daemon has started counted, the ones
+// this tick among them (notOwedUnder), startable here, with no hold on its
+// server or account, and only then within the account's usage share
+// (shadowUsageRefusal), the one look at the machine's run folders, each
+// record read whole, a history that only grows. One that must wait stays
+// owed; its refusal holds its own key alone, never the ticket's, and is said
+// once a ticket until it changes.
 func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
-	s.pruneStarts(ch)
 	usage := map[config.AccountKey][]run.Reading{}
 	for _, o := range owed {
 		if s.running() >= s.cap {
@@ -203,16 +207,11 @@ func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 			s.sayShadow(t.ID, "a ticket's shadow is not started: its mark names no other Builder of its repository whose entry takes work", err.Error())
 			continue
 		}
-		own, err := ch.Place(name, "", "")
-		if err != nil {
+		if _, err := ch.Place(name, "", ""); err != nil {
 			s.sayShadow(t.ID, "a ticket's shadow is not started now", err.Error())
 			continue
 		}
 		if s.notOwedUnder(ch, t, o.shadowed) {
-			continue
-		}
-		if why := shadowWindowRefusal(ch, own.Entry, t.ID, s.shadowRuns, s.shadowStarts); why != "" {
-			s.sayShadow(t.ID, "a ticket's shadow is not started now", why)
 			continue
 		}
 		secrets, ok := s.startable(name, builder)
@@ -234,44 +233,126 @@ func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 			if s.shadowStarts == nil {
 				s.shadowStarts = map[string]shadowStart{}
 			}
-			s.shadowStarts[t.ID] = shadowStart{key: own.Entry.Key, at: s.now(), child: c}
+			s.shadowStarts[t.ID] = shadowStart{builder: name, level: o.shadowed.Level, claimed: o.shadowed.StartedAt, child: c}
 			delete(s.shadowSaid, t.ID)
 		}
 	}
 }
 
-// notOwedUnder reports whether ticket t's shadow is owed no more under charter
-// ch: its real run, shadowed, started before the shadow entry's window, from
-// its roster since, so that an entry's move starts no shadow marked for
-// the tier before. It is asked only of a ticket its tries still owe, none of
-// its shadows in_progress (shadowsOwed), said once, and kept by the ticket's
-// version and ch's commit (notOwedNow), so that shadowsOwed passes it over,
-// reading no run file for it, until a charter read since judges it again.
+// notOwedUnder reports whether ticket t's shadow, its real run shadowed, is
+// owed none under charter ch (owedNone), its batch's count taken from the
+// records the tick read and from every shadow this daemon has started. It is
+// asked of a ticket its tries still owe, none of its shadows in_progress
+// (shadowsOwed), and again just before its shadow starts (startShadows), so
+// that no batch shadows more tickets than its count; one owed none is said
+// once, naming its Builder and its real run's level and start, and kept by
+// the ticket's version and ch's commit (notOwedNow), so that shadowsOwed
+// passes it over, reading no run file for it, until either moves.
 func (s *server) notOwedUnder(ch *charter.Charter, t *ticket.Ticket, shadowed *ticket.RunRecord) bool {
-	own, err := ch.Place(t.Shadow, "", "")
-	if err != nil || !shadowed.StartedAt.Before(own.Entry.Since.Start()) {
+	why := owedNone(ch, t, shadowed, s.shadowRuns, s.shadowStarts)
+	if why == "" {
 		return false
 	}
-	s.sayShadow(t.ID, "a ticket's shadow is not owed: its real run started before the shadow's entry's window", fmt.Sprintf("real run %s started %s, and entry %s's window starts %s", shadowed.RunID, shadowed.StartedAt.Format(time.RFC3339), own.Entry.Key, own.Entry.Since))
+	// The real run's level as run_level, apart from the log's own level.
+	s.sayShadow(t.ID, "a ticket's shadow is not owed", why, "builder", t.Shadow, "run", shadowed.RunID, "run_level", shadowed.Level, "started", shadowed.StartedAt.Format(time.RFC3339))
 	s.notOwedNow(t, ch.Commit)
 	return true
 }
 
-// pruneStarts lets go of each start the window no longer needs to count
-// itself: one whose record is in the records the tick's shadows were judged
-// from (shadowRuns), by the run its child said, since the records count it
-// from there; and one its entry's window under ch has moved past, or whose
-// entry ch's roster no longer lists, which no window counts again.
-func (s *server) pruneStarts(ch *charter.Charter) {
+// owedNone says why ticket t's shadow, its real run shadowed, is owed none
+// under charter ch, or "" where it is owed: a batch of the mark's Builder
+// holds the real run by the level its record copied at the claim, never the
+// ticket's level now, which can change after it, and by the start it records
+// (charter.ShadowBatch.Holds); the Builder's roster entry's since is not after
+// the batch's from, so that a move of the entry closes it; and the batch has
+// room, fewer tickets counted under it (counted) than its count, the ticket
+// itself not among them, one already counted never refused for room, so that
+// its tries go on. The charter's check keeps a real run inside one batch of a
+// Builder at most.
+func owedNone(ch *charter.Charter, t *ticket.Ticket, shadowed *ticket.RunRecord, all map[string][]*ticket.RunRecord, started map[string]shadowStart) string {
+	name := t.Shadow
+	var batches []charter.ShadowBatch
+	for _, b := range ch.ShadowBatches {
+		if b.Builder == name {
+			batches = append(batches, b)
+		}
+	}
+	if len(batches) == 0 {
+		return fmt.Sprintf("no batch: the charter holds no [[shadow_batch]] of builder %s, and a shadow is owed only inside one", name)
+	}
+	if shadowed.Level == 0 {
+		return "no level: its real run's record holds none, and a batch holds a real run by the level its claim copied"
+	}
+	i := slices.IndexFunc(batches, func(b charter.ShadowBatch) bool { return b.Holds(shadowed.Level, shadowed.StartedAt) })
+	if i < 0 {
+		var said []string
+		for _, b := range batches {
+			one := fmt.Sprintf("levels %v from %s", b.Levels, b.From)
+			if !b.Ended.IsZero() {
+				one += " to before " + b.Ended.String()
+			}
+			said = append(said, one)
+		}
+		return fmt.Sprintf("outside every batch: its real run's level and start are held by none of builder %s's (%s)", name, strings.Join(said, "; "))
+	}
+	b := batches[i]
+	if e, ok := ch.Roster.Find(ch.Builders[name].Key()); ok && e.Since.Start().After(b.From.Start()) {
+		return fmt.Sprintf("its entry moved: builder %s's roster entry %s is since %s, after the %s, which the move closes", name, e.Key, e.Since, b)
+	}
+	if tickets := counted(b, all, started); !tickets[t.ID] && len(tickets) >= b.Count {
+		return fmt.Sprintf("the batch full: the %s has shadowed tickets up to its count, %d (%d counted)", b, b.Count, len(tickets))
+	}
+	return ""
+}
+
+// counted are the tickets counted under batch b: each ticket a shadow of it by
+// b's Builder has started, by its name and never its roster entry, as the
+// records hold it (all, by ticket) whatever its end, or as this daemon
+// started it before its record landed (started), where the real run it
+// shadows is held by b's levels and dates alone: that real run as its record
+// holds it, or, where that cannot be found, the shadow's own record's level,
+// copied from it, and its own start. A ticket counts once whatever its tries.
+func counted(b charter.ShadowBatch, all map[string][]*ticket.RunRecord, started map[string]shadowStart) map[string]bool {
+	tickets := map[string]bool{}
+	for id, runs := range all {
+		for _, r := range runs {
+			if !r.IsShadow() || r.Builder != b.Builder {
+				continue
+			}
+			level, at := r.Level, r.StartedAt
+			if i := slices.IndexFunc(runs, func(x *ticket.RunRecord) bool { return !x.IsShadow() && x.RunID == r.ShadowOf }); i >= 0 {
+				level, at = runs[i].Level, runs[i].StartedAt
+			}
+			if b.Holds(level, at) {
+				tickets[id] = true
+			}
+		}
+	}
+	for id, st := range started {
+		if st.builder == b.Builder && b.Holds(st.level, st.claimed) {
+			tickets[id] = true
+		}
+	}
+	return tickets
+}
+
+// pruneStarts lets go of each start the batches no longer need to count
+// themselves: one whose record is in the records the tick's shadows are
+// judged from (shadowRuns), by the run its child said, since the records
+// count it from there; and one whose child has ended with no run, refused
+// before its record, which nothing counts. Whether the child has ended is
+// asked before its run, so that a run said just before its end is seen. A
+// restart keeps none: a start's run lock keeps its Builder busy until its
+// record lands.
+func (s *server) pruneStarts() {
 	for id, st := range s.shadowStarts {
-		e, listed := ch.Roster.Find(st.key)
-		moved := ch.Roster != nil && (!listed || st.at.Before(e.Since.Start()))
-		runID := ""
+		ended, runID := false, ""
 		if st.child != nil {
+			ended = st.child.hasEnded()
 			runID = st.child.RunID()
 		}
 		recorded := runID != "" && slices.ContainsFunc(s.shadowRuns[id], func(r *ticket.RunRecord) bool { return r.RunID == runID })
-		if moved || recorded {
+		if recorded || (ended && runID == "") {
 			delete(s.shadowStarts, id)
 		}
 	}
@@ -290,46 +371,18 @@ func (s *server) readingsOf(account config.AccountKey) []run.Reading {
 	return s.usage.Account(account, s.now())
 }
 
-// sayShadow says why a ticket's shadow is not started, once a ticket until
-// what is said of it changes.
-func (s *server) sayShadow(id, msg, why string) {
+// sayShadow says why a ticket's shadow is not started, or not owed, with
+// attrs beside why, once a ticket until what is said of it changes.
+func (s *server) sayShadow(id, msg, why string, attrs ...any) {
 	if s.shadowSaid == nil {
 		s.shadowSaid = map[string]string{}
 	}
-	if s.shadowSaid[id] == msg+": "+why {
+	line := msg + ": " + why + " " + fmt.Sprint(attrs...)
+	if s.shadowSaid[id] == line {
 		return
 	}
-	s.shadowSaid[id] = msg + ": " + why
-	s.log.Warn(msg, "ticket", id, "shadow", true, "why", why)
-}
-
-// shadowWindowRefusal says why no shadow whose roster entry is e starts now
-// on ticket id, or "" when its window lets one: the entry's window, since
-// its roster since, holding shadows_per_window shadowed tickets
-// already, by the records (all, by ticket) and by the shadows this daemon has
-// started (started, by ticket), id not among them, a ticket counted once
-// whatever its tries.
-func shadowWindowRefusal(ch *charter.Charter, e charter.Entry, id string, all map[string][]*ticket.RunRecord, started map[string]shadowStart) string {
-	k, since := e.Key, e.Since.Start()
-	shadowed := map[string]bool{}
-	for _, runs := range all {
-		for _, r := range runs {
-			en := r.RunEntry
-			if r.IsShadow() && !r.StartedAt.Before(since) && en.Role == k.Role && en.Kind == k.Kind && en.Harness == k.Harness && en.Model == k.Model && en.Effort == k.Effort {
-				shadowed[r.Ticket] = true
-			}
-		}
-	}
-	for t, st := range started {
-		if st.key == k && !st.at.Before(since) {
-			shadowed[t] = true
-		}
-	}
-	perWindow, _ := (&charter.Contents{ShadowsPerWindow: ch.ShadowsPerWindow, ShadowUsageMax: ch.ShadowUsageMax}).Shadows()
-	if !shadowed[id] && len(shadowed) >= perWindow {
-		return fmt.Sprintf("entry %s has shadowed %d tickets since %s, its window's start, and shadows_per_window is %d: none starts until the charter raises it", k, len(shadowed), e.Since, perWindow)
-	}
-	return ""
+	s.shadowSaid[id] = line
+	s.log.Warn(msg, append([]any{"ticket", id, "shadow", true, "why", why}, attrs...)...)
 }
 
 // shadowUsageRefusal says why no shadow on account starts now, or "" when its
@@ -340,7 +393,7 @@ func shadowWindowRefusal(ch *charter.Charter, e charter.Entry, id string, all ma
 // reset has passed counting as unused and an account with no reading yet
 // taking its first.
 func shadowUsageRefusal(ch *charter.Charter, account config.AccountKey, readings []run.Reading, now time.Time) string {
-	_, usageMax := (&charter.Contents{ShadowsPerWindow: ch.ShadowsPerWindow, ShadowUsageMax: ch.ShadowUsageMax}).Shadows()
+	usageMax := (&charter.Contents{ShadowUsageMax: ch.ShadowUsageMax}).ShadowUsage()
 	for _, w := range readings {
 		if w.ResetsAt > 0 && w.ResetsAt <= now.Unix() {
 			continue

@@ -3,11 +3,13 @@ package charter
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -48,12 +50,16 @@ type Contents struct {
 	// Architect is the Architect's table: its model and effort required,
 	// which name its roster entry.
 	Architect Architect `toml:"architect,omitempty"`
-	// ShadowsPerWindow is how many tickets a shadowing entry is shadowed on in
-	// its window, since its roster since, and ShadowUsageMax the share of each
-	// of an account's usage windows, in percent, past which no shadow starts
-	// on it: DefaultShadows and DefaultShadowUsage left out.
+	// ShadowUsageMax is the share of each of an account's usage windows, in
+	// percent, past which no shadow starts on it: DefaultShadowUsage left out.
+	// ShadowsPerWindow limits nothing: a charter that still writes it, from
+	// when it counted an entry's shadowed tickets, is read and warned of
+	// (warnings), its batches doing what it did.
 	ShadowsPerWindow int `toml:"shadows_per_window,omitempty"`
 	ShadowUsageMax   int `toml:"shadow_usage_max,omitempty"`
+	// ShadowBatches are the [[shadow_batch]] tables, the only shadows the
+	// daemon owes.
+	ShadowBatches []ShadowBatch `toml:"shadow_batch,omitempty"`
 	// PrivateWords are the words the leak scan refuses in the project's public
 	// text, whole and in any letter case (package scan): the Chief's list,
 	// which stays in the charter so that it never goes public itself.
@@ -70,6 +76,10 @@ type Contents struct {
 	// post the Architect's requests with no person's look; a charter without
 	// it names none.
 	Reviewer Reviewer `toml:"reviewer,omitempty"`
+
+	// perWindowWritten is set where the file writes shadows_per_window, 0
+	// among the values, which only the file tells from one left out (Parse).
+	perWindowWritten bool
 }
 
 // Reviewer is charter.toml's [reviewer]: Login and UserID, the reviewer
@@ -173,23 +183,214 @@ func (ch *Charter) Publishes(name string) bool {
 	return ok && named && vcs.RepoKey(b.Remote) == vcs.RepoKey(m.Remote)
 }
 
-// The shadows' limits where the charter sets none.
-const (
-	DefaultShadows     = 10
-	DefaultShadowUsage = 50
-)
+// DefaultShadowUsage is shadow_usage_max where the charter sets none.
+const DefaultShadowUsage = 50
 
-// Shadows are the charter's shadows_per_window and shadow_usage_max, each its
-// default where left out.
-func (c *Contents) Shadows() (perWindow, usageMax int) {
-	perWindow, usageMax = c.ShadowsPerWindow, c.ShadowUsageMax
-	if perWindow == 0 {
-		perWindow = DefaultShadows
+// ShadowUsage is the charter's shadow_usage_max, its default where left out
+// or written as 0.
+func (c *Contents) ShadowUsage() int {
+	if c.ShadowUsageMax == 0 {
+		return DefaultShadowUsage
 	}
-	if usageMax == 0 {
-		usageMax = DefaultShadowUsage
+	return c.ShadowUsageMax
+}
+
+// warnings are what every load of the charter that says the roster's
+// warnings says of charter.toml itself: a shadows_per_window still written,
+// which limits nothing.
+func (c *Contents) warnings() []string {
+	if !c.perWindowWritten {
+		return nil
 	}
-	return perWindow, usageMax
+	return []string{fmt.Sprintf("%s holds shadows_per_window = %d, which no longer limits shadows: [[shadow_batch]] tables do, and the line can be removed", File, c.ShadowsPerWindow)}
+}
+
+// ShadowBatch is one of charter.toml's [[shadow_batch]] tables, the Chief's
+// okay for a set of shadows: Builder's shadows of the real runs whose records
+// hold a level among Levels and started on or after the day From and, where
+// Ended is set, before the day Ended, Count tickets of them at most. The
+// daemon owes a marked ticket's shadow only inside an open batch of its
+// Builder with room (internal/daemon/shadows.go); the charter's check holds
+// the tables to their keys and keeps two of one Builder at one level apart by
+// their dates (checkShadowBatches), reading the charter alone.
+type ShadowBatch struct {
+	Builder string `toml:"builder"`
+	Levels  []int  `toml:"levels"`
+	Count   int    `toml:"count"`
+	From    Day    `toml:"from"`
+	Ended   Day    `toml:"ended,omitempty"`
+	// wrong is what the table's read found wrong in it, which the charter's
+	// check refuses with the table named, as a refusal of the decoder's could
+	// not name it.
+	wrong []string
+}
+
+// batchKeys are the keys a [[shadow_batch]] table takes, all but the last
+// required.
+var batchKeys = []string{"builder", "levels", "count", "from", "ended"}
+
+// UnmarshalTOML reads one [[shadow_batch]] table, taking any value and
+// keeping what is wrong with it (wrong): a required key missing, a value of
+// another type, a date that is no TOML local date, and a key the table does
+// not take, which the decoder, handing the table over whole, counts as read.
+func (b *ShadowBatch) UnmarshalTOML(v any) error {
+	table, _ := v.(map[string]any)
+	var missing, unknown []string
+	for _, key := range batchKeys[:len(batchKeys)-1] {
+		if _, ok := table[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(table)) {
+		value, ok := table[key], false
+		switch key {
+		case "builder":
+			if b.Builder, ok = value.(string); !ok {
+				b.wrong = append(b.wrong, "writes builder as no name: it is the name of a Builder of this charter, written in quotes")
+			}
+		case "levels":
+			if b.Levels, ok = levelsOf(value); !ok {
+				b.wrong = append(b.wrong, fmt.Sprintf("writes levels as no list of whole numbers: it is a list of risk levels, each %d to %d, such as levels = [3, 4]", MinThreatLevel, MaxThreatLevel))
+			}
+		case "count":
+			var n int64
+			if n, ok = value.(int64); !ok {
+				b.wrong = append(b.wrong, "writes count as no whole number: it is 1 or more, the tickets the batch shadows")
+			}
+			b.Count = int(n)
+		case "from", "ended":
+			day, ok := localDay(value)
+			if !ok {
+				b.wrong = append(b.wrong, "writes "+key+" as no date: a date is written as 2026-10-29, with no quotes and no time")
+			} else if key == "from" {
+				b.From = day
+			} else {
+				b.Ended = day
+			}
+		default:
+			unknown = append(unknown, key)
+		}
+	}
+	if len(unknown) > 0 {
+		b.wrong = append(b.wrong, fmt.Sprintf("has keys saasy does not know: %s (a typo, or a charter written for a newer saasy); a [[shadow_batch]] takes %s", strings.Join(unknown, ", "), strings.Join(batchKeys, ", ")))
+	}
+	if len(missing) > 0 {
+		b.wrong = append(b.wrong, fmt.Sprintf("has no %s: every [[shadow_batch]] holds builder, levels, count, and from, and may hold ended", strings.Join(missing, ", ")))
+	}
+	return nil
+}
+
+// levelsOf is a TOML list of whole numbers as levels, false for any other
+// value.
+func levelsOf(v any) ([]int, bool) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, false
+	}
+	levels := make([]int, 0, len(list))
+	for _, item := range list {
+		n, ok := item.(int64)
+		if !ok {
+			return nil, false
+		}
+		levels = append(levels, int(n))
+	}
+	return levels, true
+}
+
+// Holds reports whether the batch holds a real run of level that started at
+// at, by its levels and its dates alone: the level among its levels, and the
+// start on or after its from's day and, where it has an ended, before that
+// day's start. Whether its Builder's entry moved past its from, and whether it
+// has room, are the daemon's to judge.
+func (b ShadowBatch) Holds(level int, at time.Time) bool {
+	return slices.Contains(b.Levels, level) && !at.Before(b.From.Start()) && (b.Ended.IsZero() || at.Before(b.Ended.Start()))
+}
+
+// String names the batch by its Builder and its from, which a check has read
+// in every batch of a charter that loads.
+func (b ShadowBatch) String() string {
+	return fmt.Sprintf("[[shadow_batch]] of builder %q from %s", b.Builder, b.From)
+}
+
+// named names the batch, the i-th of the charter's from 0, for a refusal: by
+// its Builder and its from where both were read, and else by its place among
+// the tables.
+func (b ShadowBatch) named(i int) string {
+	if b.Builder != "" && !b.From.IsZero() {
+		return "the " + b.String()
+	}
+	return "the " + ordinal(i+1) + " [[shadow_batch]]"
+}
+
+// ordinal is n, from 1, as a place: the first to the tenth in words, and a
+// number past them.
+func ordinal(n int) string {
+	if words := []string{"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"}; n >= 1 && n <= len(words) {
+		return words[n-1]
+	}
+	return "number " + strconv.Itoa(n)
+}
+
+// checkShadowBatches holds each [[shadow_batch]] table to its keys, its
+// Builder to one the charter registers, and its ended to no day before its
+// from; and refuses two tables of one Builder that share a level unless one's
+// ended is on or before the other's from, so that no real run is held by two.
+// It reads the charter alone, never the records, so it never judges whether a
+// batch is full.
+func (c *Contents) checkShadowBatches() error {
+	for i, b := range c.ShadowBatches {
+		name := b.named(i)
+		if len(b.wrong) > 0 {
+			return fmt.Errorf("%s %s", name, strings.Join(b.wrong, "; "))
+		}
+		if _, ok := c.Builders[b.Builder]; !ok {
+			return fmt.Errorf("%s names builder %q, which is not a Builder of this charter (%s): give its [builders.%s] table back, or remove the batch", name, b.Builder, c.Builders.Described(), b.Builder)
+		}
+		if len(b.Levels) == 0 {
+			return fmt.Errorf("%s holds no level: levels names at least one, each %d to %d", name, MinThreatLevel, MaxThreatLevel)
+		}
+		seen := map[int]bool{}
+		for _, level := range b.Levels {
+			switch {
+			case level < MinThreatLevel || level > MaxThreatLevel:
+				return fmt.Errorf("%s holds level %d: a level is a risk level, %d to %d", name, level, MinThreatLevel, MaxThreatLevel)
+			case seen[level]:
+				return fmt.Errorf("%s holds level %d twice: name each level once", name, level)
+			}
+			seen[level] = true
+		}
+		if b.Count < 1 {
+			return fmt.Errorf("%s has count %d: it is a whole number of 1 or more, the tickets the batch shadows; a batch that is to shadow no more takes an ended", name, b.Count)
+		}
+		if !b.Ended.IsZero() && b.Ended.Start().Before(b.From.Start()) {
+			return fmt.Errorf("%s has ended %s, before its from: a batch closes on or after the day it opens, and an ended equal to its from cancels it before it opens", name, b.Ended)
+		}
+	}
+	for i, a := range c.ShadowBatches {
+		for j := i + 1; j < len(c.ShadowBatches); j++ {
+			b := c.ShadowBatches[j]
+			shared := slices.IndexFunc(a.Levels, func(level int) bool { return slices.Contains(b.Levels, level) })
+			if a.Builder != b.Builder || shared < 0 || endedBy(a, b) || endedBy(b, a) {
+				continue
+			}
+			first, second, earlier, later := a.named(i), b.named(j), a, b
+			if first == second {
+				first, second = fmt.Sprintf("%s, the %s,", first, ordinal(i+1)), fmt.Sprintf("the %s", ordinal(j+1))
+			}
+			if b.From.Start().Before(a.From.Start()) {
+				earlier, later = b, a
+			}
+			return fmt.Errorf("%s and %s share level %d, and neither has an ended on or before the other's from, so a real run could fall inside both: write ended on the one from %s, on or before %s", first, second, a.Levels[shared], earlier.From, later.From)
+		}
+	}
+	return nil
+}
+
+// endedBy reports whether batch a has an ended on or before b's from, which
+// keeps the two apart whatever their levels.
+func endedBy(a, b ShadowBatch) bool {
+	return !a.Ended.IsZero() && !a.Ended.Start().After(b.From.Start())
 }
 
 // The threat levels a project may be at.
@@ -378,6 +579,7 @@ func Parse(raw []byte) (*Contents, error) {
 	if c.Reviewer.UserID == 0 && md.IsDefined("reviewer", "user_id") {
 		return nil, fmt.Errorf("%s: %w", File, userIDRefused(0))
 	}
+	c.perWindowWritten = md.IsDefined("shadows_per_window")
 	if err := c.check(); err != nil {
 		return nil, err
 	}
@@ -398,8 +600,11 @@ func (c *Contents) check() error {
 	if c.ThreatLevel < MinThreatLevel || c.ThreatLevel > MaxThreatLevel {
 		return fmt.Errorf("%s: threat_level is %d, and it is required, %d to %d: the highest risk level the project's riskiest code reaches, 5 for code that contains hostile actors or keeps secrets (the header's table)", File, c.ThreatLevel, MinThreatLevel, MaxThreatLevel)
 	}
-	if c.ShadowsPerWindow < 0 || c.ShadowUsageMax < 0 || c.ShadowUsageMax > 100 {
-		return fmt.Errorf("%s: shadows_per_window is %d and shadow_usage_max %d: the first is a count of tickets, 1 or more (%d left out), and the second a share of each usage window in percent, 1 to 100 (%d left out)", File, c.ShadowsPerWindow, c.ShadowUsageMax, DefaultShadows, DefaultShadowUsage)
+	if c.ShadowsPerWindow < 0 {
+		return fmt.Errorf("%s: shadows_per_window is %d, and the key limits nothing now: [[shadow_batch]] tables limit shadows, so the line can be removed", File, c.ShadowsPerWindow)
+	}
+	if c.ShadowUsageMax < 0 || c.ShadowUsageMax > 100 {
+		return fmt.Errorf("%s: shadow_usage_max is %d: it is a share of each usage window in percent, 1 to 100 (%d left out)", File, c.ShadowUsageMax, DefaultShadowUsage)
 	}
 	if err := c.checkTags(); err != nil {
 		return fmt.Errorf("%s: %w", File, err)
@@ -423,6 +628,9 @@ func (c *Contents) check() error {
 		return fmt.Errorf("%s: %w", File, err)
 	}
 	if err := c.Reviewer.check(); err != nil {
+		return fmt.Errorf("%s: %w", File, err)
+	}
+	if err := c.checkShadowBatches(); err != nil {
 		return fmt.Errorf("%s: %w", File, err)
 	}
 	return nil
@@ -551,10 +759,26 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #   area = ["embedded"]          # group (language, area, task), none of them
 #                                # saasy's (saasy tags prints its list)
 #
-# shadows_per_window = 10        # optional: the tickets a shadowing entry is
-#                                # shadowed on since its roster since
 # shadow_usage_max = 50          # optional: no shadow starts on an account past
 #                                # this share, in percent, of a usage window
+#
+# [[shadow_batch]]               # optional, any number: a marked ticket is
+#                                # owed its shadow only inside an open batch
+#                                # of its mark's Builder with room, at its
+#                                # real run's level, so with none no shadow
+#                                # runs; a move of the Builder's roster
+#                                # entry past from closes it. Two batches of
+#                                # one Builder sharing a level need an ended
+#                                # on one on or before the other's from
+#   builder = "<name>"           # the Builder the tickets' mark names
+#   levels = [3, 4]              # the real runs' levels it takes, 1 to 5
+#   count = 10                   # the tickets it shadows at most, 1 or more
+#   from = 2026-11-02            # the day it opens, a date with no quotes,
+#                                # a day in UTC from its first moment, which
+#                                # a real run's start is set against, so it
+#                                # is written by UTC in every time zone
+#   ended = 2026-11-30           # optional: the day it closes, not before
+#                                # from, a day in UTC from its first moment
 #
 # Every table names an entry of roster.toml, beside this file, by its role,
 # kind, harness, model, and effort: one not there, inactive, or at tier 0 is

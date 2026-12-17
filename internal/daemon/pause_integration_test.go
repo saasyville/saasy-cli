@@ -142,9 +142,9 @@ func TestTheDaemonHoldsWhileTheProjectIsPausedAndGoesOnOnceLifted(t *testing.T) 
 // started, and the gate-again stays owed; once the pause is lifted, both are.
 func TestThePauseHoldsAnOwedGateAgainAndAnOwedShadow(t *testing.T) {
 	d := newDispatcherOn(t, []string{"b", "c", "e"}, map[string]string{"b": onApi["b"], "c": onApi["b"], "e": onApi["e"]}, 3)
-	d.clock.Advance(inWindow.Add(time.Hour).Sub(d.clock.Now()))
+	d.clock.Advance(inBatch.Add(time.Hour).Sub(d.clock.Now()))
 	ctx := context.Background()
-	marked := d.markedClaimed("b", "c", realRun, inWindow)
+	marked := d.markedClaimed("b", "c", realRun, inBatch)
 	shadow := marked.ID + "-shadow"
 	d.mode(shadow, "claim")
 	owed := d.file("e", "owed a gate-again", false, ticket.PriorityNormal)

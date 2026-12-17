@@ -81,22 +81,32 @@ func DayOf(t time.Time) Day {
 
 func (d Day) String() string { return d.t.Format(time.DateOnly) }
 
-// Start is the day's first moment, in UTC: a shadowing entry's window opens
-// there.
+// Start is the day's first moment, in UTC, on every machine: a shadow
+// batch's from and ended are set against a real run's start there, and the
+// since of its Builder's entry against the batch's from.
 func (d Day) Start() time.Time { return d.t }
 
 // IsZero reports whether the day was never set.
 func (d Day) IsZero() bool { return d.t.IsZero() }
 
-// UnmarshalTOML takes a TOML local date and nothing else: TOML's parser
-// reads one into its own local zone, "date-local".
+// UnmarshalTOML takes a TOML local date and nothing else (localDay).
 func (d *Day) UnmarshalTOML(v any) error {
-	t, ok := v.(time.Time)
-	if !ok || t.Location().String() != "date-local" {
+	day, ok := localDay(v)
+	if !ok {
 		return errors.New("since is a date, written as 2026-10-29 with no quotes and no time")
 	}
-	*d = DayOf(t)
+	*d = day
 	return nil
+}
+
+// localDay is v as a Day where it is a TOML local date, which TOML's parser
+// reads into its own local zone, "date-local"; false for any other value.
+func localDay(v any) (Day, bool) {
+	t, ok := v.(time.Time)
+	if !ok || t.Location().String() != "date-local" {
+		return Day{}, false
+	}
+	return DayOf(t), true
 }
 
 // MarshalTOML writes the day as a TOML local date.

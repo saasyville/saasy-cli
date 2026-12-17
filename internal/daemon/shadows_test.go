@@ -15,64 +15,109 @@ import (
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
-// The shadows' limits. The window is the shadowing entry's since its roster
-// since: full at shadows_per_window shadowed tickets, by the records and by
-// the shadows this daemon started whose records are not written yet, a
-// ticket counted once whatever its tries and its start, a ticket of its own
-// still taken, a start of another entry's or before the window not counted,
-// and a move (a later since) starting a new count; the share is read from the
-// account's newest reading on this machine (TestTheShareIsReadFromTheAccountsNewestReading),
-// none past shadow_usage_max in any window, the run whose reading refuses
-// named, a window whose reset has passed unused, and an account with no
-// reading yet taking its first. Both through startShadows are
+// The shadows' tests' entries: fable, the real runs' Builder's, and opus, the
+// shadow Builders', two of which may share it.
+var (
+	fable = config.Key{Role: "builder", Kind: "code", Harness: "claudecode", Model: "claude-fable-5-1", Effort: "high"}
+	opus  = config.Key{Role: "builder", Kind: "code", Harness: "claudecode", Model: "claude-opus-5-5", Effort: "high"}
+)
+
+// builderOn is a Builder's table on api's repository whose entry is k.
+func builderOn(k config.Key) config.Builder {
+	return config.Builder{Remote: "git@example.invalid:o/api.git", Harness: k.Harness, Kind: k.Kind, Model: k.Model, Effort: k.Effort, Account: "plan"}
+}
+
+// shadowCharter is a charter of commit: b on fable's entry and each of
+// shadows on opus's, both entries since since, with batches.
+func shadowCharter(commit string, since time.Time, batches []charter.ShadowBatch, shadows ...string) *charter.Charter {
+	ch := &charter.Charter{Project: "p", Commit: commit, ShadowUsageMax: 50, ShadowBatches: batches, Builders: config.Builders{"b": builderOn(fable)},
+		Roster: &charter.Roster{Entries: []charter.Entry{
+			{Key: fable, Tier: 5, Since: charter.DayOf(since), Reason: "r", Active: true},
+			{Key: opus, Tier: 3, Since: charter.DayOf(since), Reason: "r", Active: true}}}}
+	for _, name := range shadows {
+		ch.Builders[name] = builderOn(opus)
+	}
+	return ch
+}
+
+// The shadows' limits. A batch has room until it counts its count of
+// tickets: each a shadow of it by the batch's Builder has started, as the
+// records hold it whatever its end, a failed and a blocked one among them,
+// or as this daemon started it before its record was written; a ticket
+// counted once whatever its tries; the ticket judged, counted already, never
+// refused for room; a shadow of another Builder's, one on the same roster
+// entry among them, or of a real run outside the batch's levels or dates, not
+// counted; and a shadow whose real run's record cannot be found placed by its
+// own level and start. The share is read from the account's newest reading
+// on this machine (TestTheShareIsReadFromTheAccountsNewestReading), none past
+// shadow_usage_max in any window, the run whose reading refuses named, a
+// window whose reset has passed unused, and an account with no reading yet
+// taking its first. Both through startShadows are
 // TestTheShadowsLimitsHoldThroughTheirWiring and
 // TestAnotherProjectsReadingRefusesAShadow.
 func TestTheShadowsLimitsHold(t *testing.T) {
 	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
-	since := now.AddDate(0, 0, -7)
-	key := config.Key{Role: "builder", Kind: "code", Harness: "claudecode", Model: "claude-opus-5-5", Effort: "high"}
-	other := key
-	other.Effort = "low"
-	ch := &charter.Charter{Project: "p", ShadowsPerWindow: 2, ShadowUsageMax: 50}
+	from := now.AddDate(0, 0, -7)
+	ch := shadowCharter("", from, []charter.ShadowBatch{
+		{Builder: "c", Levels: []int{3}, Count: 2, From: charter.DayOf(from)},
+		{Builder: "g", Levels: []int{3}, Count: 2, From: charter.DayOf(from)}}, "c", "g")
 	n := 0
-	shadow := func(id string, at time.Time) *ticket.RunRecord {
-		n++
-		return &ticket.RunRecord{RunID: fmt.Sprintf("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e%02d", n), Ticket: id, Attempt: ticket.AttemptShadow, StartedAt: at,
-			RunEntry: ticket.RunEntry{Role: key.Role, Kind: key.Kind, Harness: key.Harness, Model: key.Model, Effort: key.Effort}, BuilderPart: ticket.BuilderPart{Builder: "web", ShadowOf: "x"}}
+	id := func() string { n++; return fmt.Sprintf("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d%04d", n) }
+	// shadow is a shadow of ticket tk by builder, of status, beside its real
+	// run at level, started claimed, or, where level is below 0, with no real
+	// run's record found, its own record at -level.
+	shadow := func(tk, builder, status string, level int, claimed time.Time) []*ticket.RunRecord {
+		real := &ticket.RunRecord{RunID: id(), Ticket: tk, Attempt: ticket.AttemptFirst, Level: level, StartedAt: claimed, BuilderPart: ticket.BuilderPart{Builder: "b", BaseCommit: strings.Repeat("a", 40)}}
+		sh := &ticket.RunRecord{RunID: id(), Ticket: tk, Attempt: ticket.AttemptShadow, Status: status, Level: level, StartedAt: now, BuilderPart: ticket.BuilderPart{Builder: builder, ShadowOf: real.RunID}}
+		if level < 0 {
+			sh.Level, sh.ShadowOf, sh.StartedAt = -level, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1dffff", claimed
+			return []*ticket.RunRecord{sh}
+		}
+		return []*ticket.RunRecord{real, sh}
 	}
+	runs := func(lists ...[]*ticket.RunRecord) (all []*ticket.RunRecord) {
+		for _, l := range lists {
+			all = append(all, l...)
+		}
+		return all
+	}
+	done, failed, blocked := ticket.StatusDone, ticket.StatusFailed, ticket.StatusBlocked
 	used := func(share float64, resets time.Time) []run.Reading {
 		return []run.Reading{{UsageWindow: ticket.UsageWindow{Name: "seven_day", Used: share, ResetsAt: resets.Unix()}, RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f01", At: now}}
 	}
 	later, earlier := now.Add(time.Hour), now.Add(-time.Hour)
-	full := "has shadowed 2 tickets since " + charter.DayOf(since).String() + ", its window's start, and shadows_per_window is 2"
+	full := `the batch full: the [[shadow_batch]] of builder "c" from ` + charter.DayOf(from).String() + " has shadowed tickets up to its count, 2 (2 counted)"
 	for _, row := range []struct {
 		name     string
-		since    time.Time
 		runs     []*ticket.RunRecord
 		started  map[string]shadowStart
 		readings []run.Reading
 		want     string
 	}{
-		{name: "no run yet", since: since},
-		{name: "the window full", since: since, runs: []*ticket.RunRecord{shadow("ex-0000001", now), shadow("ex-0000002", now), shadow("ex-0000002", now)}, want: full},
-		{name: "a ticket counted once, its tries", since: since, runs: []*ticket.RunRecord{shadow("ex-0000001", now), shadow("ex-0000001", now)}},
-		{name: "a ticket of the window's own", since: since, runs: []*ticket.RunRecord{shadow("ex-0000001", now), shadow("ex-1234567", now)}},
-		{name: "a move starting a new count", since: now.AddDate(0, 0, -1), runs: []*ticket.RunRecord{shadow("ex-0000001", since), shadow("ex-0000002", since)}},
-		{name: "the last slot taken by a start whose record is not written", since: since, runs: []*ticket.RunRecord{shadow("ex-0000001", now)}, started: map[string]shadowStart{"ex-0000002": {key: key, at: now}}, want: full},
-		{name: "two starts in one tick", since: since, started: map[string]shadowStart{"ex-0000001": {key: key, at: now}, "ex-0000002": {key: key, at: now}}, want: full},
-		{name: "a start counted once beside its record", since: since, runs: []*ticket.RunRecord{shadow("ex-0000001", now)}, started: map[string]shadowStart{"ex-0000001": {key: key, at: now}}},
-		{name: "starts of another entry's", since: since, started: map[string]shadowStart{"ex-0000001": {key: other, at: now}, "ex-0000002": {key: other, at: now}}},
-		{name: "starts before the window", since: since, started: map[string]shadowStart{"ex-0000001": {key: key, at: earlier.AddDate(0, 0, -8)}, "ex-0000002": {key: key, at: earlier.AddDate(0, 0, -8)}}},
-		{name: "past its share", since: since, readings: used(0.6, later), want: "account anthropic.plan's seven_day window is 60% used by its newest reading on this machine, run 0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f01's"},
-		{name: "at its share", since: since, readings: used(0.5, later)},
-		{name: "a window past its reset", since: since, readings: used(0.9, earlier)},
+		{name: "no run yet"},
+		{name: "the batch full", runs: runs(shadow("ex-0000001", "c", failed, 3, now), shadow("ex-0000002", "c", done, 3, now), shadow("ex-0000002", "c", done, 3, now)), want: full},
+		{name: "a failed and a blocked shadow counted", runs: runs(shadow("ex-0000001", "c", failed, 3, now), shadow("ex-0000002", "c", blocked, 3, now)), want: full},
+		{name: "a ticket counted once, its tries", runs: runs(shadow("ex-0000001", "c", failed, 3, now), shadow("ex-0000001", "c", done, 3, now))},
+		{name: "the ticket judged counted already", runs: runs(shadow("ex-0000001", "c", done, 3, now), shadow("ex-1234567", "c", failed, 3, now))},
+		{name: "another Builder's on the same entry", runs: runs(shadow("ex-0000001", "g", done, 3, now), shadow("ex-0000002", "g", done, 3, now))},
+		{name: "real runs outside the batch", runs: runs(shadow("ex-0000001", "c", done, 4, now), shadow("ex-0000002", "c", done, 3, from.Add(-time.Minute)))},
+		{name: "real runs not found, by the shadows' own level and start", runs: runs(shadow("ex-0000001", "c", done, -3, now), shadow("ex-0000002", "c", done, -3, now)), want: full},
+		{name: "real runs not found, the shadows' own level outside", runs: runs(shadow("ex-0000001", "c", done, -3, now), shadow("ex-0000002", "c", done, -2, now))},
+		{name: "the last place taken by a start whose record is not written", runs: shadow("ex-0000001", "c", done, 3, now), started: map[string]shadowStart{"ex-0000002": {builder: "c", level: 3, claimed: now}}, want: full},
+		{name: "two starts in one tick", started: map[string]shadowStart{"ex-0000001": {builder: "c", level: 3, claimed: now}, "ex-0000002": {builder: "c", level: 3, claimed: now}}, want: full},
+		{name: "a start counted once beside its record", runs: shadow("ex-0000001", "c", done, 3, now), started: map[string]shadowStart{"ex-0000001": {builder: "c", level: 3, claimed: now}}},
+		{name: "starts of another Builder's on the same entry", started: map[string]shadowStart{"ex-0000001": {builder: "g", level: 3, claimed: now}, "ex-0000002": {builder: "g", level: 3, claimed: now}}},
+		{name: "starts of real runs outside the batch", started: map[string]shadowStart{"ex-0000001": {builder: "c", level: 2, claimed: now}, "ex-0000002": {builder: "c", level: 3, claimed: from.Add(-time.Minute)}}},
+		{name: "past its share", readings: used(0.6, later), want: "account anthropic.plan's seven_day window is 60% used by its newest reading on this machine, run 0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f01's"},
+		{name: "at its share", readings: used(0.5, later)},
+		{name: "a window past its reset", readings: used(0.9, earlier)},
 	} {
 		all := map[string][]*ticket.RunRecord{}
 		for _, r := range row.runs {
 			all[r.Ticket] = append(all[r.Ticket], r)
 		}
-		e := charter.Entry{Key: key, Tier: 3, Since: charter.DayOf(row.since), Reason: "r", Active: true}
-		got := shadowWindowRefusal(ch, e, "ex-1234567", all, row.started)
+		tk := &ticket.Ticket{ID: "ex-1234567", Type: ticket.TypeTask, To: "b", Shadow: "c", Level: 3}
+		got := owedNone(ch, tk, &ticket.RunRecord{RunID: id(), Ticket: tk.ID, Level: 3, StartedAt: now}, all, row.started)
 		if got == "" {
 			got = shadowUsageRefusal(ch, planKey, row.readings, now)
 		}
@@ -82,35 +127,228 @@ func TestTheShadowsLimitsHold(t *testing.T) {
 	}
 }
 
-// A shadow is owed only while its real run started within the shadow entry's
-// window, from its roster since, so a move of the entry starts none marked
-// for the tier before; and each ticket's refusal is said once, however many
-// wait and however many ticks pass, until what is said of it changes, as a
-// dead shadow's line is apart from its real run's.
+// claimedFor files a task of b's at level 3 marked to be shadowed by shadow,
+// and writes its real run's record as its claim leaves it, another machine's:
+// its base known, its level, copied at the claim, level, and its start
+// started.
+func claimedFor(t *testing.T, svc *ticket.Service, title, shadow string, level int, started time.Time, runID string) *ticket.Ticket {
+	t.Helper()
+	tk, err := svc.Create(t.Context(), ticket.Ticket{To: "b", Title: title, Shadow: shadow, Level: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &ticket.RunRecord{RunID: runID, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptFirst, Status: ticket.StatusInReview, Level: level, StartedAt: started, Machine: "host-b",
+		BuilderPart: ticket.BuilderPart{Builder: "b", BaseCommit: strings.Repeat("a", 40)}}
+	if err := svc.As(config.ActorSaasy, runID).WriteRun(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+	return tk
+}
+
+// shadowOf writes a shadow of tk by builder, of status, beside its real run
+// realID, its level the real run's, level, as the shadow's record copies it.
+func shadowOf(t *testing.T, svc *ticket.Service, tk *ticket.Ticket, builder, runID, realID, status string, level int, started time.Time) {
+	t.Helper()
+	rec := &ticket.RunRecord{RunID: runID, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptShadow, Status: status, Level: level, StartedAt: started, Machine: "host-b",
+		BuilderPart: ticket.BuilderPart{Builder: builder, ShadowOf: realID, BaseCommit: strings.Repeat("a", 40)}}
+	if status == ticket.StatusFailed {
+		rec.Failure = &ticket.RunFailure{Stage: run.StageRun, Reason: reasonGone}
+	}
+	if err := svc.As(config.ActorSaasy, runID).WriteRun(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A marked ticket is owed its shadow only inside a batch of its mark's
+// Builder: at its real run's level as the record copied it at the claim,
+// never the ticket's level now, and started on or after the batch's from and
+// before its ended, the Builder's entry since no later than the from, and
+// with room. Each ticket owed none, for no batch, its real run's level
+// outside the batch while the ticket's is inside, no level on the record, a
+// start before the from or on the ended day, the entry moved past the from,
+// or the batch full, is said once however many ticks pass, naming the ticket,
+// the Builder, the real run's level and start, and which; and it is kept as
+// not owed, judged again only once its version or the charter's commit moves.
+func TestAShadowIsOwedOnlyInsideAnOpenBatch(t *testing.T) {
+	p, svc := recordsWithoutGit(t)
+	svc.Builders = []string{"b", "c", "f", "g", "h"}
+	s, _, logged := daemonOver(t, p, svc)
+	ctx := t.Context()
+	from, ended := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)
+	inside := from.Add(36 * time.Hour)
+	batches := []charter.ShadowBatch{
+		{Builder: "c", Levels: []int{2, 3}, Count: 10, From: charter.DayOf(from), Ended: charter.DayOf(ended)},
+		{Builder: "g", Levels: []int{3}, Count: 10, From: charter.DayOf(from)},
+		{Builder: "h", Levels: []int{3}, Count: 1, From: charter.DayOf(from)},
+	}
+	moved := opus
+	moved.Effort = "medium"
+	ch := shadowCharter("one", from.AddDate(0, 0, -30), batches, "c", "f", "h")
+	ch.Builders["g"] = builderOn(moved)
+	ch.Roster.Entries = append(ch.Roster.Entries, charter.Entry{Key: moved, Tier: 3, Since: charter.DayOf(from.AddDate(0, 0, 2)), Reason: "moved", Active: true})
+	s.lastCharter, s.charterCommit = ch, ch.Commit
+
+	filler := claimedFor(t, svc, "fills h's batch", "h", 3, inside, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6a00")
+	shadowOf(t, svc, filler, "h", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6a01", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6a00", ticket.StatusDone, 3, inside.Add(time.Hour))
+	type row struct {
+		name, shadow string
+		level        int
+		started      time.Time
+		which        string
+		tk           *ticket.Ticket
+	}
+	rows := []*row{
+		{name: "inside", shadow: "c", level: 3, started: inside},
+		{name: "no batch", shadow: "f", level: 3, started: inside, which: "no batch: the charter holds no [[shadow_batch]] of builder f"},
+		{name: "the real run's level outside, the ticket's inside", shadow: "c", level: 4, started: inside, which: "outside every batch: its real run's level and start are held by none of builder c's (levels [2 3] from 2026-10-01 to before 2026-10-06)"},
+		{name: "no level", shadow: "c", level: 0, started: inside, which: "no level: its real run's record holds none"},
+		{name: "before the from", shadow: "c", level: 3, started: from.Add(-time.Second), which: "outside every batch"},
+		{name: "on the ended day", shadow: "c", level: 3, started: ended, which: "outside every batch"},
+		{name: "its entry moved past the from", shadow: "g", level: 3, started: inside, which: "its entry moved: builder g's roster entry " + moved.String() + ` is since 2026-10-03, after the [[shadow_batch]] of builder \"g\" from 2026-10-01`},
+		{name: "the batch full", shadow: "h", level: 3, started: inside, which: `the batch full: the [[shadow_batch]] of builder \"h\" from 2026-10-01 has shadowed tickets up to its count, 1 (1 counted)`},
+	}
+	for i, r := range rows {
+		r.tk = claimedFor(t, svc, r.name, r.shadow, r.level, r.started, fmt.Sprintf("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6b%02d", i))
+	}
+	notOwed := func(r *row) int {
+		return countLines(logged.String(), "a ticket's shadow is not owed", "ticket="+r.tk.ID, "builder="+r.shadow, fmt.Sprintf("run_level=%d", r.level), "started="+r.started.Format(time.RFC3339), r.which)
+	}
+	for range 3 {
+		if owed := s.shadowsOwed(); len(owed) != 1 || owed[0].t.ID != rows[0].tk.ID {
+			t.Errorf("owed: %+v", owed)
+		}
+	}
+	for _, r := range rows[1:] {
+		if n, kept := notOwed(r), s.notOwed[r.tk.ID]; n != 1 || kept != (notOwedAt{version: r.tk.Version, commit: "one"}) {
+			t.Errorf("%s: said %d times, kept as %+v\n%s", r.name, n, kept, logged.String())
+		}
+	}
+	if n := countLines(logged.String(), "a ticket's shadow is not owed"); n != len(rows)-1 {
+		t.Errorf("%d not-owed lines, want one a ticket owed none\n%s", n, logged.String())
+	}
+
+	// Its real run's start moved into the batch, a ticket kept as not owed is
+	// not judged again; once its version moves, it is.
+	before := rows[4]
+	if err := svc.As(config.ActorSaasy, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6b04").WriteRun(ctx, &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6b04", Ticket: before.tk.ID, RunEntry: claude, Attempt: ticket.AttemptFirst, Status: ticket.StatusInReview, Level: 3, StartedAt: inside, Machine: "host-b",
+		BuilderPart: ticket.BuilderPart{Builder: "b", BaseCommit: strings.Repeat("a", 40)}}); err != nil {
+		t.Fatal(err)
+	}
+	if owed := s.shadowsOwed(); len(owed) != 1 {
+		t.Errorf("a ticket kept as not owed was judged again: %+v", owed)
+	}
+	if _, err := svc.Update(ctx, before.tk.ID, "a comment", func(x *ticket.Ticket) error { x.Title = "moved"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if owed := s.shadowsOwed(); len(owed) != 2 {
+		t.Errorf("its version moved, it is not judged again: %+v", owed)
+	}
+	// A charter of another commit that adds f's batch judges its ticket again.
+	s.lastCharter = shadowCharter("two", from.AddDate(0, 0, -30), append(batches, charter.ShadowBatch{Builder: "f", Levels: []int{3}, Count: 1, From: charter.DayOf(from)}), "c", "f", "h")
+	s.lastCharter.Builders["g"], s.lastCharter.Roster.Entries = ch.Builders["g"], ch.Roster.Entries
+	if owed := s.shadowsOwed(); len(owed) != 2 {
+		t.Errorf("a ticket kept as not owed was judged again before the charter's commit moved: %+v", owed)
+	}
+	s.charterCommit = "two"
+	if owed := s.shadowsOwed(); len(owed) != 3 || notOwed(rows[1]) != 1 {
+		t.Errorf("the charter's commit moved, the ticket with no batch is not judged again: %+v", owed)
+	}
+}
+
+// A batch's from and ended are days in UTC from their first moments: a real
+// run started at the from day's first moment is owed its shadow, the same
+// moment in a zone west of UTC, where it is still the day before, among them,
+// and one a moment before it is not; one a moment before the ended day's
+// first moment is owed, and one at it is not.
+func TestARealRunIsHeldFromItsBatchsFirstMomentInUTC(t *testing.T) {
+	from, ended := charter.DayOf(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)), charter.DayOf(time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC))
+	ch := shadowCharter("", from.Start(), []charter.ShadowBatch{{Builder: "c", Levels: []int{3}, Count: 1, From: from, Ended: ended}}, "c")
+	west := time.FixedZone("west", -5*60*60)
+	for _, row := range []struct {
+		name    string
+		started time.Time
+		owed    bool
+	}{
+		{"at the from day's first moment", from.Start(), true},
+		{"at that moment in a zone west of UTC, the day before there", from.Start().In(west), true},
+		{"a moment before the from day", from.Start().Add(-time.Nanosecond), false},
+		{"a moment before the ended day", ended.Start().Add(-time.Nanosecond), true},
+		{"at the ended day's first moment", ended.Start(), false},
+	} {
+		tk := &ticket.Ticket{ID: "ex-1234567", Type: ticket.TypeTask, To: "b", Shadow: "c", Level: 3}
+		why := owedNone(ch, tk, &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6e00", Ticket: tk.ID, Level: 3, StartedAt: row.started}, nil, nil)
+		if (why == "") != row.owed || (!row.owed && !strings.Contains(why, "outside every batch")) {
+			t.Errorf("%s, %s: %q", row.name, row.started.Format(time.RFC3339Nano), why)
+		}
+	}
+}
+
+// A ticket whose first shadow failed, its try to be tried again, is counted
+// under its batch, which that count fills: its next try is owed, while
+// another ticket's shadow is owed none, the batch full.
+func TestAFailedShadowsNextTryIsOwedInItsFullBatch(t *testing.T) {
+	p, svc := recordsWithoutGit(t)
+	svc.Builders = []string{"b", "c"}
+	s, clk, logged := daemonOver(t, p, svc)
+	from := clk.Now().AddDate(0, 0, -5)
+	s.lastCharter = shadowCharter("one", from, []charter.ShadowBatch{{Builder: "c", Levels: []int{3}, Count: 1, From: charter.DayOf(from)}}, "c")
+	s.charterCommit = "one"
+	tried := claimedFor(t, svc, "tried once", "c", 3, from.Add(time.Hour), "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6c00")
+	shadowOf(t, svc, tried, "c", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6c01", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6c00", ticket.StatusFailed, 3, from.Add(2*time.Hour))
+	other := claimedFor(t, svc, "another", "c", 3, from.Add(time.Hour), "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6c02")
+	owed := s.shadowsOwed()
+	if len(owed) != 1 || owed[0].t.ID != tried.ID || countLines(logged.String(), "a ticket's shadow is not owed", "ticket="+other.ID, "the batch full") != 1 {
+		t.Errorf("owed %+v\n%s", owed, logged.String())
+	}
+}
+
+// A ticket whose real run claimed on a day before the day a batch's ended
+// names keeps its shadow once a charter that adds that ended is read; one
+// claimed on that day is owed none.
+func TestATicketClaimedBeforeItsBatchsEndKeepsItsShadow(t *testing.T) {
+	p, svc := recordsWithoutGit(t)
+	svc.Builders = []string{"b", "c"}
+	s, clk, logged := daemonOver(t, p, svc)
+	from := clk.Now().AddDate(0, 0, -5)
+	open := []charter.ShadowBatch{{Builder: "c", Levels: []int{3}, Count: 5, From: charter.DayOf(from)}}
+	s.lastCharter, s.charterCommit = shadowCharter("one", from, open, "c"), "one"
+	claimed := charter.DayOf(from).Start().AddDate(0, 0, 2).Add(23 * time.Hour)
+	early := claimedFor(t, svc, "claimed the day before", "c", 3, claimed, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6d00")
+	late := claimedFor(t, svc, "claimed on the day", "c", 3, claimed.Add(2*time.Hour), "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6d01")
+	if owed := s.shadowsOwed(); len(owed) != 2 {
+		t.Fatalf("owed under the open batch: %+v", owed)
+	}
+	closing := open[0]
+	closing.Ended = charter.DayOf(claimed.Add(2 * time.Hour))
+	s.lastCharter, s.charterCommit = shadowCharter("two", from, []charter.ShadowBatch{closing}, "c"), "two"
+	owed := s.shadowsOwed()
+	if len(owed) != 1 || owed[0].t.ID != early.ID || countLines(logged.String(), "a ticket's shadow is not owed", "ticket="+late.ID, "outside every batch") != 1 {
+		t.Errorf("owed once the batch has its ended: %+v\n%s", owed, logged.String())
+	}
+}
+
+// A shadow is owed only while its Builder's roster entry's since is not after
+// its batch's from, so a move of the entry closes the batch and starts none
+// marked for the tier before, its real runs inside the batch all the same;
+// and each ticket's refusal is said once, however many wait and however many
+// ticks pass, until what is said of it changes, as a dead shadow's line is
+// apart from its real run's.
 func TestNoShadowIsOwedPastItsEntrysMove(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	s, clk, logged := daemonOver(t, p, svc)
 	s.cap = 2
 	moved := clk.Now()
-	real := config.Key{Role: "builder", Kind: "code", Harness: "claudecode", Model: "claude-fable-5-1", Effort: "high"}
-	key := real
-	key.Model = "claude-opus-5-5"
-	ch := &charter.Charter{Project: "p",
-		Builders: config.Builders{
-			"b": {Remote: "git@example.invalid:o/api.git", Harness: "claudecode", Kind: "code", Model: real.Model, Effort: real.Effort, Account: "plan"},
-			"c": {Remote: "git@example.invalid:o/api.git", Harness: "claudecode", Kind: "code", Model: key.Model, Effort: key.Effort, Account: "plan"}},
-		Roster: &charter.Roster{Entries: []charter.Entry{
-			{Key: real, Tier: 5, Since: charter.DayOf(moved.AddDate(0, 0, -30)), Reason: "r", Active: true},
-			{Key: key, Tier: 3, Since: charter.DayOf(moved), Reason: "moved", Active: true}}}}
+	ch := shadowCharter("", moved.AddDate(0, 0, -30), []charter.ShadowBatch{{Builder: "c", Levels: []int{2}, Count: 10, From: charter.DayOf(moved.AddDate(0, 0, -5))}}, "c")
+	ch.Roster.Entries[1].Since = charter.DayOf(moved)
 	var owed []shadowOwed
 	for _, id := range []string{"ex-0000001", "ex-0000002"} {
 		owed = append(owed, shadowOwed{t: &ticket.Ticket{ID: id, Type: ticket.TypeTask, To: "b", Shadow: "c", Level: 2},
-			shadowed: &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7b0" + id[len(id)-1:], Ticket: id, StartedAt: moved.AddDate(0, 0, -2)}})
+			shadowed: &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7b0" + id[len(id)-1:], Ticket: id, Level: 2, StartedAt: moved.AddDate(0, 0, -2)}})
 	}
 	for range 3 {
 		s.startShadows(ch, owed)
 	}
-	if n := strings.Count(logged.String(), "not owed: its real run started before the shadow's entry's window"); n != 2 || s.children.Count() != 0 {
+	if n := strings.Count(logged.String(), "its entry moved: builder c's roster entry "+opus.String()+" is since "+charter.DayOf(moved).String()); n != 2 || s.children.Count() != 0 {
 		t.Errorf("said %d times, want once a ticket; %d started\n%s", n, s.children.Count(), logged.String())
 	}
 	owed[0].shadowed.RunID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7b09"
@@ -129,30 +367,43 @@ func TestNoShadowIsOwedPastItsEntrysMove(t *testing.T) {
 	}
 }
 
-// A marked ticket's shadows are settled before its window judges it, and its
-// window is judged, and said, only where its tries still owe a try; a ticket
+// A shadow owed when its tick began is judged again just before it starts,
+// every shadow this daemon has started counted: with its batch's one place
+// taken by another ticket's shadow started here, its record not landed and
+// its Builder free again, it is not started, said once, the batch full, and
+// kept as not owed.
+func TestAShadowsRoomIsJudgedAgainAtItsStart(t *testing.T) {
+	p, svc := recordsWithoutGit(t)
+	s, clk, logged := daemonOver(t, p, svc)
+	s.cap = 2
+	now := clk.Now()
+	ch := shadowCharter("one", now.AddDate(0, 0, -30), []charter.ShadowBatch{{Builder: "c", Levels: []int{2}, Count: 1, From: charter.DayOf(now.AddDate(0, 0, -5))}}, "c")
+	s.shadowStarts = map[string]shadowStart{"ex-0000009": {builder: "c", level: 2, claimed: now.AddDate(0, 0, -1), child: &child{runID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7b19"}}}
+	owed := []shadowOwed{{t: &ticket.Ticket{ID: "ex-0000001", Type: ticket.TypeTask, To: "b", Shadow: "c", Level: 2, Version: 4},
+		shadowed: &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7b11", Ticket: "ex-0000001", Level: 2, StartedAt: now.AddDate(0, 0, -2)}}}
+	for range 2 {
+		s.startShadows(ch, owed)
+	}
+	if n := countLines(logged.String(), "a ticket's shadow is not owed", "ticket=ex-0000001", "the batch full"); n != 1 || s.children.Count() != 0 || s.notOwed["ex-0000001"] != (notOwedAt{version: 4, commit: "one"}) {
+		t.Errorf("said %d times, %d started, kept as %+v\n%s", n, s.children.Count(), s.notOwed["ex-0000001"], logged.String())
+	}
+}
+
+// A marked ticket's shadows are settled before its batch judges it, and its
+// batch is judged, and said, only where its tries still owe a try; a ticket
 // judged not owed is kept so only once none of its shadows stands
 // in_progress. Two tickets of b's, marked for c, whose real runs started
-// before a move of c's entry: one whose shadow another machine left
+// before the from of c's batch: one whose shadow another machine left
 // in_progress, within its bound and then past it, is judged again while it
-// stands so, then has it failed and is not owed by its window; one whose
-// shadow ended before the move is not owed by its tries, no "not owed" line
-// said of it. Once both are kept as not owed, a tick reads no run file.
-func TestAMarkedTicketsShadowsAreJudgedBeforeItsWindow(t *testing.T) {
+// stands so, then has it failed and is not owed by its batch; one whose
+// shadow ended is not owed by its tries, no "not owed" line said of it. Once
+// both are kept as not owed, a tick reads no run file.
+func TestAMarkedTicketsShadowsAreSettledBeforeItsBatchJudgesIt(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	svc.Builders = []string{"b", "c"}
 	s, clk, logged := daemonOver(t, p, svc)
 	ctx, now := t.Context(), clk.Now()
-	real := config.Key{Role: "builder", Kind: "code", Harness: "claudecode", Model: "claude-fable-5-1", Effort: "high"}
-	key := real
-	key.Model = "claude-opus-5-5"
-	s.lastCharter = &charter.Charter{Project: "p",
-		Builders: config.Builders{
-			"b": {Remote: "git@example.invalid:o/api.git", Harness: "claudecode", Kind: "code", Model: real.Model, Effort: real.Effort, Account: "plan"},
-			"c": {Remote: "git@example.invalid:o/api.git", Harness: "claudecode", Kind: "code", Model: key.Model, Effort: key.Effort, Account: "plan"}},
-		Roster: &charter.Roster{Entries: []charter.Entry{
-			{Key: real, Tier: 5, Since: charter.DayOf(now.AddDate(0, 0, -30)), Reason: "r", Active: true},
-			{Key: key, Tier: 3, Since: charter.DayOf(now.AddDate(0, 0, -1)), Reason: "moved", Active: true}}}}
+	s.lastCharter = shadowCharter("", now.AddDate(0, 0, -30), []charter.ShadowBatch{{Builder: "c", Levels: []int{3}, Count: 10, From: charter.DayOf(now.AddDate(0, 0, -1))}}, "c")
 	write := func(rec *ticket.RunRecord) {
 		t.Helper()
 		if err := svc.As(config.ActorSaasy, rec.RunID).WriteRun(ctx, rec); err != nil {
@@ -166,21 +417,16 @@ func TestAMarkedTicketsShadowsAreJudgedBeforeItsWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		realID, shadowID := fmt.Sprintf("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7d%d0", n), fmt.Sprintf("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7d%d1", n)
-		write(&ticket.RunRecord{RunID: realID, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptFirst, Status: ticket.StatusInReview, StartedAt: now.AddDate(0, 0, -3), Machine: "host-b",
+		write(&ticket.RunRecord{RunID: realID, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptFirst, Status: ticket.StatusInReview, Level: 3, StartedAt: now.AddDate(0, 0, -3), Machine: "host-b",
 			BuilderPart: ticket.BuilderPart{Builder: "b", BaseCommit: strings.Repeat("a", 40)}})
-		write(&ticket.RunRecord{RunID: shadowID, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptShadow, Status: shadowStatus, StartedAt: shadowStarted, Machine: "host-b",
+		write(&ticket.RunRecord{RunID: shadowID, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptShadow, Status: shadowStatus, Level: 3, StartedAt: shadowStarted, Machine: "host-b",
 			BuilderPart: ticket.BuilderPart{Builder: "c", ShadowOf: realID, BaseCommit: strings.Repeat("a", 40)}})
 		return tk, shadowID
 	}
 	dead, deadShadow := marked(1, ticket.StatusInProgress, now.Add(-10*time.Minute))
 	ended, _ := marked(2, ticket.StatusDone, now.AddDate(0, 0, -3).Add(time.Hour))
-	notOwed := func(id string) (n int) {
-		for _, line := range strings.Split(logged.String(), "\n") {
-			if strings.Contains(line, "shadow is not owed: its real run started before the shadow's entry's window") && strings.Contains(line, id) {
-				n++
-			}
-		}
-		return n
+	notOwed := func(id string) int {
+		return countLines(logged.String(), "a ticket's shadow is not owed", "outside every batch", id)
 	}
 
 	// The dead shadow within its bound: left as it is, its ticket judged
@@ -194,7 +440,7 @@ func TestAMarkedTicketsShadowsAreJudgedBeforeItsWindow(t *testing.T) {
 		t.Fatalf("within its bound: the dead shadow %+v (%v), kept as not owed %v and %v, the not-owed lines %d and %d\n%s", rec, err, deadKept, endedKept, notOwed(dead.ID), notOwed(ended.ID), logged.String())
 	}
 
-	// Past its bound: failed, and its ticket not owed by its window, said once.
+	// Past its bound: failed, and its ticket not owed by its batch, said once.
 	clk.Advance(boundOf(&ticket.RunRecord{}) + deadPast)
 	s.shadowsOwed()
 	_, deadKept = s.notOwed[dead.ID]
@@ -392,21 +638,20 @@ func TestTheUsageScanReadsAnEndedRunsRecordOnce(t *testing.T) {
 
 // The shadows' books let go of what they no longer need. A start leaves
 // shadowStarts once its record is in the records, by the run its child said,
-// once its entry's window has moved past it, and once the roster lists its
-// entry no more, and one whose record is not written yet stays; a ticket's
-// line of shadowSaid leaves once the ticket is no longer owed, its mark
-// cleared, and an owed one's stays; and a shadow's line of deadSaid stays
-// while its record stands in_progress and leaves once another machine has
-// settled it.
+// and once its child has ended with no run, refused before its record; one
+// whose record is not written yet stays, its child going or ended with its
+// run said; a ticket's line of shadowSaid leaves once the ticket is no longer
+// owed, its mark cleared, and an owed one's stays; and a shadow's line of
+// deadSaid stays while its record stands in_progress and leaves once another
+// machine has settled it.
 func TestTheShadowsBooksLetGo(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	svc.Builders = []string{"b", "c"}
 	s, clk, _ := daemonOver(t, p, svc)
 	ctx, now := t.Context(), clk.Now()
-	key := config.Key{Role: "builder", Kind: "code", Harness: "claudecode", Model: "claude-opus-5-5", Effort: "high"}
-	ch := &charter.Charter{Project: "p", Roster: &charter.Roster{Entries: []charter.Entry{{Key: key, Tier: 3, Since: charter.DayOf(now.AddDate(0, 0, -1)), Reason: "r", Active: true}}}}
+	ch := shadowCharter("", now.AddDate(0, 0, -1), nil)
 	var ids []string
-	for _, title := range []string{"recorded", "not yet", "past its window", "owed", "vetoed", "dead elsewhere"} {
+	for _, title := range []string{"recorded", "not yet", "refused before its record", "owed", "vetoed", "dead elsewhere"} {
 		tk, err := svc.Create(ctx, ticket.Ticket{To: "b", Title: title, Shadow: "c"})
 		if err != nil {
 			t.Fatal(err)
@@ -432,13 +677,13 @@ func TestTheShadowsBooksLetGo(t *testing.T) {
 	write(ids[3], "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7c04", ticket.AttemptFirst, ticket.StatusInReview, "host-a")
 	write(ids[5], dead, ticket.AttemptShadow, ticket.StatusInProgress, "host-b")
 
-	unlisted := key
-	unlisted.Effort = "low"
+	ended := make(chan struct{})
+	close(ended)
 	s.shadowStarts = map[string]shadowStart{
-		ids[0]:       {key: key, at: now, child: &child{runID: recorded}},
-		ids[1]:       {key: key, at: now, child: &child{runID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7c02"}},
-		ids[2]:       {key: key, at: now.AddDate(0, 0, -2)},
-		"ex-0000099": {key: unlisted, at: now},
+		ids[0]:       {builder: "c", level: 3, claimed: now, child: &child{runID: recorded}},
+		ids[1]:       {builder: "c", level: 3, claimed: now, child: &child{runID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7c02"}},
+		ids[2]:       {builder: "c", level: 3, claimed: now, child: &child{ended: ended}},
+		"ex-0000099": {builder: "c", level: 3, claimed: now, child: &child{runID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7c09", ended: ended}},
 	}
 	s.sayShadow(ids[3], "a ticket's shadow is not started now", "a reason")
 	s.sayShadow(ids[4], "a ticket's shadow is not started now", "a reason")
@@ -446,8 +691,9 @@ func TestTheShadowsBooksLetGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.startShadows(ch, s.shadowsOwed())
-	if _, kept := s.shadowStarts[ids[1]]; len(s.shadowStarts) != 1 || !kept {
-		t.Errorf("the starts kept: %v, want %s's alone", s.shadowStarts, ids[1])
+	_, going := s.shadowStarts[ids[1]]
+	if _, said := s.shadowStarts["ex-0000099"]; len(s.shadowStarts) != 2 || !going || !said {
+		t.Errorf("the starts kept: %v, want %s's and ex-0000099's alone", s.shadowStarts, ids[1])
 	}
 	if _, kept := s.shadowSaid[ids[3]]; len(s.shadowSaid) != 1 || !kept {
 		t.Errorf("what was said kept: %v, want the owed %s's alone", s.shadowSaid, ids[3])

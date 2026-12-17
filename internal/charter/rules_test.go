@@ -12,16 +12,31 @@ import (
 	"github.com/saasyville/saasy-cli/internal/templates"
 )
 
-// shadows_per_window and shadow_usage_max written as zero are read as left
-// out: 10 tickets and 50 percent.
-func TestAShadowsLimitWrittenAsZeroReadsAsItsDefault(t *testing.T) {
+// shadow_usage_max written as zero is read as left out, 50 percent, as one
+// left out is, a shadows_per_window of zero beside it or not.
+func TestAShadowUsageMaxWrittenAsZeroReadsAsItsDefault(t *testing.T) {
 	for _, keys := range []string{"shadows_per_window = 0\n", "shadow_usage_max = 0\n", "shadows_per_window = 0\nshadow_usage_max = 0\n"} {
 		c, err := Parse([]byte(head + keys + apiBuilder))
 		if err != nil {
 			t.Fatalf("%q: %v", keys, err)
 		}
-		if per, usage := c.Shadows(); per != 10 || usage != 50 {
-			t.Errorf("%q: read as %d tickets and %d percent, want 10 and 50", keys, per, usage)
+		if usage := c.ShadowUsage(); usage != 50 {
+			t.Errorf("%q: read as %d percent, want 50", keys, usage)
+		}
+	}
+}
+
+// shadows_per_window written as zero, which only the file tells from one left
+// out, is read and warned of as a key that limits nothing, a shadow_usage_max
+// of zero beside it or not; one left out is warned of nothing.
+func TestAShadowsPerWindowWrittenAsZeroIsWarnedOf(t *testing.T) {
+	for keys, warned := range map[string]bool{"shadows_per_window = 0\n": true, "shadow_usage_max = 0\n": false, "shadows_per_window = 0\nshadow_usage_max = 0\n": true} {
+		c, err := Parse([]byte(head + keys + apiBuilder))
+		if err != nil {
+			t.Fatalf("%q: %v", keys, err)
+		}
+		if w := c.warnings(); (len(w) == 1 && strings.HasPrefix(w[0], "charter.toml holds shadows_per_window = 0, which no longer limits shadows")) != warned || len(w) > 1 {
+			t.Errorf("%q: warned %q", keys, w)
 		}
 	}
 }

@@ -262,9 +262,10 @@ func (h recordedHost) Diff(context.Context, codehost.Repo, int) (codehost.PullDi
 }
 
 // shadowProof is the proof's world: a bare remote with a base commit on its
-// main, b and c on it with no command, the studio's files the ticket's
-// Inputs name, the daemon's program the test binary as asDriver (program),
-// and b's ticket body's (inputs) marked to be shadowed by c. Where released
+// main, b and c on it with no command, a batch of c's shadows at every level
+// in the charter, the studio's files the ticket's Inputs name, the daemon's
+// program the test binary as asDriver (program), and b's ticket body's
+// (inputs), at level 2, marked to be shadowed by c. Where released
 // is set, the real run's session ends at once (harnessStandIn). base is
 // main's commit.
 func shadowProof(t *testing.T, released bool) (d *dispatcher, remote, base, program string, tk *ticket.Ticket) {
@@ -283,9 +284,9 @@ func shadowProof(t *testing.T, released bool) (d *dispatcher, remote, base, prog
 	base = testutil.GitOut(t, seed, "rev-parse", "HEAD")
 	d = newDispatcherOn(t, []string{"b", "c"}, map[string]string{"b": remote, "c": remote}, 2)
 	testutil.CharterCommit(t, d.p.Charter("p"), map[string]string{
-		"charter.toml":                 testutil.CharterHead("sv") + testutil.CharterBuilder("b", remote, "plain") + testutil.CharterBuilder("c", remote, "plain"),
+		"charter.toml":                 testutil.CharterHead("sv") + testutil.CharterBuilder("b", remote, "plain") + testutil.CharterBuilder("c", remote, "plain") + testutil.ShadowBatch("c"),
 		"templates/presets/plain.toml": "name = \"plain\"\nallow = []\n",
-	}, "b and c on one repository, with no command")
+	}, "b and c on one repository, with no command, and a batch of c's shadows")
 	for rel, text := range map[string]string{"knowledge/architecture.md": "# Architecture\n\n## 8. Safeguards\n", "knowledge/decisions/" + "D-" + "001-names.md": "# " + "D-" + "001\n"} {
 		path := filepath.Join(d.p.Studio("p"), "blueprints", filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

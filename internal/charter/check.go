@@ -29,7 +29,8 @@ var passedOver = map[string]bool{".DS_Store": true}
 type checked struct {
 	// contents is charter.toml, nil when anything is wrong, and templates
 	// the templates the charter overrides, and roster its roster.toml, set
-	// with it; warnings are what the roster's load warns of.
+	// with it; warnings are what the load warns of, the roster's and then
+	// charter.toml's own.
 	contents  *Contents
 	templates templates.Set
 	roster    *Roster
@@ -139,7 +140,7 @@ func (got *checked) judge(where place, files map[string][]byte) {
 	set, problems, unexamined := checkOverrides(where, contents, files)
 	got.problems, got.unexamined = append(got.problems, problems...), unexamined
 	if len(got.problems) == 0 {
-		got.contents, got.templates, got.roster, got.warnings = contents, set, roster, writtenOut(warnings)
+		got.contents, got.templates, got.roster, got.warnings = contents, set, roster, writtenOut(append(warnings, contents.warnings()...))
 	}
 }
 

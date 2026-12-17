@@ -156,7 +156,9 @@ type Ticket struct {
 	ContractAllowance []string `json:"contract_allowance,omitempty"`
 	// Shadow is the Builder to shadow the task: another registered Builder on
 	// its Builder's repository, whose entry takes work, which the daemon
-	// starts a shadow run as once the real run has claimed. The Architect's at
+	// starts a shadow run as once the real run has claimed, only inside an
+	// open batch of that Builder's in the charter with room (owedNone in
+	// internal/daemon/shadows.go). The Architect's at
 	// create or update, with a line of reason in the body; the Chief's veto
 	// clears it (--no-shadow); never a Builder's filing. A task only.
 	Shadow string `json:"shadow,omitempty"`

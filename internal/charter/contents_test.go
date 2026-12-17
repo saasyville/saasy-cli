@@ -1,6 +1,7 @@
 package charter
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -503,20 +504,25 @@ func TestTheMirrorNamesAPublicRepositoryOnGitHubAndABuilder(t *testing.T) {
 	}
 }
 
-// shadows_per_window and shadow_usage_max are read, each its default where
-// left out (10 and 50%), and one out of its range is refused at the check,
-// naming both.
+// shadow_usage_max is read, its default where left out (50%), and one out of
+// its range is refused naming it; shadows_per_window is read and warned of as
+// a key that limits nothing, [[shadow_batch]] tables doing so, and one below
+// 0 is refused saying the same.
 func TestTheShadowsLimitsAreTheCharters(t *testing.T) {
 	c, err := Parse([]byte(head + apiBuilder))
-	if per, usage := c.Shadows(); err != nil || per != 10 || usage != 50 {
-		t.Errorf("left out: %d, %d, %v", per, usage, err)
+	if err != nil || c.ShadowUsage() != 50 || len(c.warnings()) != 0 {
+		t.Errorf("left out: %d, %q, %v", c.ShadowUsage(), c.warnings(), err)
 	}
 	c, err = Parse([]byte(head + "shadows_per_window = 3\nshadow_usage_max = 70\n" + apiBuilder))
-	if per, usage := c.Shadows(); err != nil || per != 3 || usage != 70 {
-		t.Errorf("set: %d, %d, %v", per, usage, err)
+	if err != nil || c.ShadowUsage() != 70 || !slices.Equal(c.warnings(), []string{"charter.toml holds shadows_per_window = 3, which no longer limits shadows: [[shadow_batch]] tables do, and the line can be removed"}) {
+		t.Errorf("set: %d, %q, %v", c.ShadowUsage(), c.warnings(), err)
 	}
-	for _, keys := range []string{"shadows_per_window = -1\n", "shadow_usage_max = 101\n", "shadow_usage_max = -5\n"} {
-		if _, err := Parse([]byte(head + keys + apiBuilder)); err == nil || !strings.Contains(err.Error(), "shadows_per_window is") || !strings.Contains(err.Error(), "1 to 100 (50 left out)") {
+	for keys, want := range map[string]string{
+		"shadows_per_window = -1\n": "shadows_per_window is -1, and the key limits nothing now: [[shadow_batch]] tables limit shadows, so the line can be removed",
+		"shadow_usage_max = 101\n":  "shadow_usage_max is 101: it is a share of each usage window in percent, 1 to 100 (50 left out)",
+		"shadow_usage_max = -5\n":   "shadow_usage_max is -5: it is a share",
+	} {
+		if _, err := Parse([]byte(head + keys + apiBuilder)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", strings.TrimSpace(keys), err)
 		}
 	}

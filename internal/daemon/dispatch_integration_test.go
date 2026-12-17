@@ -168,7 +168,9 @@ func newDispatcher(t *testing.T, builders []string, cap int) *dispatcher {
 	return newDispatcherOn(t, builders, remotes, cap)
 }
 
-// newDispatcherOn is newDispatcher with each Builder's remote.
+// newDispatcherOn is newDispatcher with each Builder's remote, each Builder
+// with a batch of shadows (testutil.ShadowBatch), so that a ticket marked for
+// any is owed its shadow.
 func newDispatcherOn(t *testing.T, builders []string, remotes map[string]string, cap int) *dispatcher {
 	t.Helper()
 	remote := recordsRemote(t)
@@ -176,6 +178,9 @@ func newDispatcherOn(t *testing.T, builders []string, remotes map[string]string,
 	toml := testutil.CharterHead("sv")
 	for _, b := range builders {
 		toml += testutil.CharterBuilder(b, remotes[b], "go")
+	}
+	for _, b := range builders {
+		toml += testutil.ShadowBatch(b)
 	}
 	testutil.Charter(t, p.Charter("p"), toml)
 	program, record := fakeProgram(t)

@@ -87,9 +87,11 @@ type Charter struct {
 	// tag words.
 	ThreatLevel int
 	Tags        config.ProjectTags
-	// ShadowsPerWindow and ShadowUsageMax are charter.toml's shadows'
-	// limits, each its default where left out (Contents.Shadows).
-	ShadowsPerWindow, ShadowUsageMax int
+	// ShadowUsageMax is charter.toml's shadow_usage_max, its default where
+	// left out (Contents.ShadowUsage), and ShadowBatches its [[shadow_batch]]
+	// tables, outside which no shadow is owed.
+	ShadowUsageMax int
+	ShadowBatches  []ShadowBatch
 	// PrivateWords are charter.toml's private_words, which the leak scan
 	// refuses in public text, and OldIDForms its old_id_forms, which turns on
 	// the scan's old numbered forms.
@@ -102,7 +104,8 @@ type Charter struct {
 	// no reviewer App.
 	Reviewer Reviewer
 	// Roster is roster.toml at the commit, every table's entry in it, and
-	// Warnings what its load warned of, each said once at the read too.
+	// Warnings what the load warned of, the roster's and charter.toml's own
+	// (Contents.warnings), each said once at the read too.
 	Roster   *Roster
 	Warnings []string
 	// Templates are the templates the project overrides, as templates/ holds
@@ -241,16 +244,15 @@ func (c Clone) read(ctx context.Context) (*Charter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the charter of project %s: %w", c.Project, err)
 	}
-	// The roster's warnings, at every load but a quiet one, each once a
-	// command, and each naming its project, so that two projects' alike are
-	// each said.
+	// The load's warnings, the roster's and charter.toml's own, at every load
+	// but a quiet one, each once a command, and each naming its project, so
+	// that two projects' alike are each said.
 	warnings := ofProject(c.Project, got.warnings)
 	if !c.quiet {
 		sayOnce(warnings)
 	}
-	perWindow, usageMax := got.contents.Shadows()
 	return &Charter{
-		ShadowsPerWindow: perWindow, ShadowUsageMax: usageMax, PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror, Reviewer: got.contents.Reviewer,
+		ShadowUsageMax: got.contents.ShadowUsage(), ShadowBatches: got.contents.ShadowBatches, PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror, Reviewer: got.contents.Reviewer,
 		Project: c.Project, Dir: c.Dir, Commit: head,
 		TicketPrefix: got.contents.TicketPrefix, Builders: got.contents.Builders, Architect: got.contents.Architect,
 		ThreatLevel: got.contents.ThreatLevel, Tags: got.contents.Tags, Roster: got.roster, Warnings: warnings,

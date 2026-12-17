@@ -42,11 +42,12 @@ const (
 // keptForShadow says why ticket t's folders for the reads, its own and its
 // shadow's, are kept for its shadow at now, by runs, its records real and
 // shadow: a shadow of it in_progress within its bound and
-// keptPastShadowBound; or, where it is marked for a shadow or holds a
-// shadow's record, its first try started within keptFromFirstTry, or its
+// keptPastShadowBound; or, where it holds a shadow's record, or is marked for
+// a shadow and not judged owed none (owedNone, as judgedOwedNone asks the
+// daemon's book), its first try started within keptFromFirstTry, or its
 // newest shadow ended within keptFromShadowEnd. "" where none holds.
-func keptForShadow(t *ticket.Ticket, runs []*ticket.RunRecord, now time.Time) string {
-	shadowed := t.Shadow != ""
+func keptForShadow(t *ticket.Ticket, runs []*ticket.RunRecord, now time.Time, owedNone bool) string {
+	shadowed := t.Shadow != "" && !owedNone
 	var ended time.Time
 	for _, r := range runs {
 		if !r.IsShadow() {
@@ -70,6 +71,16 @@ func keptForShadow(t *ticket.Ticket, runs []*ticket.RunRecord, now time.Time) st
 		return fmt.Sprintf("its shadow ended fewer than %d days ago", keptFromShadowEnd/(24*time.Hour))
 	}
 	return ""
+}
+
+// judgedOwedNone reports whether the daemon has judged ticket id's mark owed
+// no shadow (notOwedNow), whatever the version or the charter's commit it was
+// judged at, so that a merge that moves the ticket's version keeps nothing for
+// a shadow never owed. A ticket not judged yet, after a restart among the
+// cases, is not: its folders are kept as a mark keeps them until it is.
+func (s *server) judgedOwedNone(id string) bool {
+	_, judged := s.notOwed[id]
+	return judged
 }
 
 // keepRuns are the records' runs, real and shadow, by ticket, which the keep
@@ -206,7 +217,7 @@ func (s *server) sweepTicketPulls(id, path string, runs func() (map[string][]*ti
 			s.log.Warn("a done ticket's runs cannot be read, so whether its shadow keeps its copies for the reads is not known, and its folder is kept", "ticket", id, "folder", path, "error", runsErr.Error())
 			return
 		}
-		gone = keptForShadow(t, all[id], now) == ""
+		gone = keptForShadow(t, all[id], now, s.judgedOwedNone(id)) == ""
 	}
 	switch {
 	case gone:
@@ -249,7 +260,7 @@ func (s *server) removePulls(t *ticket.Ticket, attrs []any) {
 		s.log.Warn("the merged ticket's runs cannot be read, so whether its shadow keeps its copies for the reads is not known, and they are kept; the sweep judges them again", append(attrs, "error", err.Error())...)
 		return
 	}
-	if why := keptForShadow(t, runs[t.ID], s.now()); why != "" {
+	if why := keptForShadow(t, runs[t.ID], s.now(), s.judgedOwedNone(t.ID)); why != "" {
 		s.log.Info("the merged ticket's copies for the reads, and its shadow's, are kept for its shadow's grade; the sweep removes them once the keep ends", append(attrs, "why", why)...)
 		return
 	}

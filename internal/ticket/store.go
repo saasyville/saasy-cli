@@ -211,8 +211,8 @@ func (s Store) ShadowsOf(ticketID string) []*RunRecord {
 }
 
 // AllRuns is every record of the run files, real or shadow, by ticket, from
-// one read: the daemon's shadows read their window and their accounts' last
-// runs from it.
+// one read: the daemon's shadows read from it the real run each shadows,
+// their tries, and their batches' counts.
 func (s Store) AllRuns() map[string][]*RunRecord { return s.runsOf(nil, nil) }
 
 // realRun keeps a real run's record, and no shadow's.
@@ -240,7 +240,8 @@ func (s Store) runsOf(ids map[string]bool, keep func(*RunRecord) bool) map[strin
 // the run they continue, nor a round's, told by its attempt (FromBranch), the
 // limit's record of a round among them though it names no run it continues,
 // the one started first, so that every try of the ticket's shadow starts
-// where its first real run did; nil while none has claimed.
+// where its first real run did, and a batch holds the ticket by that run's
+// level, copied at its claim, and its start; nil while none has claimed.
 func ShadowedRun(runs []*RunRecord) *RunRecord {
 	var first *RunRecord
 	for _, r := range runs {

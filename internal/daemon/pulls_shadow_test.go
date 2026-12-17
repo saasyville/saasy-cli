@@ -14,11 +14,12 @@ import (
 )
 
 // keepRow is a done ticket of b as the keep judges it: marked to be shadowed
-// by c or not, its first try started first ago where that is set, and a
-// shadow's record where shadow is set, of that status, started started ago
-// and, where ended is set, ended ended ago, its bound an hour.
+// by c or not, judged owed no shadow by the daemon or not, its first try
+// started first ago where that is set, and a shadow's record where shadow is
+// set, of that status, started started ago and, where ended is set, ended
+// ended ago, its bound an hour.
 type keepRow struct {
-	marked                bool
+	marked, owedNone      bool
 	first, started, ended time.Duration
 	shadow                string
 	kept                  bool
@@ -30,8 +31,10 @@ const day = 24 * time.Hour
 var keepRows = map[string]keepRow{
 	"a shadow in_progress within its bound and 30 minutes, its mark cleared":              {first: 20 * day, shadow: ticket.StatusInProgress, started: time.Hour + 29*time.Minute, kept: true},
 	"a shadow in_progress past its bound and 30 minutes, never settled, its mark cleared": {first: 20 * day, shadow: ticket.StatusInProgress, started: time.Hour + 31*time.Minute},
-	"a marked ticket within 14 days of its first try's start":                             {marked: true, first: 13 * day, kept: true},
+	"a marked ticket not judged yet, within 14 days of its first try's start":             {marked: true, first: 13 * day, kept: true},
 	"a marked ticket past 14 days of its first try's start":                               {marked: true, first: 15 * day},
+	"a marked ticket judged owed no shadow, within 14 days of its first try's start":      {marked: true, owedNone: true, first: 13 * day},
+	"a ticket judged owed no shadow holding a shadow's record within 3 days of its end":   {marked: true, owedNone: true, first: 15 * day, shadow: ticket.StatusDone, started: 4 * day, ended: 2 * day, kept: true},
 	"a ticket holding a shadow's record within 3 days of its end, its mark cleared":       {first: 15 * day, shadow: ticket.StatusDone, started: 4 * day, ended: 2 * day, kept: true},
 	"a ticket holding a shadow's record past 3 days of its end, its mark cleared":         {first: 15 * day, shadow: ticket.StatusDone, started: 5 * day, ended: 4 * day},
 	"a ticket whose mark was cleared before any shadow":                                   {first: time.Hour},
@@ -84,16 +87,22 @@ func keptTicket(t *testing.T, p config.Paths, svc *ticket.Service, row keepRow, 
 
 // The merge's removal and the sweep each keep a done ticket's folder for the
 // reads and its shadow's while a shadow of it is in_progress within its bound
-// and 30 minutes, whatever its mark, and, where it is marked or holds a
-// shadow's record, within 14 days of its first try's start or 3 days of its
-// shadow's end; and remove both once none of these holds. The merge says a
-// keep. The keep's merge through the poll is TestAMergeKeepsAShadowedTicketsFolders.
+// and 30 minutes, whatever its mark, and, where it holds a shadow's record or
+// is marked and not judged owed no shadow, within 14 days of its first try's
+// start or 3 days of its shadow's end; and remove both once none of these
+// holds. A ticket judged owed none is so whatever the version and the
+// charter's commit it was judged at. The merge says a keep. The keep's merge
+// through the poll is TestAMergeKeepsAShadowedTicketsFolders and
+// TestAMergeRemovesTheFoldersOfAMarkOwedNoShadow.
 func TestTheKeepHoldsAShadowedTicketsFoldersPastItsMerge(t *testing.T) {
 	for name, row := range keepRows {
 		for _, by := range []string{"the merge", "the sweep"} {
 			p, svc := recordsWithoutGit(t)
 			s, clk, logged := daemonOver(t, p, svc)
 			tk, folders := keptTicket(t, p, svc, row, clk.Now())
+			if row.owedNone {
+				s.notOwed = map[string]notOwedAt{tk.ID: {version: tk.Version - 1, commit: "an older charter's"}}
+			}
 			if by == "the merge" {
 				s.removePulls(tk, nil)
 			} else {
@@ -136,6 +145,47 @@ func TestAMergeKeepsAShadowedTicketsFolders(t *testing.T) {
 	w.s.sweepPulls()
 	if there(folders[0]) || there(folders[1]) {
 		t.Errorf("the sweep past the keep left the folders: %v and %v\n%s", there(folders[0]), there(folders[1]), w.logged.String())
+	}
+}
+
+// The poll's merge of two marked tickets whose first tries started within 14
+// days, which moves each one's version: the folders of the one the daemon
+// judged owed no shadow, at its version before the merge, are removed, and
+// those of the one not judged yet are kept for its shadow, as a mark keeps
+// them, and why is said.
+func TestAMergeRemovesTheFoldersOfAMarkOwedNoShadow(t *testing.T) {
+	w := newPollWorld(t)
+	w.svc.Builders = []string{"b", "c"}
+	ctx := t.Context()
+	judged, unjudged := w.inReview("judged owed no shadow", pollRunA, pollPR), w.inReview("not judged yet", pollRunB, pollPR8)
+	folders := map[string][]string{}
+	for id, runID := range map[string]string{judged.ID: pollRunA, unjudged.ID: pollRunB} {
+		if _, err := w.svc.Update(ctx, id, "the Architect's mark", func(x *ticket.Ticket) error { x.Shadow = "c"; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := w.svc.Store.ReadRun(runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.BaseCommit = strings.Repeat("a", 40)
+		if err := w.svc.As(config.ActorSaasy, runID).WriteRun(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		folders[id] = []string{w.p.PullsOf("p", id), w.p.ShadowPullsOf("p", id)}
+		for _, dir := range folders[id] {
+			plantCopy(t, dir)
+		}
+	}
+	w.s.notOwedNow(w.ticket(judged.ID), "a charter's commit")
+	merged := `,"merged_at":"2026-10-12T10:00:00Z","merged_by":{"login":"mayor"}`
+	w.gh.set(pulls7, pullJSON(7, "closed", true, merged))
+	w.gh.set(pulls8, pullJSON(8, "closed", true, merged))
+	w.s.poll(ctx)
+	if got := w.ticket(judged.ID); got.Status != ticket.StatusDone || got.Version == judged.Version || there(folders[judged.ID][0]) || there(folders[judged.ID][1]) {
+		t.Errorf("the ticket judged owed no shadow, at %s, version %d: its folders there %v and %v\n%s", got.Status, got.Version, there(folders[judged.ID][0]), there(folders[judged.ID][1]), w.logged.String())
+	}
+	if got := w.ticket(unjudged.ID); got.Status != ticket.StatusDone || !there(folders[unjudged.ID][0]) || !there(folders[unjudged.ID][1]) || countLines(w.logged.String(), "kept for its shadow's grade", "its first try, run "+pollRunB+", started fewer than 14 days ago") != 1 {
+		t.Errorf("the ticket not judged yet, at %s: its folders there %v and %v\n%s", got.Status, there(folders[unjudged.ID][0]), there(folders[unjudged.ID][1]), w.logged.String())
 	}
 }
 

@@ -261,6 +261,14 @@ func RosterEntry(key string) string {
 	return fmt.Sprintf("[[entry]]\nrole = %q\nkind = %q\nharness = %q\nmodel = %q\neffort = %q\ntier = %d\nsince = %s\nreason = \"a test's fixture\"\nactive = true\nby = \"saasy\"\n\n", f[0], f[1], f[2], f[3], f[4], fixtureTier, fixtureDay)
 }
 
+// ShadowBatch is the text of a charter.toml's [[shadow_batch]] table for
+// builder, written after the Builders' tables: every level, room for ten
+// tickets, from the day the fixture's roster opens every entry on
+// (RosterEntry), and no ended.
+func ShadowBatch(builder string) string {
+	return "\n[[shadow_batch]]\nbuilder = \"" + builder + "\"\nlevels = [1, 2, 3, 4, 5]\ncount = 10\nfrom = " + fixtureDay + "\n"
+}
+
 // PlantFilter plants a filter in the own git config of the repository at
 // dir, and the attributes that apply it to every file, and returns the
 // marker file the filter writes when git runs it. The repository must hold a
