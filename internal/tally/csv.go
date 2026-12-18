@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/safefs"
 )
@@ -68,7 +69,9 @@ var (
 // each numbers its pull requests from 1; a read's outcomes, yes where its
 // findings at every grade were written with their outcomes; a finding's
 // reader, effort, found, yes where that reader found it, outcome, and date,
-// its read's day.
+// its read's day; and a read's batch, the from of the reader batch it was
+// read under, with its read_kind and round, which that batch judges it by
+// (BatchMark).
 var (
 	readColumns    = []string{"pr", "reader", "effort", "date", "held_h", "held_mh", "held_m"}
 	findingColumns = []string{"pr", "finding", "grade"}
@@ -87,7 +90,8 @@ const (
 // a first read, a fix's, a round's, or a data read alike, and the highs,
 // medium-highs, and mediums it held, from its own row; Outcomes whether it
 // carries outcomes yes. Repo is the row's repo as written, its pull request's
-// repository, "" where it gives none.
+// repository, "" where it gives none. Mark is what the row holds for the
+// reader batch its batch names, nil where its batch is empty.
 type Read struct {
 	Line     int
 	Day      string
@@ -97,6 +101,17 @@ type Read struct {
 	Key      config.Key
 	Held     int
 	Outcomes bool
+	Mark     *BatchMark
+}
+
+// BatchMark is what a read marked with a reader batch holds for it: Batch,
+// its batch as written, the from of the batch it was read under; Kind and
+// Round, its read_kind and round as written, each "" where its column is
+// missing or its row ends before it; and Day, its date's day as the studio
+// writes one, a time's in the machine's own zone.
+type BatchMark struct {
+	Batch, Kind, Round string
+	Day                charter.Day
 }
 
 // Finding is one row of findings.csv: a finding on a pull request at its
@@ -232,7 +247,9 @@ func table(root *os.Root, rel string, need []string) ([]map[string]string, error
 // its outcome says: Tally, which matches each row to one of the project's
 // pull requests by its repo and number, takes that name away where it takes
 // the row out, and drops its alone where the row's repo matches none, which
-// holds the finding for none (Tables.match).
+// holds the finding for none (Tables.match). A read not left out whose batch
+// is set keeps what its reader batch judges it by (BatchMark); a row left out
+// keeps its own name, and no batch counts it.
 func readTables(studio string) (*Tables, error) {
 	root, err := os.OpenRoot(studio)
 	if err != nil {
@@ -290,7 +307,11 @@ func readTables(studio string) (*Tables, error) {
 			leave(ReadsFile, line, "%s %q is no count", bad, printable(row[bad]))
 		default:
 			key := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: r.Harness, Model: r.Model, Effort: effort}
-			t.Reads = append(t.Reads, Read{Line: line, Day: day, PR: pr, Repo: repo, Reader: row["reader"], Key: key, Held: held, Outcomes: marked})
+			read := Read{Line: line, Day: day, PR: pr, Repo: repo, Reader: row["reader"], Key: key, Held: held, Outcomes: marked}
+			if batch := row["batch"]; batch != "" {
+				read.Mark = &BatchMark{Batch: batch, Kind: row["read_kind"], Round: row["round"], Day: studioDay(row["date"])}
+			}
+			t.Reads = append(t.Reads, read)
 		}
 	}
 	for i, row := range findings {
@@ -347,6 +368,17 @@ func dayOf(s string) (string, error) {
 		return "", err
 	}
 	return t.UTC().Format(time.DateOnly), nil
+}
+
+// studioDay is a table's date, one dayOf reads, as the studio's own day: a
+// day as written, and a time's day in the machine's own zone, where the
+// studio writes its days, as a reader batch's are.
+func studioDay(s string) charter.Day {
+	if t, err := time.Parse(time.DateOnly, s); err == nil {
+		return charter.DayOf(t)
+	}
+	t, _ := time.Parse(time.RFC3339, s)
+	return charter.DayOf(t.Local())
 }
 
 func readerNames() []string {

@@ -89,9 +89,9 @@ func (d Day) Start() time.Time { return d.t }
 // IsZero reports whether the day was never set.
 func (d Day) IsZero() bool { return d.t.IsZero() }
 
-// UnmarshalTOML takes a TOML local date and nothing else (localDay).
+// UnmarshalTOML takes a TOML local date and nothing else (LocalDay).
 func (d *Day) UnmarshalTOML(v any) error {
-	day, ok := localDay(v)
+	day, ok := LocalDay(v)
 	if !ok {
 		return errors.New("since is a date, written as 2026-10-29 with no quotes and no time")
 	}
@@ -99,9 +99,9 @@ func (d *Day) UnmarshalTOML(v any) error {
 	return nil
 }
 
-// localDay is v as a Day where it is a TOML local date, which TOML's parser
+// LocalDay is v as a Day where it is a TOML local date, which TOML's parser
 // reads into its own local zone, "date-local"; false for any other value.
-func localDay(v any) (Day, bool) {
+func LocalDay(v any) (Day, bool) {
 	t, ok := v.(time.Time)
 	if !ok || t.Location().String() != "date-local" {
 		return Day{}, false

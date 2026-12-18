@@ -106,6 +106,10 @@ const (
 	// criteria, among the values work is judged by.
 	StudioMarksFile = StudioCriteriaDir + "/tiers.md"
 
+	// StudioReaderShadowsFile holds the reader batches the Chief okays, each
+	// a [[batch]] table, which the tally counts by reads.csv's batch column.
+	StudioReaderShadowsFile = StudioCriteriaDir + "/reader-shadows.toml"
+
 	// StudioWorkflowsDir is the folder of the project's workflows, beside the
 	// skills and the subagents.
 	StudioWorkflowsDir = "workflows"

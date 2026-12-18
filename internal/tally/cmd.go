@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -80,8 +81,38 @@ repository's, the row is left out of every count and mark, and named. A
 project with more than one repository, each numbering its pull requests from
 1, writes repo on every row of both tables.
 
+It counts the shadow batches, after the entries. Each [[shadow_batch]] of the
+charter, a Builder batch, counts its tickets by the count the daemon owes
+shadows by: a ticket counts once, whatever its tries and their ends, where a
+shadow of it by the batch's Builder started and the real run it shadows, by
+its record's level and start (the shadow's own where that record is not
+found), falls inside the batch; a shadow the daemon has started and not yet
+recorded is not counted. Each [[batch]] of the studio's
+` + ReaderShadowsFile + `, a reader batch, counts the rows of
+` + ReadsFile + ` whose batch column is its from and whose entry is its
+entry, each pull request once, the first such row counting, in the file's
+order: a first read of round 1, at any risk_level, on a day from its from and
+before its ended and its entry's move, until its count is reached. A later
+row the batch holds of a pull request already counted is neither counted
+again nor named; every other such row is named under the batch. Each batch prints
+its count and its state, the first that holds: cancelled, its ended its from;
+not begun, its from after today; full, its count reached, with the day after
+its latest counted claim or read, the day its ended is to be written as;
+stopped, room left at an ended on or before today, or at a move of its roster
+entry, its since after its from, whichever came first, the move where its
+since is on or before the ended; or open. A Builder batch's days, and a
+claim's, are UTC days, as the charter's are; a reader batch's, and a read's
+day, are the studio's own, the machine's local days. A shadow run no batch
+of its Builder holds is named with why, and so is a row whose batch names no
+batch of its entry; a reader batch the file's keys or another batch of its
+entry leave wrong is named and given no state, and counts no read. None of
+these refuses the tally; a missing ` + ReaderShadowsFile + `
+holds no batch, which the tally says.
+
 Its first lines name the project's records commit and the studio's commit
-the tables came from, saying so when they hold rows that commit lacks. It
+the tables and the reader batches came from, saying so when the tables hold
+rows that commit lacks (rows not in that commit), and when the reader
+batches' file differs from it (batches not in that commit). It
 prints the measures and the counts, not the marks, which live with the tier
 criteria in the studio's ` + config.StudioMarksFile + `, while the rows it
 reads stay in ` + config.StudioReviewersDir + `/. It changes no file; --json
@@ -132,6 +163,10 @@ func Of(ctx context.Context, out *cli.Output, project, studio string) (*Report, 
 	if err != nil {
 		return nil, err
 	}
+	readerRead, fileNamed, err := readReaderBatches(rep.Studio)
+	if err != nil {
+		return nil, err
+	}
 	svc, err := ticket.NewService(ctx, out, p, proj, ch)
 	if err != nil {
 		return nil, err
@@ -166,16 +201,21 @@ func Of(ctx context.Context, out *cli.Output, project, studio string) (*Report, 
 			rep.LeftOut = append(rep.LeftOut, fmt.Sprintf("%s row %d: entry %s is not in the roster, %s", FindingsFile, f.Line, f.Key, f.byOutcome()))
 		}
 	}
+	// After the tally's match, which takes its rows out of the reads.
+	rep.Batches = batchesOf(ch, svc.Store.AllRuns(), readerRead, fileNamed, tables.Reads, now())
 	return rep, nil
 }
 
+// now is the tally's clock, which says the day its batches are judged on.
+var now = time.Now
+
 // studioAt is the studio at dir as the tally reads it: its folder, its commit,
-// and which of the readers' tables hold changes that commit lacks. The
-// Architect's session writes the studio's files and not its git folder, which
-// the floor closes to it; the studio is a held repository still
-// (vcs.Repo.Held), as one a person writes, its origin the one the machine's
-// config names for the project whose studio it is, and none for any other
-// folder.
+// and which of the readers' tables, and the reader batches' file, differ from
+// that commit. The Architect's session writes the studio's files and not its
+// git folder, which the floor closes to it; the studio is a held repository
+// still (vcs.Repo.Held), as one a person writes, its origin the one the
+// machine's config names for the project whose studio it is, and none for
+// any other folder.
 func studioAt(ctx context.Context, p config.Paths, cfg *config.Config, dir string) (string, string, []string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -204,7 +244,7 @@ func studioAt(ctx context.Context, p config.Paths, cfg *config.Config, dir strin
 	}
 	uncommitted := []string{}
 	for _, path := range changed {
-		if path == ReadsFile || path == FindingsFile {
+		if path == ReadsFile || path == FindingsFile || path == ReaderShadowsFile {
 			uncommitted = append(uncommitted, path)
 		}
 	}
@@ -232,8 +272,19 @@ func printReport(w io.Writer, c cli.Palette, rep *Report) {
 	label := func(s string) string { return c.Dim(fmt.Sprintf("%-14s", s)) }
 	fmt.Fprintf(w, "%s %s at %s\n", label("records"), c.Bold(rep.Project), orNone(rep.RecordsCommit))
 	studio := fmt.Sprintf("%s at %s", rep.Studio, orNone(rep.StudioCommit))
-	if len(rep.Uncommitted) > 0 {
-		studio += "; " + c.Yellow("rows not in that commit: "+strings.Join(rep.Uncommitted, ", "))
+	var rows, batches []string
+	for _, path := range rep.Uncommitted {
+		if path == ReaderShadowsFile {
+			batches = append(batches, path)
+		} else {
+			rows = append(rows, path)
+		}
+	}
+	if len(rows) > 0 {
+		studio += "; " + c.Yellow("rows not in that commit: "+strings.Join(rows, ", "))
+	}
+	if len(batches) > 0 {
+		studio += "; " + c.Yellow("batches not in that commit: "+strings.Join(batches, ", "))
 	}
 	fmt.Fprintf(w, "%s %s\n", label("studio"), studio)
 	for _, e := range rep.Entries {
@@ -267,10 +318,91 @@ func printReport(w io.Writer, c cli.Palette, rep *Report) {
 			fmt.Fprintf(w, "  %s\n", c.Dim("no results of this role are counted yet"))
 		}
 	}
+	printBatches(w, c, label, rep.Batches)
 	if len(rep.LeftOut) > 0 {
 		fmt.Fprintln(w)
 		list(w, label("left out"), rep.LeftOut)
 	}
+}
+
+// printBatches prints the batches under the entries: each Builder batch in
+// the charter's order, then each reader batch in its file's, each with its
+// keys, its state, what it counted, and what is named under it; then what no
+// batch holds.
+func printBatches(w io.Writer, c cli.Palette, label func(string) string, b Batches) {
+	if len(b.Builder) == 0 {
+		fmt.Fprintf(w, "\n%s %s\n", label("builder batch"), c.Dim("none: the charter holds no [[shadow_batch]]"))
+	}
+	for _, bb := range b.Builder {
+		fmt.Fprintf(w, "\n%s  %s\n", c.Bold("builder batch "+bb.Builder), batchKeys(bb.Batch))
+		printBatch(w, c, label, bb.Batch)
+	}
+	if len(b.Reader) == 0 {
+		fmt.Fprintf(w, "\n%s %s\n", label("reader batch"), c.Dim("none"))
+	}
+	for _, rb := range b.Reader {
+		entry := rb.Entry
+		if entry == "" {
+			entry = "of no entry"
+		}
+		keys := batchKeys(rb.Batch)
+		if rb.Okayed != "" {
+			keys += fmt.Sprintf(", okayed %q", printable(rb.Okayed))
+		}
+		fmt.Fprintf(w, "\n%s  %s\n", c.Bold("reader batch "+cli.WrittenOut(entry)), keys)
+		printBatch(w, c, label, rb.Batch)
+	}
+	if len(b.Named) > 0 {
+		fmt.Fprintln(w)
+		list(w, label("no batch"), b.Named)
+	}
+}
+
+// batchKeys says a batch's keys: its levels, count, from, and ended.
+func batchKeys(b Batch) string {
+	said := fmt.Sprintf("levels %s, count %d, from %s", levelsSaid(b.Levels), b.Count, orNoDay(b.From))
+	if b.Ended != "" {
+		said += ", ended " + b.Ended
+	}
+	return said
+}
+
+// printBatch prints a batch's state, what it counted, and what is named
+// under it.
+func printBatch(w io.Writer, c cli.Palette, label func(string) string, b Batch) {
+	var state string
+	switch b.State {
+	case StateCancelled:
+		state = c.Dim("cancelled: its ended is its from")
+	case StateNotBegun:
+		state = c.Yellow("not begun: its from is after today")
+	case StateFull:
+		state = c.Green("full") + ": its ended is to be written " + b.FullDay
+	case StateStopped:
+		state = c.Yellow("stopped with room left, at its ended")
+		if b.StoppedBy == StoppedByMove {
+			state = c.Yellow("stopped with room left, at its entry's move")
+		}
+	case StateOpen:
+		state = c.Green("open")
+	default:
+		state = c.Red("no state: it counts no read")
+	}
+	fmt.Fprintf(w, "  %s %s\n", label("state"), state)
+	counted := fmt.Sprintf("%d of %d", len(b.Counted), b.Count)
+	if len(b.Counted) > 0 {
+		counted += ": " + strings.Join(b.Counted, ", ")
+	}
+	fmt.Fprintf(w, "  %s %s\n", label("counted"), counted)
+	list(w, label("named"), b.Named)
+}
+
+// orNoDay is a day, or says there is none.
+func orNoDay(day string) string {
+	if day == "" {
+		return "none read"
+	}
+	return day
 }
 
 // count says a count and each move's.

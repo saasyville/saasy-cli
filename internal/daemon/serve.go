@@ -546,16 +546,16 @@ type server struct {
 	// tick's goroutine's alone.
 	shadowRuns map[string][]*ticket.RunRecord
 	// shadowStarts are the shadows this daemon started, by ticket, which a
-	// batch counts (counted) until their records are in the records or their
-	// children end with no run (pruneStarts); notOwed are the marked tickets
-	// judged not owed, by the version and the charter commit they were judged
-	// at (notOwedNow), which the keep of a ticket's folders asks by the
-	// ticket alone (judgedOwedNone); waiting are the Builders the tick's
-	// pick held a real ticket of for a busy repository or Builder, which start
-	// no shadow (startShadows); usage reads the accounts' usage readings on
-	// the machine, keeping an ended run's between ticks (readingsOf), and
-	// usageRead, where a test sets it, is told of each read. The tick's
-	// goroutine's alone.
+	// batch counts (ticket.CountedUnder) until their records are in the
+	// records or their children end with no run (pruneStarts); notOwed are
+	// the marked tickets judged not owed, by the version and the charter
+	// commit they were judged at (notOwedNow), which the keep of a ticket's
+	// folders asks by the ticket alone (judgedOwedNone); waiting are the
+	// Builders the tick's pick held a real ticket of for a busy repository or
+	// Builder, which start no shadow (startShadows); usage reads the accounts'
+	// usage readings on the machine, keeping an ended run's between ticks
+	// (readingsOf), and usageRead, where a test sets it, is told of each read.
+	// The tick's goroutine's alone.
 	shadowStarts map[string]shadowStart
 	notOwed      map[string]notOwedAt
 	waiting      map[string]bool

@@ -265,10 +265,10 @@ func (s *server) notOwedUnder(ch *charter.Charter, t *ticket.Ticket, shadowed *t
 // ticket's level now, which can change after it, and by the start it records
 // (charter.ShadowBatch.Holds); the Builder's roster entry's since is not after
 // the batch's from, so that a move of the entry closes it; and the batch has
-// room, fewer tickets counted under it (counted) than its count, the ticket
-// itself not among them, one already counted never refused for room, so that
-// its tries go on. The charter's check keeps a real run inside one batch of a
-// Builder at most.
+// room, fewer tickets counted under it (ticket.CountedUnder, with the starts
+// this daemon keeps) than its count, the ticket itself not among them, one
+// already counted never refused for room, so that its tries go on. The
+// charter's check keeps a real run inside one batch of a Builder at most.
 func owedNone(ch *charter.Charter, t *ticket.Ticket, shadowed *ticket.RunRecord, all map[string][]*ticket.RunRecord, started map[string]shadowStart) string {
 	name := t.Shadow
 	var batches []charter.ShadowBatch
@@ -299,41 +299,22 @@ func owedNone(ch *charter.Charter, t *ticket.Ticket, shadowed *ticket.RunRecord,
 	if e, ok := ch.Roster.Find(ch.Builders[name].Key()); ok && e.Since.Start().After(b.From.Start()) {
 		return fmt.Sprintf("its entry moved: builder %s's roster entry %s is since %s, after the %s, which the move closes", name, e.Key, e.Since, b)
 	}
-	if tickets := counted(b, all, started); !tickets[t.ID] && len(tickets) >= b.Count {
+	tickets := ticket.CountedUnder(b, all, startsOf(started))
+	if _, in := tickets[t.ID]; !in && len(tickets) >= b.Count {
 		return fmt.Sprintf("the batch full: the %s has shadowed tickets up to its count, %d (%d counted)", b, b.Count, len(tickets))
 	}
 	return ""
 }
 
-// counted are the tickets counted under batch b: each ticket a shadow of it by
-// b's Builder has started, by its name and never its roster entry, as the
-// records hold it (all, by ticket) whatever its end, or as this daemon
-// started it before its record landed (started), where the real run it
-// shadows is held by b's levels and dates alone: that real run as its record
-// holds it, or, where that cannot be found, the shadow's own record's level,
-// copied from it, and its own start. A ticket counts once whatever its tries.
-func counted(b charter.ShadowBatch, all map[string][]*ticket.RunRecord, started map[string]shadowStart) map[string]bool {
-	tickets := map[string]bool{}
-	for id, runs := range all {
-		for _, r := range runs {
-			if !r.IsShadow() || r.Builder != b.Builder {
-				continue
-			}
-			level, at := r.Level, r.StartedAt
-			if i := slices.IndexFunc(runs, func(x *ticket.RunRecord) bool { return !x.IsShadow() && x.RunID == r.ShadowOf }); i >= 0 {
-				level, at = runs[i].Level, runs[i].StartedAt
-			}
-			if b.Holds(level, at) {
-				tickets[id] = true
-			}
-		}
-	}
+// startsOf are the shadows this daemon started, by ticket, as the batches'
+// count takes them: which tickets it counts and how many are all the daemon
+// reads of that count.
+func startsOf(started map[string]shadowStart) map[string]ticket.ShadowStart {
+	starts := make(map[string]ticket.ShadowStart, len(started))
 	for id, st := range started {
-		if st.builder == b.Builder && b.Holds(st.level, st.claimed) {
-			tickets[id] = true
-		}
+		starts[id] = ticket.ShadowStart{Builder: st.builder, Level: st.level, Claimed: st.claimed}
 	}
-	return tickets
+	return starts
 }
 
 // pruneStarts lets go of each start the batches no longer need to count

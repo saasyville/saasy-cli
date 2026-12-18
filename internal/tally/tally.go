@@ -1,8 +1,10 @@
 // Package tally counts each roster entry's results in its window: a Builder's
 // pull requests at its own tier and its shadows as a candidate, from the
 // index's views over the run records, and a reader's reads, from the studio's
-// tables loaded for the tally's own run, never stored in the index. It prints
-// the measures and the counts, never the marks, and changes no file.
+// tables loaded for the tally's own run, never stored in the index; and each
+// shadow batch, the charter's Builder batches by the run records and the
+// studio's reader batches by its reads (batches.go). It prints the measures
+// and the counts, never the marks, and changes no file.
 package tally
 
 import (
@@ -141,14 +143,18 @@ DROP TABLE IF EXISTS temp.findings; DROP TABLE IF EXISTS temp.marks; DROP TABLE 
 type Report struct {
 	// Project and RecordsCommit are the project and its records' commit the
 	// rows were read at; Studio and StudioCommit the studio the readers'
-	// tables came from and its commit, and Uncommitted the tables that hold
-	// rows that commit lacks.
+	// tables came from and its commit, and Uncommitted the tables, and the
+	// reader batches' file, that differ from that commit.
 	Project       string   `json:"project"`
 	RecordsCommit string   `json:"records_commit"`
 	Studio        string   `json:"studio"`
 	StudioCommit  string   `json:"studio_commit"`
 	Uncommitted   []string `json:"uncommitted"`
 	Entries       []Entry  `json:"entries"`
+	// Batches are the charter's Builder batches and the studio's reader
+	// batches, each counted with its state, and what no batch holds; none of
+	// it joins LeftOut.
+	Batches Batches `json:"batches"`
 	// LeftOut names, by table, line, and why, each of the readers' rows that
 	// does not count whole: a row left out of every count and mark; a read
 	// left out of its reader's counts, which still marks the pull request it

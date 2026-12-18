@@ -210,7 +210,9 @@ func (c *Contents) warnings() []string {
 // hold a level among Levels and started on or after the day From and, where
 // Ended is set, before the day Ended, Count tickets of them at most. The
 // daemon owes a marked ticket's shadow only inside an open batch of its
-// Builder with room (internal/daemon/shadows.go); the charter's check holds
+// Builder with room (internal/daemon/shadows.go), its tickets counted by
+// ticket.CountedUnder, the daemon's with the shadows it has started and not
+// yet recorded, the tally's from the records alone; the charter's check holds
 // the tables to their keys and keeps two of one Builder at one level apart by
 // their dates (checkShadowBatches), reading the charter alone.
 type ShadowBatch struct {
@@ -249,7 +251,7 @@ func (b *ShadowBatch) UnmarshalTOML(v any) error {
 				b.wrong = append(b.wrong, "writes builder as no name: it is the name of a Builder of this charter, written in quotes")
 			}
 		case "levels":
-			if b.Levels, ok = levelsOf(value); !ok {
+			if b.Levels, ok = LevelsOf(value); !ok {
 				b.wrong = append(b.wrong, fmt.Sprintf("writes levels as no list of whole numbers: it is a list of risk levels, each %d to %d, such as levels = [3, 4]", MinThreatLevel, MaxThreatLevel))
 			}
 		case "count":
@@ -259,7 +261,7 @@ func (b *ShadowBatch) UnmarshalTOML(v any) error {
 			}
 			b.Count = int(n)
 		case "from", "ended":
-			day, ok := localDay(value)
+			day, ok := LocalDay(value)
 			if !ok {
 				b.wrong = append(b.wrong, "writes "+key+" as no date: a date is written as 2026-10-29, with no quotes and no time")
 			} else if key == "from" {
@@ -280,9 +282,9 @@ func (b *ShadowBatch) UnmarshalTOML(v any) error {
 	return nil
 }
 
-// levelsOf is a TOML list of whole numbers as levels, false for any other
-// value.
-func levelsOf(v any) ([]int, bool) {
+// LevelsOf is a TOML list of whole numbers as levels, false for any other
+// value: a [[shadow_batch]]'s, and a reader batch's in the studio.
+func LevelsOf(v any) ([]int, bool) {
 	list, ok := v.([]any)
 	if !ok {
 		return nil, false
@@ -302,7 +304,8 @@ func levelsOf(v any) ([]int, bool) {
 // at, by its levels and its dates alone: the level among its levels, and the
 // start on or after its from's day and, where it has an ended, before that
 // day's start. Whether its Builder's entry moved past its from, and whether it
-// has room, are the daemon's to judge.
+// has room, are the daemon's to judge, and the tally's, which says the batch's
+// state.
 func (b ShadowBatch) Holds(level int, at time.Time) bool {
 	return slices.Contains(b.Levels, level) && !at.Before(b.From.Start()) && (b.Ended.IsZero() || at.Before(b.Ended.Start()))
 }
