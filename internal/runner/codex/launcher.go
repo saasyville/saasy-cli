@@ -464,7 +464,8 @@ func (l *Launcher) prepare(ctx context.Context, spec *runner.RunSpec) (w *work, 
 	w.box = boxed{
 		runtime: policy.Runtime{Node: l.Node, File: l.Sandbox}, settings: boundary, saasy: saasy, from: w.startDir, codex: codex,
 		confined: policy.Confined{Outside: os.Getpid(), Closed: home}, grace: max(grace-max(grace/4, 2*time.Second), 0),
-		env: runner.EnvList(codexEnv(filepath.Join(run, homeDirName), w.tmp, w.runtimeTmp, w.codexHome, w.broker.CACert())),
+		env:   runner.EnvList(codexEnv(filepath.Join(run, homeDirName), w.tmp, w.runtimeTmp, w.codexHome, w.broker.CACert())),
+		files: run,
 	}
 	return w, nil
 }
@@ -529,6 +530,7 @@ func (l *Launcher) commandsEnv(ctx context.Context, spec runner.RunSpec, w *work
 // directory as proof-<name>.
 func (w *work) prove(ctx context.Context, spec runner.RunSpec, l *Launcher) error {
 	run := spec.RunDir
+	w.box.secrets = runSecrets(ctx, spec)
 	// The boundary check, with the Codex folder's closed names, the broker's
 	// socket, and the SOCKS route, as the Claude launcher's.
 	canary := filepath.Join(spec.Root, ".boundary-canary-"+spec.RunID)
@@ -556,13 +558,27 @@ func (w *work) prove(ctx context.Context, spec runner.RunSpec, l *Launcher) erro
 	if err := policy.RuntimeTmpUsed(w.runtimeTmp, marked); err != nil {
 		return untrusted(proofBoundary, filepath.Join(run, sandboxFile), "%v", err)
 	}
-	// The input the model would be given.
-	// Codex 0.177.4 refuses --strict-config for debug, and takes it for exec
-	// and the bare app-server.
-	_, out, errOut, err = w.box.call(ctx, w.clone, nil, w.box.codex, "-C", w.clone, "debug", "prompt-input", "saasy's proof of the run's input")
-	keep(run, "prompt-input.json", out+errOut)
-	if err != nil {
-		return fmt.Errorf("codex launch: %s: %w", proofPrompt, err)
+	// The input the model would be given, its answer and what it wrote on its
+	// standard error kept apart, whatever ended it. One that failed or ended
+	// other than with 0 is the launch's error, its answer unjudged: Codex's
+	// own words say why, a panic on a write among them. Codex 0.177.4 refuses
+	// --strict-config for debug, and takes it for exec and the bare
+	// app-server.
+	ended, out, errOut, err := w.box.call(ctx, w.clone, nil, w.box.codex, "-C", w.clone, "debug", "prompt-input", "saasy's proof of the run's input")
+	keep(run, "prompt-input.json", out)
+	stderr := codexSaid(ctx, spec, errOut)
+	keep(run, "prompt-input-stderr.txt", stderr)
+	said := ""
+	if stderr != "" {
+		said = fmt.Sprintf("; on its standard error it wrote %q", stderr)
+	}
+	switch {
+	case err != nil:
+		return fmt.Errorf("codex launch: %s: %w%s", proofPrompt, err, said)
+	case !ended.Success() && said == "":
+		return fmt.Errorf("codex launch: %s ended with %s, and wrote nothing on its standard error", proofPrompt, endedWith(ended))
+	case !ended.Success():
+		return fmt.Errorf("codex launch: %s ended with %s%s", proofPrompt, endedWith(ended), said)
 	}
 	if err := judgePrompt(out, w.agents, filepath.Join(w.codexHome, agentsFile)); err != nil {
 		return err
@@ -573,10 +589,7 @@ func (w *work) prove(ctx context.Context, spec runner.RunSpec, l *Launcher) erro
 	// them. The refusal is judged by its stage alone, as any proof's.
 	hooks, skills, said, errOut, err := w.box.appServer(ctx, w.clone)
 	keep(run, "app-server.jsonl", said)
-	stderr := ""
-	if errOut != "" {
-		stderr = appServerSaid(errOut, runSecrets(ctx, spec))
-	}
+	stderr = codexSaid(ctx, spec, errOut)
 	keep(run, "app-server-stderr.txt", stderr)
 	if err != nil {
 		if stderr != "" {
@@ -590,28 +603,53 @@ func (w *work) prove(ctx context.Context, spec runner.RunSpec, l *Launcher) erro
 	if err := judgeSkills(skills, w.skills, w.codexHome); err != nil {
 		return err
 	}
-	// The rules, read by their JSON.
+	if err := w.proveRules(ctx, spec); err != nil {
+		return err
+	}
+	// What the broker refused of the proofs' own connections, as the peer it
+	// does not take; any more during the session is the session's.
+	w.peers = w.broker.Totals().Refusals[broker.KindPeer]
+	return nil
+}
+
+// endedWith says how a proof call ended. Its program runs under start-in,
+// which reports a program a signal ended as 128 and the signal's number, a
+// status the runtime passes on: a status above 128 is said with the signal it
+// stands for. One a signal ended itself, the runtime or start-in, is said by
+// that signal.
+func endedWith(ended *os.ProcessState) string {
+	n := ended.ExitCode() - 128
+	if sig := syscall.Signal(n); n > 0 && !strings.HasPrefix(sig.String(), "signal ") {
+		return fmt.Sprintf("%s, as start-in reports a program signal %d (%s) ended", ended, n, sig)
+	}
+	return ended.String()
+}
+
+// proveRules is the rules' proof, each answer of execpolicy check read by its
+// JSON. Every answer read so far is kept as proof-execpolicy.txt whichever
+// way it returns, each one's standard error made one line, the run's secrets
+// taken out (codexSaid).
+func (w *work) proveRules(ctx context.Context, spec runner.RunSpec) error {
 	rules := filepath.Join(w.codexHome, rulesDir, policy.RulesFile)
 	var answers strings.Builder
+	defer func() { keep(spec.RunDir, "execpolicy.txt", answers.String()) }()
 	for _, c := range rulesChecks(w.preset) {
 		args := []string{w.box.codex, "execpolicy", "check", "--rules", rules}
 		if c.resolve {
 			args = append(args, "--resolve-host-executables")
 		}
 		_, out, errOut, err := w.box.call(ctx, w.clone, nil, append(append(args, "--"), c.argv...)...)
-		answers.WriteString(c.describe + "\n" + out + errOut + "\n")
+		answers.WriteString(c.describe + "\n" + out + "\n")
+		if said := codexSaid(ctx, spec, errOut); said != "" {
+			answers.WriteString("on its standard error: " + said + "\n")
+		}
 		if err != nil {
 			return fmt.Errorf("codex launch: %s: %w", proofRules, err)
 		}
 		if err := judgeRule(c, out, rules); err != nil {
-			keep(run, "execpolicy.txt", answers.String())
 			return err
 		}
 	}
-	keep(run, "execpolicy.txt", answers.String())
-	// What the broker refused of the proofs' own connections, as the peer it
-	// does not take; any more during the session is the session's.
-	w.peers = w.broker.Totals().Refusals[broker.KindPeer]
 	return nil
 }
 
@@ -626,6 +664,16 @@ func runSecrets(ctx context.Context, spec runner.RunSpec) []string {
 		}
 	}
 	return secrets
+}
+
+// codexSaid is what a Codex call wrote on its standard error as it is kept
+// and quoted (appServerSaid), "" where it wrote nothing: prompt-input's, the
+// app server's, and execpolicy's.
+func codexSaid(ctx context.Context, spec runner.RunSpec, errOut string) string {
+	if errOut == "" {
+		return ""
+	}
+	return appServerSaid(errOut, runSecrets(ctx, spec))
 }
 
 // callSaasy runs the boundary check, saasy in place of Codex, from the run's

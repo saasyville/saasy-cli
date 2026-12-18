@@ -150,7 +150,8 @@ func TestARealCodexRunsATrivialTicket(t *testing.T) {
 // its refusal and proof-app-server-stderr.txt quoting Codex's own words,
 // which name the key, and the broker's record holding no model request. It
 // runs on this machine's config, pin, and account as the trivial ticket does,
-// an account of kind api_key by its key and one of kind subscription by its
+// an account of kind api_key by its key, whose variable and _FILE leave the
+// test's own process once read (realKey), and one of kind subscription by its
 // sign-in as the credentials folder holds it, renewed by nothing, and spends
 // nothing. It runs from a terminal: SAASY_CODEX_TEST_ACCOUNT=<account> make
 // test-run RUN=TestARealCodexRefusesAConfigKeyItDoesNotKnow
@@ -221,6 +222,96 @@ func TestARealCodexRefusesAConfigKeyItDoesNotKnow(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(filepath.Join(runDir, broker.RecordFile)); strings.Contains(string(raw), `"/v1/responses"`) {
 		t.Errorf("a model request reached the broker:\n%s", raw)
+	}
+}
+
+// On the pinned Codex, a run whose AGENTS.md is past 64 KiB, more than a pipe
+// holds, passes every proof and its session ends as a run's does; the answer
+// kept as proof-prompt-input.json, which must hold that AGENTS.md, is longer
+// than it. The AGENTS.md is a protocol of 40 KiB and a repository's AGENTS.md
+// of 40 KiB beside it, each line a sentence that asks nothing. It runs on
+// this machine's config, pin, and account as the trivial ticket does, an
+// account of kind api_key by its key, whose variable and _FILE leave the
+// test's own process once read (realKey), and one of kind subscription by its
+// sign-in as the credentials folder holds it, renewed by nothing; its
+// session, of at most 2 turns, spends by an estimate a model request or two
+// on an input of some 20,000 tokens, at about 4 bytes a token. It logs what
+// prompt-input wrote on its standard error. It runs from a terminal:
+// SAASY_CODEX_TEST_ACCOUNT=<account> make test-run
+// RUN=TestARealCodexPassesEveryProofWithAnAGENTSmdPast64KiB
+// PKG=./internal/runner/codex/
+func TestARealCodexPassesEveryProofWithAnAGENTSmdPast64KiB(t *testing.T) {
+	account := os.Getenv(realAccountEnv)
+	if account == "" {
+		t.Skip(realAccountEnv + " names no account: the real Codex run is the Chief's, from a terminal")
+	}
+	root, err := config.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := config.Paths{Root: root}
+	cfg, err := config.Read(p)
+	if err != nil || cfg.Pin == nil || cfg.Pin.Codex == nil {
+		t.Fatalf("this machine's config and its pin of Codex: %v", err)
+	}
+	pinned := *cfg.Pin
+	if err := pin.Verify(p, pinned); err != nil {
+		t.Fatal(err)
+	}
+	saasy, err := exec.LookPath("saasy")
+	if err != nil {
+		t.Fatalf("an installed saasy (make install): %v", err)
+	}
+	var key runner.Secret
+	var tokens runner.AccountTokens
+	switch acct, ok := cfg.Account(config.AccountKey{Server: config.ServerOpenAI, Name: account}); {
+	case ok && acct.Kind == config.AccountAPIKey:
+		key = realKey(t, p, cfg, acct.Secret)
+	case ok && acct.Kind == config.AccountSubscription:
+		tokens = credentials.ChatGPTAccess{Folder: realFolder(t, p, cfg), Account: account}
+	default:
+		t.Fatalf("%s names %s, which this machine's config has no [accounts.openai.%s] of kind %s or %s for", realAccountEnv, account, account, config.AccountAPIKey, config.AccountSubscription)
+	}
+	l := &Launcher{
+		Codex: pinned.Codex.Path, Version: pinned.Codex.Version, Saasy: saasy, Sandbox: pinned.Runtime.Path, Node: pinned.Node.Path,
+		RuntimeVersion: pinned.Runtime.Version, Prices: cfg.Prices, socksSeam: true,
+	}
+	clone := t.TempDir()
+	testutil.Git(t, clone, "init", "-q", "-b", "main")
+	testutil.Git(t, clone, "commit", "-q", "--allow-empty", "-m", "start")
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	runID := fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16])
+	runDir := filepath.Join(p.Runs(), runID)
+	pad := func(n int, of string) string {
+		var b strings.Builder
+		for i := 1; b.Len() < n; i++ {
+			fmt.Fprintf(&b, "- Line %d of %s, which asks nothing of you.\n", i, of)
+		}
+		return b.String()
+	}
+	spec := runner.RunSpec{
+		RunID: runID, Ticket: "ex-c0de0a3", Root: root, RunDir: runDir, Clone: clone, Cache: filepath.Join(root, "projects", "codex-real", "cache"),
+		Prompt:    "Say hello, and stop.\n",
+		Protocol:  "# A ticket with long instructions\n\nYou are a Builder working one small ticket.\n\n" + pad(40<<10, "the protocol"),
+		RepoFiles: []runner.RepoFile{{Name: "AGENTS.md", Text: []byte("# The repository's rules\n\n" + pad(40<<10, "the repository's rules"))}},
+		Preset:    policy.Preset{Name: "plain", Allow: []string{"Bash(git status:*)"}},
+		Model:     "gpt-6.3-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
+		BridgeToken: runner.Secret(fmt.Sprintf("%x", id)), Account: account, BrokerKey: key, BrokerTokens: tokens,
+		Limits: runner.Limits{MaxTurns: 2, MaxBudgetUSD: 1, Timeout: 3 * time.Minute},
+	}
+	if spec.SkillList, _, err = l.Instructed(spec); err != nil {
+		t.Fatal(err)
+	}
+	res, err := l.Launch(t.Context(), spec)
+	agents, answer := read(filepath.Join(runDir, homeName, agentsFile)), read(filepath.Join(runDir, "proof-prompt-input.json"))
+	t.Logf("the run directory, kept: %s; its AGENTS.md of %d bytes, prompt-input's answer of %d; prompt-input wrote on its standard error: %s",
+		runDir, len(agents), len(answer), read(filepath.Join(runDir, "proof-prompt-input-stderr.txt")))
+	if err != nil || res.End != runner.EndSuccess {
+		t.Fatalf("the run with an AGENTS.md of %d bytes: %v; ended %q", len(agents), err, res.End)
+	}
+	if len(agents) <= 64<<10 || len(answer) <= len(agents) {
+		t.Errorf("the AGENTS.md of %d bytes and prompt-input's answer of %d: want the first past 64 KiB, and the answer, which holds it, longer", len(agents), len(answer))
 	}
 }
 
@@ -346,23 +437,35 @@ func realRun(t *testing.T, p config.Paths, l *Launcher, login runner.RunSpec, se
 // realKey is the account's key by its secret's name, found as a run finds
 // it: the variable, the file its _FILE variable names, or the credentials
 // folder's secrets/, its passphrase asked at the terminal where it is sealed.
+// Once it is read, the variable and its _FILE leave the test's own process
+// until the test ends, so that no process the test starts, git among them,
+// is handed the key.
 func realKey(t *testing.T, p config.Paths, cfg *config.Config, name string) runner.Secret {
 	t.Helper()
-	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
-		return runner.Secret(v)
-	}
-	if file := os.Getenv(name + "_FILE"); file != "" {
+	var key string
+	switch v, file := strings.TrimSpace(os.Getenv(name)), os.Getenv(name+"_FILE"); {
+	case v != "":
+		key = v
+	case file != "":
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("%s_FILE: %v", name, err)
 		}
-		return runner.Secret(strings.TrimSpace(string(raw)))
+		key = strings.TrimSpace(string(raw))
+	default:
+		value, found, err := realFolder(t, p, cfg).Secret(name)
+		if err != nil || !found || strings.TrimSpace(value) == "" {
+			t.Fatalf("the account's secret %s is set nowhere: the variable, %s_FILE, or the credentials folder's secrets/%s (%v)", name, name, name, err)
+		}
+		key = strings.TrimSpace(value)
 	}
-	value, found, err := realFolder(t, p, cfg).Secret(name)
-	if err != nil || !found || strings.TrimSpace(value) == "" {
-		t.Fatalf("the account's secret %s is set nowhere: the variable, %s_FILE, or the credentials folder's secrets/%s (%v)", name, name, name, err)
+	for _, v := range []string{name, name + "_FILE"} {
+		t.Setenv(v, "")
+		if err := os.Unsetenv(v); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return runner.Secret(strings.TrimSpace(value))
+	return runner.Secret(key)
 }
 
 // realFolder is the machine's credentials folder, its key opened at the

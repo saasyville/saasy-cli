@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"golang.org/x/sys/unix"
 
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/runner"
@@ -31,7 +32,8 @@ import (
 // How the fakes stand in for Codex in the fast tier: the test binary is the
 // pinned Codex and saasy's boundary check (TestMain), behind a script of the
 // pinned file's name; files in the record folder plant each fault in what
-// Codex answers (fakeCodex) or the check reports (fakeCheck).
+// Codex answers (fakeCodex) or the check reports (fakeCheck). It is also what
+// a test puts ahead of the runtime to leave its streams non-blocking.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 2 {
 		switch os.Args[1] {
@@ -39,9 +41,27 @@ func TestMain(m *testing.M) {
 			os.Exit(fakeCodex(os.Args[2], os.Args[3:]))
 		case "fake-check":
 			os.Exit(fakeCheck(os.Args[2], os.Args[3:]))
+		case "nonblocking":
+			os.Exit(nonblocking(os.Args[2:]))
 		}
 	}
 	os.Exit(m.Run())
+}
+
+// nonblocking makes its standard output and its standard error non-blocking,
+// as the pinned sandbox runtime can leave the command it starts
+// (.saasy/blueprints/knowledge/gotchas.md), and becomes argv, which they pass
+// to as they are.
+func nonblocking(argv []string) int {
+	for _, fd := range []int{1, 2} {
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 126
+		}
+	}
+	err := syscall.Exec(argv[0], argv, os.Environ())
+	fmt.Fprintln(os.Stderr, err)
+	return 126
 }
 
 func planted(record, name string) string {
@@ -49,8 +69,8 @@ func planted(record, name string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// fakeCodex answers the pinned Codex's four calls, and records each and its
-// environment.
+// fakeCodex answers the pinned Codex's four calls, and records each, what its
+// streams are (codex-streams, streamsSeen), and its environment.
 func fakeCodex(record string, args []string) int {
 	if slices.Contains(args, "debug") && slices.Contains(args, "--strict-config") {
 		// As Codex 0.177.4 answers it.
@@ -61,6 +81,9 @@ func fakeCodex(record string, args []string) int {
 	_ = os.WriteFile(filepath.Join(record, "codex-env"), []byte(strings.Join(os.Environ(), "\n")), 0o600)
 	f, _ := os.OpenFile(filepath.Join(record, "codex-calls"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	fmt.Fprintln(f, strings.Join(args, " "))
+	f.Close()
+	f, _ = os.OpenFile(filepath.Join(record, "codex-streams"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	fmt.Fprintln(f, streamsSeen(filepath.Dir(home)), strings.Join(args, " "))
 	f.Close()
 	var conf struct {
 		Hooks struct {
@@ -83,7 +106,7 @@ func fakeCodex(record string, args []string) int {
 			fmt.Println(strings.ReplaceAll(says, "{agents}", string(agents)))
 			return 0
 		}
-		out([]any{map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n" + read(filepath.Join(home, agentsFile)) + "</INSTRUCTIONS>"}}}})
+		return fakeInput(record, home)
 	case slices.Contains(args, "app-server"):
 		mode := planted(record, "app-mode")
 		var hooks, skills []any
@@ -127,6 +150,63 @@ func fakeCodex(record string, args []string) int {
 		return fakeSession(record, home)
 	}
 	return 0
+}
+
+// fakeInput is debug prompt-input: the input's messages as JSON, the run's
+// AGENTS.md in the first, what it writes kept as prompt-wrote. Planted
+// (raw-long): a second message that takes the answer past 200 KiB, written as
+// Rust's println! writes, by write(2) to the end and a failed write a panic
+// and exit 101, where Go's own writer would wait on a full pipe; whether its
+// standard output was non-blocking is kept as stdout-nonblocking.
+func fakeInput(record, home string) int {
+	input := []any{map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "# AGENTS.md instructions\n\n<INSTRUCTIONS>\n" + read(filepath.Join(home, agentsFile)) + "</INSTRUCTIONS>"}}}}
+	long := planted(record, "raw-long") != ""
+	if long {
+		input = append(input, map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": strings.Repeat("A line of the ticket's own words.\n", 6000)}}})
+	}
+	raw, _ := json.Marshal(input)
+	raw = append(raw, '\n')
+	_ = os.WriteFile(filepath.Join(record, "prompt-wrote"), raw, 0o600)
+	if !long {
+		_, _ = os.Stdout.Write(raw)
+		return 0
+	}
+	flags, err := unix.FcntlInt(1, unix.F_GETFL, 0)
+	_ = os.WriteFile(filepath.Join(record, "stdout-nonblocking"), []byte(strconv.FormatBool(err == nil && flags&unix.O_NONBLOCK != 0)), 0o600)
+	for len(raw) > 0 {
+		n, err := syscall.Write(1, raw)
+		switch {
+		case err == syscall.EINTR:
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "thread 'codex-main' panicked at library/std/src/io/stdio.rs:1168:9:\nfailed printing to stdout: %v\n", err)
+			return 101
+		default:
+			raw = raw[n:]
+		}
+	}
+	return 0
+}
+
+// streamsSeen says what the fake's standard output and standard error are,
+// each the name of the regular file of runDir it is, elsewhere for a regular
+// file outside it, or not-a-file.
+func streamsSeen(runDir string) string {
+	entries, _ := os.ReadDir(runDir)
+	var seen []string
+	for _, stream := range []*os.File{os.Stdout, os.Stderr} {
+		info, err := stream.Stat()
+		what := "not-a-file"
+		if err == nil && info.Mode().IsRegular() {
+			what = "elsewhere"
+			for _, e := range entries {
+				if other, err := os.Stat(filepath.Join(runDir, e.Name())); err == nil && os.SameFile(info, other) {
+					what = e.Name()
+				}
+			}
+		}
+		seen = append(seen, what)
+	}
+	return strings.Join(seen, " ")
 }
 
 // fakeRules is execpolicy check: the rules file's prefix_rule lines matched
