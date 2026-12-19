@@ -548,19 +548,23 @@ type server struct {
 	// shadowStarts are the shadows this daemon started, by ticket, which a
 	// batch counts (ticket.CountedUnder) until their records are in the
 	// records or their children end with no run (pruneStarts); notOwed are
-	// the marked tickets judged not owed, by the version and the charter
-	// commit they were judged at (notOwedNow), which the keep of a ticket's
-	// folders asks by the ticket alone (judgedOwedNone); waiting are the
+	// the marked tickets judged not owed, by the version, the charter commit,
+	// and the continuations they were judged at (notOwedNow), which the keep
+	// of a ticket's folders asks by the ticket alone (judgedOwedNone);
+	// shadowContinued are the continuations the index holds on each ticket's
+	// shadow records at the tick, their count and the newest one's time
+	// (shadowsOwed); waiting are the
 	// Builders the tick's pick held a real ticket of for a busy repository or
 	// Builder, which start no shadow (startShadows); usage reads the accounts'
 	// usage readings on the machine, keeping an ended run's between ticks
 	// (readingsOf), and usageRead, where a test sets it, is told of each read.
 	// The tick's goroutine's alone.
-	shadowStarts map[string]shadowStart
-	notOwed      map[string]notOwedAt
-	waiting      map[string]bool
-	usage        *run.Usage
-	usageRead    func(account config.AccountKey)
+	shadowStarts    map[string]shadowStart
+	notOwed         map[string]notOwedAt
+	shadowContinued map[string]string
+	waiting         map[string]bool
+	usage           *run.Usage
+	usageRead       func(account config.AccountKey)
 	// What was said once, until it changes: the stale program, the records
 	// that could not be read, the charter that holds dispatch, the
 	// Architect's records that are refused, the project's pause, and each

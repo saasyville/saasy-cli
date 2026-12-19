@@ -44,8 +44,8 @@ const (
 	// end, which the daemon records in its place (FailDead).
 	StageRun = "run"
 	// StageReview is the stage of a run whose pull request was closed without
-	// merging, which the daemon's poll records.
-	StageReview = "review"
+	// merging, which the daemon's poll records, named once in package ticket.
+	StageReview = ticket.StageReview
 )
 
 // baseBranch is the branch every ticket starts from and every pull request
@@ -192,6 +192,10 @@ type Driver struct {
 	// appleTools resolves the user's temp folder for a Builder with Apple's
 	// build tools on; policy.ResolveAppleTools when nil.
 	appleTools func() (policy.AppleTools, error)
+	// atPoint is called at each place a run of a shadow names (shadowPoint),
+	// with its attempt, so that a test stops there by the place and not by a
+	// line it says; nil, as the command leaves it, does nothing.
+	atPoint func(shadowPoint, *attempt)
 }
 
 // appleBuildTools is what a run of builder opens for Apple's build tools,
@@ -243,10 +247,12 @@ type Result struct {
 	// round that waits for the Chief's approval, which started no session;
 	// AtLimit for the one at the limit on the runs of the ticket's round;
 	// Settled for the one on a pull request settled on the host, which
-	// started none either.
-	Waits   bool `json:"waits_for_approval,omitempty"`
-	AtLimit bool `json:"at_limit,omitempty"`
-	Settled bool `json:"settled,omitempty"`
+	// started none either; Held, for a shadow's write in place of a run that
+	// started nothing, why, as its record says it.
+	Waits   bool               `json:"waits_for_approval,omitempty"`
+	AtLimit bool               `json:"at_limit,omitempty"`
+	Settled bool               `json:"settled,omitempty"`
+	Held    *ticket.ShadowHeld `json:"held,omitempty"`
 	// Status is the ticket's status when the run ended: in_review, blocked,
 	// or failed, or for a round whose session the machine cut short with
 	// nothing committed the status its claim took the ticket from. It is
@@ -2618,8 +2624,10 @@ type attempt struct {
 	leased bool
 	// shadowEnds writes, for a shadow, the studio's commit and its Inputs'
 	// digest at its end on its record, studio_commit_end and
-	// inputs_digest_end; nil for any other run.
+	// inputs_digest_end; nil for any other run. atPoint is, for a shadow, the
+	// Driver's hook at each of its places (shadowPoint).
 	shadowEnds func(rec *ticket.RunRecord)
+	atPoint    func(shadowPoint, *attempt)
 }
 
 // localRecordFile is this machine's own copy of a run's record, in the run's
@@ -2692,8 +2700,8 @@ const (
 // A name the vendor gave, kept whole by the launcher, is made one line of
 // printable text, has the secrets taken out, and only then is cut to
 // nameMax: a cut before the search could leave a secret's prefix,
-// which no search finds. A refused call's input, kept whole too, is cut to
-// denialMax once its secrets are out.
+// which no search finds. A refused call's input and its reason, kept whole
+// too, are each cut to denialMax once its secrets are out.
 func (a *attempt) scrub() {
 	clean := func(s string) string { return redact(s, a.secrets) }
 	name := func(s string) string {
@@ -2719,8 +2727,12 @@ func (a *attempt) scrub() {
 			r.Rule.Lines[i] = clean(r.Rule.Lines[i])
 		}
 	}
+	// A refused call's reason too, which the Codex launcher reads from the
+	// guard's record, a file the session can write, and which quotes what the
+	// session asked for.
 	for i := range r.Denials {
-		r.Denials[i].Tool, r.Denials[i].Input = clean(r.Denials[i].Tool), clipRunes(clean(r.Denials[i].Input), denialMax, "...")
+		d := &r.Denials[i]
+		d.Tool, d.Input, d.Reason = clean(d.Tool), clipRunes(clean(d.Input), denialMax, "..."), clipRunes(clean(d.Reason), denialMax, "...")
 	}
 	for i := range r.DenialNotes {
 		r.DenialNotes[i] = clipRunes(clean(r.DenialNotes[i]), denialMax, "...")
@@ -2740,6 +2752,12 @@ func (a *attempt) scrub() {
 	said := func(s string) string { return clipRunes(clean(printableLines(s)), ticket.MaxQuestion, "") }
 	if q := r.Question; q != nil {
 		q.Statement, q.Text = name(q.Statement), said(q.Text)
+	}
+	// A shadow's: its declaration's other words, and why a write in place of
+	// a run started nothing.
+	r.DeclaredWords = strings.TrimSpace(said(r.DeclaredWords))
+	if h := r.Held; h != nil {
+		h.Said = strings.TrimSpace(said(h.Said))
 	}
 	for i := range r.Statements {
 		s := &r.Statements[i]

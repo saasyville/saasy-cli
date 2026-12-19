@@ -255,6 +255,30 @@ func ShadowedRun(runs []*RunRecord) *RunRecord {
 	return first
 }
 
+// RealPullSettled reports whether ticket t's real pull request has settled,
+// runs being its records, real and shadow: merged or closed, once and for
+// good, whatever came after. It is the ticket done, a merge or a person's
+// close; or any real run's record naming its merge (merged_commit), or failed
+// at the review by the poll's write of a close without merging (StageReview),
+// of t's project. No run of a ticket's shadow starts once it has, its first
+// among them; it is the one rule the command, the daemon, the run, the
+// gate-again, the keep, and the shadows' view (settledSQL, held to it by
+// TestTheViewAndTheRuleAgreeOnASettledPullRequest) read.
+func RealPullSettled(t *Ticket, runs []*RunRecord) bool {
+	if t.Status == StatusDone {
+		return true
+	}
+	for _, r := range runs {
+		if r.IsShadow() || r.Ticket != t.ID || r.Project != t.Project {
+			continue
+		}
+		if r.MergedCommit != "" || r.Status == StatusFailed && r.Failure != nil && r.Failure.Stage == StageReview {
+			return true
+		}
+	}
+	return false
+}
+
 // LatestRun is the ticket's newest record in the records' run files: of the
 // records RunsOf finds, the one started last, the greater run ID of two that
 // started at once; nil when there is none. The daemon's poll acts on a

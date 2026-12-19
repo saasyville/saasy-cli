@@ -3,8 +3,10 @@ package bridge
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -171,6 +173,47 @@ func TestAShadowReadsItsTicketAsItsRealRunFirstDid(t *testing.T) {
 	b.Run.Builder, b.Shadow, b.SeenBefore = "web", true, whole.Comments[n-1].At
 	if got := shown(); got[0] != n-1 || got[1] != n-1 || got[2] != n {
 		t.Errorf("a shadow's broker shows %v comments, want the %d before its real run's start", got, n-1)
+	}
+}
+
+// A shadow's broker shows its own answers after the comments from before its
+// real run's start, in every answer that holds the run's ticket, and nowhere
+// else: a real run's broker given the same answers shows none, and neither
+// reaches the ticket.
+func TestAShadowIsShownItsAnswersBesideItsTicketsComments(t *testing.T) {
+	b, tk := fixture(t)
+	own := tk["own"]
+	if _, err := b.Service.Comment(t.Context(), own.ID, "a person's word before the real run"); err != nil {
+		t.Fatal(err)
+	}
+	whole, err := b.Service.Store.ReadTicket(own.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := ticket.Comment{Author: "architect", At: whole.Comments[len(whole.Comments)-1].At.Add(time.Hour), Text: "the shadow's answer"}
+	texts := func(tool, args string) []string {
+		var read ticket.Ticket
+		result(t, b.Handle(t.Context(), call(tool, args)), &read)
+		var said []string
+		for _, c := range read.Comments {
+			said = append(said, c.Text)
+		}
+		return said
+	}
+	b.Answers = []ticket.Comment{answer}
+	if got := texts(ToolTicketGet, `{"id":"`+own.ID+`"}`); slices.Contains(got, answer.Text) {
+		t.Errorf("a real run's broker shows a shadow's answer: %q", got)
+	}
+	b.Run.Builder, b.Shadow, b.SeenBefore = "web", true, answer.At
+	got := texts(ToolTicketGet, `{"id":"`+own.ID+`"}`)
+	if len(got) != len(whole.Comments)+1 || got[len(got)-1] != answer.Text {
+		t.Errorf("a shadow's broker shows %q", got)
+	}
+	if commented := texts(ToolTicketComment, `{"id":"`+own.ID+`","text":"another"}`); len(commented) != len(got)+1 || commented[len(got)-1] != answer.Text {
+		t.Errorf("a shadow's comment's answer shows %q", commented)
+	}
+	if after, err := b.Service.Store.ReadTicket(own.ID); err != nil || len(after.Comments) != len(whole.Comments) {
+		t.Errorf("the answer reached the ticket: %+v, %v", after, err)
 	}
 }
 

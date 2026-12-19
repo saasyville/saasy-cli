@@ -293,13 +293,18 @@ func (s *server) adopt(builder string, h run.LockHolder, started time.Time, rec 
 }
 
 // gateAgainRecord reports whether rec, the record of a live run the reconcile
-// adopts, is a gate-again's, by a mark that is a gate-again's alone: it stands
-// at verifying, where a gate-again's claim puts it and it stays until its
-// end, with a commit verified and no session, naming the run it continues. A
-// round's record and the cap's name the run they continue too, and a round's
-// stands at verifying only once its session ran (session_end), so continues
-// alone is no mark of it.
+// adopts, is a gate-again's, by a mark that is a gate-again's alone: a real
+// run's stands at verifying, where a gate-again's claim puts it and it stays
+// until its end, with a commit verified and no session, naming the run it
+// continues; a shadow's, which claims nothing and stands in_progress, has the
+// marks of a gate judged again (ticket.RunRecord.IsGateAgain), which no other
+// shadow record has. A round's record and the cap's name the run they
+// continue too, and a round's stands at verifying only once its session ran
+// (session_end), so continues alone is no mark of it.
 func gateAgainRecord(rec *ticket.RunRecord) bool {
+	if rec.IsShadow() {
+		return rec.IsGateAgain()
+	}
 	return rec.Status == ticket.StatusVerifying && rec.VerifiedCommit != "" && rec.SessionEnd == "" && rec.Continues != ""
 }
 

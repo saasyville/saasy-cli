@@ -284,7 +284,7 @@ func TestTheTallyCountsEachEntrysReadsAndResults(t *testing.T) {
 		t.Errorf("Opus's shadows: %+v", s)
 	}
 	if left := strings.Join(s.LeftOut, "\n"); !strings.Contains(left, "000000000012 (ex-0000002): skewed by ticket_version") || !strings.Contains(left, "000000000014 (ex-0000004): it swapped its model") ||
-		!strings.Contains(left, "000000000015 (ex-0000005): "+againNoResult) || !strings.Contains(s.Unknown[0], "000000000013") {
+		!strings.Contains(left, "000000000015 (ex-0000005): "+leftAgain.words()) || !strings.Contains(s.Unknown[0], "000000000013") {
 		t.Errorf("Opus's shadows named: %q, %q", s.LeftOut, s.Unknown)
 	}
 	for _, c := range []struct {
@@ -844,8 +844,8 @@ func TestAResultIsJudgedByTheRetryTable(t *testing.T) {
 		t.Errorf("Opus's shadows: %+v", s)
 	}
 	left := strings.Join(s.LeftOut, "\n")
-	for _, want := range []string{"000000000041 (ex-000001f): " + againNoResult, "000000000042 (ex-0000020): " + againNoResult,
-		"000000000043 (ex-0000020): skewed by ticket_version", "000000000044 (ex-0000024): " + againNoResult, "000000000047 (ex-0000021): " + accountNoResult} {
+	for _, want := range []string{"000000000041 (ex-000001f): " + leftAgain.words(), "000000000042 (ex-0000020): " + leftAgain.words(),
+		"000000000043 (ex-0000020): skewed by ticket_version", "000000000044 (ex-0000024): " + leftAgain.words(), "000000000047 (ex-0000021): " + leftAccount.words()} {
 		if !strings.Contains(left, want) {
 			t.Errorf("Opus's shadows left out: %q, want %q", s.LeftOut, want)
 		}
@@ -855,27 +855,120 @@ func TestAResultIsJudgedByTheRetryTable(t *testing.T) {
 	}
 }
 
+// A shadow's result through the tally is its chosen end, of the Builder its
+// ticket is graded by: a try capped, a later run that committed nothing on
+// its commit, and a gate judged again that took the capped commit up and
+// passed, the capped try the result with that gate's pass, the run passed
+// over and the gate no try, each named for it; and after the ticket's mark
+// moved, the Builder it names now gives its result, the earlier Builder's try
+// left out and named for it.
+func TestAShadowsResultIsItsChosenEndOfItsGradedBuilder(t *testing.T) {
+	ix, err := ticket.OpenIndex(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	merged := run(51, 20, 51, "merged", nil)
+	capped := shadowOf(52, merged, func(r *ticket.RunRecord) {
+		r.Status, r.SessionEnd, r.Outcome, r.VerifiedCommit, r.Pushed, r.Gate, r.BehaviourLines = ticket.StatusBlocked, ticket.SessionCap, "error_max_turns", headA, true, []ticket.GateResult{}, nil
+	})
+	empty := shadowOf(53, merged, func(r *ticket.RunRecord) {
+		failedAt(r, saasyrun.StageCollect, ticket.SessionSuccess, "")
+		r.ShadowContinues, r.ContinuedCommit, r.BehaviourLines = capped.RunID, headA, nil
+		later(r, 1)
+	})
+	judged := shadowOf(54, merged, func(r *ticket.RunRecord) {
+		r.Continues, r.ShadowContinues, r.VerifiedCommit, r.Pushed = capped.RunID, empty.RunID, headA, true
+		later(r, 2)
+	})
+	moved := run(61, 21, 61, "merged", nil)
+	before := shadowOf(62, moved, nil)
+	now := shadowOf(63, moved, func(r *ticket.RunRecord) { r.Builder = "kit"; later(r, 1) })
+	for _, r := range []*ticket.RunRecord{merged, capped, empty, judged, moved, before, now} {
+		if err := ix.UpsertRun(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marked := &ticket.Ticket{ID: moved.Ticket, Project: "p", Type: ticket.TypeTask, To: "api", Status: ticket.StatusDone, Title: "a moved mark", Version: 3, Shadow: "kit", UpdatedAt: time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC)}
+	if err := ix.Upsert(marked, false); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := ix.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	entries, err := Tally(t.Context(), conn, "p", roster(t), &Tables{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := entry(t, entries, opus).Shadows
+	if s == nil || s.Results != 2 || s.GatePasses != 2 {
+		t.Fatalf("Opus's shadows: %+v", s)
+	}
+	left := strings.Join(s.LeftOut, "\n")
+	for _, want := range []string{"000000000053 (ex-0000033): " + leftNoTry.words(), "000000000054 (ex-0000033): " + leftNoTry.words(), "000000000062 (ex-000003d): " + leftUnmarked.words()} {
+		if !strings.Contains(left, want) {
+			t.Errorf("Opus's shadows left out: %q, want %q", s.LeftOut, want)
+		}
+	}
+}
+
 // Each reason a shadow's try is left out for, not being its ticket's result,
 // says that the try's cost and time count with the ticket's result where it
 // counts and are left out with it where it is left out, as the entries' sums
 // do (tries_cost_usd and tries_minutes on the result's row alone), and none
 // says they count with the try. A try the vendor ended on a refused login or
-// account ends its ticket's shadow with no result (run.ShadowTries), so its
-// reason says the table makes it wait with the account held, never that it
-// holds it, that the shadow has no result, and that its cost and time are
-// left out, never that they count.
+// account leaves its ticket's shadow waiting to be continued (run.ShadowNow),
+// a later try its result where it is continued, so its reason says the table
+// makes it wait with the account held, never that it holds it, and that its
+// cost and time count with the last try of the shadow where that is a result
+// and are left out with it otherwise, never that the shadow has none.
 func TestTheReasonsSayWhereATrysCostCounts(t *testing.T) {
-	for name, why := range map[string]string{"sent again": againNoResult, "a newer try the result": newerResult} {
+	for name, why := range map[string]string{"sent again": leftAgain.words(), "a newer try the result": leftSuperseded.words()} {
 		if !strings.Contains(why, "the cost and time of this try count with th") || !strings.HasSuffix(why, ", or are left out with it") || strings.Contains(why, "counted with it") || strings.Contains(why, "'") {
 			t.Errorf("%s: %q", name, why)
 		}
 	}
-	for _, want := range []string{"makes wait with the account held", "it is no result", "of its ticket has none", "its cost and time are left out"} {
+	accountNoResult := leftAccount.words()
+	for _, want := range []string{"makes wait with the account held", "it is no result", "its cost and time count with the last try of the shadow where that is a result", ", or are left out with it"} {
 		if !strings.Contains(accountNoResult, want) {
 			t.Errorf("its account refused: %q, want %q", accountNoResult, want)
 		}
 	}
-	if strings.Contains(accountNoResult, "holds") || strings.Contains(accountNoResult, "count with") || strings.Contains(accountNoResult, "'") {
+	if strings.Contains(accountNoResult, "holds") || strings.Contains(accountNoResult, "has none") || strings.Contains(accountNoResult, "'") {
 		t.Errorf("its account refused: %q", accountNoResult)
+	}
+}
+
+// Every reason a row of the shadows' view is left out for has words of its
+// own, built in one place, that carry its facts and hold no quote, its SQL's
+// string: a row no try of its own names the gate judged again and the runs it
+// passed over; one of another Builder names the mark; one superseded says a
+// newer try supersedes it and never that the newer try is a result.
+func TestEachReasonAShadowsRowIsLeftOutSaysItsFacts(t *testing.T) {
+	facts := map[shadowLeft][]string{
+		leftNoTry:      {"no try of its own", "a gate judged again stands for the try", "passed over"},
+		leftUnmarked:   {"not the one its ticket is graded by", "the shadow mark of its ticket names now", "gives no result"},
+		leftAccount:    {"refused its login or account", "no result"},
+		leftAgain:      {"sends it again", "no result"},
+		leftSuperseded: {"a newer try of its shadow supersedes it"},
+	}
+	if len(facts) != len(shadowLefts) {
+		t.Fatalf("%d reasons, %d with their facts", len(shadowLefts), len(facts))
+	}
+	for _, why := range shadowLefts {
+		words := why.words()
+		for _, want := range facts[why] {
+			if !strings.Contains(words, want) {
+				t.Errorf("reason %d: %q lacks %q", why, words, want)
+			}
+		}
+		if strings.Contains(words, "'") || words == "" {
+			t.Errorf("reason %d: %q", why, words)
+		}
+	}
+	if strings.Contains(leftSuperseded.words(), "is the result") {
+		t.Errorf("a superseded try's reason says its newer try is the result: %q", leftSuperseded.words())
 	}
 }

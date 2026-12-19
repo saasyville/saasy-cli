@@ -91,6 +91,9 @@ core = [
   # Files whose area the change decides.
   "internal/run/run.go",
   "internal/run/shadow.go",
+  "internal/run/shadowagain.go",
+  "internal/run/shadowround.go",
+  "internal/ticket/continueshadow.go",
   "internal/daemon/",
   "internal/bridge/broker.go",
   "internal/codehost/client.go",

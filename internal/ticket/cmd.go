@@ -39,6 +39,7 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 		newApproveCmd(out, &project),
 		newRequestChangesCmd(out, &project),
 		newCloseCmd(out, &project),
+		newContinueShadowCmd(out, &project),
 		newSearchCmd(out, &project),
 		newNoteCmd(out, &project),
 		newAckCmd(out, &project),
@@ -1262,6 +1263,84 @@ func newCloseCmd(out *cli.Output, project *string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&reason, "reason", "", "why it is closed, recorded as a comment")
+	return cmd
+}
+
+// shadowContinued is what `continue-shadow` prints of the continuation it
+// wrote.
+type shadowContinued struct {
+	Ticket   string `json:"ticket"`
+	Run      string `json:"run"`
+	As       string `json:"as"`
+	Answered bool   `json:"answered"`
+}
+
+func newContinueShadowCmd(out *cli.Output, project *string) *cobra.Command {
+	var answer string
+	var gateAgain bool
+	cmd := &cobra.Command{
+		Use:   "continue-shadow <id>",
+		Short: "Continue a task's shadow whose run waits, as a person continues a real run, with an answer kept apart from the ticket",
+		Long: `Continue a task's shadow whose last run waits, as a person continues a real
+run whose end waits. By default as a person's ready: the shadow's retries and
+its round's runs start again, and its next run continues its own branch where
+its last run left it at origin, or starts again from its real run's base
+where it left none. That run is handed what a continued real run is: where it
+continues its branch, its last run's end, or the gate's report, in its
+prompt; where it starts again after a declaration that no branch at origin
+carries, with commits or without, that end, carried in its prompt; and in
+every case the answer given with --answer, beside its ticket's comments from
+before its real run, in its prompt where its last run's end is there and in
+every read of its ticket. An end that asked a question takes an answer a
+reader sees. With --gate-again, as a person's gate-again: the verified commit
+a gate-again takes up from its last run, that run's own or that of a run
+ended at a cap on whose commit later runs committed nothing, is judged again
+with no session, as ` + "`saasy run <id> --gate-again`" + ` judges a real run's,
+where a gate-again would take it up on this machine.
+
+The continuation and its answer are written on the shadow's own waiting run
+record, never on the ticket: the ticket's real run, its readers, and the board
+never see them, and the ticket's version and status do not move. A gap in the
+ticket itself is mended for both builds by a comment on the ticket. The daemon
+starts the shadow's next run at a later tick, as it starts an owed shadow.
+From the Architect's session it writes the session's own records clone, which
+the daemon takes, held there to what this command would write.
+
+A shadow continued as a gate-again whose commit is in another machine's clone
+is said by this machine's daemon and may be continued again, here as a ready.
+
+Refused, with nothing written, where the ticket's shadow does not wait to be
+continued (none ran, one is going, one ended done, one was continued already
+and has not run since, or a real run's table owes it its next run), where a
+gate-again takes its last run up not, where its real pull request has merged
+or is closed, or where its shadow mark was cleared (the Chief's veto,
+--no-shadow); and for an answer beside --gate-again, none a reader sees where
+its end asked a question, past 8,000 characters, not UTF-8, or holding a
+control character but a line break or a tab.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := readBodyFromStdin(&answer); err != nil {
+				return err
+			}
+			as := ContinueReady
+			if gateAgain {
+				as = ContinueGateAgain
+			}
+			return withService(out, project, cmd, func(svc *Service) error {
+				rec, err := svc.ContinueShadow(cmd.Context(), args[0], as, answer)
+				if err != nil {
+					return err
+				}
+				done := shadowContinued{Ticket: rec.Ticket, Run: rec.RunID, As: string(as), Answered: answer != ""}
+				return out.Emit(done, func(w io.Writer) {
+					fmt.Fprintf(w, "ticket %s's shadow run %s continued as a %s\n", out.Color.Bold(rec.Ticket), rec.RunID, as)
+					fmt.Fprintf(w, "The daemon starts the shadow's next run at a later tick, as it starts an owed shadow; the answer is kept on the shadow's own record, and the ticket is unchanged.\n")
+				})
+			})
+		},
+	}
+	cmd.Flags().StringVar(&answer, "answer", "", "the answer the shadow's next run is handed in place of the ticket's comments; '-' reads standard input")
+	cmd.Flags().BoolVar(&gateAgain, "gate-again", false, "continue it as a gate-again, the verified commit a gate-again takes up from its last run judged again with no session")
 	return cmd
 }
 

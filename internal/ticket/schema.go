@@ -14,9 +14,9 @@ import (
 
 // The JSON Schema is the contract between this code and every records repo.
 // It is embedded so the binary always validates against the versions it
-// reads: each kind's schema for versions 1 to 6, a file checked against its
-// own version's. A publication's kind starts at version 6, and has its schema
-// alone.
+// reads: each kind's schema for versions 1 to 7, a file checked against its
+// own version's. A publication's kind starts at version 6, and has its schemas
+// from there alone.
 //
 //go:embed schema/*.json
 var schemaFS embed.FS
@@ -31,10 +31,10 @@ const (
 )
 
 var schemaFiles = map[string]map[int]string{
-	kindTicket:      {1: "ticket.schema.json", 2: "ticket.v2.schema.json", 3: "ticket.v3.schema.json", 4: "ticket.v4.schema.json", 5: "ticket.v5.schema.json", 6: "ticket.v6.schema.json"},
-	kindRun:         {1: "run.schema.json", 2: "run.v2.schema.json", 3: "run.v3.schema.json", 4: "run.v4.schema.json", 5: "run.v5.schema.json", 6: "run.v6.schema.json"},
-	kindPause:       {1: "pause.schema.json", 2: "pause.v2.schema.json", 3: "pause.v3.schema.json", 4: "pause.v4.schema.json", 5: "pause.v5.schema.json", 6: "pause.v6.schema.json"},
-	kindPublication: {6: "publication.v6.schema.json"},
+	kindTicket:      {1: "ticket.schema.json", 2: "ticket.v2.schema.json", 3: "ticket.v3.schema.json", 4: "ticket.v4.schema.json", 5: "ticket.v5.schema.json", 6: "ticket.v6.schema.json", 7: "ticket.v7.schema.json"},
+	kindRun:         {1: "run.schema.json", 2: "run.v2.schema.json", 3: "run.v3.schema.json", 4: "run.v4.schema.json", 5: "run.v5.schema.json", 6: "run.v6.schema.json", 7: "run.v7.schema.json"},
+	kindPause:       {1: "pause.schema.json", 2: "pause.v2.schema.json", 3: "pause.v3.schema.json", 4: "pause.v4.schema.json", 5: "pause.v5.schema.json", 6: "pause.v6.schema.json", 7: "pause.v7.schema.json"},
+	kindPublication: {6: "publication.v6.schema.json", 7: "publication.v7.schema.json"},
 }
 
 var (
@@ -97,8 +97,9 @@ func VersionOf(raw []byte) (int, error) {
 // 2, a version 2 one taken as version 3 with nothing changed but its number,
 // the levels' and the roster's fields absent, a version 3 one as version 4 the
 // same way, the shadow's absent, a version 4 one as version 5, the tally's
-// absent, and a version 5 one as version 6, its counts kept as written though version 6
-// gives rounds and round another meaning (RoundsVersion). A version this
+// absent, a version 5 one as version 6, its counts kept as written though version 6
+// gives rounds and round another meaning (RoundsVersion), and a version 6 one
+// as version 7, a shadow's continuation absent. A version this
 // binary does not know is refused, naming it. A key repeated within an object
 // is refused before anything (repeatedKey).
 func readAt(kind string, raw []byte, up func(map[string]json.RawMessage) error) ([]byte, error) {

@@ -25,9 +25,10 @@ import (
 // records, and the pause alike. Version 1 is read as version 2, version 2 as
 // version 3 with the levels' and the roster's fields empty, version 3 as
 // version 4 with the shadow fields empty, version 4 as version 5 with the
-// tally's fields absent (schema.go), and version 5 as version 6 with nothing
-// changed but its number (RoundsVersion); any other is refused, naming it.
-const SchemaVersion = 6
+// tally's fields absent (schema.go), version 5 as version 6 with nothing
+// changed but its number (RoundsVersion), and version 6 as version 7 the same
+// way, a shadow's continuation absent; any other is refused, naming it.
+const SchemaVersion = 7
 
 // RoundsVersion is the records version from which a ticket's rounds and a run
 // record's round count the ticket's rounds as a person counts them, round 1
@@ -900,12 +901,156 @@ type BuilderPart struct {
 	// not its real run's InputsDigest.
 	StudioCommitEnd string `json:"studio_commit_end,omitempty"`
 	InputsDigestEnd string `json:"inputs_digest_end,omitempty"`
-	// ShadowOf is, on a shadow's record, the real run it shadows, whose base,
-	// limits, and tags it took; Filings what its bridge kept in place of the
-	// board.
+	// ShadowOf is, on a shadow's record, the real run it shadows, whose base
+	// and tags it took, and its first run that run's limits, a later run taking
+	// the ticket's as they stand, the ticket's first real run for every run of
+	// its shadow; Filings what its bridge kept in place of the board.
 	ShadowOf string      `json:"shadow_of,omitempty"`
 	Filings  []RunFiling `json:"filings,omitempty"`
+	// ShadowContinues is, on a shadow's record after its ticket's first, the
+	// shadow run it continues: its ticket's newest shadow record at its start.
+	// Never Continues, which names the run a gate judged again continues.
+	ShadowContinues string `json:"shadow_continues,omitempty"`
+	// Continuation is, on a shadow's record whose end waited, how it was
+	// continued and the answer given (`saasy ticket continue-shadow`): kept
+	// on the shadow's own record, never on its ticket, so that the real run
+	// never reads it. Records version 7.
+	Continuation *ShadowContinuation `json:"continuation,omitempty"`
+	// DeclaredWords are, on a shadow's record, the words its Builder declared
+	// its outcome with, beside a reason that is not a spec-question, whose
+	// words are its question's text: a real run's go to its ticket, and a
+	// shadow's stay here, at most MaxQuestion characters. Records version 7.
+	DeclaredWords string `json:"declared_words,omitempty"`
+	// Held is, on a shadow's record written in place of a run that started
+	// nothing, why: so that the record says it, and is told by it rather than
+	// by its shape. Records version 7.
+	Held *ShadowHeld `json:"held,omitempty"`
+	// SentBack is, on a failed shadow's record, that its run continued the
+	// shadow's branch, that the server or an interrupt ended its session, and
+	// that its collect found nothing committed: a fact the run writes from its
+	// collect's answer, never read from empty commit fields, so that the run
+	// is not judged, spends no retry, and is passed over for the next run's
+	// input. Records version 7.
+	SentBack bool `json:"sent_back,omitempty"`
+	// LeaseRefused is, on a failed shadow's record, that origin refused its
+	// push under its lease, the branch deleted or moved there since, a
+	// person's act: the shadow waits, and no gate-again takes its commit up.
+	// Records version 7.
+	LeaseRefused bool `json:"lease_refused,omitempty"`
 }
+
+// ShadowHeld is why a shadow's record was written in place of a run that
+// started nothing, blocked, with no session: Why, a HeldWhy; Said, the words
+// (HeldSaid), made printable, scrubbed of the run's secrets, and cut at
+// MaxQuestion characters; and for HeldAtRunsLimit, the limit (runs_per_round)
+// and the runs its round had counted.
+type ShadowHeld struct {
+	Why   HeldWhy `json:"why"`
+	Said  string  `json:"said"`
+	Limit int     `json:"limit,omitempty"`
+	Runs  int     `json:"runs,omitempty"`
+}
+
+// HeldWhy is why a shadow's run started nothing (ShadowHeld.Why).
+type HeldWhy string
+
+// The reasons a shadow's run starts nothing: its round's runs at their limit,
+// counted on its own records; a gate-again it was owed, which could not take
+// its run up or start; or a session run it was owed, refused before it
+// started; each so that the shadow waits to be continued again.
+const (
+	HeldAtRunsLimit      HeldWhy = "runs_per_round"
+	HeldGateAgainRefused HeldWhy = "gate_again_refused"
+	HeldRefused          HeldWhy = "refused"
+)
+
+// HeldSaid is the words a shadow's write in place of a run that started
+// nothing says for why, the one place they are built: for HeldAtRunsLimit, the
+// limit and the runs counted; for the others, detail, the refusal's own words.
+func HeldSaid(why HeldWhy, limit, runs int, detail string) string {
+	switch why {
+	case HeldAtRunsLimit:
+		return fmt.Sprintf("the runs of its round are at the limit of %d (runs_per_round), %d counted on its own records", limit, runs)
+	case HeldGateAgainRefused:
+		return "the gate-again it was owed did not start or did not take its run up: " + detail
+	case HeldRefused:
+		return "the run it was owed was refused before it started: " + detail
+	}
+	return string(why) + ": " + detail
+}
+
+// StartedNothing reports whether rec is a shadow's write in place of a run
+// that started nothing for a refusal of its own (HeldGateAgainRefused,
+// HeldRefused), which says nothing of the work: the walks back from a
+// shadow's newest record pass over it, and stop at the write at its round's
+// runs, as a real run's walk stops at the write at the limit.
+func StartedNothing(rec *RunRecord) bool {
+	return rec.Held != nil && (rec.Held.Why == HeldGateAgainRefused || rec.Held.Why == HeldRefused)
+}
+
+// ShadowContinuation is a waiting shadow's continuation: As, ContinueReady,
+// which starts its retries and its round's runs again with a new run, or
+// ContinueGateAgain, which judges its verified commit again with no session;
+// At and By, when and by whom; and Answer, what its next run is handed in
+// place of the ticket's comments, "" for none, at most MaxAnswer characters.
+type ShadowContinuation struct {
+	As     ContinueAs `json:"as"`
+	At     time.Time  `json:"at"`
+	By     string     `json:"by"`
+	Answer string     `json:"answer,omitempty"`
+}
+
+// ContinueAs is how a waiting shadow is continued (ShadowContinuation.As).
+type ContinueAs string
+
+// The ways a waiting shadow is continued: as a person's ready, or as a
+// person's gate-again.
+const (
+	ContinueReady     ContinueAs = "ready"
+	ContinueGateAgain ContinueAs = "gate-again"
+)
+
+// MarkedShadows are the shadow records among runs of ticket t by the Builder
+// its mark names now, in t's project: every reader of a ticket's shadow reads
+// these alone, the shadows' view among them (indexSchema), so that a mark
+// moved after a shadow ran starts the new Builder's own history, handed
+// nothing of another Builder's; none where the mark is cleared.
+func MarkedShadows(t *Ticket, runs []*RunRecord) []*RunRecord {
+	var marked []*RunRecord
+	for _, r := range runs {
+		if r.IsShadow() && t.Shadow != "" && r.Builder == t.Shadow && r.Ticket == t.ID && r.Project == t.Project {
+			marked = append(marked, r)
+		}
+	}
+	return marked
+}
+
+// GradedShadows are the shadow records among runs of ticket t, in its
+// project, whose last try is its shadow's result: the Builder's its mark
+// names (MarkedShadows), or, where no mark stands, the Chief's veto having
+// cleared it, the Builder's whose shadow ran last, so that a shadow that ran
+// before the veto is graded still while it is continued no more. The shadows'
+// view (indexSchema, marked) and the keep of a ticket's folders read it.
+func GradedShadows(t *Ticket, runs []*RunRecord) []*RunRecord {
+	if t.Shadow != "" {
+		return MarkedShadows(t, runs)
+	}
+	var mine []*RunRecord
+	for _, r := range runs {
+		if r.IsShadow() && r.Ticket == t.ID && r.Project == t.Project {
+			mine = append(mine, r)
+		}
+	}
+	newest := NewestRecord(mine)
+	if newest == nil {
+		return nil
+	}
+	return MarkedShadows(&Ticket{ID: t.ID, Project: t.Project, Shadow: newest.Builder}, mine)
+}
+
+// MaxAnswer bounds the characters of an answer a shadow is given, the most a
+// round's input gives of one comment.
+const MaxAnswer = 8000
 
 // RunQuestion is a Builder's question on a statement, a spec-question: the
 // statement, a living spec statement's ID or a candidate's, or under an old
@@ -1008,6 +1153,11 @@ const (
 	CauseTimeLimit = "time_limit"
 	CauseInterrupt = "interrupt"
 )
+
+// StageReview is the failure's stage the daemon's poll writes on a run whose
+// pull request was closed without merging: the one place it is named, which
+// package run's stage of that name and the index's views take.
+const StageReview = "review"
 
 // What ended a session (RunRecord.SessionEnd): its own successful result; the
 // work's own account, a declared outcome, a cap of its own (the budget, the
@@ -1378,6 +1528,23 @@ func (r *RunRecord) Validate() error {
 	if r.IsShadow() != (r.ShadowOf != "") || (len(r.Filings) > 0 && !r.IsShadow()) || r.IsShadow() && r.BelowTier {
 		return fmt.Errorf("run %s: a shadow's record, and no other, names the run it shadows (shadow_of) and keeps filings, and never says below_tier", r.RunID)
 	}
+	if (r.ShadowContinues != "" || r.Continuation != nil || r.DeclaredWords != "" || r.Held != nil || r.SentBack || r.LeaseRefused) && !r.IsShadow() {
+		return fmt.Errorf("run %s: shadow_continues, continuation, declared_words, held, sent_back, and lease_refused are a shadow's, and this run is no shadow", r.RunID)
+	}
+	if r.SentBack && (r.Status != StatusFailed || r.ContinuedCommit == "" || r.ShadowContinues == "" || r.VerifiedCommit != "") || r.LeaseRefused && r.Status != StatusFailed {
+		return fmt.Errorf("run %s: sent_back is written on a failed shadow's record that continued a commit and verified none, and lease_refused on a failed one", r.RunID)
+	}
+	if c := r.Continuation; c != nil && (c.As != ContinueReady && c.As != ContinueGateAgain || c.At.IsZero() || strings.TrimSpace(c.By) == "" ||
+		utf8.RuneCountInString(c.Answer) > MaxAnswer || r.Status == StatusInProgress || r.Status == StatusDone) {
+		return fmt.Errorf("run %s: a continuation is written on a shadow's ended record that waits, %s or %s, with when, by whom, and an answer of at most %d characters", r.RunID, ContinueReady, ContinueGateAgain, MaxAnswer)
+	}
+	if r.DeclaredWords != "" && (r.Declared == "" || utf8.RuneCountInString(r.DeclaredWords) > MaxQuestion) {
+		return fmt.Errorf("run %s: declared_words go beside a declared reason, at most %d characters", r.RunID, MaxQuestion)
+	}
+	if h := r.Held; h != nil && (h.Why != HeldAtRunsLimit && h.Why != HeldGateAgainRefused && h.Why != HeldRefused || strings.TrimSpace(h.Said) == "" || utf8.RuneCountInString(h.Said) > MaxQuestion ||
+		h.Limit < 0 || h.Runs < 0 || r.Status != StatusBlocked || r.SessionEnd != "" || r.SessionID != "" || r.VerifiedCommit != "" || r.Failure != nil) {
+		return fmt.Errorf("run %s: held is written on a shadow's blocked record that started nothing, %s, %s, or %s, with its words of at most %d characters", r.RunID, HeldAtRunsLimit, HeldGateAgainRefused, HeldRefused, MaxQuestion)
+	}
 	if len(r.Filings) > MaxFilings {
 		return fmt.Errorf("run %s: %d filings, and a record keeps at most %d", r.RunID, len(r.Filings), MaxFilings)
 	}
@@ -1444,6 +1611,9 @@ func (r *RunRecord) Normalize() {
 	if r.EndedAt != nil {
 		u := r.EndedAt.UTC()
 		r.EndedAt = &u
+	}
+	if r.Continuation != nil {
+		r.Continuation.At = r.Continuation.At.UTC()
 	}
 }
 

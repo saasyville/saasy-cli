@@ -18,7 +18,7 @@ import (
 )
 
 // A run record, a ticket, and a pause are written at the version this binary
-// writes, SchemaVersion (6 since the rounds counted by the ticket), each
+// writes, SchemaVersion (7 since a shadow's continuation), each
 // checked against its schema as it is written and as a rebuild reads it; a run
 // record's shared fields sit at its top and the Builder's in its part; and a
 // file of the version after it is refused, naming its version, as a binary at
@@ -57,7 +57,7 @@ func TestTheRecordsAreVersion2(t *testing.T) {
 	}
 	at, next := fmt.Sprintf(`"schema_version": %d`, SchemaVersion), fmt.Sprintf(`"schema_version": %d`, SchemaVersion+1)
 	for _, path := range []string{svc.Store.TicketPath(tk.ID), svc.Store.RunPath(rec.RunID), svc.Store.PausePath()} {
-		if raw, _ := os.ReadFile(path); SchemaVersion != 6 || !strings.Contains(string(raw), at) {
+		if raw, _ := os.ReadFile(path); SchemaVersion != 7 || !strings.Contains(string(raw), at) {
 			t.Errorf("%s is not at version %d:\n%s", path, SchemaVersion, raw)
 		}
 	}

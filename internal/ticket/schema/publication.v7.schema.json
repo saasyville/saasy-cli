@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/publication.v7.schema.json",
+  "title": "saasy publication, version 7",
+  "description": "One publication of a project's code to a public repository: version 6's shape, at the version tickets and run records share. A version 6 publication is read as version 7 with nothing changed but its number.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "merge", "public", "line", "bot", "at"],
+  "properties": {
+    "schema_version": { "const": 7 },
+    "remote": { "$ref": "publication.v6.schema.json#/properties/remote" },
+    "merge": { "$ref": "publication.v6.schema.json#/properties/merge" },
+    "public": { "$ref": "publication.v6.schema.json#/properties/public" },
+    "line": { "$ref": "publication.v6.schema.json#/properties/line" },
+    "kind": { "$ref": "publication.v6.schema.json#/properties/kind" },
+    "bot": { "$ref": "publication.v6.schema.json#/properties/bot" },
+    "at": { "$ref": "publication.v6.schema.json#/properties/at" }
+  }
+}

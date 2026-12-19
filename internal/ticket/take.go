@@ -37,9 +37,12 @@ import (
 // daemon's side writes, a ticket's run among them, are the daemon's side's
 // alone: the poll's and `saasy review`'s rule for a ticket's latest run rests
 // on them, and Retry and the dead-run judgement go by them. So nothing under
-// runs/ is added or changed, those fields are as the records' branch has
-// them, the comments its version of the ticket holds come first and as they
-// were, and any after them are the session's, the Architect's or a person's.
+// runs/ is added, and a run's record there changes in one way alone: a
+// shadow's waiting record given the continuation `saasy ticket
+// continue-shadow` would write (takenContinuation), nothing else of it
+// changed. A ticket's daemon fields are as the records' branch has them, the
+// comments its version of the ticket holds come first and as they were, and
+// any after them are the session's, the Architect's or a person's.
 // Held to the file's schema, name, and project alone, the clone could write
 // all of it.
 //
@@ -107,6 +110,10 @@ type TakeRefusedError struct {
 	// request, and not only files a new one while that one posts.
 	Request  string
 	Rewrites bool
+	// Continuation is why a shadow's continuation the branch adds to a run's
+	// record is one `saasy ticket continue-shadow` would not write
+	// (takenContinuation), "" for any other refusal.
+	Continuation ContinueRefusal
 }
 
 func (e *TakeRefusedError) Error() string {
@@ -902,6 +909,80 @@ func (s *Service) checkTaken(ctx context.Context, j *takeJudge, i int, base, tip
 	return nil
 }
 
+// takenContinuation holds a changed run record of a taken branch, e, run id,
+// to the one change a session makes of one (ContinueShadow): a continuation
+// added to a shadow's record that main holds, held and not moved since the
+// merge base, at mode 100644, and nothing else of the record changed, main's
+// version holding none, or one this machine cannot run; and that continuation one `saasy ticket
+// continue-shadow` would write, judged against the records as the take holds
+// them by the command's own check (continuable): the ticket's newest record
+// of the Builder its mark names, waiting so by the retry table, the mark
+// standing, the real pull request not settled, written by the Architect or a
+// person, and its answer by the answer's rules. Any other change of a run's
+// record is refused: a run's record is written by the daemon's side alone.
+func (s *Service) takenContinuation(ctx context.Context, e vcs.ChangedEntry, main vcs.Entry, held, moved bool, id string, refuse func(string) *TakeRefusedError) error {
+	daemons := "which is a run's record, and a run's record is written by the daemon's side alone: a session files tickets and comments as the Architect or as the person it runs for, and continues a waiting shadow on that shadow's record alone"
+	if !held || moved || e.Status != "M" {
+		return refuse(daemons)
+	}
+	if !written(e.Entry) {
+		return refuse(fmt.Sprintf("which is not a regular file (git mode %s), and a record is a file at mode 100644, the one saasy writes", e.Mode))
+	}
+	read := func(entry vcs.Entry) (*RunRecord, error) {
+		raw, err := s.Repo.Blob(ctx, entry, maxRecord)
+		if err != nil {
+			return nil, err
+		}
+		return validateRunJSON(raw, s.Store.Kinds)
+	}
+	tip, err := read(e.Entry)
+	if err != nil {
+		var mismatch *vcs.ObjectError
+		if errors.As(err, &mismatch) {
+			return err
+		}
+		return refuse("which is not a valid run record: " + err.Error())
+	}
+	was, err := read(main)
+	if err != nil {
+		return refuse("whose version in the records cannot be read: " + err.Error())
+	}
+	// Nothing of the record but its continuation: one added, or one written
+	// again in place of one that cannot run on this machine, which the
+	// command's check admits (continuable).
+	bare, wasBare := *tip, *was
+	bare.Continuation, wasBare.Continuation = nil, nil
+	tipRaw, berr := Encode(&bare)
+	wasRaw, werr := Encode(&wasBare)
+	switch {
+	case tip.RunID != id || tip.Project != s.Project:
+		return refuse("which is not the record of run " + id + " of this project")
+	case !was.IsShadow() || tip.Continuation == nil, berr != nil || werr != nil || !bytes.Equal(tipRaw, wasRaw):
+		return refuse(daemons + ", a continuation added and nothing else of it changed")
+	}
+	t, err := s.Store.ReadTicket(was.Ticket)
+	if err != nil {
+		return refuse("whose ticket the records cannot read, so its continuation cannot be judged: " + err.Error())
+	}
+	// The record as the records' branch holds it, whatever the folder holds
+	// once the merge whose result is judged has written it.
+	runs := append(s.Store.RunsOf(t.ID), s.Store.ShadowsOf(t.ID)...)
+	for i, r := range runs {
+		if r.RunID == was.RunID {
+			runs[i] = was
+		}
+	}
+	if err := s.continuable(t, runs, was, *tip.Continuation); err != nil {
+		refused := refuse("which adds a continuation `saasy ticket continue-shadow` would not write: " + err.Error())
+		var why *ContinueRefusedError
+		if errors.As(err, &why) {
+			refused.Continuation = why.Code
+		}
+		return refused
+	}
+	return nil
+}
+
 // checkTakenEntry holds one changed path of a taken branch to the records:
 // under tickets/, runs/, or conflicts/, one level down, named <id>.json for
 // a valid ID of its kind; a file at mode 100644 (written), since git merges a
@@ -912,7 +993,8 @@ func (s *Service) checkTaken(ctx context.Context, j *takeJudge, i int, base, tip
 // deleted: the records' conflicts/ is the two machines' alone, and a
 // conflict the session's pull made is the session's to settle in its clone
 // with resolve, whose commit nets the file away. And to what a session says:
-// nothing under runs/ added or changed, and a ticket under tickets/ held to
+// nothing under runs/ added or changed but a waiting shadow's continuation
+// (takenContinuation), and a ticket under tickets/ held to
 // main's version of it (main's entry, held when main has one), read by ID as
 // the change's own is (sessionsWords), a person's fields as main has them
 // (personsWords), refused with the session's command that puts the field
@@ -965,7 +1047,7 @@ func (s *Service) checkTakenEntry(ctx context.Context, j *takeJudge, e vcs.Chang
 		return refuse("and a record is never deleted")
 	}
 	if folder == takenRuns {
-		return refuse("which is a run's record, and a run's record is written by the daemon's side alone: a session files tickets and comments as the Architect or as the person it runs for")
+		return s.takenContinuation(ctx, e, main, held, moved, id, refuse)
 	}
 	if !written(e.Entry) {
 		return refuse(fmt.Sprintf("which is not a regular file (git mode %s), and a record is a file at mode 100644, the one saasy writes", e.Mode))

@@ -34,7 +34,8 @@ const (
 
 // fakeProgram is a shell script standing in for saasy, started by the
 // daemon as `saasy run <ticket> --unattended ...`. It records its arguments
-// under record, a shadow's (--shadow) under <ticket>-shadow for <ticket>
+// under record, a shadow's (--shadow anywhere among them, a shadow's
+// gate-again's after --gate-again) under <ticket>-shadow for <ticket>
 // throughout, what came on its secrets' pipe, and which of the secrets'
 // variables and the session's its environment holds (record/env-<ticket>,
 // there once the rest is), and does what record/mode-<ticket> says: "refuse" ends with
@@ -53,7 +54,7 @@ func fakeProgram(t *testing.T) (program, record string) {
 	script := `#!/bin/sh
 rec='` + record + `'
 ticket="$2"
-[ "$3" = "--shadow" ] && ticket="$2-shadow"
+case " $* " in *" --shadow "*) ticket="$2-shadow" ;; esac
 printf '%s\n' "$@" > "$rec/args-$ticket"
 cat 2>/dev/null <&3 > "$rec/pipe-$ticket"
 env | grep -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|SAASY_GITHUB_APP_KEY|SAASY_GITHUB_APP_KEY_FILE|GITLAB_TOKEN|SAASY_SESSION)=' | sed 's/=.*/=set/' | sort > "$rec/env-$ticket.part"

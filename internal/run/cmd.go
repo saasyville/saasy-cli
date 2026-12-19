@@ -196,12 +196,28 @@ gone, a daemon that was killed: what it says from then on is dropped.
 
 With --shadow <builder>, the form the daemon starts once a ticket marked to be
 shadowed has its real run's claim in the records, that Builder builds the
-ticket beside the real run: under its own run lock and in its own
-clone, made at the real run's recorded base, under the real run's limits,
-through the same gate, its bridge's filings kept in its record and none on the
-board; a gate that passes pushes shadow/<builder>/<ticket>, once. It claims
-nothing, opens no pull request, and moves nothing of the ticket; its record,
-attempt shadow, ends done, failed, or blocked.
+ticket beside the real run: under its own run lock and in its own clone, its
+first run made at the first real run's recorded base under that run's
+limits, and a later run on its own branch shadow/<builder>/<ticket> where its
+last run left that at origin, else from that base again, under the ticket's
+limits as they stand; through the same gate, its bridge's filings kept in its
+record and none on the board; its branch is pushed before its gate, as a
+real run's is, every push expecting the branch's last pushed commit. It
+claims nothing, opens no pull request, and moves nothing of the ticket; its
+record, attempt shadow, ends done, failed, or blocked, and is judged and
+continued as a real run's is, counted on the shadow's own records
+(` + "`saasy ticket continue-shadow`" + ` continues one that waits); one owed and refused
+before it started, past the shadow's own refusals (its ticket's preflight,
+its Builder paused or without its place or model, an older pinned Codex), for
+a cause that does not free by itself, writes its record blocked in its place,
+saying why, and the shadow waits to be continued;
+once the ticket's real pull request has merged or is closed, no run of it
+starts, its first among them. With --gate-again too, a verified commit of the
+shadow's is judged again with no session, as a real run's gate-again judges
+one, pushed where origin does not hold it already and no pull request opened,
+its record a shadow's that continues the shadow's last run, the ticket
+untouched; one that cannot start or take its run up writes its record blocked
+in its place, saying why, and the shadow waits to be continued again.
 
 A run refused for another run on its repository exits 75, and the daemon picks
 its ticket again once the repository frees.`,
@@ -304,9 +320,9 @@ its ticket again once the repository frees.`,
 	}
 	cmd.Flags().StringVar(&projectName, "project", "", "project name (optional when only one project is registered)")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "say the run's stages only, not each action of the session and each check of the gate")
-	cmd.Flags().BoolVar(&again, "gate-again", false, "start no session: judge the commit the failed ticket's last run verified, or that of a run that ended blocked "+CapEnds()+", its ticket's last or the one a round that committed nothing continued, push it, and open its pull request")
+	cmd.Flags().BoolVar(&again, "gate-again", false, "start no session: judge the commit the failed ticket's last run verified, or that of a run that ended blocked "+CapEnds()+", its ticket's last or the one a round that committed nothing continued, push it, and open its pull request; with --shadow, a commit of the ticket's shadow's, no pull request opened")
 	cmd.Flags().BoolVar(&unattended, "unattended", false, "the daemon's form: the claim is a claim once pushed, the output is --quiet's plus the run ID line")
-	cmd.Flags().StringVar(&shadow, "shadow", "", "run the ticket's shadow as this Builder, the one its shadow mark names: from its real run's base, under its real run's limits, through the same gate, its branch pushed as shadow/<builder>/<ticket>, no pull request opened and nothing of the ticket moved")
+	cmd.Flags().StringVar(&shadow, "shadow", "", "run the ticket's shadow as this Builder, the one its shadow mark names: its first run from its real run's base under that run's limits, a later one continuing its own branch where its last run left it at origin, else anew from that base, under the ticket's limits, through the same gate, its branch pushed as shadow/<builder>/<ticket>, no pull request opened and nothing of the ticket moved")
 	cmd.Flags().IntVar(&secretsFD, SecretsFlag, -1, "the daemon's form: the descriptor of the pipe the run's secrets come on, read once at start")
 	return cmd
 }
@@ -336,16 +352,41 @@ func (d *Driver) Start(ctx context.Context, ref string, again bool, shadow strin
 	return res, err
 }
 
-// form is the run the command's flags start: the session run, the gate
-// judged again (--gate-again), or the ticket's shadow as Builder shadow
-// (--shadow), refusing the last two together.
-func (d *Driver) form(again bool, shadow string) (func(context.Context, string) (Result, error), error) {
+// runForm is a run the command's flags start (formOf).
+type runForm string
+
+// The runs the command starts: a session run, a real run's gate judged again,
+// a session run of a ticket's shadow, and a shadow's gate judged again.
+const (
+	formSession         runForm = "session"
+	formGateAgain       runForm = "gate-again"
+	formShadow          runForm = "shadow"
+	formShadowGateAgain runForm = "shadow-gate-again"
+)
+
+// formOf is the run the command's flags name: the session run, the gate
+// judged again (--gate-again), the ticket's shadow as Builder shadow
+// (--shadow), or the shadow's gate judged again (both).
+func formOf(again bool, shadow string) runForm {
 	switch {
 	case again && shadow != "":
-		return nil, fmt.Errorf("--gate-again and --shadow are two runs of their own: a shadow has one attempt and no gate judged again; pass one")
+		return formShadowGateAgain
 	case again:
-		return d.GateAgain, nil
+		return formGateAgain
 	case shadow != "":
+		return formShadow
+	}
+	return formSession
+}
+
+// form is the run the command's flags start (formOf).
+func (d *Driver) form(again bool, shadow string) (func(context.Context, string) (Result, error), error) {
+	switch formOf(again, shadow) {
+	case formShadowGateAgain:
+		return func(ctx context.Context, ref string) (Result, error) { return d.ShadowGateAgain(ctx, ref, shadow) }, nil
+	case formGateAgain:
+		return d.GateAgain, nil
+	case formShadow:
 		return func(ctx context.Context, ref string) (Result, error) { return d.Shadow(ctx, ref, shadow) }, nil
 	}
 	return d.Run, nil
@@ -446,9 +487,11 @@ func printResult(w io.Writer, c cli.Palette, res Result, redact func(string) str
 	field("branch", res.Branch)
 	run, at := redact(printable(res.Continues)), shortCommit(redact(printable(res.ContinuedCommit)))
 	// A round is told by its attempt, never by its round, which every claim
-	// names, nor by the run it continues, which a gate-again names too.
+	// names, nor by the run it continues, which a gate-again names too. A
+	// shadow's write in place of a run that started nothing has no round of
+	// the ticket's, and judged nothing.
 	switch {
-	case res.GateAgain:
+	case res.Held != nil, res.GateAgain:
 	case res.Waits && res.Attempt == ticket.AttemptRound:
 		field("round", fmt.Sprintf("%d, waiting for the Chief's approval, after run %s at %s", res.Round, run, at))
 	case res.Waits:
@@ -465,6 +508,8 @@ func printResult(w io.Writer, c cli.Palette, res Result, redact func(string) str
 		field("round", fmt.Sprint(res.Round))
 	}
 	switch {
+	case res.Held != nil:
+		field("session", "none of its own: the shadow's run started nothing, and the shadow waits to be continued")
 	case res.Waits:
 		field("session", "none of its own: the ticket's round waits for the Chief's approval")
 	case res.AtLimit:

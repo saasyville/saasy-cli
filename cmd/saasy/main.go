@@ -124,8 +124,10 @@ func newRoot(out *cli.Output) *cobra.Command {
 	config.SetCharterSetup(charter.Setup)
 	config.SetWorkspaceRenderer(charter.RenderWorkspace)
 	// ticket stays free of the run package; the index's views and the export
-	// read a run's result by the daemon's retry table through this hook.
+	// read a run's result by the daemon's retry table through this hook, and
+	// a shadow's continuation asks it whether the shadow waits.
 	ticket.SetNoResult(run.NoResult)
+	ticket.SetShadowWaiting(run.ShadowWaiting)
 
 	root.AddCommand(newVersionCmd(out))
 	architect.RegisterCommands(root, out)

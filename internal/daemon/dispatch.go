@@ -574,17 +574,11 @@ func (s *server) launch(t *ticket.Ticket, given run.Secrets, bound time.Duration
 }
 
 // start is launch of c, `saasy run <ticket> --shadow <builder> --unattended`
-// for a shadow, and reports whether it started; a child that cannot be
-// started holds its own key alone, so that a shadow's holds no real run.
+// for a shadow, with --gate-again too for a shadow's gate-again, and reports
+// whether it started; a child that cannot be started holds its own key
+// alone, so that a shadow's holds no real run.
 func (s *server) start(c *child, given run.Secrets) bool {
-	args := []string{"run", c.Ticket}
-	switch {
-	case c.GateAgain:
-		args = append(args, "--gate-again")
-	case c.Shadow:
-		args = append(args, "--shadow", c.Builder)
-	}
-	args = append(args, "--unattended", "--project", s.o.Project, "--root", s.o.Paths.Root, "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
+	args := append(childForm(c), "--unattended", "--project", s.o.Project, "--root", s.o.Paths.Root, "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
 	env := childEnv(os.Environ())
 	secrets, err := given.Pipe(s.o.Credentials.Key)
 	if err == nil {
@@ -594,7 +588,7 @@ func (s *server) start(c *child, given run.Secrets) bool {
 	if err != nil {
 		s.log.Error("the run could not be started", "ticket", c.Ticket, "builder", c.Builder, "gate_again", c.GateAgain, "shadow", c.Shadow, "error", err.Error())
 		s.hold(c.key(), c.Version)
-		if c.GateAgain {
+		if c.GateAgain && !c.Shadow {
 			s.owedUnstarted(c.Ticket, err)
 		}
 		return false
@@ -605,6 +599,20 @@ func (s *server) start(c *child, given run.Secrets) bool {
 	}
 	s.log.Info(what, "ticket", c.Ticket, "builder", c.Builder, "pid", c.PID, "version", c.Version, "bound", c.Bound.String(), "gate_again", c.GateAgain, "shadow", c.Shadow)
 	return true
+}
+
+// childForm is the run command's form c is started in: `run <ticket>`, with
+// --gate-again for a gate judged again and --shadow <builder> for a shadow,
+// both for a shadow's gate-again.
+func childForm(c *child) []string {
+	args := []string{"run", c.Ticket}
+	if c.GateAgain {
+		args = append(args, "--gate-again")
+	}
+	if c.Shadow {
+		args = append(args, "--shadow", c.Builder)
+	}
+	return args
 }
 
 // childEnv is a child's environment: the daemon's, less the session

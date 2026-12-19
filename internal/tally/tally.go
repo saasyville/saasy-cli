@@ -29,22 +29,71 @@ const (
 	HeldToStart = 5
 )
 
-// Why a shadow's try that is not its ticket's result is left out:
-// againNoResult, a try the retry table sends again, whether or not its next
-// try has started; accountNoResult, a try the vendor ended on a refused login
-// or account, which the table's account row makes wait with the account held,
-// and which ends its ticket's shadow (run.ShadowTries), so that the ticket
-// has no result and no cost counts; and newerResult, a try the table leaves
-// when a newer one of its ticket is the result. A shadowed ticket's result is
-// the try the table leaves as its result, and every try's cost and time count
-// with it where it counts, and are left out with it where it is left out
-// (skewed, swapped, not finished) or where the ticket has none. Each is an
-// SQL string's text too, so it holds no quote.
+// shadowLeft is why a row of the shadows' view is not its ticket's result, the
+// view's result being the shadow's last try, its end the last a gate judged
+// again gave it (ticket.indexSchema's shadows), of the Builder the ticket's
+// mark names: leftNoTry, a row that is no try of its own, a gate judged
+// again, which stands for the try it judges, a write in place of a run that
+// started nothing, or a run a gate judged again passed over; leftUnmarked, a
+// try of a Builder its ticket is not graded by (ticket.GradedShadows), one the
+// mark no longer names, whose rows stay for the record;
+// leftAccount, a try the vendor ended on a refused login or account, which the
+// table's account row makes wait with the account held, and which leaves its
+// ticket's shadow waiting to be continued (run.ShadowNow); leftAgain, a try
+// the retry table sends again, whether or not its next try has started; and
+// leftSuperseded, any other try before the last. Where the last try is a
+// leftAccount or a leftAgain, the shadow has no result: its every try's cost
+// and time are left out with it, until a later try, the shadow continued, is
+// its result. A shadow's result counts every try's cost and time with it
+// where it counts, and leaves them out with it where it is left out (skewed,
+// swapped, not finished).
+type shadowLeft int
+
 const (
-	againNoResult   = "the retry table sends it again, so it is no result: the result of a shadowed ticket is the try the table leaves as its result, and the cost and time of this try count with that result, or are left out with it"
-	accountNoResult = "the vendor refused its login or account, which the retry table makes wait with the account held: it is no result, the shadow of its ticket has none, and its cost and time are left out"
-	newerResult     = "a newer try of its ticket is the result of the shadow, and the cost and time of this try count with that result, or are left out with it"
+	leftNoTry shadowLeft = iota + 1
+	leftUnmarked
+	leftAccount
+	leftAgain
+	leftSuperseded
 )
+
+// shadowLefts are every shadowLeft, in the order window_shadows asks them.
+var shadowLefts = []shadowLeft{leftNoTry, leftUnmarked, leftAccount, leftAgain, leftSuperseded}
+
+// words is why's words, the one place they are built; each is an SQL
+// string's text too, so it holds no quote.
+func (why shadowLeft) words() string {
+	switch why {
+	case leftNoTry:
+		return "it is no try of its own: a gate judged again stands for the try whose commit it judges, and a write in place of a run that started nothing, or a run a gate judged again passed over, is none; its cost and time count with the last try of the shadow where that is a result, or are left out with it"
+	case leftUnmarked:
+		return "its Builder is not the one its ticket is graded by, the one the shadow mark of its ticket names now, or with no mark the one whose shadow ran last, so it gives no result and its record stays as it is; its cost and time count with no result"
+	case leftAccount:
+		return "the vendor refused its login or account, which the retry table makes wait with the account held: it is no result, and its cost and time count with the last try of the shadow where that is a result, or are left out with it"
+	case leftAgain:
+		return "the retry table sends it again, so it is no result: the result of a shadowed ticket is the last try of its shadow, and the cost and time of this try count with that result, or are left out with it"
+	case leftSuperseded:
+		return "a newer try of its shadow supersedes it, the result of a shadowed ticket being the end of the last try of its shadow, and the cost and time of this try count with the result of that last try, or are left out with it"
+	}
+	return ""
+}
+
+// shadowLeftSQL is window_shadows' left_out for its reasons, over the view's
+// row s: each shadowLeft's words where its case holds, asked in order.
+func shadowLeftSQL() string {
+	cases := map[shadowLeft]string{
+		leftNoTry:      "NOT s.is_try",
+		leftUnmarked:   "NOT s.marked",
+		leftAccount:    "s.no_result = '" + ticket.NoResultAccount + "'",
+		leftAgain:      "s.no_result != ''",
+		leftSuperseded: "NOT s.result",
+	}
+	var b strings.Builder
+	for _, why := range shadowLefts {
+		b.WriteString("WHEN " + cases[why] + " THEN '" + why.words() + "' ")
+	}
+	return b.String()
+}
 
 // Views are the tally's own, temporary on its connection and dropped at its
 // end, over the index's views (ticket.indexSchema) and the tables it loads:
@@ -68,7 +117,7 @@ const (
 // (tries_cost_usd, tries_minutes) on the row of its result, and a reader's
 // count of marked reads; and reader_findings each reader entry's findings in
 // its window by outcome and grade.
-const Views = `
+var Views = `
 CREATE TEMP TABLE windows (project TEXT, key TEXT, role TEXT, kind TEXT, harness TEXT, model TEXT, effort TEXT, tier INTEGER, since TEXT);
 CREATE TEMP TABLE reads (line INTEGER, day TEXT, pr INTEGER, repo TEXT, reader TEXT, key TEXT, held INTEGER, outcomes INTEGER);
 CREATE TEMP TABLE marks (pr_url TEXT, every INTEGER);
@@ -92,8 +141,7 @@ FROM windows w JOIN pull_request_findings p ON p.project = w.project AND p.role 
   AND p.harness = w.harness AND p.model = w.model AND p.effort = w.effort AND p.started_at >= w.since;
 CREATE TEMP VIEW window_shadows AS
 SELECT w.key, s.*,
-  CASE WHEN s.no_result = '` + ticket.NoResultAccount + `' THEN '` + accountNoResult + `'
-    WHEN s.no_result != '' THEN '` + againNoResult + `' WHEN NOT s.result THEN '` + newerResult + `'
+  CASE ` + shadowLeftSQL() + `
     WHEN s.swapped THEN 'it swapped its model' WHEN s.skew = 'skewed' THEN 'skewed by ' || s.skewed_by
     WHEN NOT s.finished THEN 'not finished' ELSE '' END AS left_out
 FROM windows w JOIN main.shadows s ON s.project = w.project AND s.role = w.role AND s.kind = w.kind

@@ -258,6 +258,45 @@ func TestALeasedPushsOwnErrorStandsWhereOriginShowsNoLeaseLost(t *testing.T) {
 	}
 }
 
+// Through fakeGit, a shadow's continued push refused in words leaseLost does
+// not know has origin asked for the shadow's own branch by its name, which a
+// ticket's branches' list never holds: moved or gone, a LeaseRefusedError;
+// still at the commit it continued, the push's own error, git's words kept.
+func TestAShadowsLeasedPushIsToldByOriginAskedForItsOwnBranch(t *testing.T) {
+	const fakeFrom = "fedcba9876543210fedcba9876543210fedcba98"
+	const own = "error: the server says no in words of its own"
+	branch := ShadowPrefix + "api/ex-3f9a1c2"
+	for _, c := range []struct {
+		name, origin string
+		leased       bool
+	}{
+		{"moved", "1111111111111111111111111111111111111111\trefs/heads/" + branch + "\n", true},
+		{"gone", "", true},
+		{"where it continued", fakeFrom + "\trefs/heads/" + branch + "\n", false},
+	} {
+		var asked []string
+		fakeGit(t, func(args []string) fake {
+			switch {
+			case slices.Contains(args, "rev-parse"):
+				return fake{out: fakeTip + "\n"}
+			case slices.Contains(args, "push"):
+				return fake{sh: `printf '%s\n' "$1" >&2; exit 1`, out: own}
+			case slices.Contains(args, "ls-remote"):
+				asked = args
+				return fake{out: c.origin}
+			}
+			return fake{}
+		})
+		r := fakeRepo(t)
+		r.Prefix = ShadowPrefix
+		err := r.Push(t.Context(), Collected{Branch: Branch{Name: branch, Ticket: "ex-3f9a1c2", Base: fakeBase, From: fakeFrom}, Tip: fakeTip})
+		var leased *LeaseRefusedError
+		if errors.As(err, &leased) != c.leased || !c.leased && (err == nil || !strings.Contains(err.Error(), own)) || !slices.Contains(asked, "refs/heads/"+branch) {
+			t.Errorf("%s: %v; origin asked %q", c.name, err, asked)
+		}
+	}
+}
+
 // Through fakeGit, a new run's push, a round's, and a shadow's each give git
 // the three settings that keep a push to one commit on one branch, no flag
 // that sends tags or forces, and exactly one refspec, the tip to the branch.

@@ -2769,6 +2769,9 @@ func (s *Service) Import(ctx context.Context, r io.Reader) (int, error) {
 			if err != nil {
 				return n, fmt.Errorf("line %d: %w", line, err)
 			}
+			if rr.Project != s.Project {
+				return n, fmt.Errorf("line %d: run %s belongs to project %q, importing into %q", line, rr.RunID, rr.Project, s.Project)
+			}
 			if err := s.Store.WriteRun(rr); err != nil {
 				return n, err
 			}

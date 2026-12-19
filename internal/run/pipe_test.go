@@ -43,6 +43,7 @@ const envRole = "SAASY_TEST_RUN_ENV"
 // side may draw out.
 func TestMain(m *testing.M) {
 	ticket.SetNoResult(NoResult)
+	ticket.SetShadowWaiting(ShadowWaiting)
 	if os.Getenv(pipeRole) != "" {
 		os.Exit(asSaasy(os.Args[1:]))
 	}

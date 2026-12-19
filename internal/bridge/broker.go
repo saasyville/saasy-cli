@@ -94,9 +94,12 @@ type Broker struct {
 	// filings' count said there. SeenBefore is
 	// when the real run it shadows started: the run's own ticket, in every
 	// answer, holds only the comments written before it (shown), as the real
-	// run first saw it.
+	// run first saw it. Answers are the answers written on the shadow's own
+	// records, shown after those comments in every answer that holds the run's
+	// ticket, and on no other ticket and for no real run.
 	Shadow     bool
 	SeenBefore time.Time
+	Answers    []ticket.Comment
 
 	// stopping is closed when the broker is to stop once the call it is
 	// answering is done (Start).
@@ -704,7 +707,8 @@ func (b *Broker) ownTicket(ref, what string) (*ticket.Ticket, error) {
 
 // shown is t as the session is shown it: for a shadow's broker, the run's own
 // ticket with only the comments written before its real run started
-// (SeenBefore), a copy; any other ticket, and any for a real run, as it is.
+// (SeenBefore), and then the shadow's own answers (Answers), a copy; any
+// other ticket, and any for a real run, as it is.
 func (b *Broker) shown(t *ticket.Ticket) *ticket.Ticket {
 	if !b.Shadow || t == nil || t.ID != b.Run.Ticket {
 		return t
@@ -716,6 +720,7 @@ func (b *Broker) shown(t *ticket.Ticket) *ticket.Ticket {
 			shown.Comments = append(shown.Comments, c)
 		}
 	}
+	shown.Comments = append(shown.Comments, b.Answers...)
 	return &shown
 }
 

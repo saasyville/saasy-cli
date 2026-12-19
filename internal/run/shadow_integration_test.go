@@ -188,7 +188,7 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	if got, err := s.svc.Index.List(ticket.Filter{Project: "proj", IncludeClosed: true}); err != nil || len(got) != len(all) || s.read(note.ID).Status != ticket.StatusOpen {
 		t.Errorf("the shadow's filings reached the board: %d tickets, was %d (%v)", len(got), len(all), err)
 	}
-	if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "it has had its shadow: 1 tries, one stands done") {
+	if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "it has had its shadow: its run "+res.RunID+" ended done") {
 		t.Errorf("a second shadow: %v", err)
 	}
 	if _, err := s.driver.Shadow(t.Context(), tk.ID, "api"); err == nil || !strings.Contains(err.Error(), `marked to be shadowed by "web", not by api`) {
@@ -197,16 +197,20 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 }
 
 // A shadow's end is its
-// record's status, the ticket untouched: failed at its session on a vendor's
-// failure, which ShadowTries counts and has tried again, up to the count a
-// real run's is; failed on the work's own failure, its result, tried no
-// more; blocked where its session declared it could not go on; failed at its
-// gate on a gate failure, nothing pushed. A mark on another repository's
-// Builder is refused by the shadow's preflight as the real run's.
+// record's status, as a real run's is, the ticket untouched: failed at its
+// session on a vendor's failure, which its own records count and have tried
+// again, as a new run with nothing of it at origin, up to the retries a real
+// run has, the try past them waiting to be continued; failed at its session
+// on the work's own cap or a declaration with nothing committed, which wait;
+// blocked on a declaration with its commits pushed; and failed at its gate on
+// a gate failure of the work's own, its branch pushed before the gate, which
+// is owed again from its branch. A mark on another repository's Builder is
+// refused by the shadow's preflight as the real run's.
 func TestAShadowsEndIsItsRecordsStatus(t *testing.T) {
 	t.Parallel()
 	s := newScratch(t, nil)
 	tk, _ := s.shadowed()
+	s.session.work = nil
 	s.session.result = func(spec runner.RunSpec) (runner.RunResult, error) {
 		r := goodResult(spec)
 		r.Failed, r.Outcome = true, "error_during_execution"
@@ -214,15 +218,15 @@ func TestAShadowsEndIsItsRecordsStatus(t *testing.T) {
 	}
 	for try := 1; try <= ticket.MaxRetries+1; try++ {
 		res, err := s.driver.Shadow(t.Context(), tk.ID, "web")
-		if rec := s.record(res.RunID); err == nil || rec.Status != ticket.StatusFailed || rec.SessionEnd != ticket.SessionServer || !ShadowAgain(rec) {
+		if rec := s.record(res.RunID); err == nil || rec.Status != ticket.StatusFailed || rec.SessionEnd != ticket.SessionServer || Judge(rec).Verdict != VerdictAgain || rec.Pushed {
 			t.Fatalf("try %d, the vendor's failure: %+v, %v", try, rec, err)
 		}
 	}
-	if n, ended := ShadowTries(s.svc.Store.ShadowsOf(tk.ID)); n != ticket.MaxRetries+1 || ended != "" {
-		t.Errorf("the tries: %d, %q", n, ended)
+	if now := ShadowNow(s.svc.Store.ShadowsOf(tk.ID), s.svc.Machine); !now.Waits || now.Retries != ticket.MaxRetries || now.Runs != ticket.MaxRetries+1 {
+		t.Errorf("the tries: %+v", now)
 	}
-	if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "each judged to go again by a real run's table") {
-		t.Errorf("a try past the count: %v", err)
+	if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "waits to be continued") || !strings.Contains(err.Error(), "retries are spent") {
+		t.Errorf("a try past the retries: %v", err)
 	}
 
 	for name, row := range map[string]struct {
@@ -230,34 +234,54 @@ func TestAShadowsEndIsItsRecordsStatus(t *testing.T) {
 		result func(spec runner.RunSpec) (runner.RunResult, error)
 		status string
 		stage  string
+		pushed bool
+		owed   bool
 	}{
-		"the work's own failure": {result: func(spec runner.RunSpec) (runner.RunResult, error) {
+		"the work's own cap": {result: func(spec runner.RunSpec) (runner.RunResult, error) {
 			r := goodResult(spec)
 			r.Failed, r.Outcome = true, "error_max_turns"
 			return r, nil
 		}, status: ticket.StatusFailed, stage: StageSession},
-		"a declaration": {work: func(t *testing.T) func(runner.RunSpec) {
+		"a declaration with nothing committed": {work: func(t *testing.T) func(runner.RunSpec) {
 			return func(spec runner.RunSpec) {
 				bridgeCall(t, spec, bridge.ToolTicketUpdate, map[string]string{"status": "failed", "reason": bridge.ReasonCannotComplete, "detail": "too big"})
 			}
-		}, status: ticket.StatusBlocked},
-		"a gate failure": {work: func(t *testing.T) func(runner.RunSpec) {
+		}, status: ticket.StatusFailed, stage: StageSession},
+		"a declaration with commits": {work: func(t *testing.T) func(runner.RunSpec) {
+			return func(spec runner.RunSpec) {
+				builderCommit(t, spec, "half.txt", "half of it\n")
+				bridgeCall(t, spec, bridge.ToolTicketUpdate, map[string]string{"status": "failed", "reason": bridge.ReasonCannotComplete, "detail": "too big"})
+			}
+		}, status: ticket.StatusBlocked, pushed: true},
+		"a gate failure the Chief mends": {work: func(t *testing.T) func(runner.RunSpec) {
 			return func(spec runner.RunSpec) { builderCommit(t, spec, "big.txt", strings.Repeat("line\n", 1000)) }
-		}, status: ticket.StatusFailed, stage: StageGate},
+		}, status: ticket.StatusFailed, stage: StageGate, pushed: true},
+		"a gate failure the work mends": {work: func(t *testing.T) func(runner.RunSpec) {
+			return func(spec runner.RunSpec) { builderCommit(t, spec, "shadow.txt", "built on Zorblax\n") }
+		}, status: ticket.StatusFailed, stage: StageGate, pushed: true, owed: true},
 	} {
 		s := newScratch(t, nil)
 		tk, _ := s.shadowed()
+		s.driver.Charter.PrivateWords = []string{"zorblax"}
 		s.session.work, s.session.result = nil, row.result
 		if row.work != nil {
 			s.session.work = row.work(t)
 		}
 		res, _ := s.driver.Shadow(t.Context(), tk.ID, "web")
 		rec := s.record(res.RunID)
-		if rec.Status != row.status || (row.stage == "") != (rec.Failure == nil) || rec.Failure != nil && rec.Failure.Stage != row.stage || rec.Pushed || s.read(tk.ID).Status != ticket.StatusInReview {
+		if rec.Status != row.status || (row.stage == "") != (rec.Failure == nil) || rec.Failure != nil && rec.Failure.Stage != row.stage || rec.Pushed != row.pushed || s.read(tk.ID).Status != ticket.StatusInReview {
 			t.Errorf("%s: %+v", name, rec)
 		}
-		if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "it has had its shadow") {
-			t.Errorf("%s, tried again: %v", name, err)
+		if row.pushed && s.at("refs/heads/shadow/web/"+tk.ID) != rec.VerifiedCommit {
+			t.Errorf("%s: origin's shadow/web/%s is not at %s", name, tk.ID, rec.VerifiedCommit)
+		}
+		if now := ShadowNow(s.svc.Store.ShadowsOf(tk.ID), s.svc.Machine); (now.Next == ShadowBranch) != row.owed || now.Waits == row.owed {
+			t.Errorf("%s, judged: %+v", name, now)
+		}
+		if !row.owed {
+			if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "it has had its shadow for now") {
+				t.Errorf("%s, tried again: %v", name, err)
+			}
 		}
 	}
 
@@ -290,7 +314,7 @@ func TestAShadowLeavesOutOnlyTheNameNoRuleCanCarry(t *testing.T) {
 
 // A shadow's gate is handed the charter's private words, as a real run's is:
 // a shadow whose session writes one fails its gate's leak scan as the work's,
-// and nothing is pushed.
+// its branch pushed before its gate as a real run's is.
 func TestAShadowsGateScansForTheChartersPrivateWords(t *testing.T) {
 	t.Parallel()
 	s := newScratch(t, nil)
@@ -306,7 +330,7 @@ func TestAShadowsGateScansForTheChartersPrivateWords(t *testing.T) {
 		}
 	}
 	if rec.Status != ticket.StatusFailed || rec.Failure == nil || rec.Failure.Stage != StageGate || !strings.Contains(rec.Failure.Reason, `shadow.txt:1: a private word, "Zorblax"`) ||
-		rec.Pushed || len(scanned) != 1 || scanned[0].Passed || scanned[0].Mend != ticket.MendWork {
+		!rec.Pushed || len(scanned) != 1 || scanned[0].Passed || scanned[0].Mend != ticket.MendWork {
 		t.Errorf("the shadow of a private word: %+v, failure %+v, its leak scan %+v", rec, rec.Failure, scanned)
 	}
 }

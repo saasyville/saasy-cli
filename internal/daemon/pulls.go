@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
@@ -45,10 +46,15 @@ const (
 // keptPastShadowBound; or, where it holds a shadow's record, or is marked for
 // a shadow and not judged owed none (owedNone, as judgedOwedNone asks the
 // daemon's book), its first try started within keptFromFirstTry, or its
-// newest shadow ended within keptFromShadowEnd. "" where none holds.
+// newest shadow ended within keptFromShadowEnd. A shadow of the Builder its
+// mark names that has run and not ended (run.ShadowOf: waiting to be
+// continued, continued, or owed its next run) keeps them while its real pull
+// request has not settled, whatever those days; once it has, by the one rule
+// (ticket.RealPullSettled), which ends it, its wait ended at the ticket's last
+// write, the settle's, from which its newest end counts, that newest end the
+// graded Builder's (ticket.GradedShadows). "" where none holds.
 func keptForShadow(t *ticket.Ticket, runs []*ticket.RunRecord, now time.Time, owedNone bool) string {
 	shadowed := t.Shadow != "" && !owedNone
-	var ended time.Time
 	for _, r := range runs {
 		if !r.IsShadow() {
 			continue
@@ -57,12 +63,25 @@ func keptForShadow(t *ticket.Ticket, runs []*ticket.RunRecord, now time.Time, ow
 		if r.Status == ticket.StatusInProgress && now.Before(r.StartedAt.Add(boundOf(r)+keptPastShadowBound)) {
 			return fmt.Sprintf("its shadow, run %s, is in_progress within its bound of %s and %s", r.RunID, boundOf(r), keptPastShadowBound)
 		}
+	}
+	var ended time.Time
+	for _, r := range ticket.GradedShadows(t, runs) {
 		if r.EndedAt != nil && r.EndedAt.After(ended) {
 			ended = *r.EndedAt
 		}
 	}
 	if !shadowed {
 		return ""
+	}
+	switch state := run.ShadowOf(t, runs, ""); {
+	case state.Last == nil || state.Done || state.Going:
+		// None run, one done, or one in_progress past its bound, held above.
+	case state.Settled:
+		if t.UpdatedAt.After(ended) {
+			ended = t.UpdatedAt
+		}
+	default:
+		return fmt.Sprintf("its shadow, run %s, has not ended (%s), and its real pull request has not settled", state.Last.RunID, state.Why)
 	}
 	if first := ticket.ShadowedRun(runs); first != nil && now.Before(first.StartedAt.Add(keptFromFirstTry)) {
 		return fmt.Sprintf("its first try, run %s, started fewer than %d days ago", first.RunID, keptFromFirstTry/(24*time.Hour))

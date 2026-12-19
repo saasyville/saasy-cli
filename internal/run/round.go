@@ -157,6 +157,8 @@ func (s RoundSources) On(what string, r codehost.Review) (string, error) {
 		return "the gate's report of run " + run + ", answering review " + span(s.Redact, r.ID) + " by " + s.author(r), nil
 	case RoundWork:
 		switch {
+		case rec.Held != nil:
+			return "run " + run + ", which started nothing (" + span(s.Redact, rec.Held.Said) + ")", nil
 		case waited(rec):
 			return "run " + run + ", which started no session (its round waited for the Chief's approval)", nil
 		case limited(rec):
@@ -453,15 +455,21 @@ func (s RoundSources) report(w *roundWriter, p config.Paths) {
 		}
 	}
 	unjudged := gateUnjudged(rec)
+	// A real run's gate judges what it pushed; a shadow recorded before
+	// records version 7 failed its gate with nothing pushed.
+	did := "pushed it" + at
+	if rec.IsShadow() && !rec.Pushed {
+		did = "verified it" + at + " and never pushed it"
+	}
 	switch {
 	case len(rec.Gate) == 0 && rec.Failure != nil && rec.Failure.Cause != "":
-		w.line(fmt.Sprintf("The branch's gate %s: run %s pushed it%s, and no gate judged it.", unjudged, run, at))
+		w.line(fmt.Sprintf("The branch's gate %s: run %s %s, and no gate judged it.", unjudged, run, did))
 	case len(failed) == 0:
-		w.line(fmt.Sprintf("The branch's gate %s: run %s pushed it%s, and its gate judged no check of it failed. Its record names no check that did not pass.", unjudged, run, at))
+		w.line(fmt.Sprintf("The branch's gate %s: run %s %s, and its gate judged no check of it failed. Its record names no check that did not pass.", unjudged, run, did))
 	case gateNotTheWorks(rec):
-		w.line(fmt.Sprintf("The branch's gate %s: run %s pushed it%s, and its gate failed it on checks only the Chief or the machine can mend, or whose record does not say who can.", notTheWorks, run, at))
+		w.line(fmt.Sprintf("The branch's gate %s: run %s %s, and its gate failed it on checks only the Chief or the machine can mend, or whose record does not say who can.", notTheWorks, run, did))
 	default:
-		w.line(fmt.Sprintf("The branch failed its own gate: run %s pushed it%s, and its gate failed it.", run, at))
+		w.line(fmt.Sprintf("The branch failed its own gate: run %s %s, and its gate failed it.", run, did))
 	}
 	if len(failed) > 0 {
 		w.line("The checks that did not pass, each with who can mend it: " + strings.Join(marked, "; ") + ".")
@@ -518,7 +526,8 @@ func (s RoundSources) report(w *roundWriter, p config.Paths) {
 // every case (writer), and the comments since carry what matters, the
 // Chief's or the Architect's word having come after it; after the limit's
 // write on the runs of a round (limited) it says that in their place, with
-// the round its record names.
+// the round its record names; after a shadow's write in place of a run that
+// started nothing (held), the words its record says that with.
 // After a settled record (settledAt), which
 // started no session either, it says that a person settled the pull request
 // it names during the session of the run it continued, and the comments given
@@ -533,6 +542,12 @@ func (s RoundSources) End() (*Round, error) {
 	w := s.writer("This round is for the work left and the comments since, on this branch, and nothing else.")
 	run := w.span(rec.RunID)
 	switch {
+	case rec.Held != nil:
+		// A shadow's write in place of a run that started nothing, which says
+		// why on its record.
+		w.line(fmt.Sprintf("Run %s, which this round continues, started nothing: %s. What the Chief or the Architect has written on the ticket since is their word on the way on.", run, w.span(rec.Held.Said)))
+		s.since(w)
+		return w.round(RoundWork, on), nil
 	case waited(rec):
 		w.line("What the Chief or the Architect has written on the ticket since is their word on the way on.")
 		s.since(w)
@@ -555,7 +570,8 @@ func (s RoundSources) End() (*Round, error) {
 // ended writes what rec says of how its run ended, each part cut to endMax
 // runes and a part the record does not hold left out: what ended the
 // session, the vendor's outcome, the reason the Builder declared and the
-// question with it, the failure's stage and reason, and the session's last
+// question with it, or the other words it declared it with, which a shadow's
+// record keeps, the failure's stage and reason, and the session's last
 // message.
 func ended(w *roundWriter, rec *ticket.RunRecord) {
 	var stage, reason, statement, question string
@@ -571,6 +587,7 @@ func ended(w *roundWriter, rec *ticket.RunRecord) {
 		{"The reason the Builder declared (`declared`):", rec.Declared},
 		{"The statement the Builder's question is on (`question.statement`):", statement},
 		{"The Builder's question (`question.text`):", question},
+		{"The words the Builder declared it with (`declared_words`):", rec.DeclaredWords},
 		{"The stage the run failed at:", stage},
 		{"The failure's reason:", reason},
 		{"The session's last message (`last_message`):", rec.LastMessage},

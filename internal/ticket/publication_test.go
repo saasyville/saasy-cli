@@ -76,7 +76,7 @@ func TestAPublicationIsRecordedOutsideTheIndexAndCarriedByTheExport(t *testing.T
 	}
 
 	var export bytes.Buffer
-	if err := svc.Export(&export); err != nil || !strings.Contains(export.String(), `{"kind":"publication","record":{"schema_version":6,"remote":"`+remote+`","merge":"`+merge+`"`) || !strings.Contains(export.String(), `"remote":"`+staging+`"`) {
+	if err := svc.Export(&export); err != nil || !strings.Contains(export.String(), `{"kind":"publication","record":{"schema_version":7,"remote":"`+remote+`","merge":"`+merge+`"`) || !strings.Contains(export.String(), `"remote":"`+staging+`"`) {
 		t.Fatalf("the export: %v\n%s", err, export.String())
 	}
 	other := newTestService(t, "proj")

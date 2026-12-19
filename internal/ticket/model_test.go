@@ -579,7 +579,7 @@ func TestValidateRefusesARunRecordThatBreaksItsInvariants(t *testing.T) {
 		taken  bool
 	}{
 		{"version 5", func(r *RunRecord) { r.SchemaVersion = 5 }, false},
-		{"version 7", func(r *RunRecord) { r.SchemaVersion = 7 }, false},
+		{"version 8", func(r *RunRecord) { r.SchemaVersion = 8 }, false},
 		{"a ticket that is no ticket's ID", func(r *RunRecord) { r.Ticket = "ex-123" }, false},
 		{"no project", func(r *RunRecord) { r.Project = "" }, false},
 		{"no entry", func(r *RunRecord) { r.RunEntry = RunEntry{} }, false},
@@ -677,7 +677,7 @@ func TestATaskOfNoRoundsIsAtRound1(t *testing.T) {
 	}
 }
 
-// A ticket at version 0, at 7, or with none is refused, saying a newer saasy
+// A ticket at version 0, at 8, or with none is refused, saying a newer saasy
 // wrote it and to install the one the project's other machines run; one at
 // 6.5 is no whole number; a version 2 ticket holding track, a later field, is
 // refused by version 2's schema; and a publication is read at version 6 and
@@ -689,7 +689,7 @@ func TestARecordOfAVersionThisBinaryDoesNotReadIsRefused(t *testing.T) {
 		return []byte(versionRe.ReplaceAllString(raw, `"schema_version": `+v))
 	}
 	newer := "a newer saasy wrote it, so install the saasy the project's other machines run"
-	for _, v := range []string{"0", "7"} {
+	for _, v := range []string{"0", "8"} {
 		if _, err := ValidateTicketJSON(at(v)); err == nil || !strings.Contains(err.Error(), newer) {
 			t.Errorf("a ticket at version %s: %v", v, err)
 		}

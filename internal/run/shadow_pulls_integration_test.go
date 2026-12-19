@@ -133,6 +133,10 @@ func TestAShadowDoneLeavesACopyForItsGradeApartFromItsTicketsFolder(t *testing.T
 		"a gate failure": {func(spec runner.RunSpec) { builderCommit(t, spec, "big.txt", strings.Repeat("line\n", 1000)) }, ticket.StatusFailed},
 		"a declaration": {func(spec runner.RunSpec) {
 			bridgeCall(t, spec, bridge.ToolTicketUpdate, map[string]string{"status": "failed", "reason": bridge.ReasonCannotComplete, "detail": "too big"})
+		}, ticket.StatusFailed},
+		"a declaration with commits": {func(spec runner.RunSpec) {
+			builderCommit(t, spec, "half.txt", "half of it\n")
+			bridgeCall(t, spec, bridge.ToolTicketUpdate, map[string]string{"status": "failed", "reason": bridge.ReasonCannotComplete, "detail": "too big"})
 		}, ticket.StatusBlocked},
 	} {
 		s := newScratch(t, nil)
@@ -180,6 +184,18 @@ func (g deadlineGate) Run(ctx context.Context, spec gate.Spec) (gate.Report, err
 	return report, err
 }
 
+// gatedGate is a gate that marks done once it has judged.
+type gatedGate struct {
+	inner Gater
+	done  *bool
+}
+
+func (g gatedGate) Run(ctx context.Context, spec gate.Spec) (gate.Report, error) {
+	report, err := g.inner.Run(ctx, spec)
+	*g.done = true
+	return report, err
+}
+
 // A shadow whose time limit, here 12 seconds, passes as its gate ends pushes,
 // ends done, and still makes its copy, which its time limit does not end;
 // nothing of the copy is said.
@@ -206,16 +222,17 @@ func TestAShadowPastItsTimeLimitStillMakesItsCopy(t *testing.T) {
 	}
 }
 
-// A stop as a done shadow pushes, before its copy, makes no copy and no
-// history, and the warning names the stop, never the check of its branch; a
-// stop as the copy is begun leaves no folder named for the commit and
-// nothing staged, which is said; a stop as the copy's check of the commit
-// runs, or as its history is fetched, makes no copy either, the history,
-// where it was made, left unfetched, and the warning names the stop, never
-// in Go's words. The shadow's record reads done either way.
+// A stop as a shadow pushes, before its gate as a real run's push is, ends it
+// failed at its gate with its branch at origin, as a real run's stop there
+// does, and makes no copy and no history; a stop as the copy is begun leaves
+// no folder named for the commit and nothing staged, which is said; a stop as
+// the copy's check of the commit runs, or as its history is fetched, makes no
+// copy either, the history, where it was made, left unfetched, and the
+// warning names the stop, never in Go's words. The shadow's record reads done
+// for each stop after its gate.
 func TestAStopEndsAShadowsCopy(t *testing.T) {
-	// pushed is set once the shadow's branch is pushed, after which only its
-	// copy's git calls come.
+	// pushed is set once the shadow's gate has judged its branch, after which
+	// only its copy's git calls come.
 	var pushed bool
 	for _, row := range []struct {
 		name string
@@ -227,12 +244,12 @@ func TestAStopEndsAShadowsCopy(t *testing.T) {
 	}{
 		{"at the push", func(_ *scratch, tk string, cmd *exec.Cmd) bool {
 			return slices.Contains(cmd.Args, "push") && slices.ContainsFunc(cmd.Args, func(arg string) bool { return strings.Contains(arg, "shadow/web/"+tk) })
-		}, " and no history were made for its grade: the run was interrupted.", nil},
+		}, "", nil},
+		{"after its gate, before its copy", func(_ *scratch, _ string, _ *exec.Cmd) bool { return pushed }, " and no history were made for its grade: the run was interrupted.", nil},
 		{"at the copy", func(s *scratch, tk string, cmd *exec.Cmd) bool {
 			return slices.ContainsFunc(cmd.Args, func(arg string) bool { return strings.HasPrefix(arg, s.p.ShadowPullsOf("proj", tk)) })
 		}, " was made for its grade: ", nil},
 		{"at the check of its commit", func(_ *scratch, tk string, cmd *exec.Cmd) bool {
-			pushed = pushed || slices.Contains(cmd.Args, "push") && slices.ContainsFunc(cmd.Args, func(arg string) bool { return strings.Contains(arg, "shadow/web/"+tk) })
 			return pushed && slices.Contains(cmd.Args, "merge-base")
 		}, " was made for its grade: the run was interrupted.", nil},
 		{"at the history's fetch", func(s *scratch, tk string, cmd *exec.Cmd) bool {
@@ -244,6 +261,7 @@ func TestAStopEndsAShadowsCopy(t *testing.T) {
 		tk, _ := s.shadowed()
 		ctx, cancel := context.WithCancel(t.Context())
 		pushed = false
+		s.driver.Gate = gatedGate{inner: s.driver.Gate, done: &pushed}
 		t.Cleanup(func() { vcs.Observe = nil })
 		vcs.Observe = func(cmd *exec.Cmd) {
 			if row.at(s, tk.ID, cmd) {
@@ -255,6 +273,15 @@ func TestAStopEndsAShadowsCopy(t *testing.T) {
 		cancel()
 		rec := s.record(res.RunID)
 		dir := s.p.ShadowPullsOf("proj", tk.ID)
+		if row.said == "" {
+			// The stop said at the stage it ended the shadow at, its gate,
+			// never as the check of its branch or in Go's words.
+			if rec.Status != ticket.StatusFailed || rec.Failure == nil || rec.Failure.Stage != StageGate || rec.Failure.Cause != ticket.CauseInterrupt || !rec.Pushed || isDir(dir) ||
+				!strings.Contains(rec.Failure.Reason, "the run was interrupted") || strings.Contains(rec.Failure.Reason, "Collect") || strings.Contains(rec.Failure.Reason, "context canceled") {
+				t.Errorf("%s: %+v, %v; the record at %s, %+v, its folder there %v", row.name, res, err, rec.Status, rec.Failure, isDir(dir))
+			}
+			continue
+		}
 		if err != nil || res.Status != ticket.StatusDone || rec.Status != ticket.StatusDone || !rec.Pushed {
 			t.Fatalf("%s: %+v, %v; the record at %s", row.name, res, err, rec.Status)
 		}

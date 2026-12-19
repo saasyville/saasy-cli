@@ -145,8 +145,9 @@ type BuilderRepo struct {
 	OwnGroup bool
 	// Prefix is the namespace of the branches this repository makes, collects,
 	// verifies, and pushes: agent/ when empty, ShadowPrefix for a shadow run's
-	// shadow/<builder>/<ticket>, which is pushed only where origin has no such
-	// branch. OriginBranches and TicketBranchOf, the reads of a ticket's own
+	// shadow/<builder>/<ticket>, which a new run of the shadow pushes only where
+	// origin has no such branch, and a run that continues it from the commit it
+	// continued. OriginBranches and TicketBranchOf, the reads of a ticket's own
 	// branch, take agent/ alone whatever it is.
 	Prefix string
 }
@@ -1000,9 +1001,10 @@ func discard(dir string) error { return safefs.RemoveTree(dir) }
 // pushes the commit by ID, and only when it is the one Collect last
 // verified for that branch, so nothing unchecked can ride along. No force:
 // a new run's branch that already exists on origin with other commits is
-// refused by the remote, and a shadow's that exists at all, under a lease on
-// its absence. A round's branch, whose From names the commit it continued, is
-// pushed under a lease on that commit (--force-with-lease=<ref>:<From>, the
+// refused by the remote, and a shadow's new branch that exists at all, under a
+// lease on its absence. A round's branch, a shadow's continued one among
+// them, whose From names the commit it continued, the branch's last pushed
+// commit, is pushed under a lease on that commit (--force-with-lease=<ref>:<From>, the
 // form the records' refs are moved by, lease.go), which lets git move the ref
 // only from From, whatever else it would allow, after the checkout has said
 // that the tip descends from From (merge-base --is-ancestor), as Collect
@@ -1010,9 +1012,10 @@ func discard(dir string) error { return safefs.RemoveTree(dir) }
 // and nothing pushed. The branch moves forward from From or not at all, and a
 // branch deleted or moved at origin since refuses it, a *LeaseRefusedError:
 // told by git's words where leaseLost knows them, and otherwise, on any
-// failure of the push, by origin asked once where the branch is
-// (OriginBranches), anywhere but at From or at the tip, since the server's
-// words in a refusal are its own and leaseLost may not know them.
+// failure of the push, by origin asked once where the branch is (movedFrom),
+// anywhere but at From or at the tip, since the server's words in a refusal
+// are its own and leaseLost may not know them; any other refusal keeps git's
+// words.
 func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 	if err := r.validate(); err != nil {
 		return err
@@ -1021,10 +1024,9 @@ func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 	if !r.owns(name) {
 		return fmt.Errorf("refusing to push %q: the daemon pushes only %s%s/<ticket> branches, and everything else reaches origin through a pull request", name, r.prefix(), r.Builder)
 	}
-	shadow := r.prefix() == ShadowPrefix
-	if shadow && c.Branch.From != "" {
-		return fmt.Errorf("refusing to push %s: a shadow has one attempt and no round, so it continues no commit", name)
-	}
+	// A shadow's new branch: one its run started at its base, continuing no
+	// commit, which origin must not hold at all.
+	shadow := r.prefix() == ShadowPrefix && c.Branch.From == ""
 	if !commitRe.MatchString(c.Tip) {
 		return fmt.Errorf("refusing to push %s: %q is not a commit ID from Collect", name, c.Tip)
 	}
@@ -1055,6 +1057,7 @@ func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 		return fmt.Errorf("pushing %s: %w", name, err)
 	}
 	push.config = []string{"push.recurseSubmodules=no", "push.gpgSign=false", "push.followTags=false"}
+	heldAlready := marked{fmt.Errorf("refusing to push %s: origin has that branch already, and a shadow's new branch is pushed only where origin has none; a run that continues it pushes from the commit it continued", name), ErrBranchAtOrigin}
 	if shadow {
 		// Asked first: git pushes nothing, and says nothing failed, where
 		// origin holds the branch at the very commit already.
@@ -1063,7 +1066,7 @@ func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 		case err != nil:
 			return fmt.Errorf("asking %s for %s before its push: %w", r.Remote, name, err)
 		case strings.TrimSpace(out) != "":
-			return fmt.Errorf("refusing to push %s: origin has that branch already, and a shadow's branch is pushed once", name)
+			return heldAlready
 		}
 	}
 	args := []string{"push", "--quiet"}
@@ -1071,9 +1074,9 @@ func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 	case c.Branch.From != "":
 		args = append(args, "--force-with-lease=refs/heads/"+name+":"+c.Branch.From)
 	case shadow:
-		// A shadow's branch is pushed once: the lease's empty value holds
-		// origin to having no such branch, so a second push is refused,
-		// whatever its commit.
+		// A shadow's new branch: the lease's empty value holds origin to
+		// having no such branch, so a push over one is refused, whatever its
+		// commit.
 		args = append(args, "--force-with-lease=refs/heads/"+name+":")
 	}
 	if _, err := push.run(ctx, append(args, addr, c.Tip+":refs/heads/"+name)...); err != nil {
@@ -1082,7 +1085,7 @@ func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 		var ge *gitError
 		switch {
 		case shadow && errors.As(err, &ge) && leaseLost(ge.Stderr):
-			return fmt.Errorf("refusing to push %s: origin has that branch already, and a shadow's branch is pushed once", name)
+			return heldAlready
 		case errors.As(err, &ge) && c.Branch.From != "" && leaseLost(ge.Stderr):
 			return &LeaseRefusedError{Branch: name, From: c.Branch.From}
 		case c.Branch.From != "" && r.movedFrom(ctx, c):
@@ -1093,6 +1096,42 @@ func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 		return fmt.Errorf("pushing %s to %s: %w", name, r.Remote, err)
 	}
 	return nil
+}
+
+// ErrBranchAtOrigin marks Push's refusal of a shadow's new branch, one that
+// continues no commit, where origin holds that branch already: its push's
+// lease on the branch's absence, as a round's on the commit it continued
+// (LeaseRefusedError), and nothing is pushed.
+var ErrBranchAtOrigin = errors.New("origin holds the branch already")
+
+// BranchAtOrigin is the commit origin holds name at, one of this Builder's
+// branches in its namespace (owns), asked by name alone, "" where origin
+// holds no such branch: a run that judges a shadow's verified commit again
+// asks it before its push and before its gate, as a real run's reads its
+// ticket's branches (OriginBranches), whose namespace is agent/ alone.
+func (r BuilderRepo) BranchAtOrigin(ctx context.Context, name string) (string, error) {
+	if err := r.validate(); err != nil {
+		return "", err
+	}
+	if !r.owns(name) {
+		return "", fmt.Errorf("refusing to ask origin for %q: not a %s%s/<ticket> branch", printable(name, 80), r.prefix(), r.Builder)
+	}
+	ls, addr, err := r.toOrigin(ctx)
+	if err != nil {
+		return "", err
+	}
+	out, err := ls.run(ctx, "ls-remote", "--heads", addr, "refs/heads/"+name)
+	if err != nil {
+		return "", fmt.Errorf("asking %s for %s: %w", r.Remote, name, err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		commit, ref, ok := strings.Cut(line, "\t")
+		// The answer is the remote's, and only the exact ref is taken.
+		if ok && strings.TrimSpace(ref) == "refs/heads/"+name && commitRe.MatchString(strings.TrimSpace(commit)) {
+			return strings.TrimSpace(commit), nil
+		}
+	}
+	return "", nil
 }
 
 // LeaseRefusedError is a round's push that origin did not take under its
@@ -1108,11 +1147,16 @@ func (e *LeaseRefusedError) Error() string {
 }
 
 // movedFrom reports whether origin, asked once after a leased push of c
-// failed (OriginBranches), holds c's branch anywhere but at From or at the
-// tip: not at all, or at another commit, which a lease refused in words
-// leaseLost does not know leaves. An ask that fails says nothing, and the
-// push's own error stands.
+// failed, holds c's branch anywhere but at From or at the tip: not at all, or
+// at another commit, which a lease refused in words leaseLost does not know
+// leaves. A ticket branch is asked among its ticket's (OriginBranches); a
+// shadow's, which that list does not hold, by its own name (BranchAtOrigin).
+// An ask that fails says nothing, and the push's own error stands.
 func (r BuilderRepo) movedFrom(ctx context.Context, c Collected) bool {
+	if r.prefix() == ShadowPrefix {
+		at, err := r.BranchAtOrigin(ctx, c.Branch.Name)
+		return err == nil && at != c.Branch.From && at != c.Tip
+	}
 	on, err := r.OriginBranches(ctx, c.Branch.Ticket)
 	if err != nil {
 		return false

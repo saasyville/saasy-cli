@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://saasyville.dev/schema/ticket.v7.schema.json",
+  "title": "saasy ticket, version 7",
+  "description": "One ticket in a project's records repo; saasy owns this schema. Version 6's shape, at the version run records take a shadow's continuation at. A version 6 ticket is read as version 7 with nothing changed but its number: a shadow's continuation and its answer are kept on its shadow's record, never on its ticket.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id", "schema_version", "project", "to", "type", "status", "priority", "urgent",
+    "title", "body", "depends_on", "test_allowance", "comments",
+    "version", "author", "machine", "created_at", "updated_at"
+  ],
+  "properties": {
+    "id": { "$ref": "ticket.v6.schema.json#/properties/id" },
+    "schema_version": { "const": 7 },
+    "project": { "$ref": "ticket.v6.schema.json#/properties/project" },
+    "to": { "$ref": "ticket.v6.schema.json#/properties/to" },
+    "type": { "$ref": "ticket.v6.schema.json#/properties/type" },
+    "status": { "$ref": "ticket.v6.schema.json#/properties/status" },
+    "priority": { "$ref": "ticket.v6.schema.json#/properties/priority" },
+    "urgent": { "$ref": "ticket.v6.schema.json#/properties/urgent" },
+    "title": { "$ref": "ticket.v6.schema.json#/properties/title" },
+    "body": { "$ref": "ticket.v6.schema.json#/properties/body" },
+    "acceptance": { "$ref": "ticket.v6.schema.json#/properties/acceptance" },
+    "depends_on": { "$ref": "ticket.v6.schema.json#/properties/depends_on" },
+    "test_allowance": { "$ref": "ticket.v6.schema.json#/properties/test_allowance" },
+    "model": { "$ref": "ticket.v6.schema.json#/properties/model" },
+    "effort": { "$ref": "ticket.v6.schema.json#/properties/effort" },
+    "level": { "$ref": "ticket.v6.schema.json#/properties/level" },
+    "tags": { "$ref": "ticket.v6.schema.json#/properties/tags" },
+    "limits": { "$ref": "ticket.v6.schema.json#/properties/limits" },
+    "tests_for_existing_code": { "$ref": "ticket.v6.schema.json#/properties/tests_for_existing_code" },
+    "allow_below_tier": { "$ref": "ticket.v6.schema.json#/properties/allow_below_tier" },
+    "contract_allowance": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "As version 6 holds it, written out here so that the version a ticket is written at holds its own: the files under its Builder's contract paths a task's run may add, change, or remove, each an exact path from the repository's top, absent for none, a person's word."
+    },
+    "shadow": { "$ref": "ticket.v6.schema.json#/properties/shadow" },
+    "fixes": { "$ref": "ticket.v6.schema.json#/properties/fixes" },
+    "public_line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "kind"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 72,
+          "pattern": "^[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}](?:[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} ]*[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}])?$",
+          "not": { "pattern": "[\\x{34f}\\x{115f}-\\x{1160}\\x{17b4}-\\x{17b5}\\x{180b}-\\x{180f}\\x{2065}\\x{2800}\\x{3164}\\x{fe00}-\\x{fe0f}\\x{ffa0}\\x{fff0}-\\x{fff8}\\x{e0000}-\\x{e0fff}]" },
+          "description": "Version 6's text, held to the same patterns, written out here so that the version a ticket is written at holds its own."
+        },
+        "kind": { "enum": ["added", "changed", "fixed", "removed", "deprecated", "security", "internal"] }
+      },
+      "description": "A task's public line, as version 6 holds it."
+    },
+    "track": { "$ref": "ticket.v6.schema.json#/properties/track" },
+    "retries": { "$ref": "ticket.v6.schema.json#/properties/retries" },
+    "rounds": { "$ref": "ticket.v6.schema.json#/properties/rounds" },
+    "approved": { "$ref": "ticket.v6.schema.json#/properties/approved" },
+    "returned_by": { "$ref": "ticket.v6.schema.json#/properties/returned_by" },
+    "round_runs": { "$ref": "ticket.v6.schema.json#/properties/round_runs" },
+    "last_review": { "$ref": "ticket.v6.schema.json#/properties/last_review" },
+    "review_request": { "$ref": "ticket.v6.schema.json#/properties/review_request" },
+    "review_post": { "$ref": "ticket.v6.schema.json#/properties/review_post" },
+    "request": { "$ref": "ticket.v6.schema.json#/properties/request" },
+    "comments": { "$ref": "ticket.v6.schema.json#/properties/comments" },
+    "version": { "$ref": "ticket.v6.schema.json#/properties/version" },
+    "author": { "$ref": "ticket.v6.schema.json#/properties/author" },
+    "machine": { "$ref": "ticket.v6.schema.json#/properties/machine" },
+    "run": { "$ref": "ticket.v6.schema.json#/properties/run" },
+    "created_at": { "$ref": "ticket.v6.schema.json#/properties/created_at" },
+    "updated_at": { "$ref": "ticket.v6.schema.json#/properties/updated_at" }
+  }
+}

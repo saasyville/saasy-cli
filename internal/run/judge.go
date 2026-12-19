@@ -10,9 +10,9 @@ import (
 // The retry table says which failures are tried again: a failed run is judged
 // by its record, by its stage, the cause of a stop, the Builder's declaration,
 // and the vendor's structured fields, and never by its text. The daemon judges
-// a real run's end by it (its retry), and a shadow's tries are judged by it
-// too, here and in the daemon alike (ShadowTries), and the scores read a run's
-// result by it (NoResult).
+// a real run's end by it (its retry), and a shadow's end too, counted on the
+// shadow's own records, here and in the daemon alike (ShadowNow), and the
+// scores read a run's result by it (NoResult).
 
 // The verdicts of the judgement.
 const (
@@ -256,11 +256,11 @@ func judgeSession(rec *ticket.RunRecord, cause string) Judgement {
 // ticket.NoResultAccount where the table's account row makes it wait, the
 // vendor having refused the login or the account (Judgement.Account), the
 // account held and the Builder having done nothing; and ticket.NoResultAgain
-// where the table sends it again, a shadow's try ShadowAgain tries again and
-// a real run's failure Judge sends again (VerdictAgain), the vendor's or the
+// where the table sends it again (VerdictAgain), the vendor's or the
 // machine's (a launch's own proofs, a session the vendor ended or a stop
-// interrupted, a run whose process was gone before its commit was verified).
-// A real run judged gate again is a result: the gate judged again continues
+// interrupted, a run whose process was gone before its commit was verified),
+// a real run's and a shadow's alike, since a shadow is judged as a real run
+// is. A run judged gate again is a result: the gate judged again continues
 // it, its verdict that run's; so is one sent again from the branch, the
 // work's own gate failure. The index's views and the export read it, planted
 // in package ticket by main (ticket.SetNoResult).
@@ -272,7 +272,7 @@ func NoResult(r *ticket.RunRecord) string {
 	switch {
 	case j.Account:
 		return ticket.NoResultAccount
-	case r.IsShadow() && ShadowAgain(r), !r.IsShadow() && j.Verdict == VerdictAgain:
+	case j.Verdict == VerdictAgain:
 		return ticket.NoResultAgain
 	}
 	return ""

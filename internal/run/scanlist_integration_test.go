@@ -143,7 +143,7 @@ func TestAShadowReadsTheStudiosListAtItsStart(t *testing.T) {
 	rec := s.record(res.RunID)
 	scanned, ok := leakScanOf(rec)
 	if rec.ScanListDigest != (scan.List{Codes: []string{listedCode}}).Fingerprint() || rec.ScanListCount == nil || *rec.ScanListCount != 1 ||
-		!ok || scanned.Passed || rec.Failure == nil || !strings.Contains(rec.Failure.Reason, `shadow.txt:1: a statement ID, "`+listedCode+`-candidate-2"`) || rec.Pushed {
+		!ok || scanned.Passed || rec.Failure == nil || !strings.Contains(rec.Failure.Reason, `shadow.txt:1: a statement ID, "`+listedCode+`-candidate-2"`) || !rec.Pushed {
 		t.Errorf("the shadow's list %q of %v, its leak scan %+v, its failure %+v", rec.ScanListDigest, rec.ScanListCount, scanned, rec.Failure)
 	}
 }

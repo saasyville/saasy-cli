@@ -317,7 +317,11 @@ func Body(s Summary) string {
 		fmt.Fprintf(&end, "- left uncommitted by the session, and not in this pull request: %s\n", strings.Join(spans, ", "))
 	}
 	fmt.Fprintf(&end, "\nTicket: %s\nRun: %s\n", inline(s.Ticket), inline(s.RunID))
-	if again {
+	switch {
+	case again && s.Shadow:
+		// A shadow opens no pull request: its copy for its grade says so.
+		fmt.Fprintf(&end, "Session: run %s made the commit; this run judged it again, and a shadow opens no pull request\n", inline(session))
+	case again:
 		fmt.Fprintf(&end, "Session: run %s made the commit; this run judged it again and opened the pull request\n", inline(session))
 	}
 

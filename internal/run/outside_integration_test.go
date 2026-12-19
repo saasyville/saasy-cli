@@ -97,7 +97,7 @@ func TestARunClosesTheOutsidesTestsAndHandsTheGateTheContractAllowance(t *testin
 				held = append(held, g)
 			}
 		}
-		if !slices.Equal(s.session.spec.Protected, []string{"e2e/cli_test.go"}) || !slices.Equal(s.session.spec.OutsideTests, []string{"e2e"}) || len(held) != 1 || held[0].Passed || held[0].Mend != ticket.MendChief || rec.Pushed {
+		if !slices.Equal(s.session.spec.Protected, []string{"e2e/cli_test.go"}) || !slices.Equal(s.session.spec.OutsideTests, []string{"e2e"}) || len(held) != 1 || held[0].Passed || held[0].Mend != ticket.MendChief || !rec.Pushed {
 			t.Errorf("the shadow's closed files %q, its gate %+v", s.session.spec.Protected, rec.Gate)
 		}
 	})

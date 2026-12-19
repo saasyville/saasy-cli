@@ -158,7 +158,8 @@ func TestTheTallysFieldsReadAbsentFromAVersion4RecordAndHoldTheirInvariants(t *t
 
 // Records version 6 gives a ticket's rounds and a run's round their meaning
 // by the ticket, tickets, runs, and the pause together. A version 5 file of
-// each kind is read as version 6 with nothing changed but its number, its
+// each kind is read as version 6, and from there as the version this binary
+// writes, one version at a time, with nothing changed but its number, its
 // counts kept as written; a version 5 reader refuses a version 6 file as a
 // version it does not know; and the version 6 schemas say what rounds, round,
 // and round_runs count.
@@ -178,8 +179,8 @@ func TestVersion5RecordsAreReadAsVersion6(t *testing.T) {
 	paths := map[string]string{"ticket": svc.Store.TicketPath(tk.ID), "run": svc.Store.RunPath(rec.RunID), "pause": svc.Store.PausePath()}
 	v5 := func(kind string) []byte {
 		raw := mustRead(t, paths[kind])
-		if SchemaVersion != 6 || !bytes.Contains(raw, []byte(at)) {
-			t.Fatalf("the %s is not written at version 6:\n%s", kind, raw)
+		if SchemaVersion != 7 || !bytes.Contains(raw, []byte(at)) {
+			t.Fatalf("the %s is not written at version 7:\n%s", kind, raw)
 		}
 		return bytes.Replace(raw, []byte(at), []byte(`"schema_version": 5`), 1)
 	}
@@ -196,13 +197,19 @@ func TestVersion5RecordsAreReadAsVersion6(t *testing.T) {
 			t.Errorf("the version 5 %s read changes more than its number:\n%s\nwant\n%s", kind, raw, mustRead(t, paths[kind]))
 		}
 	}
-	if got, err := ValidatePauseJSON(v5("pause")); err != nil || got.SchemaVersion != 6 {
+	if got, err := ValidatePauseJSON(v5("pause")); err != nil || got.SchemaVersion != SchemaVersion {
 		t.Errorf("a version 5 pause: %+v, %v", got, err)
 	}
+	// Each file at version 6, as a version 6 binary wrote it, which a version
+	// 5 reader refuses (a version 6 reader's refusal of version 7 is
+	// TestVersion6RecordsAreReadAsVersion7's).
+	v6 := func(kind string) []byte {
+		return bytes.Replace(mustRead(t, paths[kind]), []byte(at), []byte(`"schema_version": 6`), 1)
+	}
 	asVersion(t, 5, func() {
-		_, terr := ValidateTicketJSON(mustRead(t, paths["ticket"]))
-		_, rerr := ValidateRunJSON(mustRead(t, paths["run"]))
-		_, perr := ValidatePauseJSON(mustRead(t, paths["pause"]))
+		_, terr := ValidateTicketJSON(v6("ticket"))
+		_, rerr := ValidateRunJSON(v6("run"))
+		_, perr := ValidatePauseJSON(v6("pause"))
 		for kind, err := range map[string]error{"ticket": terr, "run": rerr, "pause": perr} {
 			if err == nil || !strings.Contains(err.Error(), "schema_version 6 is not one this binary reads") {
 				t.Errorf("a version 5 reader of a version 6 %s: %v", kind, err)

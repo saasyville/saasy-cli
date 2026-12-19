@@ -39,8 +39,15 @@ type Index struct {
 // record and the pull requests' fix rounds over it; version 10 the views'
 // costs summed apart, money and the API-rate equivalents for equivalentKinds:
 // subscription and the removed plan kinds claude and chatgpt. A record that
-// names no account is counted as money.
-const IndexVersion = 10
+// names no account is counted as money. Version 11 is the shadows' view of a
+// shadow continued as a real run is: each Builder's shadow of a ticket its
+// own, its last try's end its result, a gate judged again and a write that
+// started nothing no try of their own, a gate judged again standing for the
+// try it judges, and a waiting shadow finished only once its real pull
+// request has settled. Version 12 is that view's every value read from the
+// end it chooses, the runs a gate judged again passed over no try, and its
+// result the marked Builder's alone, each row read by its project too.
+const IndexVersion = 12
 
 // What the retry table says of a run whose end is not the work's, so that it
 // is no result and no first try (run.NoResult): NoResultAgain, one it sends
@@ -154,14 +161,39 @@ func init() {
 // skewed where any pair differs, unknown where one of them is absent (a
 // record from before version 5, a file that could not be read, a shadow still
 // going), else no; skewed_by names the pairs that differ. Its studio commits
-// are description. A shadowed ticket's result is the try the retry table
-// leaves as its result: no_result says why a try is no result where the table
-// says its end is not the work's (one it sends again, one the vendor ended on
-// a refused login or account), "" elsewhere, and result marks the newest try
-// that is not so, the ticket's one result; tries, tries_cost_usd,
-// tries_equivalent_usd, and tries_minutes count every try of the ticket,
-// under that one verdict, its money and its plans' equivalents apart, and
-// cost_equivalent says whether its own cost_usd is an equivalent.
+// are description. A ticket's shadow is its records by one Builder, in its
+// project, each Builder's its own history, a mark moved after a shadow ran
+// starting the new Builder's: every row is read by its project, its ticket,
+// and its Builder together, and marked says it is the Builder the ticket's
+// shadows are graded by (GradedShadows), whose rows alone give a result;
+// another's stay for the record. Its result is its last try's end: result marks its
+// newest try where that try is one, and no try where it is not; no_result says
+// why a try's end is no result where the retry table says it is not the
+// work's (one it sends again, one the vendor ended on a refused login or
+// account), "" elsewhere, so that no earlier try outranks a later end; is_try
+// says whether a row is a try. A shadow's gate judged again (the marks of
+// RunRecord.IsGateAgain), going or ended, its writes in place of a run that
+// started nothing (held), and every run between the try a gate judged again
+// judges and that gate (the runs it passed over to take up the try's commit),
+// are no try of their own: the newest gate judged again of a try stands for
+// it, its status, its end's time, its verdict (gate_passed), its behaviour
+// lines, and no_result, each that end's own, none kept from an earlier gate or
+// try, as the pull requests' view gives a gate judged again's verdict. A try is finished
+// once its end is done, or failed or blocked where its ticket's real pull
+// request has settled (RealPullSettled, settledSQL) and no run of its shadow
+// is going: before then a failed or blocked shadow waits to be continued.
+// tries counts every try of the shadow, and tries_cost_usd,
+// tries_equivalent_usd, and tries_minutes every run of it, under that one
+// verdict, its money and its plans' equivalents apart, and cost_equivalent
+// says whether its own cost_usd is an equivalent.
+// settledSQL is RealPullSettled in the shadows' view, over s.project and
+// s.ticket: the ticket done, or any real run's record naming its merge or
+// failed at the review by the poll's write of a close.
+const settledSQL = `
+    coalesce((SELECT x.status = 'done' FROM tickets x WHERE x.project = s.project AND x.id = s.ticket), 0)
+    OR EXISTS (SELECT 1 FROM runs r WHERE r.project = s.project AND r.ticket = s.ticket AND r.attempt != 'shadow'
+      AND (json_extract(r.json, '$.builder.merged_commit') IS NOT NULL OR r.status = 'failed' AND json_extract(r.json, '$.failure.stage') = '` + StageReview + `'))`
+
 var indexSchema = `
 CREATE TABLE tickets (
   id TEXT NOT NULL, project TEXT NOT NULL, "to" TEXT NOT NULL, type TEXT NOT NULL,
@@ -242,7 +274,7 @@ SELECT project, pull AS pr_url,
   CASE WHEN min(written) >= ` + fmt.Sprint(RoundsVersion) + ` THEN coalesce(max(round) - min(round), 0) END AS fix_rounds,
   max(CASE WHEN try = 1 AND NOT (again OR no_result) THEN coalesce(verdict, 0) END) AS first_try,
   CASE WHEN max(merged_commit IS NOT NULL) THEN 'merged'
-    WHEN max(CASE WHEN back = 1 THEN status = 'failed' AND coalesce(failed_stage, '') = 'review' END) THEN 'closed'
+    WHEN max(CASE WHEN back = 1 THEN status = 'failed' AND coalesce(failed_stage, '') = '` + StageReview + `' END) THEN 'closed'
     ELSE 'open' END AS state,
   coalesce(max(CASE WHEN merged_commit IS NOT NULL THEN behaviour_lines END), max(CASE WHEN back = 1 THEN behaviour_lines END)) AS behaviour_lines,
   max(CASE WHEN merged_commit IS NOT NULL AND merged_head IS NOT NULL AND verified_commit IS NOT NULL THEN merged_head != verified_commit END) AS earlier_head,
@@ -252,8 +284,22 @@ SELECT project, pull AS pr_url,
   max(swapped) AS swapped, min(started_at) AS started_at, max(ended_at) AS ended_at
 FROM n GROUP BY project, pull;
 CREATE VIEW shadows AS
-WITH s AS (
-  SELECT run_id, project, ticket, role, kind, harness, model, effort, status, cost_usd, started_at, ended_at, level, tier,
+WITH r0 AS (
+  SELECT run_id, project, ticket, role, kind, harness, model, effort, status, cost_usd, started_at, ended_at, level, tier, json,
+    json_extract(json, '$.builder.name') AS builder,
+    json_extract(json, '$.builder.continues') AS continues,
+    (json_extract(json, '$.session_end') IS NULL AND json_extract(json, '$.session_id') IS NULL
+      AND json_extract(json, '$.builder.continues') IS NOT NULL) AS gate,
+    (json_extract(json, '$.session_end') IS NULL AND json_extract(json, '$.session_id') IS NULL
+      AND (json_extract(json, '$.builder.held') IS NOT NULL
+        OR (status = 'blocked' AND json_extract(json, '$.builder.verified_commit') IS NULL))) AS held
+  FROM runs WHERE attempt = 'shadow'
+),
+s AS (
+  SELECT run_id, project, ticket, role, kind, harness, model, effort, status, cost_usd, started_at, ended_at, level, tier, builder, continues, gate,
+    (gate OR held OR EXISTS (SELECT 1 FROM r0 a JOIN r0 j ON j.project = a.project AND j.run_id = a.continues
+      WHERE a.gate AND a.project = r0.project AND a.ticket = r0.ticket AND a.builder = r0.builder
+        AND (j.started_at, j.run_id) < (r0.started_at, r0.run_id) AND (r0.started_at, r0.run_id) < (a.started_at, a.run_id))) AS notry,
     json_extract(json, '$.builder.shadow_of') AS real_run,
     json_extract(json, '$.ticket_version') AS ticket_version,
     json_extract(json, '$.studio_commit') AS studio_commit,
@@ -262,19 +308,42 @@ WITH s AS (
     json_extract(json, '$.builder.inputs_digest_end') AS inputs_digest_end,
     json_extract(json, '$.builder.behaviour_lines') AS behaviour_lines,
     coalesce(json_extract(json, '$.swapped'), 0) AS swapped,
-    (SELECT CASE WHEN count(*) > 0 THEN min(json_extract(g.value, '$.passed')) END FROM json_each(runs.json, '$.builder.gate') AS g) AS gate_passed,
+    (SELECT CASE WHEN count(*) > 0 THEN min(json_extract(g.value, '$.passed')) END FROM json_each(r0.json, '$.builder.gate') AS g) AS gate_passed,
     no_result(json) AS no_result,
     plan_kind(json_extract(json, '$.account.kind')) AS equivalent,
     CASE WHEN ended_at IS NOT NULL THEN (julianday(ended_at) - julianday(started_at)) * 1440 END AS spent
-  FROM runs WHERE attempt = 'shadow'
+  FROM r0
+),
+k AS (
+  SELECT DISTINCT s.project, s.ticket,` + settledSQL + ` AS settled,
+    coalesce((SELECT json_extract(x.json, '$.shadow') FROM tickets x WHERE x.project = s.project AND x.id = s.ticket), '') AS mark,
+    (SELECT b.builder FROM s b WHERE b.project = s.project AND b.ticket = s.ticket ORDER BY b.started_at DESC, b.run_id DESC LIMIT 1) AS newest
+  FROM s
+),
+g AS (
+  SELECT s.*, k.settled, coalesce(s.builder = CASE WHEN k.mark != '' THEN k.mark ELSE k.newest END, 0) AS marked,
+    CASE WHEN NOT s.notry THEN (SELECT a.run_id FROM s a WHERE a.gate AND a.project = s.project AND a.ticket = s.ticket AND a.builder = s.builder
+      AND a.continues = s.run_id ORDER BY a.started_at DESC, a.run_id DESC LIMIT 1) END AS judged_by
+  FROM s JOIN k ON k.project = s.project AND k.ticket = s.ticket
+),
+e AS (
+  SELECT g.run_id, g.project, g.ticket, g.role, g.kind, g.harness, g.model, g.effort, g.level, g.tier, g.builder, g.real_run, g.notry, g.marked, g.settled,
+    g.status, g.cost_usd, g.equivalent, g.spent, g.swapped, g.started_at, g.ticket_version, g.studio_commit, g.studio_commit_end, g.inputs_digest, g.inputs_digest_end,
+    CASE WHEN j.run_id IS NOT NULL THEN j.status ELSE g.status END AS ended,
+    CASE WHEN j.run_id IS NOT NULL THEN j.ended_at ELSE g.ended_at END AS end_at,
+    CASE WHEN j.run_id IS NOT NULL THEN j.gate_passed ELSE g.gate_passed END AS verdict,
+    CASE WHEN j.run_id IS NOT NULL THEN j.behaviour_lines ELSE g.behaviour_lines END AS lines,
+    CASE WHEN j.run_id IS NOT NULL THEN j.no_result ELSE g.no_result END AS no_result
+  FROM g LEFT JOIN s j ON j.project = g.project AND j.run_id = g.judged_by
 ),
 t AS (
-  SELECT s.*, (no_result = '' AND row_number() OVER (PARTITION BY project, ticket ORDER BY no_result != '', started_at DESC, run_id DESC) = 1) AS result,
-    count(*) OVER (PARTITION BY project, ticket) AS tries,
-    sum(CASE WHEN NOT equivalent THEN cost_usd END) OVER (PARTITION BY project, ticket) AS tries_cost,
-    sum(CASE WHEN equivalent THEN cost_usd END) OVER (PARTITION BY project, ticket) AS tries_equivalent,
-    sum(spent) OVER (PARTITION BY project, ticket) AS tries_spent
-  FROM s
+  SELECT e.*, (marked AND no_result = '' AND NOT notry AND row_number() OVER (PARTITION BY project, ticket, builder ORDER BY notry, started_at DESC, run_id DESC) = 1) AS result,
+    sum(NOT notry) OVER (PARTITION BY project, ticket, builder) AS tries,
+    max(status = 'in_progress') OVER (PARTITION BY project, ticket, builder) AS going,
+    sum(CASE WHEN NOT equivalent THEN cost_usd END) OVER (PARTITION BY project, ticket, builder) AS tries_cost,
+    sum(CASE WHEN equivalent THEN cost_usd END) OVER (PARTITION BY project, ticket, builder) AS tries_equivalent,
+    sum(spent) OVER (PARTITION BY project, ticket, builder) AS tries_spent
+  FROM e
 ),
 d AS (
   SELECT t.*,
@@ -282,13 +351,13 @@ d AS (
     t.inputs_digest IS NOT NULL AND r.digest IS NOT NULL AND t.inputs_digest != r.digest AS by_start,
     t.inputs_digest_end IS NOT NULL AND r.digest IS NOT NULL AND t.inputs_digest_end != r.digest AS by_end,
     t.ticket_version IS NULL OR r.tv IS NULL OR t.inputs_digest IS NULL OR t.inputs_digest_end IS NULL OR r.digest IS NULL AS absent
-  FROM t LEFT JOIN (SELECT run_id, json_extract(json, '$.ticket_version') AS tv, json_extract(json, '$.inputs_digest') AS digest FROM runs) r
-    ON r.run_id = t.real_run
+  FROM t LEFT JOIN (SELECT run_id, project, json_extract(json, '$.ticket_version') AS tv, json_extract(json, '$.inputs_digest') AS digest FROM runs) r
+    ON r.project = t.project AND r.run_id = t.real_run
 )
-SELECT project, run_id, ticket, role, kind, harness, model, effort, level, tier, real_run, status, gate_passed,
-  status IN ('done', 'failed', 'blocked') AS finished, no_result, result, tries, cost_usd, equivalent AS cost_equivalent, round(coalesce(spent, 0), 2) AS minutes,
+SELECT project, run_id, ticket, role, kind, harness, model, effort, level, tier, real_run, ended AS status, verdict AS gate_passed,
+  (ended = 'done' OR ended IN ('failed', 'blocked') AND settled AND NOT going) AS finished, no_result, result, NOT notry AS is_try, marked, tries, cost_usd, equivalent AS cost_equivalent, round(coalesce(spent, 0), 2) AS minutes,
   coalesce(tries_cost, 0) AS tries_cost_usd, coalesce(tries_equivalent, 0) AS tries_equivalent_usd, round(coalesce(tries_spent, 0), 2) AS tries_minutes,
-  behaviour_lines, swapped, started_at, ended_at, studio_commit, studio_commit_end,
+  lines AS behaviour_lines, swapped, started_at, end_at AS ended_at, studio_commit, studio_commit_end,
   CASE WHEN by_ticket OR by_start OR by_end THEN 'skewed' WHEN absent THEN 'unknown' ELSE 'no' END AS skew,
   trim(CASE WHEN by_ticket THEN 'ticket_version ' ELSE '' END || CASE WHEN by_start THEN 'inputs_digest ' ELSE '' END ||
     CASE WHEN by_end THEN 'inputs_digest_end' ELSE '' END) AS skewed_by
@@ -524,6 +593,33 @@ func (ix *Index) Costs(project, id string) (RunCosts, error) {
 		FROM (SELECT cost_usd, plan_kind(json_extract(json, '$.account.kind')) AS eq FROM runs WHERE project = ? AND ticket = ?)`, project, id).
 		Scan(&c.Runs, &c.USD, &c.EquivalentRuns, &c.Equivalent)
 	return c, err
+}
+
+// ShadowContinuations are, by ticket, the continuations the project's shadow
+// records hold, those of the Builder each ticket's mark names
+// (MarkedShadows), from the index alone: their count and the newest one's
+// time, so that a continuation written again on the same record, in place of
+// one this machine could not run, moves it too. It is the daemon's sign that
+// a shadow was continued, which moves no ticket's version, read with no run
+// file.
+func (ix *Index) ShadowContinuations(project string) (map[string]string, error) {
+	rows, err := ix.db.Query(`SELECT r.ticket, count(*) || ' ' || max(json_extract(r.json, '$.builder.continuation.at')) FROM runs r
+		JOIN tickets t ON t.project = r.project AND t.id = r.ticket
+		WHERE r.project = ? AND r.attempt = 'shadow' AND json_extract(r.json, '$.builder.continuation') IS NOT NULL
+		AND json_extract(r.json, '$.builder.name') = json_extract(t.json, '$.shadow') GROUP BY r.ticket`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]string{}
+	for rows.Next() {
+		var id, at string
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, err
+		}
+		seen[id] = at
+	}
+	return seen, rows.Err()
 }
 
 // Delete removes one ticket's row of one project: a create that was put back

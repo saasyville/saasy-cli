@@ -69,7 +69,13 @@ func (e LastEnd) Input() (*Carried, error) {
 	w := &roundWriter{redact: e.Redact}
 	rec := e.Last
 	run := w.span(rec.RunID)
-	w.line(fmt.Sprintf("This run is a new run of the ticket, on a new branch, and no round is counted for it: the ticket's last run, %s, declared its outcome and committed nothing, so no branch carries what it said or what was answered. What its record says of how it ended follows, each part cut to its first %d characters, and then what people have written on the ticket since it started, which may answer it.", run, endMax))
+	// A shadow's declaration whose commits never reached origin is carried
+	// too (declaredUnpushed), and says so.
+	what := "declared its outcome and committed nothing"
+	if rec.VerifiedCommit != "" || rec.RefusedCommit != "" {
+		what = "declared its outcome, and what it committed never reached origin"
+	}
+	w.line(fmt.Sprintf("This run is a new run of the ticket, on a new branch, and no round is counted for it: the ticket's last run, %s, %s, so no branch carries what it said or what was answered. What its record says of how it ended follows, each part cut to its first %d characters, and then what people have written on the ticket since it started, which may answer it.", run, what, endMax))
 	switch then := fmt.Sprintf("The ticket was at version `%d` when run %s was claimed, and is at version `%d` now", rec.TicketVersion, run, e.Version); {
 	case rec.TicketVersion == 0:
 		w.line(fmt.Sprintf("Run %s's record names no version of the ticket it was handed; the ticket is at version `%d` now, as it stands above.", run, e.Version))

@@ -77,7 +77,8 @@ type child struct {
 	Started time.Time
 	Bound   time.Duration
 	// GateAgain marks a child started as `run --gate-again`, the retry of a
-	// run whose verified commit did not reach its pull request.
+	// run whose verified commit did not reach its pull request; with Shadow,
+	// a shadow's gate-again, a verified commit of the shadow's judged again.
 	GateAgain bool
 	// Shadow marks a child started as `run --shadow <Builder>`, a shadow run
 	// of the ticket by Builder, kept apart from the ticket's real run by its

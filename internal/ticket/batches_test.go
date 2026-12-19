@@ -78,3 +78,37 @@ func TestABatchCountsEachTicketOnceAtItsLatestClaim(t *testing.T) {
 		t.Errorf("a shadow whose real run's record is found: level %d, claimed %s, found %v", level, claimed, found)
 	}
 }
+
+// A batch counts a ticket once however many runs its shadow takes, its tries
+// and its continuations alike, each naming the run ShadowedRun gives of the
+// ticket's records as they stand at its start, by that run's level and
+// claim: the first real run, whatever later real run the ticket has, at a
+// level outside the batch and claimed past its ended, which would count
+// nothing of it were a run of the shadow to name it.
+func TestABatchCountsAContinuedShadowOnceByItsFirstRealRun(t *testing.T) {
+	from := time.Date(2026, 3, 18, 0, 0, 0, 0, time.UTC)
+	b := charter.ShadowBatch{Builder: "c", Levels: []int{3}, Count: 9, From: charter.DayOf(from), Ended: charter.DayOf(from.AddDate(0, 0, 5))}
+	at := func(hours int) time.Time { return from.Add(time.Duration(hours) * time.Hour) }
+	first := &RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d9001", Ticket: "ex-0000001", Attempt: AttemptFirst, Level: 3, StartedAt: at(1), BuilderPart: BuilderPart{Builder: "b", BaseCommit: "base"}}
+	later := &RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d9002", Ticket: "ex-0000001", Attempt: AttemptAgain, Level: 4, StartedAt: from.AddDate(0, 0, 9), BuilderPart: BuilderPart{Builder: "b", BaseCommit: "base"}}
+	runs := []*RunRecord{first, later}
+	prev := ""
+	for i, started := range []int{2, 30, 200, 300} {
+		shadowed := ShadowedRun(runs)
+		if shadowed == nil {
+			t.Fatal("no run for the shadow to shadow")
+		}
+		r := &RunRecord{RunID: fmt.Sprintf("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d91%02d", i), Ticket: "ex-0000001", Attempt: AttemptShadow, Level: shadowed.Level, StartedAt: at(started),
+			BuilderPart: BuilderPart{Builder: "c", ShadowOf: shadowed.RunID, ShadowContinues: prev}}
+		if i == 1 {
+			r.Continuation = &ShadowContinuation{As: ContinueReady, At: at(40), By: "architect", Answer: "an answer"}
+		}
+		prev, runs = r.RunID, append(runs, r)
+	}
+	if got := CountedUnder(b, map[string][]*RunRecord{"ex-0000001": runs}, nil); len(got) != 1 || !got["ex-0000001"].Equal(at(1)) {
+		t.Errorf("a continued shadow counted %v; want ex-0000001 once at its first real run's claim", got)
+	}
+	if ShadowedRun(runs) != first {
+		t.Errorf("the run its shadow shadows: %+v", ShadowedRun(runs))
+	}
+}

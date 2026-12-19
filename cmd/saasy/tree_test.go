@@ -63,7 +63,7 @@ func TestTheCommandTreeIsExactlyTheCommandsWrittenHere(t *testing.T) {
 		"studio sync", "studio status",
 		"architect",
 		"ticket create", "ticket get", "ticket list", "ticket ready", "ticket claim", "ticket schedule", "ticket update",
-		"ticket approve", "ticket request-changes", "ticket close", "ticket search", "ticket note", "ticket ack", "ticket resolve", "spec check",
+		"ticket approve", "ticket request-changes", "ticket close", "ticket continue-shadow", "ticket search", "ticket note", "ticket ack", "ticket resolve", "spec check",
 		"ticket export", "ticket import", "doctor-state", "records migrate", "records export", "records import-rows",
 		"templates list", "templates show", "scaffold", "bootstrap",
 		"pin", "pin set",

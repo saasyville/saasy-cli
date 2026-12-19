@@ -267,11 +267,9 @@ func (d *Driver) passedOver(ctx context.Context, repo vcs.BuilderRepo, earlier [
 func (d *Driver) nothingNew(ctx context.Context, repo vcs.BuilderRepo, rec *ticket.RunRecord, secrets []held) string {
 	clone := d.Paths.RunClone(d.Project, rec.Builder, rec.RunID)
 	_, err := os.Lstat(clone)
-	switch {
-	case rec.Failure.Cause != "":
-		return fmt.Sprintf("its failure records a cause (%s), a stop that may have cut short what its branch holds", printable(rec.Failure.Cause))
-	case rec.RefusedCommit != "":
-		return fmt.Sprintf("collect refused its commit %s, so its branch held more than the commit it continued", shortCommit(rec.RefusedCommit))
+	switch why := recordedNew(rec); {
+	case why != "":
+		return why
 	case errors.Is(err, os.ErrNotExist):
 		return ""
 	}
@@ -293,6 +291,20 @@ func (d *Driver) nothingNew(ctx context.Context, repo vcs.BuilderRepo, rec *tick
 		return fmt.Sprintf("its clone %s holds its branch at %s, not at %s, the commit it continued", clone, at(tips.Branch), shortCommit(rec.ContinuedCommit))
 	case tips.Head != rec.ContinuedCommit:
 		return fmt.Sprintf("its clone %s holds HEAD at %s, not at %s, the commit it continued", clone, at(tips.Head), shortCommit(rec.ContinuedCommit))
+	}
+	return ""
+}
+
+// recordedNew says why rec, a round that committed nothing on a capped run's
+// commit, may hold more than that commit by its record alone, or "":
+// nothingNew's first questions, which a shadow's continuation asks before it
+// offers a gate-again (shadowTakenUp), with no clone to ask.
+func recordedNew(rec *ticket.RunRecord) string {
+	switch {
+	case rec.Failure != nil && rec.Failure.Cause != "":
+		return fmt.Sprintf("its failure records a cause (%s), a stop that may have cut short what its branch holds", printable(rec.Failure.Cause))
+	case rec.RefusedCommit != "":
+		return fmt.Sprintf("collect refused its commit %s, so its branch held more than the commit it continued", shortCommit(rec.RefusedCommit))
 	}
 	return ""
 }
@@ -1128,11 +1140,12 @@ func unpushed(p config.Paths, ask func(run, branch string) (vcs.Tips, error)) fu
 // attempt (ticket.RunRecord.FromBranch) and never by its round, which every
 // record names, at the commit it continued, which the record names as
 // continued_commit while it keeps the base, no second record read, and one
-// that names none is kept.
+// that names none is kept; and a shadow's run that continued its own branch
+// at the commit it names as continued_commit, as a round's is.
 func spare(rec *ticket.RunRecord, tips vcs.Tips, err error) string {
 	const unknown = ", so whether it holds work origin does not is not known"
 	made, at := rec.BaseCommit, "its base"
-	if rec.FromBranch() {
+	if rec.FromBranch() || rec.IsShadow() && rec.ContinuedCommit != "" {
 		if rec.ContinuedCommit == "" {
 			return "its record continues a run and names no commit its round continued, which its clone was made at" + unknown
 		}

@@ -217,7 +217,7 @@ func TestTheIndexViewsRowEachPullRequestAndShadow(t *testing.T) {
 		`0d01 of 0a01: gate 1, finished 1, no_result "", result 1, $3, 20 min, of 1 tries $3, 20 min, 12 lines, no ""`,
 		`0d02 of 0b01: gate 0, finished 1, no_result "", result 1, $4, 20 min, of 1 tries $4, 20 min, -1 lines, skewed "ticket_version inputs_digest_end"`,
 		`0d03 of 0c01: gate -1, finished 0, no_result "", result 1, $0, 0 min, of 1 tries $0, 0 min, -1 lines, unknown ""`,
-		`0d04 of 0f01: gate -1, finished 1, no_result "again", result 0, $1, 4 min, of 2 tries $3, 24 min, -1 lines, no ""`,
+		`0d04 of 0f01: gate -1, finished 0, no_result "again", result 0, $1, 4 min, of 2 tries $3, 24 min, -1 lines, no ""`,
 		`0d05 of 0f01: gate 1, finished 1, no_result "", result 1, $2, 20 min, of 2 tries $3, 24 min, 7 lines, no ""`,
 		`0d06 of 0e02: gate -1, finished 1, no_result "again", result 0, $0.5, 4 min, of 1 tries $0.5, 4 min, -1 lines, no ""`,
 	}
