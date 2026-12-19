@@ -141,9 +141,10 @@ cannot be read, or with no login file, that the account needs a sign-in. For
 an openai one of kind subscription it says its Sign in with ChatGPT from the
 credentials folder's chatgpt/: the ChatGPT account it is signed in as,
 whether plan usage was granted, the consent to background use and its time,
-the sign-in's time, its last renewal and the next one due, and whether its
-Builders run on the plan in the background, why not and how to mend it where
-they do not, its tokens read to judge it where the folder is plain or open,
+the sign-in's time, its last renewal and the next one due, and whether the
+sign-in lets its Builders run on the plan in the background, why not and how
+to mend it where it does not, whether the daemon runs them being its own, which
+saasy serve status says, its tokens read to judge it where the folder is plain or open,
 and said sealed and not judged where it is closed; or "not signed in" where
 it holds no tokens. Last, it warns
 of each Claude login of the layout before logins/claude/ left directly in

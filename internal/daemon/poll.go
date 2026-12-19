@@ -937,11 +937,25 @@ func (s *server) waits(ctx context.Context, tick *pollTick, t *ticket.Ticket) bo
 }
 
 // openCharter reads the charter as the pick reads it, at origin's commit.
+// Where the pick's own read found it holding dispatch, a read here that
+// succeeds ends that problem, and one that fails finds it again (found).
 func (s *server) openCharter(ctx context.Context) (*charter.Charter, error) {
+	var ch *charter.Charter
+	var err error
 	if s.charterOf != nil {
-		return s.charterOf(ctx)
+		ch, err = s.charterOf(ctx)
+	} else {
+		ch, err = charter.At(s.o.Paths, s.o.Project, s.o.Proj).OpenForRun(ctx)
 	}
-	return charter.At(s.o.Paths, s.o.Project, s.o.Proj).OpenForRun(ctx)
+	switch {
+	case s.charterSaid == "":
+	case err != nil:
+		s.found(problemCharter)
+	default:
+		s.log.Info("the charter reads again", "commit", ch.Commit)
+		s.charterSaid = ""
+	}
+	return ch, err
 }
 
 // pollSay says msg of subject once, until why changes.

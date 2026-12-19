@@ -27,6 +27,20 @@ import (
 // did not land, it undoes its commit (vcs.Repo.UndoCommit, under vcs's
 // cleanupTimeout of fifteen seconds) and pulls again.
 //
+// A machine's comment (SayAtOrigin) holds it as one try of a claim does: a
+// pull, its commit, and its push, settled where the push does not report as
+// a claim's is, and its commit undone where it did not land, where whether
+// it landed is not known, or where its bound came before its push. Unlike a
+// claim's, its time under the lock is bounded. The pull, the commit, and the
+// push end within sayWrite of the lock's taking, the settling within
+// saySettle, and the undo under cleanupTimeout: ninety seconds for those
+// steps. The steps outside them can take it past ninety: the two reads of the
+// records' commit around the comment's commit, each under headWait of its own
+// (Service.head), a failed commit's or pull's cleanup under
+// cleanupTimeout, and the put-back of the ticket's file and index row, writes
+// on this machine alone. By those bounds the whole stays inside lockWait, so
+// that a run's write waiting for the lock is never refused for a comment.
+//
 // The take of the Architect's records (TakeJudging) holds it across the
 // search for and judgement of a merge an earlier take could not read the
 // commit after (judgeUnjudged), its question to the clone for its branch's

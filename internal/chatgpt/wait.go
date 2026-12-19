@@ -13,8 +13,13 @@ import (
 	"time"
 )
 
-// WaitBound is how long a sign-in waits for its answer.
-var WaitBound = 15 * time.Minute
+// WaitBound is how long a sign-in waits for its answer, and RemindAfter how
+// long it waits with no answer before it says the way to give one again
+// (WaitReminding).
+var (
+	WaitBound   = 15 * time.Minute
+	RemindAfter = 2 * time.Minute
+)
 
 // page is what the browser is shown once its answer has reached saasy.
 const page = `<!doctype html><meta charset="utf-8"><title>Saasyville</title><p>The sign-in's answer reached saasy. Go back to the terminal, which says what came of it; this page may be closed.</p>`
@@ -27,6 +32,12 @@ const page = `<!doctype html><meta charset="utf-8"><title>Saasyville</title><p>T
 // ignored; ln is closed when it returns. It ends when ctx ends, and after
 // WaitBound, saying so. Neither the answer nor a line is said or logged.
 func (a Attempt) Wait(ctx context.Context, ln net.Listener, lines <-chan string, ignored func(string)) (url.Values, error) {
+	return a.WaitReminding(ctx, ln, lines, ignored, nil)
+}
+
+// WaitReminding is Wait, calling remind once where no answer has come
+// RemindAfter after it began; nil reminds of nothing.
+func (a Attempt) WaitReminding(ctx context.Context, ln net.Listener, lines <-chan string, ignored func(string), remind func()) (url.Values, error) {
 	answers := make(chan url.Values, 1)
 	srv := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,
@@ -54,8 +65,17 @@ func (a Attempt) Wait(ctx context.Context, ln net.Listener, lines <-chan string,
 	defer srv.Close()
 	bound := time.NewTimer(WaitBound)
 	defer bound.Stop()
+	var reminder <-chan time.Time
+	if remind != nil {
+		r := time.NewTimer(RemindAfter)
+		defer r.Stop()
+		reminder = r.C
+	}
 	for {
 		select {
+		case <-reminder:
+			reminder = nil
+			remind()
 		case q := <-answers:
 			return q, nil
 		case line, open := <-lines:

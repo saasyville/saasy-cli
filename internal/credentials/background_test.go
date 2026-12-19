@@ -95,7 +95,7 @@ func TestOneReaderAdmitsAPlanAccountToTheBackground(t *testing.T) {
 			st := f.MayRunInBackground(t.Context(), "plan")
 			said := st.Said("plan")
 			switch {
-			case row.says == "" && (st.Refused != "" || !strings.HasSuffix(said, "; its Builders run on the plan in the background")):
+			case row.says == "" && (st.Refused != "" || !strings.HasSuffix(said, "; the sign-in lets its Builders run on the plan in the background") || strings.Contains(said, "; its Builders run")):
 				t.Errorf("refused: %q; said %q", st.Refused, said)
 			case row.says != "" && !strings.Contains(st.Refused, row.says):
 				t.Errorf("refused %q, want %q", st.Refused, row.says)

@@ -398,8 +398,8 @@ func TestAStartThatCannotReadItsProgramFileTakesNoLock(t *testing.T) {
 }
 
 // holdsWatch is a log sink that keeps, beside each line, what the project's
-// holds file held as the line was written: the process that wrote it, and how
-// many holds.
+// holds file held as the line was written: the process that wrote it, how
+// many holds, and how many Builders passed over and problems beside them.
 type holdsWatch struct {
 	p    config.Paths
 	next *syncBuffer
@@ -408,14 +408,14 @@ type holdsWatch struct {
 }
 
 type heldAt struct {
-	line       string
-	pid, holds int
+	line             string
+	pid, holds, view int
 }
 
 func (w *holdsWatch) Write(b []byte) (int, error) {
 	h, _ := ReadHolds(w.p, "p")
 	w.mu.Lock()
-	w.said = append(w.said, heldAt{string(b), h.PID, len(h.Holds)})
+	w.said = append(w.said, heldAt{string(b), h.PID, len(h.Holds), len(h.PassedOver) + len(h.Problems)})
 	w.mu.Unlock()
 	return w.next.Write(b)
 }

@@ -67,6 +67,10 @@ type Repo struct {
 // one.
 const cleanupTimeout = 15 * time.Second
 
+// CleanupBound is cleanupTimeout, for a caller that bounds its own time
+// under a lock and counts the cleanups it may run against that bound.
+const CleanupBound = cleanupTimeout
+
 // cleanup runs a git call that undoes a failed one: unstaging, aborting a
 // merge. It does not end with the caller's context: the failure it follows is
 // often that context ending, and a repository left half staged would have its

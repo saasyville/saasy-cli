@@ -18,44 +18,89 @@ import (
 // reaches (config.Builder.AccountKey); the run's record names it and the
 // server (accountOf).
 
-// AccountRefusal is why this machine's config cannot serve the named
+// Refusal is why a Builder's account cannot serve a run on this machine: its
+// kind, one of the Refused* kinds, which code goes by, and Why, its words
+// with the command or the table that mends it, which code never reads. The
+// zero Refusal is none.
+type Refusal struct {
+	Kind string
+	Why  string
+}
+
+// The kinds of a Refusal: the Builder names no account; its account is not
+// in this machine's config on its harness's server; the account is of a kind
+// its harness does not run on; a subscription account's folder holds no
+// Claude Code login; Sign in with ChatGPT not recorded, signed out, or not
+// admitted for background use; the sign-in could not be read; and its tokens
+// sealed in a credentials folder closed to the reader.
+const (
+	RefusedNoAccount      = "no_account"
+	RefusedAccountMissing = "account_missing"
+	RefusedAccountKind    = "account_kind"
+	RefusedLoginFolder    = "login_folder"
+	RefusedSignIn         = "sign_in"
+	RefusedSignInUnread   = "sign_in_unread"
+	RefusedClosed         = "credentials_closed"
+)
+
+// AccountRefusal is AccountRefused's words, "" where the account can serve.
+func AccountRefusal(cfg *config.Config, name string, b config.Builder) string {
+	return AccountRefused(cfg, name, b).Why
+}
+
+// AccountRefused is why this machine's config cannot serve the named
 // account of a Builder of harness, the command or the table that mends it
-// said, or "" where it can: the account must be among the config's accounts
+// said, or none where it can: the account must be among the config's accounts
 // of the harness's server, an account of its name on another server being
 // another account, and a Codex Builder's of kind api_key or subscription,
 // Sign in with ChatGPT, which runs only where the one reader of its sign-in
-// admits it (PlanRefusal), asked beside this. The daemon's pick says it, and
+// admits it (PlanRefused), asked beside this. The daemon's pick says it, and
 // a run refuses before its claim with it (claudeLogin, codexRun).
-func AccountRefusal(cfg *config.Config, name string, b config.Builder) string {
+func AccountRefused(cfg *config.Config, name string, b config.Builder) Refusal {
 	key := b.AccountKey()
 	acct, ok := cfg.Account(key)
 	switch {
 	case b.Account == "":
-		return fmt.Sprintf("builder %s names no account; the charter's table names one, account = \"<name>\", which this machine's config maps to a login on server %q", name, key.Server)
+		return Refusal{RefusedNoAccount, fmt.Sprintf("builder %s names no account; the charter's table names one, account = \"<name>\", which this machine's config maps to a login on server %q", name, key.Server)}
 	case !ok && key.Server == config.ServerAnthropic:
-		return fmt.Sprintf("builder %s runs on Claude Code with the account %s, which this machine's config does not have on server %s: write [accounts.%s] with kind = %q and no secret, Claude Code's own login in the account's folder, %s under saasy's root, which `saasy login claude %s` makes and signs in; or with kind = %q (an Anthropic API key) and secret = \"<NAME>\", the variable, the file <NAME>%s names, or the credentials folder's secrets/<NAME> it is found by", name, b.Account, key.Server, key, config.AccountSubscription, filepath.Join("logins", config.ClaudeTool, b.Account), b.Account, config.AccountAPIKey, fileSuffix)
+		return Refusal{RefusedAccountMissing, fmt.Sprintf("builder %s runs on Claude Code with the account %s, which this machine's config does not have on server %s: write [accounts.%s] with kind = %q and no secret, Claude Code's own login in the account's folder, %s under saasy's root, which `saasy login claude %s` makes and signs in; or with kind = %q (an Anthropic API key) and secret = \"<NAME>\", the variable, the file <NAME>%s names, or the credentials folder's secrets/<NAME> it is found by", name, b.Account, key.Server, key, config.AccountSubscription, filepath.Join("logins", config.ClaudeTool, b.Account), b.Account, config.AccountAPIKey, fileSuffix)}
 	case !ok:
-		return fmt.Sprintf("builder %s runs on Codex with the account %s, which this machine's config does not have on server %s: write [accounts.%s] with %s; or with kind = %q and no secret, Sign in with ChatGPT, which `saasy login chatgpt %s` signs in", name, b.Account, key.Server, key, codexKey(), config.AccountSubscription, b.Account)
+		return Refusal{RefusedAccountMissing, fmt.Sprintf("builder %s runs on Codex with the account %s, which this machine's config does not have on server %s: write [accounts.%s] with %s; or with kind = %q and no secret, Sign in with ChatGPT, which `saasy login chatgpt %s` signs in", name, b.Account, key.Server, key, codexKey(), config.AccountSubscription, b.Account)}
 	case key.Server == config.ServerOpenAI && acct.Kind != config.AccountAPIKey && acct.Kind != config.AccountSubscription:
-		return fmt.Sprintf("builder %s runs on Codex with the account %s, of kind %s in [accounts.%s], which an openai account is not: one is of kind %s, an OpenAI API key the run's broker adds, or %s, Sign in with ChatGPT, which `saasy login chatgpt %s` signs in. Make the account one with %s", name, b.Account, acct.Kind, key, config.AccountAPIKey, config.AccountSubscription, b.Account, codexKey())
+		return Refusal{RefusedAccountKind, fmt.Sprintf("builder %s runs on Codex with the account %s, of kind %s in [accounts.%s], which an openai account is not: one is of kind %s, an OpenAI API key the run's broker adds, or %s, Sign in with ChatGPT, which `saasy login chatgpt %s` signs in. Make the account one with %s", name, b.Account, acct.Kind, key, config.AccountAPIKey, config.AccountSubscription, b.Account, codexKey())}
 	}
-	return ""
+	return Refusal{}
 }
 
-// PlanRefusal is why a Codex Builder named name on the openai account key of
+// PlanRefusal is PlanRefused's words, "" where the Builder may run.
+func PlanRefusal(ctx context.Context, folder credentials.Folder, name string, key config.AccountKey) string {
+	return PlanRefused(ctx, folder, name, key).Why
+}
+
+// PlanRefused is why a Codex Builder named name on the openai account key of
 // kind subscription, Sign in with ChatGPT, does not run with no one at the
 // terminal, the one reader's word on its sign-in in folder
-// (credentials.Folder.MayRunInBackground), with its way out, or "" where it
+// (credentials.Folder.MayRunInBackground), with its way out, or none where it
 // may: its sign-in recorded and readable, its tokens kept and readable with
 // the folder's key where they are sealed, plan usage granted, and its consent
-// given. The daemon's pick says it, and a run refuses before its claim with
-// it (codexRun).
-func PlanRefusal(ctx context.Context, folder credentials.Folder, name string, key config.AccountKey) string {
+// given. Its kind is the reader's kind of refusal (credentials.ChatGPTState
+// RefusedKind), never its words: RefusedSignInUnread for a sign-in that could
+// not be read, RefusedClosed for tokens sealed in a closed folder, and
+// RefusedSignIn for the rest. The daemon's pick says it, and a run refuses
+// before its claim with it (codexRun).
+func PlanRefused(ctx context.Context, folder credentials.Folder, name string, key config.AccountKey) Refusal {
 	st := folder.MayRunInBackground(ctx, key.Name)
 	if st.Refused == "" {
-		return ""
+		return Refusal{}
 	}
-	return fmt.Sprintf("builder %s runs on Codex with the account %s, of kind %s, Sign in with ChatGPT, and no run starts on it in the background: %s", name, key, config.AccountSubscription, st.Refused)
+	kind := RefusedSignIn
+	switch st.RefusedKind {
+	case credentials.BackgroundUnread:
+		kind = RefusedSignInUnread
+	case credentials.BackgroundClosed:
+		kind = RefusedClosed
+	}
+	return Refusal{kind, fmt.Sprintf("builder %s runs on Codex with the account %s, of kind %s, Sign in with ChatGPT, and no run starts on it in the background: %s", name, key, config.AccountSubscription, st.Refused)}
 }
 
 // codexKey says how an openai account of kind api_key is written, for a
@@ -101,22 +146,27 @@ func (d *Driver) claudeLogin(name string, b config.Builder) error {
 	return nil
 }
 
-// LoginRefusal is why the folder of the subscription account named account
-// cannot serve a run, said with the folder, or "": the folder must be there,
-// a folder and no link, holding Claude Code's login file, which is no link
-// either. The file's presence alone is looked at, by its entry in the
-// folder: saasy never opens, reads, or writes it. The daemon's pick says it,
-// and a run refuses before its claim with it.
+// LoginRefusal is LoginRefused's words, "" where the folder can serve.
 func LoginRefusal(p config.Paths, account string) string {
+	return LoginRefused(p, account).Why
+}
+
+// LoginRefused is why the folder of the subscription account named account
+// cannot serve a run, said with the folder, of kind RefusedLoginFolder, or
+// none: the folder must be there, a folder and no link, holding Claude Code's
+// login file, which is no link either. The file's presence alone is looked
+// at, by its entry in the folder: saasy never opens, reads, or writes it. The
+// daemon's pick says it, and a run refuses before its claim with it.
+func LoginRefused(p config.Paths, account string) Refusal {
 	dir := p.Login(account)
 	made := fmt.Sprintf("`saasy login claude %s` makes it and signs it in with Claude Code's own sign-in, CLAUDE_CONFIG_DIR set to %s, inside the sandbox runtime, which refuses the keychain so that Claude Code keeps the login in the folder's %s", account, dir, policy.LoginFiles[0])
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-		return fmt.Sprintf("account %s is of kind %s, whose login is Claude Code's own in the account's folder %s, which is not a folder there (a link is not taken): %s", account, config.AccountSubscription, dir, made)
+		return Refusal{RefusedLoginFolder, fmt.Sprintf("account %s is of kind %s, whose login is Claude Code's own in the account's folder %s, which is not a folder there (a link is not taken): %s", account, config.AccountSubscription, dir, made)}
 	}
 	if info, err := os.Lstat(filepath.Join(dir, policy.LoginFiles[0])); err != nil || !info.Mode().IsRegular() {
-		return fmt.Sprintf("account %s is of kind %s, and its folder %s holds no %s, Claude Code's login, as a plain file: sign the folder in again; %s", account, config.AccountSubscription, dir, policy.LoginFiles[0], made)
+		return Refusal{RefusedLoginFolder, fmt.Sprintf("account %s is of kind %s, and its folder %s holds no %s, Claude Code's login, as a plain file: sign the folder in again; %s", account, config.AccountSubscription, dir, policy.LoginFiles[0], made)}
 	}
-	return ""
+	return Refusal{}
 }
 
 // shareAccount takes the lock of b's account shared where it is a

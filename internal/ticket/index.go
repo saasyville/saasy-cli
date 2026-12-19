@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"modernc.org/sqlite" // pure-Go SQLite driver; no C toolchain inside the sandbox
 
@@ -20,6 +21,10 @@ import (
 // from the files at any time and holds nothing the files do not.
 type Index struct {
 	db *sql.DB
+	// forgot are the projects whose rows a write could not put back since
+	// their last rebuild (Forget), by name, which Head reports as indexed at
+	// no commit.
+	forgot sync.Map
 }
 
 // IndexVersion is the index's own version, kept in the file as SQLite's
@@ -376,8 +381,12 @@ func (ix *Index) Close() error { return ix.db.Close() }
 // it does.
 func (ix *Index) Conn(ctx context.Context) (*sql.Conn, error) { return ix.db.Conn(ctx) }
 
-// Head returns the records HEAD the project was last indexed at.
+// Head returns the records HEAD the project was last indexed at: "" where
+// it never was, or where a write could not put its row back since (Forget).
 func (ix *Index) Head(project string) (string, error) {
+	if _, forgot := ix.forgot.Load(project); forgot {
+		return "", nil
+	}
 	var head string
 	err := ix.db.QueryRow("SELECT head FROM meta WHERE project = ?", project).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -428,7 +437,20 @@ func (ix *Index) Rebuild(project, head string, s Store) (invalid []Invalid, err 
 	if _, err := tx.Exec("INSERT INTO meta(project, head) VALUES (?, ?) ON CONFLICT(project) DO UPDATE SET head = excluded.head", project, head); err != nil {
 		return nil, err
 	}
-	return invalid, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	ix.forgot.Delete(project)
+	return invalid, nil
+}
+
+// Forget leaves the project's rows to be rebuilt from its records at the
+// next read, its recorded commit dropped: a write whose undo could not put
+// its row back. This process forgets it whether or not the drop is written,
+// which another process's read finds where it is.
+func (ix *Index) Forget(project string) {
+	ix.forgot.Store(project, true)
+	_, _ = ix.db.Exec("DELETE FROM meta WHERE project = ?", project)
 }
 
 type execer interface {

@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -42,7 +43,11 @@ import (
 // broker's record, never from Codex's own lines; a run whose broker was gone
 // is saasy's own failure, held by no server. The holds are the daemon's memory
 // only, so a restart tries at once; it writes those in force for
-// `saasy serve status`, empty at a clean stop, and never reads them back. The
+// `saasy serve status`, with the Builders its pick passes over and the
+// problems of the whole project beside them (waits.go), empty at its start
+// and at a clean stop, and never reads them back. The pick asks an account's
+// holds before and after a Builder's readiness, so that a held account is
+// said by its hold, its token never renewed by the pick meanwhile. The
 // pull, the take from the Architect's clone, the lease, the project's pause,
 // the recording of a child's end, and the dead runs' failures are not held.
 
@@ -77,11 +82,16 @@ const (
 // sign-in after RefusedAt, the refusal's time, is recorded. A plan's limit
 // holds from Since until the model answers a test request (planTries), a sign-in
 // after Since is recorded, or the daemon is started again: Until is its next
-// try, zero once TriesEnd has passed, and Message OpenAI's own words.
+// try, zero once TriesEnd has passed, and Message OpenAI's own words. Cause
+// is a refused account's own kind (waitKeyRefused, waitFolderError,
+// waitAccountRefused, waitQuotaSpent), or a refused login's where it has one
+// (waitOrgNotAllowed), which its ticket's comment is said by (holdWait);
+// Kind alone is compared by the holds themselves.
 type Hold struct {
 	Server    string    `json:"server"`
 	Account   string    `json:"account,omitempty"`
 	Kind      string    `json:"kind"`
+	Cause     string    `json:"cause,omitempty"`
 	Reason    string    `json:"reason"`
 	Until     time.Time `json:"until,omitzero"`
 	RefusedAt time.Time `json:"refused_at,omitzero"`
@@ -110,6 +120,9 @@ type holds struct {
 	failures  map[string]int
 	changed   bool
 	ownedSaid map[string]bool
+	// view is what the tick last judged beside the holds, the Builders it
+	// passes over and the project's problems (setView), written with them.
+	view statusView
 	// written is held while the holds in force are written for serve
 	// status, which a child's end and the tick both do (sayHolds).
 	written sync.Mutex
@@ -359,6 +372,24 @@ func (h *holds) held(server, account string, now time.Time, log *slog.Logger, m 
 	return h.servers[server] != nil || h.accounts[accountKey(server, account)] != nil || h.accounts[accountKey(server, noAccount(server))] != nil
 }
 
+// accountHold is a copy of the hold on account at now, or on every account
+// of server where a record that named none started one, the holds lapsed
+// first; nil where neither stands. A server's own hold is not asked.
+func (h *holds) accountHold(server, account string, now time.Time, log *slog.Logger, m mends) *Hold {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lapse(now, log, m)
+	hold := h.accounts[accountKey(server, account)]
+	if hold == nil {
+		hold = h.accounts[accountKey(server, noAccount(server))]
+	}
+	if hold == nil {
+		return nil
+	}
+	held := *hold
+	return &held
+}
+
 // lapse lifts each hold whose end has passed, each refused login's whose
 // account has a sign-in recorded after the refusal, and each plan's limit's
 // whose account has one recorded after its start, said once; a refused
@@ -489,6 +520,26 @@ const (
 	orgNotAllowed = "oauth_org_not_allowed"
 )
 
+// refusedCause is the cause of a refused account's hold whose login is no
+// folder's, by the vendor's name for the refusal: the account refused for its
+// billing or its standing, Codex's quota spent, or else its key refused.
+func refusedCause(refused string) string {
+	switch refused {
+	case billingError, accountOnHold:
+		return waitAccountRefused
+	case broker.KindQuotaSpent:
+		return waitQuotaSpent
+	}
+	return waitKeyRefused
+}
+
+// The vendor's names, among the account's errors, for an account refused
+// for its billing and for its standing.
+const (
+	billingError  = "billing_error"
+	accountOnHold = "account_on_hold"
+)
+
 // untilRestart reports whether a hold stands until the daemon is started
 // again: a refused account's, which no time lifts.
 func untilRestart(h *Hold) bool { return h.Kind == HoldRefused && h.Until.IsZero() }
@@ -550,7 +601,9 @@ func (h *holds) weigh(rec *ticket.RunRecord, w vendorWord, now time.Time, log *s
 		if w.folder != "" {
 			folder, said = folder+" "+w.folder, append(attrs, "folder", w.folder)
 		}
-		h.start(acct(HoldRefused, fmt.Sprintf("saasy found %s holding what Claude Code does not write there, or could not move a run's history out of it (%s), as the run's end says: look at the folder and take out what is not Claude Code's, then start saasy serve again; a sign-in does not mend it", folder, w.refused), time.Time{}), said, log)
+		hold := acct(HoldRefused, fmt.Sprintf("saasy found %s holding what Claude Code does not write there, or could not move a run's history out of it (%s), as the run's end says: look at the folder and take out what is not Claude Code's, then start saasy serve again; a sign-in does not mend it", folder, w.refused), time.Time{})
+		hold.Cause = waitFolderError
+		h.start(hold, said, log)
 	case (w.refused == refusedLogin || w.refused == orgNotAllowed) && w.folder != "":
 		why, mend := "", "sign the folder in again with Claude Code's own sign-in inside the sandbox runtime"
 		if w.refused == orgNotAllowed {
@@ -558,15 +611,22 @@ func (h *holds) weigh(rec *ticket.RunRecord, w vendorWord, now time.Time, log *s
 		}
 		hold := acct(HoldRefusedLogin, fmt.Sprintf("the server refused the account's login (%s), Claude Code's own in the account's folder %s%s, so no run mends it: %s, `saasy login claude %s`; the hold stands until a sign-in after %s is recorded, and is then released with no restart of saasy serve", w.refused, w.folder, why, mend, strings.TrimPrefix(account, "@"), at.Format(time.RFC3339)), time.Time{})
 		hold.RefusedAt = at
+		if w.refused == orgNotAllowed {
+			hold.Cause = waitOrgNotAllowed
+		}
 		h.start(hold, append(attrs, "folder", w.folder), log)
 	case w.refused != "" && w.folder != "":
-		h.start(acct(HoldRefused, fmt.Sprintf("the server refused the account (%s), whose login is in the account's folder %s; a sign-in does not mend that: mend the account with the vendor, then start saasy serve again", w.refused, w.folder), time.Time{}), append(attrs, "folder", w.folder), log)
+		hold := acct(HoldRefused, fmt.Sprintf("the server refused the account (%s), whose login is in the account's folder %s; a sign-in does not mend that: mend the account with the vendor, then start saasy serve again", w.refused, w.folder), time.Time{})
+		hold.Cause = waitAccountRefused
+		h.start(hold, append(attrs, "folder", w.folder), log)
 	case w.refused != "":
 		secret := "the secret [accounts." + server + "." + strings.TrimPrefix(account, "@") + "] names"
 		if w.secret != "" {
 			secret = "its secret " + w.secret
 		}
-		h.start(acct(HoldRefused, fmt.Sprintf("the server refused the account's login or the account (%s); the daemon reads %s only at its start, so no run mends it: mend the secret or the account, then start saasy serve again", w.refused, secret), time.Time{}), append(attrs, "secret", w.secret), log)
+		hold := acct(HoldRefused, fmt.Sprintf("the server refused the account's login or the account (%s); the daemon reads %s only at its start, so no run mends it: mend the secret or the account, then start saasy serve again", w.refused, secret), time.Time{})
+		hold.Cause = refusedCause(w.refused)
+		h.start(hold, append(attrs, "secret", w.secret), log)
 	}
 	if end := w.resets.Add(holdPastReset); !w.resets.IsZero() && end.After(now) {
 		h.start(acct(HoldWindow, "the server rejected a usage window of the account until its reset"+windowOf(rec), end), attrs, log)
@@ -587,7 +647,8 @@ func (h *holds) weigh(rec *ticket.RunRecord, w vendorWord, now time.Time, log *s
 
 // inForce lists the holds in force, servers first, each in order of its
 // name, then the accounts', by server and then by account, and reports
-// whether they changed since the last call.
+// whether they, or the view beside them (setView), changed since the last
+// call.
 func (h *holds) inForce() ([]Hold, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -604,6 +665,23 @@ func (h *holds) inForce() ([]Hold, bool) {
 	changed := h.changed
 	h.changed = false
 	return out, changed
+}
+
+// setView keeps v as the view written beside the holds, a change of it
+// written as a change of the holds is.
+func (h *holds) setView(v statusView) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !reflect.DeepEqual(h.view, v) {
+		h.view, h.changed = v, true
+	}
+}
+
+// viewNow is the view kept beside the holds.
+func (h *holds) viewNow() statusView {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.view
 }
 
 // windowOf names the usage window a Claude run's record says was rejected,
@@ -681,35 +759,40 @@ func (s *server) sayHolds() {
 	defer s.holds.written.Unlock()
 	list, changed := s.holds.inForce()
 	if changed {
-		s.writeHolds(list)
+		s.writeHolds(list, s.holds.viewNow())
 	}
 }
 
-// sayNoHolds writes, at a clean stop, that no hold stands: they are the
-// daemon's memory only, and a daemon started again holds nothing.
+// sayNoHolds writes, at a clean stop, that no hold stands, no Builder is
+// passed over, and no problem of the project stands: they are the daemon's
+// memory only, and a daemon started again holds nothing.
 func (s *server) sayNoHolds() {
 	s.holds.written.Lock()
 	defer s.holds.written.Unlock()
-	s.writeHolds(nil)
+	s.writeHolds(nil, statusView{})
 }
 
-// writeHolds writes list for serve status, with the time and the daemon's
-// process; the caller holds written.
-func (s *server) writeHolds(list []Hold) {
+// writeHolds writes list and view for serve status, with the time and the
+// daemon's process; the caller holds written.
+func (s *server) writeHolds(list []Hold, view statusView) {
 	if s.o.Paths.Root == "" || s.o.Project == "" {
 		return
 	}
-	if err := writeHolds(s.o.Paths.Holds(s.o.Project), HoldsWritten{At: s.now().UTC(), PID: os.Getpid(), Holds: list}); err != nil {
+	if err := writeHolds(s.o.Paths.Holds(s.o.Project), HoldsWritten{At: s.now().UTC(), PID: os.Getpid(), Holds: list, PassedOver: view.passed, Problems: view.problems}); err != nil {
 		s.log.Warn("the holds in force could not be written for saasy serve status", "error", err.Error())
 	}
 }
 
 // HoldsWritten is what a daemon last wrote of its holds for `saasy serve
-// status`: when, by which process, and the holds then in force.
+// status`: when, by which process, the holds then in force, the Builders its
+// pick passed over then (PassedOver), and the problems of the whole project
+// that stood (Problem). A file written before the last two read as none.
 type HoldsWritten struct {
-	At    time.Time `json:"written_at"`
-	PID   int       `json:"pid"`
-	Holds []Hold    `json:"holds"`
+	At         time.Time    `json:"written_at"`
+	PID        int          `json:"pid"`
+	Holds      []Hold       `json:"holds"`
+	PassedOver []PassedOver `json:"passed_over"`
+	Problems   []Problem    `json:"problems"`
 }
 
 // InForce is the holds written whose end has not passed at now: a plan's
@@ -726,9 +809,7 @@ func (w HoldsWritten) InForce(now time.Time) []Hold {
 
 // writeHolds writes w to path whole, by a temporary file and a rename.
 func writeHolds(path string, w HoldsWritten) error {
-	if w.Holds == nil {
-		w.Holds = []Hold{}
-	}
+	w.nonNil()
 	raw, err := json.MarshalIndent(w, "", "  ")
 	if err != nil {
 		return err
@@ -745,7 +826,9 @@ func writeHolds(path string, w HoldsWritten) error {
 func ReadHolds(p config.Paths, project string) (HoldsWritten, error) {
 	raw, err := safefs.Read(p.Holds(project), 1<<20)
 	if errors.Is(err, fs.ErrNotExist) {
-		return HoldsWritten{Holds: []Hold{}}, nil
+		var none HoldsWritten
+		none.nonNil()
+		return none, nil
 	}
 	if err != nil {
 		return HoldsWritten{}, err
@@ -754,10 +837,22 @@ func ReadHolds(p config.Paths, project string) (HoldsWritten, error) {
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return HoldsWritten{}, fmt.Errorf("%s: %w", p.Holds(project), err)
 	}
+	w.nonNil()
+	return w, nil
+}
+
+// nonNil makes each list of w an empty one where it is nil, as JSON's
+// readers find them.
+func (w *HoldsWritten) nonNil() {
 	if w.Holds == nil {
 		w.Holds = []Hold{}
 	}
-	return w, nil
+	if w.PassedOver == nil {
+		w.PassedOver = []PassedOver{}
+	}
+	if w.Problems == nil {
+		w.Problems = []Problem{}
+	}
 }
 
 // sayUsage warns of each usage window at usageWarn or more in a run's

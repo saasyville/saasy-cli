@@ -225,7 +225,7 @@ func writtenOr(err error) error {
 // whether its .tokens file is there, by its entry alone, never a value; and,
 // as the one reader judged it (MayRunInBackground), whether its tokens are
 // sealed in a folder closed to the reader, and why no Builder runs on it in
-// the background, "" where one may.
+// the background, "" where one may, and that refusal's kind (RefusedKind).
 type ChatGPTState struct {
 	ChatGPTSignIn
 	Found   bool   `json:"recorded"`
@@ -233,29 +233,68 @@ type ChatGPTState struct {
 	Unread  string `json:"unread,omitempty"`
 	Closed  bool   `json:"tokens_closed,omitempty"`
 	Refused string `json:"background_refused,omitempty"`
+	// RefusedKind is Refused's kind, one of the Background* kinds, "" where
+	// a Builder may run: what code goes by, never Refused's words.
+	RefusedKind string `json:"-"`
 }
 
-// refusal is why no Builder on the account runs in the background, with the
-// way out, or "" where one may: the sign-in recorded and readable, its two
-// files agreeing; its tokens kept; plan usage granted; consent to background
-// use given; and its tokens open to the reader, the folder open where they
-// are sealed.
-func (st ChatGPTState) refusal(account string) string {
-	login := "`saasy login chatgpt " + account + "`"
+// The kinds of a refusal of background use (ChatGPTState.RefusedKind): the
+// sign-in could not be read; none is recorded; it is signed out; plan usage
+// was not granted; no consent is recorded; consent was refused; and its
+// tokens are sealed in a folder closed to the reader.
+const (
+	BackgroundUnread    = "unread"
+	BackgroundNoSignIn  = "no_sign_in"
+	BackgroundSignedOut = "signed_out"
+	BackgroundNoPlan    = "no_plan_usage"
+	BackgroundNoConsent = "no_consent"
+	BackgroundRefused   = "consent_refused"
+	BackgroundClosed    = "closed"
+)
+
+// refusedKind is the kind of the refusal of background use, "" where a
+// Builder may run: the sign-in recorded and readable, its two files
+// agreeing; its tokens kept; plan usage granted; consent to background use
+// given; and its tokens open to the reader, the folder open where they are
+// sealed.
+func (st ChatGPTState) refusedKind() string {
 	switch {
 	case st.Unread != "":
-		return "its sign-in could not be read (" + st.Unread + "): " + login + " signs it in again"
+		return BackgroundUnread
 	case !st.Found:
-		return "it has no sign-in recorded: " + login + " signs it in"
+		return BackgroundNoSignIn
 	case !st.Tokens:
-		return "it is signed out, no tokens kept: " + login + " signs it in"
+		return BackgroundSignedOut
 	case !st.PlanUsage:
-		return "its sign-in did not grant plan usage: " + login + " signs it in again and asks for it; allow Saasyville to use the plan"
+		return BackgroundNoPlan
 	case st.BackgroundUse == nil:
-		return "no consent to background use is recorded: " + login + " signs it in again and asks for it; answer yes"
+		return BackgroundNoConsent
 	case !*st.BackgroundUse:
-		return "background use was refused at its sign-in: " + login + " signs it in again and asks for it; answer yes"
+		return BackgroundRefused
 	case st.Closed:
+		return BackgroundClosed
+	}
+	return ""
+}
+
+// refusal is why no Builder on the account runs in the background, by its
+// kind (refusedKind), with the way out, or "" where one may.
+func (st ChatGPTState) refusal(account string) string {
+	login := "`saasy login chatgpt " + account + "`"
+	switch st.refusedKind() {
+	case BackgroundUnread:
+		return "its sign-in could not be read (" + st.Unread + "): " + login + " signs it in again"
+	case BackgroundNoSignIn:
+		return "it has no sign-in recorded: " + login + " signs it in"
+	case BackgroundSignedOut:
+		return "it is signed out, no tokens kept: " + login + " signs it in"
+	case BackgroundNoPlan:
+		return "its sign-in did not grant plan usage: " + login + " signs it in again and asks for it; allow Saasyville to use the plan"
+	case BackgroundNoConsent:
+		return "no consent to background use is recorded: " + login + " signs it in again and asks for it; answer yes"
+	case BackgroundRefused:
+		return "background use was refused at its sign-in: " + login + " signs it in again and asks for it; answer yes"
+	case BackgroundClosed:
 		return closedWhy
 	}
 	return ""
@@ -268,10 +307,12 @@ const closedWhy = "its tokens are sealed and the credentials folder is closed: s
 // Said is the state in words, as `saasy credentials list` and `saasy serve
 // status` say it of the account: who it is signed in as and when, whether
 // plan usage was granted, the consent to background use and its time, its
-// last renewal and the next one due, and whether its Builders run on it in
-// the background, why not and the way out where they do not (refusal); or
-// that it is not signed in, and how to sign it in. Tokens sealed in a folder
-// closed to the command that says it are said so, not judged. Never a value.
+// last renewal and the next one due, and whether the sign-in lets its
+// Builders run on it in the background, why not and the way out where it
+// does not (refusal); or that it is not signed in, and how to sign it in.
+// Whether they run is the daemon's, which may hold the account, and is not
+// said: the files cannot tell it. Tokens sealed in a folder closed to the
+// command that says it are said so, not judged. Never a value.
 func (st ChatGPTState) Said(account string) string {
 	again := "; `saasy login chatgpt " + account + "` signs it in"
 	who := st.Subject
@@ -320,7 +361,7 @@ func (st ChatGPTState) Said(account string) string {
 	case why != "":
 		return said + "; no Builder runs on it in the background: " + why
 	}
-	return said + "; its Builders run on the plan in the background"
+	return said + "; the sign-in lets its Builders run on the plan in the background"
 }
 
 // MayRunInBackground is the one reader of whether a Builder on the openai
@@ -355,7 +396,7 @@ func (f Folder) MayRunInBackground(ctx context.Context, account string) ChatGPTS
 		}
 		time.Sleep(agreeWait)
 	}
-	st.Refused = st.refusal(account)
+	st.Refused, st.RefusedKind = st.refusal(account), st.refusedKind()
 	return st
 }
 
@@ -669,6 +710,45 @@ func (f Folder) LockChatGPT(account string) (release func(), err error) {
 		return nil, err
 	}
 	return func() { file.Close() }, nil
+}
+
+// ChatGPTLockHeld reports whether a sign-in, a removal, or a renewal holds
+// the openai account's lock, as the daemon's pick asks it before it reads the
+// sign-in: the lock tried alone and let go at once, with nothing made where
+// the credentials folder, chatgpt/, or the lock is not there, which no one
+// then holds.
+func (f Folder) ChatGPTLockHeld(account string) (bool, error) {
+	name, err := accountFile(account, ".lock")
+	if err != nil {
+		return false, err
+	}
+	root, dir, err := f.chatgptIn(false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, writtenOr(err)
+	}
+	defer root.Close()
+	defer dir.Close()
+	if _, err := dir.Lstat(name); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	file, _, err := f.openIn(dir, f.chatgptPath(name), os.O_RDWR)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, writtenOr(err)
+	}
+	defer file.Close()
+	switch err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
+	case errors.Is(err, syscall.EWOULDBLOCK):
+		return true, nil
+	case err != nil:
+		return false, err
+	}
+	return false, nil
 }
 
 // chatgptTokenNames opens chatgpt/ and names its files of an account's

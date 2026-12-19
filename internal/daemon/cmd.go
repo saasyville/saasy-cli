@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -126,10 +127,52 @@ hold's start, then every six hours to a week, then not again until a
 sign-in after the hold's start or saasy serve is started again, never by
 an API key in its place. A Builder whose server or account is held is not
 picked and its gate-again not started, while every other is; each hold's
-start and lift is said once, and saasy serve status prints those in force. A
-Codex run's end is read from its broker's record: the server is held only for
-a session it ended, and a session that reached a result is an answer,
+start and lift is said once, and saasy serve status prints those in force.
+A Codex run's end is read from its broker's record: the server is held only
+for a session it ended, and a session that reached a result is an answer,
 whatever Codex retried past on the way.
+
+A Builder's turn asks, in this order: the cap; whether its repository or the
+Builder is busy; whether the charter registers the Builder; the Builder's
+pause flag; the account's holds; the Builder's readiness; the holds again;
+and the server's passing trouble with the holds, right before the launch. So
+a held account is said by its hold, and its token is not renewed by the
+pick; the first pick after the hold lifts renews it, waiting up to a minute.
+A gate-again asks, after the cap, whether its ticket is still failed and
+whether the charter registers its Builder, then the rest in the same order.
+A shadow asks the same, its Builder busy too where the Builder's own ticket
+waits on a busy repository or Builder, with its batch, its ticket's own
+entry and its Builder's, and the shadow rule after the pause flag, and its
+share of the usage and the holds once more after the server's passing
+trouble, right before its start.
+
+A Builder's turn, an owed gate-again, or an owed shadow passed over because
+the Builder cannot start on this machine, its account is held, or the
+charter does not register it or refuses a shadow's mark or entry, has its
+ticket told why, in one comment by saasy carrying no run: the machine, the
+Builder and its account, what stops it in plain words, and the command that
+mends it or how the hold lifts, never a path, a secret's name, or a
+vendor's message, which this command's log and saasy serve status say. It is
+said once while the reason stands, and again only once the ticket was
+started, left the turns, the gate-agains owed, and the shadows owed, or was
+judged without it, and once more by a daemon started again; a shadow's
+waits while its real run goes on another machine. One such comment is
+written a tick, after every start, on the ticket as the pick judged it, at
+origin under the records lock: its pull, commit, and push within a minute,
+its settling and undo within ninety seconds, and the whole inside the lock's
+two-minute wait. One that did not land, or whose write reached its bound
+before its push, is undone, and its ticket judged again at a later tick,
+said then only where its reason still stands; one whose landing cannot be
+found out is undone and counted as said; and one that cannot undo itself
+stays in the records here, counted as said, and the log says so.
+A gate-again dropped for an unregistered Builder is said in its tick beside
+it. A wait for a pause, a busy repository or Builder, the cap, a dependency
+not done, a batch full or not begun, a shadow's share of the usage, a
+sign-in or a removal going or its lock held, a renewal not answered or still
+going, or a server's passing trouble; a run refused before its claim or a
+shadow before its start; a child that cannot be started; and a problem of
+the whole project, are said on no ticket; serve status says the Builders
+passed over and the project's problems.
 
 Every tick, before the pick, and while the project is paused or a hold
 stands too, it reads the hosts table from the config again and asks the host
@@ -497,7 +540,16 @@ account, kind, and until when, a refused login naming the sign-in that
 lifts it, and a ChatGPT plan's limit with OpenAI's message, its next test
 request, and when the tries end, while that daemon holds the lease; otherwise
 the last it wrote, with the time, since a clean stop writes none; or one
-line saying why they could not be read, as from a session. Then it warns of
+line saying why they could not be read, as from a session. Right after the
+holds, each Builder that daemon passes over because it cannot start on this
+machine, its account is held, or the charter does not register it or
+refuses a shadow's mark or entry, with its account, the kind, since when,
+the tickets it waits on, and the reason with its mend, which each of those
+tickets is told in a comment, a mend that names a ticket said for each
+ticket; and each problem of the whole project while it stands (the program
+file changed, the records not brought up to date or read, a charter that
+holds dispatch, the Architect's records not taken), since when, when it was
+last found, and why. Then it warns of
 each of this machine's anthropic accounts of kind subscription that needs a
 sign-in: one whose folder holds no login file, one with no sign-in recorded
 or one whose recorded sign-in cannot be read, or one whose last was 25 days
@@ -509,8 +561,10 @@ account of kind subscription, its Sign in with ChatGPT as the credentials
 folder's chatgpt/<account>.json says it, with no passphrase and never a
 value: the ChatGPT account it is signed in as and when, whether plan usage
 was granted, the consent to background use and its time, its last renewal
-and the next one due, and whether its Builders run on the plan, why not
-and how to mend it where they do not; or that it is not signed in, naming
+and the next one due, and whether the sign-in lets its Builders run on the
+plan in the background, why not and how to mend it where it does not, a
+hold or a Builder passed over, above, saying where the daemon does not start
+them; or that it is not signed in, naming
 ` + "`saasy login chatgpt <account>`" + `. Between the holds and the sign-ins' lines
 it warns of each registered project whose charter, at the commit its clone here
 is on, sets [reviewer] unseen_requests = true, by which the daemon posts the
@@ -579,11 +633,18 @@ func readStatus(ctx context.Context, p config.Paths, name string, proj config.Pr
 type ServeStatus struct {
 	LeaseStatus
 	// Holds are those in force where HoldsInForce; else the last a daemon
-	// here wrote, which no daemon holding the lease keeps now.
-	Holds          []Hold    `json:"holds"`
-	HoldsInForce   bool      `json:"holds_in_force"`
-	HoldsWrittenAt time.Time `json:"holds_written_at,omitzero"`
-	HoldsUnread    string    `json:"holds_unread,omitempty"`
+	// here wrote, which no daemon holding the lease keeps now. PassedOver
+	// are the Builders it passed over because they could not start on its
+	// machine, their accounts were held, or the charter did not register them
+	// or refused a shadow's mark or entry (waits.go), and Problems those of
+	// the whole project that stood, written with them; each an empty list
+	// where none was written.
+	Holds          []Hold       `json:"holds"`
+	PassedOver     []PassedOver `json:"passed_over"`
+	Problems       []Problem    `json:"problems"`
+	HoldsInForce   bool         `json:"holds_in_force"`
+	HoldsWrittenAt time.Time    `json:"holds_written_at,omitzero"`
+	HoldsUnread    string       `json:"holds_unread,omitempty"`
 	// SignIns are the warnings of this machine's subscription accounts that
 	// need a sign-in, and of the Claude logins of the layout before
 	// logins/claude/ (signInsSaid).
@@ -669,13 +730,13 @@ func signInsSaid(p config.Paths, cfg *config.Config, now time.Time) []string {
 // process, holds the lease unexpired; a file that cannot be read, as from a
 // session, whose boundary closes the project's folder, said with its reason.
 func serveStatus(st LeaseStatus, p config.Paths, project, machine string, now time.Time) ServeStatus {
-	full := ServeStatus{LeaseStatus: st, Holds: []Hold{}}
+	full := ServeStatus{LeaseStatus: st, Holds: []Hold{}, PassedOver: []PassedOver{}, Problems: []Problem{}}
 	written, err := ReadHolds(p, project)
 	if err != nil {
 		full.HoldsUnread = err.Error()
 		return full
 	}
-	full.HoldsWrittenAt = written.At
+	full.HoldsWrittenAt, full.PassedOver, full.Problems = written.At, written.PassedOver, written.Problems
 	if h := st.Holder; st.Held && !st.Expired && h != nil && h.Machine == machine && h.PID == written.PID {
 		full.Holds, full.HoldsInForce = written.InForce(now), true
 		return full
@@ -725,6 +786,39 @@ func printHolds(w io.Writer, c cli.Palette, st ServeStatus) {
 			until = "until " + h.Until.UTC().Format(time.RFC3339)
 		}
 		fmt.Fprintf(w, "%s %s: %s, %s (%s)\n", mark, on, h.Kind, until, cli.WrittenOut(h.Reason))
+	}
+	printPassedOver(w, c, st)
+}
+
+// printPassedOver is, right after the holds, each Builder the daemon passes
+// over because it cannot start on its machine, its account is held, or the
+// charter does not register it or refuses a shadow's mark or entry, with its
+// account, the kind, since when, the tickets it waits on, and the reason's
+// words with its mend; then each problem of the whole project that stands,
+// since when, when it was last found, and why. A stopped daemon's are marked
+// as the holds are; a clean stop writes none.
+func printPassedOver(w io.Writer, c cli.Palette, st ServeStatus) {
+	passed, problem := c.Yellow("passed over"), c.Red("problem")
+	if !st.HoldsInForce {
+		passed, problem = c.Dim("was passed over"), c.Dim("was a problem")
+	}
+	for _, p := range st.PassedOver {
+		on := "builder " + c.Bold(cli.WrittenOut(p.Builder))
+		if p.Account != "" {
+			on += ", account " + c.Bold(p.Account)
+		}
+		tickets := make([]string, 0, len(p.Tickets))
+		for _, id := range p.Tickets {
+			tickets = append(tickets, c.Cyan(id))
+		}
+		fmt.Fprintf(w, "%s %s: %s, since %s, waiting %s (%s)\n", passed, on, p.Kind, p.Since.UTC().Format(time.RFC3339), strings.Join(tickets, ", "), cli.WrittenOut(p.Reason))
+	}
+	for _, p := range st.Problems {
+		why := ""
+		if p.Why != "" {
+			why = ": " + cli.WrittenOut(p.Why)
+		}
+		fmt.Fprintf(w, "%s %s, since %s, last found %s: %s%s\n", problem, p.Kind, p.Since.UTC().Format(time.RFC3339), p.Found.UTC().Format(time.RFC3339), p.Said, why)
 	}
 }
 

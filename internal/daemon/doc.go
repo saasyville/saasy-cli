@@ -13,12 +13,19 @@
 // (ticket.Service.TakeJudging), fails the dead runs the start could not look at
 // when its pull is the first to reach origin (rule 2, owed while deadOwed),
 // fails the runs past their bounds on any machine, and then, unless the
-// project's pause (pause.json in the records) or the vendor hold stands, and
-// only when there is something to start and room for it, reads the charter at
-// origin's commit, starts the gate-again runs owed, and picks: the first ready
-// task, its dependencies done, of each registered, free, and unpaused Builder,
-// under the cap, each started as a child `saasy run --unattended` in a process
-// group of its own (dispatch.go, children.go).
+// project's pause (pause.json in the records) stands, and only when there is
+// something to start and room for it, reads the charter at origin's commit,
+// starts the gate-again runs owed, and picks each Builder's turn (turns), its
+// ticket at changes_requested before any at ready, its dependencies done, for
+// a Builder that is free, registered, not paused, held by no hold on its
+// server or its account, and ready to start here, under the cap, each started
+// as a child `saasy run --unattended` in a process group of its own; then the
+// shadows owed (dispatch.go, shadows.go, children.go). A turn, a gate-again,
+// or a shadow passed over because its Builder cannot start here, its account
+// is held, or the charter does not register it or refuses a shadow's mark or
+// entry, has its ticket told why in one comment as the machine, written at
+// origin after every start of the tick, once while its reason stands
+// (waits.go).
 //
 // The backstop (backstop.go) sends the stop signal to a child still going
 // backstopGrace past its bound, kills it with its session childStopBound
@@ -27,8 +34,12 @@
 // judged by its stage, the cause of a stop, the Builder's declaration, and
 // the vendor's fields (retry.go): one that is not the work's is tried again,
 // twice at most, as a new run or a gate-again; one through the vendor holds
-// every start for a growing interval, until a rejected usage window's reset,
-// or until the restart for a refused login or account (vendorhold.go). At
+// the starts on its server or its account: a server's passing trouble for a
+// growing interval, a rejected usage window until its reset and a minute, a
+// later rejection making it longer, a refused login until a sign-in after it
+// is recorded, a ChatGPT plan's limit until a test request is answered, a
+// sign-in after it, or a restart, and a refused account until the restart
+// (vendorhold.go). At
 // start, after the lease and before the first tick, the reconcile adopts the
 // runs a killed daemon left going here, found by their run locks and
 // confirmed in the kernel's process table (reconcile.go), and fails the dead

@@ -583,7 +583,7 @@ func TestASignInRefusedForTheLockNamesTheDaemonsRenewal(t *testing.T) {
 	if _, _, err := w.signIn(t, play{consent: "yes"}, "login", "chatgpt", "plan"); err != nil {
 		t.Fatal(err)
 	}
-	if said, err := saasy(t, "credentials", "list"); err != nil || !strings.Contains(said, "; its Builders run on the plan in the background") {
+	if said, err := saasy(t, "credentials", "list"); err != nil || !strings.Contains(said, "; the sign-in lets its Builders run on the plan in the background") || strings.Contains(said, "; its Builders run") {
 		t.Errorf("the list of a sign-in consented: %v\n%s", err, said)
 	}
 }

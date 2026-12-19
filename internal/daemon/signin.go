@@ -39,15 +39,27 @@ var renewBound = time.Minute
 
 // renewals are the daemon's renewals of the sign-ins, by account: the one
 // going, closed when it ends; the failures in a row, and the time before
-// which none is tried again after them, the trouble hold's growing wait; and
-// what was said of each, once until it changes.
+// which none is tried again after them, the trouble hold's growing wait;
+// what was said of each, once until it changes; and how the last ended, by
+// its kind (renewed), "" for one that renewed.
 type renewals struct {
 	mu    sync.Mutex
 	going map[string]chan struct{}
 	fails map[string]int
 	next  map[string]time.Time
 	said  map[string]string
+	ended map[string]string
 }
+
+// The ends of a renewal that did not renew, beside waitClosed, a sign-in
+// sealed in a closed folder, and waitRenewalFailed, one that failed on this
+// machine: OpenAI refused the grant, which holds the account as a refused
+// login; and OpenAI did not answer (chatgpt.ErrNotAnswered), a passing
+// trouble.
+const (
+	renewalRefused    = "refused"
+	renewalUnanswered = "unanswered"
+)
 
 // signInClient is OpenAI's sign-in client a renewal goes through (the
 // server's signIns, which a test stands in for).
@@ -166,7 +178,7 @@ func (s *server) renew(account string, inUse, forced bool) <-chan struct{} {
 		return done
 	}
 	if r.going == nil {
-		r.going, r.fails, r.next, r.said = map[string]chan struct{}{}, map[string]int{}, map[string]time.Time{}, map[string]string{}
+		r.going, r.fails, r.next, r.said, r.ended = map[string]chan struct{}{}, map[string]int{}, map[string]time.Time{}, map[string]string{}, map[string]string{}
 	}
 	done := make(chan struct{})
 	r.going[account] = done
@@ -191,12 +203,18 @@ func (s *server) renew(account string, inUse, forced bool) <-chan struct{} {
 // in the closed folder said once, the pick passing the account's Builders
 // over; OpenAI's invalid_grant a refused login's hold on the account's
 // Builders until a sign-in after it; any other failure said, and tried again
-// after the trouble hold's growing wait.
+// after the trouble hold's growing wait. How it ended is kept by its kind,
+// never its words (renewals.ended): a renewal OpenAI did not answer, a
+// timeout, a network failure, a 429, or a 5xx (chatgpt.ErrNotAnswered), is a
+// passing trouble, and any other failure one on this machine.
 func (s *server) renewed(account string, rec credentials.ChatGPTSignIn, renewed bool, err error, now time.Time) {
 	key := config.AccountKey{Server: config.ServerOpenAI, Name: account}
 	r := &s.renewals
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.ended == nil {
+		r.ended = map[string]string{}
+	}
 	say := func(why string) bool {
 		if r.said[account] == why {
 			return false
@@ -207,18 +225,25 @@ func (s *server) renewed(account string, rec credentials.ChatGPTSignIn, renewed 
 	switch {
 	case err == nil && renewed:
 		r.fails[account], r.next[account] = 0, time.Time{}
+		r.ended[account] = ""
 		say("")
 		s.log.Info("the sign-in of an openai subscription account is renewed", "account", key.String(), "access_expires", rec.AccessExpires.Format(time.RFC3339))
 	case err == nil, errors.Is(err, credentials.ErrAccountLocked):
 	case errors.Is(err, credentials.ErrClosed):
+		r.ended[account] = waitClosed
 		if say("closed") {
 			s.log.Warn("the sign-in of an openai subscription account is not renewed: its tokens are sealed and the credentials folder is closed, so its Builders are not picked; start saasy serve at a terminal, which asks the folder's passphrase", "account", key.String())
 		}
 	case errors.Is(err, chatgpt.ErrSignInDead):
+		r.ended[account] = renewalRefused
 		say("")
 		s.holds.put(signInRefused(config.ServerOpenAI, account, "OpenAI answered the sign-in's renewal "+err.Error(), now.UTC().Truncate(time.Second)), []any{"renewal", "invalid_grant"}, s.log)
 		s.sayHolds()
 	default:
+		r.ended[account] = waitRenewalFailed
+		if errors.Is(err, chatgpt.ErrNotAnswered) || errors.Is(err, context.DeadlineExceeded) {
+			r.ended[account] = renewalUnanswered
+		}
 		r.fails[account]++
 		r.next[account] = now.Add(backoff(r.fails[account]))
 		s.log.Warn("the sign-in of an openai subscription account could not be renewed; it is tried again after a wait", "account", key.String(), "failures", r.fails[account], "next", r.next[account].Format(time.RFC3339), "error", err.Error())
@@ -235,29 +260,32 @@ func signInRefused(server, account, why string, at time.Time) *Hold {
 }
 
 // planRefusal is why a Codex Builder named name on an openai subscription
-// account is not picked, or "": a renewal of its sign-in going, or one started
-// where its access token is about to expire, waited for up to renewBound; the
-// sign-in's one reader (run.PlanRefusal), with the daemon's folder and its key
-// where serve opened it; a sign-in or a removal holding the account's lock;
-// and an access token still about to expire, since it could not be renewed.
-func (s *server) planRefusal(name string, b config.Builder) string {
+// account is not picked, or none: a renewal of its sign-in going, or one
+// started where its access token is about to expire, waited for up to
+// renewBound; a sign-in, a removal, or a renewal holding the account's lock,
+// a passing trouble, asked before the sign-in is read, so that a first
+// sign-in going, or one replacing a refused one, is not said missing or
+// refused; a fault looking at the lock; the sign-in's one reader
+// (run.PlanRefused), with the daemon's folder and its key where serve opened
+// it; and an access token still about to expire, by how its renewal ended
+// (stillExpiring). The pick asks it only of an account no hold stands on
+// (readyToStart), so a held account's token is never renewed here.
+func (s *server) planRefusal(name string, b config.Builder) unready {
 	ctx, key := context.Background(), b.AccountKey()
 	s.renewExpiring(b.Account)
-	if why := run.PlanRefusal(ctx, s.o.Credentials, name, key); why != "" {
-		return why
-	}
-	release, err := s.o.Credentials.LockChatGPT(b.Account)
-	switch {
-	case errors.Is(err, credentials.ErrAccountLocked):
-		return fmt.Sprintf("a sign-in, a removal, or a renewal of its account %s holds the account's lock in the credentials folder's chatgpt/; its tickets are picked once that has ended", key)
+	switch held, err := s.o.Credentials.ChatGPTLockHeld(b.Account); {
 	case err != nil:
-		return err.Error()
+		return unready{waitLockFault, err.Error()}
+	case held:
+		return unready{"", fmt.Sprintf("a sign-in, a removal, or a renewal of its account %s holds the account's lock in the credentials folder's chatgpt/; its tickets are picked once that has ended", key)}
 	}
-	release()
-	if why := s.stillExpiring(b.Account); why != "" {
-		return fmt.Sprintf("the access token of its account %s %s, so no run starts on it until a renewal succeeds", key, why)
+	if r := run.PlanRefused(ctx, s.o.Credentials, name, key); r.Why != "" {
+		return unready{r.Kind, r.Why}
 	}
-	return ""
+	if why, kind := s.stillExpiring(b.Account); why != "" {
+		return unready{kind, fmt.Sprintf("the access token of its account %s %s, so no run starts on it until a renewal succeeds", key, why)}
+	}
+	return unready{}
 }
 
 // renewExpiring renews the account's sign-in where its access token expires
@@ -277,21 +305,30 @@ func (s *server) renewExpiring(account string) {
 
 // stillExpiring says that the account's access token expires within
 // RenewBefore, and when, since it could not be renewed, with the renewal's
-// last failure where one was said; "" where it does not.
-func (s *server) stillExpiring(account string) string {
+// last failure where one was said; "" where it does not. Its kind is how the
+// last renewal ended (renewals.ended): one that failed on this machine, or
+// tokens sealed in the closed folder, a kind its ticket is told of; one
+// still going, not answered, or refused by OpenAI, whose refused login the
+// pick says by its hold, none.
+func (s *server) stillExpiring(account string) (why, kind string) {
 	rec, _, err := s.o.Credentials.ChatGPTRecord(context.Background(), account)
 	if err != nil || !expiring(rec, s.now()) {
-		return ""
+		return "", ""
 	}
 	s.renewals.mu.Lock()
-	last := s.renewals.said[account]
+	last, going := s.renewals.said[account], s.renewals.going[account] != nil
+	switch ended := s.renewals.ended[account]; {
+	case going:
+	case ended == waitRenewalFailed, ended == waitClosed:
+		kind = ended
+	}
 	s.renewals.mu.Unlock()
 	if last != "" && last != "closed" {
 		last = " (" + last + ")"
 	} else {
 		last = ""
 	}
-	return fmt.Sprintf("expires at %s, within %s, and could not be renewed%s", rec.AccessExpires.UTC().Format(time.RFC3339), credentials.RenewBefore, last)
+	return fmt.Sprintf("expires at %s, within %s, and could not be renewed%s", rec.AccessExpires.UTC().Format(time.RFC3339), credentials.RenewBefore, last), kind
 }
 
 // The plan's limit's schedule: a try every planTryEarly for planEarly from
@@ -422,7 +459,7 @@ func (s *server) planTry(account, model, effort string) (bool, string) {
 		return false, "no Codex Builder of the charter last read names the account, so no model to try is known"
 	}
 	s.renewExpiring(account)
-	if why := s.stillExpiring(account); why != "" {
+	if why, _ := s.stillExpiring(account); why != "" {
 		return false, "its access token " + why + ", so no test request was sent"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), planTryBound)

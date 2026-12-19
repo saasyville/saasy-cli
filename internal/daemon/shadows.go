@@ -59,7 +59,10 @@ type notOwedAt struct {
 // (settleShadow: one left in_progress by a run gone is failed), none standing
 // in_progress, no try that ended its shadow (run.ShadowTries), and, judged and
 // said only then, its real run held by an open batch with room by the last
-// charter read (notOwedUnder), the starts the records now hold, or whose
+// charter read (notOwedUnder), or by the tick's own charter where none was
+// read yet (startShadows), its shadow Builder one the last charter
+// registers, since no batch can name another, which is owed to be said so;
+// the starts the records now hold, or whose
 // children ended with no run, let go first (pruneStarts). A ticket judged not owed so, by its tries or its batch, none
 // of its shadows in_progress, is kept as not owed at its version under the
 // last charter read (notOwedNow) and passed over before the run files are
@@ -125,11 +128,20 @@ func (s *server) shadowsOwed() (owed []shadowOwed) {
 			delete(s.shadowSaid, t.ID)
 			continue
 		}
-		if s.lastCharter == nil || !s.notOwedUnder(s.lastCharter, t, shadowed) {
+		// With no charter read yet, the tick's own charter judges its batch
+		// (startShadows). A shadow Builder the last charter does not register
+		// is owed to be said so: no batch can name it.
+		if s.lastCharter == nil || !registered(s.lastCharter, t.Shadow) || !s.notOwedUnder(s.lastCharter, t, shadowed) {
 			owed = append(owed, shadowOwed{t: t, shadowed: shadowed})
 		}
 	}
 	return owed
+}
+
+// registered reports whether charter ch registers the Builder named.
+func registered(ch *charter.Charter, name string) bool {
+	_, ok := ch.Builders[name]
+	return ok
 }
 
 // notOwedNow keeps ticket t as judged not owed at its version under the
@@ -177,57 +189,85 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 }
 
 // startShadows starts the shadows owed, as the pick starts a run: under the
-// cap, as the shadow's Builder, registered and still another Builder of the
-// ticket's repository whose entry takes work (ticket.ShadowRule), with no
-// real ticket the tick's pick held for a busy repository or Builder
-// (waiting), free of any run and not paused, owed under this charter with
-// room in its batch, every shadow this daemon has started counted, the ones
-// this tick among them (notOwedUnder), startable here, with no hold on its
-// server or account, and only then within the account's usage share
-// (shadowUsageRefusal), the one look at the machine's run folders, each
-// record read whole, a history that only grows. One that must wait stays
+// cap, as the shadow's Builder, with no real ticket the tick's pick held for
+// a busy repository or Builder (waiting) and free of any run; registered,
+// before any file is looked at by its name; not paused, and owed under this
+// charter with room in its batch, every shadow this daemon has started
+// counted, the ones this tick among them (notOwedUnder), these ordinary waits
+// asked before the charter's causes; still another Builder of the ticket's
+// repository whose entry takes work (ticket.ShadowRule); ready to start, its
+// account's holds asked before and after its readiness (readyToStart); within
+// the account's usage share (shadowUsageRefusal), so that a shadow on a held
+// account is said by its hold, the one look at the machine's run folders,
+// each record read whole, a history that only grows; and the holds once more
+// right before its child starts (heldAtLaunch). One that must wait stays
 // owed; its refusal holds its own key alone, never the ticket's, and is said
-// once a ticket until it changes.
+// once a ticket until it changes. One passed over for its Builder's
+// registration, its mark, its Builder's entry, its account, or its readiness
+// is said on its ticket (waits.go), from its
+// real run's claim on, whatever the ticket's status, once that run, where it
+// is another machine's, no longer goes (heldBack).
 func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 	usage := map[config.AccountKey][]run.Reading{}
 	for _, o := range owed {
 		if s.running() >= s.cap {
 			return
 		}
-		t, name := o.t, o.t.Shadow
-		builder, ok := ch.Builders[name]
-		if !ok || s.waiting[name] || s.builderBusy(name) || s.builderPaused(name) {
+		t, name, key := o.t, o.t.Shadow, keyOf(o.t.ID, true)
+		if s.waiting[name] || s.builderBusy(name) {
 			continue
 		}
-		p, err := ch.Place(t.To, t.Model, t.Effort)
-		if err == nil {
-			err = ticket.ShadowRule(t, p)
+		heldBack := s.heldBack(t)
+		builder, ok := ch.Builders[name]
+		if !ok {
+			s.passedOver(key, t, startShadow, reason{builder: printableBuilder(name), kind: waitUnregistered}, heldBack)
+			continue
 		}
+		if s.builderPaused(name) || s.notOwedUnder(ch, t, o.shadowed) {
+			continue
+		}
+		// The real ticket's own entry is its own, said in the log alone; the
+		// shadow Builder's entry is asked before the shadow rule, which would
+		// refuse it too, so that it is said by its own words.
+		p, err := ch.Place(t.To, t.Model, t.Effort)
 		if err != nil {
-			s.sayShadow(t.ID, "a ticket's shadow is not started: its mark names no other Builder of its repository whose entry takes work", err.Error())
+			s.sayShadow(t.ID, "a ticket's shadow is not started: the ticket's own Builder or entry does not place it", err.Error())
+			s.judgedWithout(key)
 			continue
 		}
 		if _, err := ch.Place(name, "", ""); err != nil {
 			s.sayShadow(t.ID, "a ticket's shadow is not started now", err.Error())
+			s.passedOver(key, t, startShadow, reason{builder: printableBuilder(name), account: builder.AccountKey(), kind: waitShadowEntry}, heldBack)
 			continue
 		}
-		if s.notOwedUnder(ch, t, o.shadowed) {
+		if err := ticket.ShadowRule(t, p); err != nil {
+			s.sayShadow(t.ID, "a ticket's shadow is not started: its mark names no other Builder of its repository whose entry takes work", err.Error())
+			s.passedOver(key, t, startShadow, reason{builder: printableBuilder(name), account: builder.AccountKey(), kind: waitShadowMark}, heldBack)
 			continue
 		}
-		secrets, ok := s.startable(name, builder)
-		if !ok || s.heldFor(config.ServerOf(builder.Harness), builder.Account) {
+		secrets, why, ok := s.readyToStart(name, builder)
+		if !ok {
+			s.passOver(key, t, startShadow, why, heldBack)
 			continue
 		}
-		key := builder.AccountKey()
-		readings, read := usage[key]
+		acct := builder.AccountKey()
+		readings, read := usage[acct]
 		if !read {
-			readings = s.readingsOf(key)
-			usage[key] = readings
+			readings = s.readingsOf(acct)
+			usage[acct] = readings
 		}
-		if why := shadowUsageRefusal(ch, key, readings, s.now()); why != "" {
+		if why := shadowUsageRefusal(ch, acct, readings, s.now()); why != "" {
+			s.judgedWithout(key)
 			s.sayShadow(t.ID, "a ticket's shadow is not started now", why)
 			continue
 		}
+		// The holds once more, the last ask before the child starts: the read
+		// of the usage may have outlasted a child's end that started one.
+		if why, held := s.heldAtLaunch(name, builder); held {
+			s.passOver(key, t, startShadow, why, heldBack)
+			continue
+		}
+		s.judgedWithout(key)
 		c := &child{Ticket: t.ID, Builder: name, Shadow: true, Version: t.Version, Started: s.now(), Bound: boundOf(o.shadowed)}
 		if s.start(c, secrets) {
 			if s.shadowStarts == nil {

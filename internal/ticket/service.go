@@ -104,7 +104,9 @@ type Service struct {
 	// round's, or a gate judged again is written; its refusal writes nothing.
 	Alone func(t *Ticket) error
 
-	// claimPush is the push of an unattended claim; tests replace it.
+	// claimPush is the push of a write pushed expecting origin, an
+	// unattended claim's and a machine's comment (SayAtOrigin); tests
+	// replace it.
 	claimPush func(ctx context.Context, commit, expect string) error
 	// fetched is a ticket as the clone last fetched it from the records'
 	// origin (fetchedTicket); tests replace it.
@@ -1646,6 +1648,10 @@ func (t *Ticket) LatestRun() string {
 	return ""
 }
 
+// headWait bounds each read of the records' commit (head), which runs
+// whatever became of its caller's context.
+const headWait = 15 * time.Second
+
 // head is the records repo's current commit, read whatever became of ctx:
 // "" for a repository with no commit yet, or for no repository. known is
 // false when git gave no answer.
@@ -1653,7 +1659,7 @@ func (s *Service) head(ctx context.Context) (commit string, known bool) {
 	if s.Repo == nil {
 		return "", true
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), headWait)
 	defer cancel()
 	h, err := readHead(s.Repo, ctx)
 	return h, err == nil

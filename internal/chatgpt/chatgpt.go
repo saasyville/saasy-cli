@@ -324,27 +324,36 @@ func refusalSaid(what string, status int, raw []byte, secrets []string) (code, s
 // is revoked, spent, or past its life, and only a fresh sign-in mends it.
 var ErrSignInDead = errors.New("OpenAI answered invalid_grant: the sign-in is no longer valid, and only a fresh sign-in mends it")
 
+// ErrNotAnswered is a renewal OpenAI did not answer: the wait for it ran
+// out, the network failed it every time, or OpenAI answered 429 or a 5xx.
+// It passes with time, and is tried again on a growing wait.
+var ErrNotAnswered = errors.New("OpenAI did not answer the sign-in's renewal")
+
 // Refresh renews a sign-in at TokenURL: a form of grant_type refresh_token,
 // the issued client, the refresh token, and the resource. The answer always
 // carries a new access token; its refresh token, ID token, and scope are
 // empty where it gives none, so that the caller keeps its own, and its life
 // and earliest renewal are read as the exchange reads them. A network failure
 // or a 5xx is tried again as a revocation is (tried); invalid_grant is
-// ErrSignInDead; any other refusal is said with its error and description,
-// scrubbed. No error holds a token.
+// ErrSignInDead; a wait that ran out, a network failure every time, a 429,
+// and a 5xx are ErrNotAnswered; any other refusal is said with its error and
+// description, scrubbed. No error holds a token.
 func (c Client) Refresh(ctx context.Context, clientID, refresh string) (Tokens, error) {
 	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID}, "refresh_token": {refresh}, "resource": {Resource}}
 	secrets := []string{refresh}
 	status, raw, err := c.tried(ctx, TokenURL, form)
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return Tokens{}, err
+		return Tokens{}, fmt.Errorf("%w: %w", ErrNotAnswered, err)
 	case err != nil:
-		return Tokens{}, fmt.Errorf("the sign-in's renewal at %s failed four times: %s", TokenURL, Scrub(err.Error(), secrets...))
+		return Tokens{}, fmt.Errorf("the sign-in's renewal at %s failed four times: %s: %w", TokenURL, Scrub(err.Error(), secrets...), ErrNotAnswered)
 	case status != http.StatusOK:
 		code, said := refusalSaid("the sign-in's renewal", status, raw, secrets)
-		if code == "invalid_grant" {
+		switch {
+		case code == "invalid_grant":
 			return Tokens{}, fmt.Errorf("%s: %w", said, ErrSignInDead)
+		case status == http.StatusTooManyRequests || status >= 500:
+			return Tokens{}, fmt.Errorf("%s: %w", said, ErrNotAnswered)
 		}
 		return Tokens{}, errors.New(said)
 	}

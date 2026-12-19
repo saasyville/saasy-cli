@@ -572,6 +572,20 @@ type server struct {
 	architectSaid string
 	pauseSaid     string
 	shadowSaid    map[string]string
+	// The reasons tickets are told they are passed over for (waits.go): the
+	// reason each ticket's start was last passed over for, by key; the keys the tick judged, in
+	// its order; the gate-agains it dropped; how many of the comments' writes
+	// have failed; since when each problem of the whole project has stood,
+	// and when a check last found it (found); and whether the records'
+	// problem is the pull's, which the next pull that succeeds ends. The
+	// tick's goroutine's alone.
+	standing     map[string]*standing
+	judgedOrder  []string
+	dropped      []*ticket.Ticket
+	sayFails     int
+	problemSince map[string]time.Time
+	problemFound map[string]time.Time
+	pullFailed   bool
 }
 
 func (s *server) now() time.Time {
@@ -586,19 +600,23 @@ func (s *server) now() time.Time {
 // children held to their bounds, the Sign in with ChatGPT sign-ins renewed
 // where due and the plans' limits tried where their time has come, each on a
 // goroutine of its own (signin.go), the lease, then the dispatcher's steps
-// while the lease lets the daemon dispatch. An error ends the daemon's loop:
+// while the lease lets the daemon dispatch, the tickets passed over told why
+// among them, and the Builders passed over and the project's problems written
+// beside the holds for serve status (waits.go). A lease found lost at the
+// tick's start writes nothing. An error ends the daemon's loop:
 // the lease lost. A tick after that looks at the locks, holds the children to
 // their bounds, renews and tries, and does nothing else (wind).
 func (s *server) tick(ctx context.Context) error {
 	s.tickAt = s.now()
 	defer func() { s.tickAt = time.Time{} }()
 	if stale, err := s.program.Stale(); stale || err != nil {
+		s.found(problemStale)
 		if !s.staleSaid {
 			why := "its content changed"
 			if err != nil {
 				why = err.Error()
 			}
-			s.log.Warn("saasy's own program file is not the one this daemon started from; no child is started until the daemon is restarted", "program", s.program.Path, "why", why)
+			s.log.Warn("saasy's own program file is not the one this daemon started from; no child is started until the program file is back or the daemon is started again", "program", s.program.Path, "why", why)
 			s.staleSaid = true
 		}
 	} else if s.staleSaid {
@@ -621,6 +639,9 @@ func (s *server) tick(ctx context.Context) error {
 		return nil
 	}
 	s.dispatch(ctx)
+	// The Builders passed over and the project's problems, beside the holds
+	// for serve status.
+	s.sayView()
 	return nil
 }
 

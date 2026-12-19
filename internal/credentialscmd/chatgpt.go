@@ -38,11 +38,15 @@ run on the account is in progress.
 It listens on 127.0.0.1 alone, port 1456 unless --port names another, for the
 browser's answer at http://127.0.0.1:<port>/auth/callback; a port in use is
 refused. With a screen it opens the sign-in's address in your browser and
-prints it. Over SSH it prints the address and the tunnel's command, ssh -L
-<port>:127.0.0.1:<port> <user>@<this machine>, to run on the machine whose
-browser you use; or, once signed in, paste here the address the browser
-shows and fails to open. Whichever answer comes first is taken. The wait ends
-after 15 minutes. The code and a pasted line are never printed or logged.
+prints it; or, once signed in, paste here the address the browser shows and
+fails to open. Over SSH it prints the address, then the paste way first: once
+signed in, the browser's last page, at 127.0.0.1, fails to load, which is
+expected, and its whole address is pasted here; then the tunnel's command,
+ssh -L <port>:127.0.0.1:<port> <user>@<this machine>, the other way, to run
+on the machine whose browser you use before you sign in; and after two
+minutes with no answer, the paste way once more. Whichever answer comes first
+is taken. The wait ends after 15 minutes. The code and a pasted line are
+never printed or logged.
 
 The first sign-in on this machine registers Saasyville's client with OpenAI
 under the machine's host ID, kept in the credentials folder's chatgpt/host-id
@@ -288,8 +292,7 @@ func (s *chatgptSession) signIn(ctx context.Context, o chatgptOptions) error {
 		AskConsent: s.earlier.ClientID != "" && !s.earlier.SignedIn.IsZero() && !s.earlier.PlanUsage,
 	})
 	lines := readLines(input())
-	s.show(address, o.port)
-	q, err := a.Wait(ctx, ln, lines, func(said string) { s.out.Warnf("%s", said) })
+	q, err := a.WaitReminding(ctx, ln, lines, func(said string) { s.out.Warnf("%s", said) }, s.show(address, o.port))
 	if err != nil {
 		return err
 	}
@@ -371,9 +374,13 @@ func printSignedIn(w io.Writer, c cli.Palette, key config.AccountKey, done chatg
 }
 
 // show puts the sign-in's address before the person: with a screen, opened
-// in the browser and printed; over SSH, printed with the tunnel's command.
-// Either way a pasted address of the answer is taken.
-func (s *chatgptSession) show(address string, port int) {
+// in the browser and printed, then the paste way as the other; over SSH,
+// printed, then the paste way first, since the browser's last page fails to
+// load there and is taken for a failure, then the tunnel's command as the
+// other way. Either way a pasted address of the answer is taken. It returns
+// the reminder the wait says after a while with no answer: over SSH, the
+// paste way once more; with a screen, none.
+func (s *chatgptSession) show(address string, port int) (remind func()) {
 	p := fmt.Sprintf("%d", port)
 	paste := "Or, once signed in, paste here the address the browser shows and fails to open, http://127.0.0.1:" + p + "/auth/callback?…"
 	if os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == "" {
@@ -383,7 +390,7 @@ func (s *chatgptSession) show(address string, port int) {
 			s.out.Warnf("the browser could not be opened (%v): open the address yourself", err)
 		}
 		s.say(paste)
-		return
+		return nil
 	}
 	name := "<you>"
 	if u, err := user.Current(); err == nil {
@@ -391,9 +398,11 @@ func (s *chatgptSession) show(address string, port int) {
 	}
 	s.say("Open this address in the browser of the machine you work at, and sign in with the ChatGPT account whose plan account " + s.key.String() + " stands for:")
 	fmt.Fprintln(s.out.Stderr, address)
-	s.say("The browser's answer goes to 127.0.0.1:" + p + " on that machine: carry it here with this tunnel, run there before you sign in:")
-	fmt.Fprintf(s.out.Stderr, "ssh -L %s:127.0.0.1:%s %s@%s\n", p, p, name, config.Machine())
+	paste = "Once signed in, the browser's last page, at 127.0.0.1:" + p + ", fails to load, which is expected: paste here the address the browser shows and fails to open, http://127.0.0.1:" + p + "/auth/callback?…, whole, and press Enter."
 	s.say(paste)
+	s.say("Or carry the browser's answer here with this tunnel, run on that machine before you sign in, the browser's answer then reaching saasy by itself:")
+	fmt.Fprintf(s.out.Stderr, "ssh -L %s:127.0.0.1:%s %s@%s\n", p, p, name, config.Machine())
+	return func() { s.say("No answer yet. " + paste) }
 }
 
 // consent is the answer to whether saasy's daemon may use the plan for

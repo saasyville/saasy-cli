@@ -278,6 +278,15 @@ func TestTheAnswerComesFromTheBrowserOrAPasteTheFirstTaken(t *testing.T) {
 	}
 }
 
+// A sign-in's wait ends after 15 minutes with no answer, and its reminder of
+// the paste way comes after two, as `saasy login chatgpt` is built, apart
+// from the timers the login's rows shorten.
+func TestASignInsWaitEndsAfterFifteenMinutesAndRemindsAfterTwo(t *testing.T) {
+	if WaitBound != 15*time.Minute || RemindAfter != 2*time.Minute {
+		t.Errorf("the sign-in's wait %s and its reminder %s", WaitBound, RemindAfter)
+	}
+}
+
 // A renewal sends its form of the refresh token, the issued client, and the
 // resource; takes the new access token, its life, and its earliest renewal,
 // and leaves empty what the answer did not give; tries a 5xx again as a
@@ -314,6 +323,40 @@ func TestARenewalSendsItsFormAndLeavesWhatIsNotGiven(t *testing.T) {
 	})
 	if _, err = c.Refresh(t.Context(), f.Client, kept); !errors.Is(err, ErrSignInDead) || !strings.Contains(err.Error(), "invalid_grant (The refresh token has been invalidated. A fresh sign-in is required.)") {
 		t.Errorf("invalid_grant: %v", err)
+	}
+}
+
+// A renewal's ends are told by their types, never their words: OpenAI's
+// refusal of the grant is ErrSignInDead; a 429, a 5xx through its tries, and
+// a wait that ran out are ErrNotAnswered; any other refusal is neither.
+func TestARenewalsEndsAreToldByTheirTypes(t *testing.T) {
+	f := testutil.NewFakeOpenAI(t)
+	var paused []time.Duration
+	c := clientOf(f, &paused)
+	_, kept := testutil.Tokens(9)
+	for _, row := range []struct {
+		status      int
+		body        string
+		fails       []int
+		dead, unans bool
+	}{
+		{status: http.StatusTooManyRequests, body: `{"error":"rate_limited"}`, unans: true},
+		{fails: []int{503, 502, 500, 504}, unans: true},
+		{status: http.StatusBadRequest, body: `{"error":"invalid_request"}`},
+		{status: http.StatusBadRequest, body: `{"error":"invalid_grant"}`, dead: true},
+	} {
+		f.Edit(func(f *testutil.FakeOpenAI) {
+			f.TokenStatus, f.TokenBody, f.TokenFails = row.status, row.body, row.fails
+		})
+		_, err := c.Refresh(t.Context(), f.Client, kept)
+		if err == nil || errors.Is(err, ErrSignInDead) != row.dead || errors.Is(err, ErrNotAnswered) != row.unans {
+			t.Errorf("%d %s %v: %v", row.status, row.body, row.fails, err)
+		}
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.Refresh(gone, f.Client, kept); !errors.Is(err, ErrNotAnswered) || !errors.Is(err, context.Canceled) {
+		t.Errorf("a renewal whose wait ran out: %v", err)
 	}
 }
 
