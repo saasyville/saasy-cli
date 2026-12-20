@@ -1,10 +1,13 @@
-// Package tally counts each roster entry's results in its window: a Builder's
-// pull requests at its own tier and its shadows as a candidate, from the
-// index's views over the run records, and a reader's reads, from the studio's
-// tables loaded for the tally's own run, never stored in the index; and each
-// shadow batch, the charter's Builder batches by the run records and the
-// studio's reader batches by its reads (batches.go). It prints the measures
-// and the counts, never the marks, and changes no file.
+// Package tally counts each Builder entry's results in its window, its pull
+// requests at its own tier and its shadows as a candidate, from the index's
+// views over the run records; sums up each reader entry's reads by level, with
+// no window, from the studio's tables read for the tally's own run, never
+// stored in the index, and assesses them against each tier's leader
+// (readers.go); and counts each shadow batch, the charter's Builder batches by
+// the run records and the studio's reader batches by its reads (batches.go).
+// It prints each Builder's counts toward its moves and each reader's
+// assessments, and leaves whether any entry moves to the tier criteria in the
+// studio; it changes no file.
 package tally
 
 import (
@@ -20,13 +23,11 @@ import (
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
-// Moves' counts: a move is met at 5 results, one into the top tier at 10.
+// A Builder's moves' counts: a move is met at 5 results, one into the top
+// tier at 10.
 const (
 	MoveCount    = 5
 	TopMoveCount = 10
-	// HeldToStart is how many highs, medium-highs, and mediums a reader's
-	// window's reads hold between them before its reads count.
-	HeldToStart = 5
 )
 
 // shadowLeft is why a row of the shadows' view is not its ticket's result, the
@@ -97,31 +98,27 @@ func shadowLeftSQL() string {
 
 // Views are the tally's own, temporary on its connection and dropped at its
 // end, over the index's views (ticket.indexSchema) and the tables it loads:
-// windows, each roster entry's from its since; reads and findings, the
-// studio's rows, each read with its own held count and its outcomes mark, each
-// finding with the address of the project's pull request it is matched to
-// (pulls.address, NULL for none), whether its outcome is held, and its
-// reader's entry and day where it counts in that reader's findings by outcome
-// and grade, each empty where it does not; marks, the address of each pull
-// request a read of reads.csv is matched to and whether every read of it
-// carries outcomes yes; temporary, as the tables they read are, so that
-// nothing of them is in the index's file. A pull request's held findings are
-// its distinct held findings by grade, each counted once whichever readers'
-// rows hold it, its medium-lows and lows NULL, not recorded, unless every read
-// of it is marked. window_pulls and window_shadows are the index's rows in
-// their entry's window, each with the reason it is left out ("" where it
-// counts), entries one row per entry over its window, each sum of behaviour
-// lines beside the count of its rows that held none, its medium-lows and lows
-// beside the count of its pull requests that had them not recorded
-// (unrecorded), a shadow's cost and time its ticket's every try's
-// (tries_cost_usd, tries_minutes) on the row of its result, and a reader's
-// count of marked reads; and reader_findings each reader entry's findings in
-// its window by outcome and grade.
+// windows, each roster entry's from its since, a Builder's alone counted by
+// it; findings, the studio's rows, each with the address of the project's pull
+// request it is matched to (pulls.address, NULL for none) and whether its
+// outcome is held; marks, the address of each pull request a read of
+// reads.csv is matched to and whether every read of it carries outcomes yes;
+// temporary, as the tables they read are, so that nothing of them is in the
+// index's file. A pull request's held findings are its distinct held findings
+// by grade, each counted once whichever readers' rows hold it, its
+// medium-lows and lows NULL, not recorded, unless every read of it is marked.
+// window_pulls and window_shadows are the index's rows in their entry's
+// window, each with the reason it is left out ("" where it counts), and
+// entries one row per entry over its window, each sum of behaviour lines
+// beside the count of its rows that held none, its medium-lows and lows beside
+// the count of its pull requests that had them not recorded (unrecorded), and
+// a shadow's cost and time its ticket's every try's (tries_cost_usd,
+// tries_minutes) on the row of its result. The readers' summary is counted in
+// Go (readers.go), with no window.
 var Views = `
 CREATE TEMP TABLE windows (project TEXT, key TEXT, role TEXT, kind TEXT, harness TEXT, model TEXT, effort TEXT, tier INTEGER, since TEXT);
-CREATE TEMP TABLE reads (line INTEGER, day TEXT, pr INTEGER, repo TEXT, reader TEXT, key TEXT, held INTEGER, outcomes INTEGER);
 CREATE TEMP TABLE marks (pr_url TEXT, every INTEGER);
-CREATE TEMP TABLE findings (line INTEGER, pr INTEGER, repo TEXT, pr_url TEXT, finding TEXT, grade TEXT, outcome TEXT, held INTEGER, key TEXT, day TEXT);
+CREATE TEMP TABLE findings (line INTEGER, pr INTEGER, repo TEXT, pr_url TEXT, finding TEXT, grade TEXT, outcome TEXT, held INTEGER);
 CREATE TEMP VIEW pull_request_findings AS
 SELECT p.*,
   (SELECT count(DISTINCT f.finding) FROM findings f WHERE f.pr_url = p.pr_url AND f.held AND f.grade = 'high') AS high,
@@ -156,8 +153,7 @@ SELECT w.key, w.role, w.tier, w.since,
   coalesce(p.behaviour_lines, 0) AS behaviour_lines, coalesce(p.no_lines, 0) AS pull_no_lines,
   coalesce(p.earlier_heads, 0) AS earlier_heads, coalesce(p.unknown_heads, 0) AS unknown_heads,
   coalesce(s.results, 0) AS shadows, coalesce(s.gate_passes, 0) AS gate_passes, coalesce(s.cost_usd, 0) AS shadow_cost, coalesce(s.equivalent, 0) AS shadow_equivalent,
-  coalesce(s.minutes, 0) AS shadow_minutes, coalesce(s.behaviour_lines, 0) AS shadow_lines, coalesce(s.no_lines, 0) AS shadow_no_lines,
-  coalesce(r.reads, 0) AS reads, coalesce(r.held, 0) AS held, coalesce(r.marked, 0) AS marked
+  coalesce(s.minutes, 0) AS shadow_minutes, coalesce(s.behaviour_lines, 0) AS shadow_lines, coalesce(s.no_lines, 0) AS shadow_no_lines
 FROM windows w
 LEFT JOIN (SELECT key, count(*) AS results, sum(state = 'merged') AS merged, sum(state = 'closed') AS closed,
   sum(fix_rounds) AS fix_rounds, count(fix_rounds) AS fix_rounds_over,
@@ -169,22 +165,15 @@ LEFT JOIN (SELECT key, count(*) AS results, sum(state = 'merged') AS merged, sum
 LEFT JOIN (SELECT key, count(*) AS results, sum(coalesce(gate_passed, 0)) AS gate_passes,
   sum(tries_cost_usd) AS cost_usd, sum(tries_equivalent_usd) AS equivalent, sum(tries_minutes) AS minutes, sum(behaviour_lines) AS behaviour_lines,
   sum(behaviour_lines IS NULL) AS no_lines
-  FROM window_shadows WHERE left_out = '' GROUP BY key) s ON s.key = w.key
-LEFT JOIN (SELECT r.key, count(*) AS reads, sum(r.held) AS held, sum(r.outcomes) AS marked
-  FROM reads r JOIN windows w ON w.key = r.key AND r.day >= w.since GROUP BY r.key) r
-  ON r.key = w.key;
-CREATE TEMP VIEW reader_findings AS
-SELECT w.key, f.outcome, f.grade, count(*) AS findings
-FROM windows w JOIN findings f ON f.key = w.key AND f.day >= w.since GROUP BY w.key, f.outcome, f.grade;
+  FROM window_shadows WHERE left_out = '' GROUP BY key) s ON s.key = w.key;
 `
 
 // dropViews takes the tally's own away again before its connection goes
 // back to the index.
 const dropViews = `
-DROP VIEW IF EXISTS temp.reader_findings;
 DROP VIEW IF EXISTS temp.entries; DROP VIEW IF EXISTS temp.window_shadows; DROP VIEW IF EXISTS temp.window_pulls;
 DROP VIEW IF EXISTS temp.pull_request_findings;
-DROP TABLE IF EXISTS temp.findings; DROP TABLE IF EXISTS temp.marks; DROP TABLE IF EXISTS temp.reads; DROP TABLE IF EXISTS temp.windows;
+DROP TABLE IF EXISTS temp.findings; DROP TABLE IF EXISTS temp.marks; DROP TABLE IF EXISTS temp.windows;
 `
 
 // Report is what the tally found, printed and as --json alike.
@@ -199,6 +188,11 @@ type Report struct {
 	StudioCommit  string   `json:"studio_commit"`
 	Uncommitted   []string `json:"uncommitted"`
 	Entries       []Entry  `json:"entries"`
+	// Readers is what the readers' summary says beside each reader entry's
+	// rows: the percentages it assesses, the days its causes and its traced
+	// findings start, the leaders, and its own list of what it left out, none
+	// of which joins LeftOut.
+	Readers ReadersReport `json:"readers"`
 	// Batches are the charter's Builder batches and the studio's reader
 	// batches, each counted with its state, and what no batch holds; none of
 	// it joins LeftOut.
@@ -214,17 +208,20 @@ type Report struct {
 	LeftOut []string `json:"left_out"`
 }
 
-// Entry is one roster entry's tally over its window.
+// Entry is one roster entry's tally: a Builder's over its window, and a
+// reader's summary of its reads by level. Active is the roster's: an entry
+// inactive, or retired at tier 0, takes no work.
 type Entry struct {
-	Key   string `json:"key"`
-	Role  string `json:"role"`
-	Tier  int    `json:"tier"`
-	Since string `json:"since"`
+	Key    string `json:"key"`
+	Role   string `json:"role"`
+	Tier   int    `json:"tier"`
+	Since  string `json:"since"`
+	Active bool   `json:"active"`
 	// A Builder's: its pull requests at its own tier, and its shadows as a
-	// candidate; an Inspector's: its reads.
-	Pulls   *Pulls   `json:"pull_requests,omitempty"`
-	Shadows *Shadows `json:"shadows,omitempty"`
-	Reads   *Reads   `json:"reads,omitempty"`
+	// candidate; an Inspector's: its summary.
+	Pulls   *Pulls         `json:"pull_requests,omitempty"`
+	Shadows *Shadows       `json:"shadows,omitempty"`
+	Reader  *ReaderSummary `json:"reader,omitempty"`
 }
 
 // Count is a kind of result's count and, for each move the entry's tier
@@ -294,23 +291,9 @@ type Shadows struct {
 	LeftOut          []string `json:"left_out"`
 }
 
-// Reads are a reader's reads in its window, and the highs, medium-highs, and
-// mediums they held: they count once those reach HeldToStart. WithOutcomes is
-// how many of them carry outcomes yes, and Findings what it found in its
-// window that carries an outcome, by outcome and then grade, every outcome and
-// grade present.
-type Reads struct {
-	Count
-	Reads        int                       `json:"reads"`
-	Held         int                       `json:"held"`
-	Started      bool                      `json:"started"`
-	WithOutcomes int                       `json:"reads_with_outcomes"`
-	Findings     map[string]map[string]int `json:"findings"`
-}
-
-// moves are the moves an entry at tier makes, by its kind of result: its own
-// tier's results move it either way, one tier, a candidate's into the tier
-// above it alone.
+// moves are the moves a Builder's entry at tier makes, by its kind of result:
+// its own tier's results move it either way, one tier, a candidate's into the
+// tier above it alone. A reader's reads make none.
 func moves(tier, results int, candidate bool) []Move {
 	var out []Move
 	for _, into := range []int{tier + 1, tier - 1} {
@@ -326,9 +309,13 @@ func moves(tier, results int, candidate bool) []Move {
 	return out
 }
 
-// Tally counts the results of every entry of roster, the project's, over its
-// window, on conn, the index's connection, with the readers' tables loaded
-// into it for this run and dropped after. Each row of tables is matched first
+// Tally counts the results of every Builder entry of roster, the project's,
+// over its window, on conn, the index's connection, with the readers'
+// findings loaded into it for this run and dropped after, and sums up every
+// reader entry's reads by level (summarize), assessing its core percentages
+// and those of assess, names --assess takes, putting what that summary says
+// beside its entries in tables' Summary, and refusing a percentage assessed
+// that has no direction. Each row of tables is matched first
 // to the project's pull request it names (Tables.match, pulls.address): by
 // its repo, in any letter case, an address that spells the repository as the
 // row does before one in other letters, and its number; or, where it gives no
@@ -337,7 +324,7 @@ func moves(tier, results int, candidate bool) []Move {
 // than one repository's is taken out of tables, and one whose repo is the
 // repository of none of the project's pull requests of its number marks none
 // and holds its finding for none, each named in tables' LeftOut.
-func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.Roster, tables *Tables) ([]Entry, error) {
+func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.Roster, tables *Tables, assess ...string) ([]Entry, error) {
 	if _, err := conn.ExecContext(ctx, dropViews+Views); err != nil {
 		return nil, fmt.Errorf("the tally's own tables: %w", err)
 	}
@@ -359,30 +346,21 @@ func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.
 			return nil, err
 		}
 	}
-	for _, r := range tables.Reads {
-		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.reads VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.Line, r.Day, r.PR, r.Repo, r.Reader, r.Key.String(), r.Held, r.Outcomes); err != nil {
-			return nil, err
-		}
-	}
 	for address, every := range tables.marks(ps) {
 		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.marks VALUES (?, ?)`, address, every); err != nil {
 			return nil, err
 		}
 	}
 	for _, f := range tables.Findings {
-		key, day := "", ""
-		if f.Counted {
-			key, day = f.Key.String(), f.Day
-		}
 		at := ps.address(f.Repo, f.PR)
-		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, f.Line, f.PR, f.Repo, sql.NullString{String: at, Valid: at != ""},
-			f.Finding, f.Grade, f.Outcome, f.Held, key, day); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO temp.findings VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, f.Line, f.PR, f.Repo, sql.NullString{String: at, Valid: at != ""},
+			f.Finding, f.Grade, f.Outcome, f.Held); err != nil {
 			return nil, err
 		}
 	}
 	rows, err := conn.QueryContext(ctx, `SELECT key, role, tier, since, pulls, merged, closed, fix_rounds, fix_rounds_over, first_tries, high, medium_high, medium,
 		medium_low, low, unrecorded, pull_cost, pull_equivalent, pull_minutes, behaviour_lines, pull_no_lines, earlier_heads, unknown_heads, shadows, gate_passes,
-		shadow_cost, shadow_equivalent, shadow_minutes, shadow_lines, shadow_no_lines, reads, held, marked FROM temp.entries ORDER BY role, key`)
+		shadow_cost, shadow_equivalent, shadow_minutes, shadow_lines, shadow_no_lines FROM temp.entries ORDER BY role, key`)
 	if err != nil {
 		return nil, err
 	}
@@ -391,13 +369,16 @@ func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.
 		var e Entry
 		var p Pulls
 		var s Shadows
-		var r Reads
 		var high, mediumHigh, medium, mediumLow, low, unrecorded int
 		if err := rows.Scan(&e.Key, &e.Role, &e.Tier, &e.Since, &p.Results, &p.Merged, &p.Closed, &p.FixRounds, &p.FixRoundsOver, &p.FirstTries, &high, &mediumHigh, &medium,
 			&mediumLow, &low, &unrecorded, &p.CostUSD, &p.EquivalentUSD, &p.Minutes, &p.BehaviourLines, &p.NoBehaviourLines, &p.EarlierHeads, &p.UnknownHeads, &s.Results, &s.GatePasses,
-			&s.CostUSD, &s.EquivalentUSD, &s.Minutes, &s.BehaviourLines, &s.NoBehaviourLines, &r.Reads, &r.Held, &r.WithOutcomes); err != nil {
+			&s.CostUSD, &s.EquivalentUSD, &s.Minutes, &s.BehaviourLines, &s.NoBehaviourLines); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if k, err := config.ParseKey(e.Key); err == nil {
+			listedEntry, _ := roster.Find(k)
+			e.Active = listedEntry.Active
 		}
 		switch e.Role {
 		case config.RoleBuilder:
@@ -406,56 +387,17 @@ func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.
 			p.LeftOut, s.LeftOut, s.Unknown = []string{}, []string{}, []string{}
 			e.Pulls, e.Shadows = &p, &s
 		case config.RoleInspector:
-			r.Started = r.Held >= HeldToStart
-			if r.Started {
-				r.Results = r.Reads
-			}
-			r.Moves = moves(e.Tier, r.Results, false)
-			r.Findings = map[string]map[string]int{}
-			for _, outcome := range Outcomes {
-				r.Findings[outcome] = map[string]int{}
-				for _, grade := range Severities {
-					r.Findings[outcome][grade] = 0
-				}
-			}
-			e.Reads = &r
+			e.Reader = &ReaderSummary{Levels: []ReaderLevel{}}
 		}
 		out = append(out, e)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if err := byOutcome(ctx, conn, out); err != nil {
+	if tables.Summary, err = summarize(out, tables, ps, assess); err != nil {
 		return nil, err
 	}
 	return out, named(ctx, conn, out)
-}
-
-// byOutcome fills each reader entry's findings in its window by outcome and
-// grade.
-func byOutcome(ctx context.Context, conn *sql.Conn, entries []Entry) error {
-	at := map[string]*Reads{}
-	for i := range entries {
-		if entries[i].Reads != nil {
-			at[entries[i].Key] = entries[i].Reads
-		}
-	}
-	rows, err := conn.QueryContext(ctx, `SELECT key, outcome, grade, findings FROM temp.reader_findings`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key, outcome, grade string
-		var n int
-		if err := rows.Scan(&key, &outcome, &grade, &n); err != nil {
-			return err
-		}
-		if r := at[key]; r != nil && r.Findings[outcome] != nil {
-			r.Findings[outcome][grade] = n
-		}
-	}
-	return rows.Err()
 }
 
 // named fills each Builder entry's lists: the pull requests and shadows in its

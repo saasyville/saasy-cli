@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -236,18 +237,18 @@ func entry(t *testing.T, entries []Entry, key string) Entry {
 // shadows as a candidate: one as its real run counted, one skewed left out
 // and named, one from before version 5 counted and named unknown, a swapped
 // one left out, and one tried twice, its last try the result, the first left
-// out and named and its cost counted. Astra's reader at tier 4: ten reads in
-// its window holding five highs, medium-highs, and mediums by their own rows,
-// so its count started, and its 10 results meet the 10 into tier 5. Fable's
-// at tier 5: three reads holding two, not started. The Opus pair: at max one
-// read holding three, at xhigh a read and a round's holding two, each by its
-// own row. Two rows of no entry's effort and the rows of pull requests 6+7
-// left out and named; a reader's name the table lacks refused, naming its
-// row; and a table missing a column the tally reads refused, naming it. The
-// tables hold none of the outcome columns, and read as before: every finding
-// held, each pull request's medium-lows and lows not recorded, which the
-// Builder's printout says, and no reader's read marked or finding counted by
-// outcome.
+// out and named and its cost counted. Each reader's reads at level 3, their
+// risk_level, with no window and no move: Astra's eleven, the one before its
+// since among them, ten of Opus's builds, another family's, and one of no
+// build; Fable's three, of its own family's; Opus's at max one; and at xhigh
+// one, its round's read, of no round column, being the same read and named in
+// the summary's own list. Two rows of no entry's effort and the rows of pull
+// requests 6+7 left out and named; a reader's name the table lacks named and
+// left out of that reader's counts; and a table missing a column the tally
+// reads refused, naming it. The tables hold none of the outcome columns, and
+// read as before: every finding held, each pull request's medium-lows and lows
+// not recorded, which the Builder's printout says, and no reader's metric
+// resting on findings counting a read, nor any finding counted by outcome.
 func TestTheTallyCountsEachEntrysReadsAndResults(t *testing.T) {
 	ix, studio := fixture(t, readsCSV(), findingsCSV())
 	tables, err := readTables(studio)
@@ -288,26 +289,41 @@ func TestTheTallyCountsEachEntrysReadsAndResults(t *testing.T) {
 		t.Errorf("Opus's shadows named: %q, %q", s.LeftOut, s.Unknown)
 	}
 	for _, c := range []struct {
-		key, moves        string
-		reads, held, done int
+		key                               string
+		reads, own, other, noBuild, recon int
 	}{
-		{astra, "[{5 10 true} {3 5 true}]", 10, 5, 10},
-		{fable, "[{4 5 false}]", 3, 2, 0},
-		{opusMax, "[{4 5 false}]", 1, 3, 0},
-		{opusXhigh, "[{5 10 false} {3 5 false}]", 2, 2, 0},
+		{astra, 11, 0, 10, 1, 11},
+		{fable, 3, 3, 0, 0, 3},
+		{opusMax, 1, 1, 0, 0, 1},
+		{opusXhigh, 1, 1, 0, 0, 1},
 	} {
-		r := entry(t, entries, c.key).Reads
-		if r == nil || r.Reads != c.reads || r.Held != c.held || r.Started != (c.done > 0) || r.Results != c.done || fmt.Sprint(r.Moves) != c.moves {
-			t.Errorf("%s's reads: %+v", c.key, r)
+		r := entry(t, entries, c.key).Reader
+		if r == nil || len(r.Levels) != 1 {
+			t.Errorf("%s's summary: %+v", c.key, r)
+			continue
 		}
-		if r != nil && (r.WithOutcomes != 0 || found(r.Findings) != "") {
-			t.Errorf("%s's reads with outcomes and findings by outcome, from tables without them: %d, %q", c.key, r.WithOutcomes, found(r.Findings))
+		l := r.Levels[0]
+		if l.Level != 3 || l.Every.Reads != c.reads || l.Own.Reads != c.own || l.Other.Reads != c.other || l.NoBuild != c.noBuild || l.NoMaker != 0 {
+			t.Errorf("%s's level: %+v", c.key, l)
 		}
+		recall, falses := l.Every.Percentages[RecallHighToMedium], l.Every.Percentages[FalseFindings]
+		if recall.Of != 0 || recall.LeftOut != c.recon || recall.From != "" || falses.Of != 0 || falses.LeftOut != c.recon || found(l.Findings) != "" {
+			t.Errorf("%s's metrics, from tables without outcomes or causes: %+v, %+v, found %q", c.key, recall, falses, found(l.Findings))
+		}
+	}
+	if want := []omission{{file: ReadsFile, line: 20, why: sameRead, other: 19}}; !slices.Equal(tables.Summary.omitted, want) || len(tables.Summary.LeftOut) != 1 {
+		t.Errorf("the summary's own list %+v, %q; want %+v", tables.Summary.omitted, tables.Summary.LeftOut, want)
 	}
 	var printed strings.Builder
 	printReport(&printed, cli.Palette{}, &Report{Entries: entries})
 	if !strings.Contains(printed.String(), "held 2 high, 1 medium-high, 5 medium, medium-low and low not recorded; $6.00") {
 		t.Errorf("Opus's pull requests, printed:\n%s", printed.String())
+	}
+	for _, key := range []string{astra, fable, opusMax, opusXhigh} {
+		block, _, _ := strings.Cut(printed.String()[strings.Index(printed.String(), "\n"+key+"  "):], "\n\n")
+		if strings.Contains(block, "window") || strings.Contains(block, "held") || strings.Contains(block, "move") || strings.Contains(block, "results") {
+			t.Errorf("%s's summary, printed with a window, a held count, or a move:\n%s", key, block)
+		}
 	}
 	if left := strings.Join(tables.LeftOut, "\n"); len(tables.LeftOut) != 4 || !strings.Contains(left, ReadsFile+` row 16: effort "session" places the read in no entry`) ||
 		!strings.Contains(left, ReadsFile+` row 17: effort "" places the read in no entry`) || !strings.Contains(left, ReadsFile+` row 21: pr "6+7" is no pull request's number`) ||
@@ -322,8 +338,9 @@ func TestTheTallyCountsEachEntrysReadsAndResults(t *testing.T) {
 	}
 
 	_, studio = fixture(t, strings.Replace(readsCSV(), ",fable-5.1,", ",gemini-3,", 1), findingsCSV())
-	if _, err := readTables(studio); err == nil || !strings.Contains(err.Error(), ReadsFile+`, row 13: reader "gemini-3" is not a name the tally knows (astra, astra-6.3, fable-5.1, opus-5.5, sonnet-5.5)`) {
-		t.Errorf("a reader's name the table lacks: %v", err)
+	if unknown, err := readTables(studio); err != nil || !names(unknown.LeftOut, ReadsFile, 13, `"gemini-3"`, "not a name the tally knows", "still another reader") ||
+		len(unknown.Reads) != len(tables.Reads)-1 {
+		t.Errorf("a reader's name the table lacks: %v, %q", err, unknown.LeftOut)
 	}
 	_, studio = fixture(t, readsCSV(), "pr,reader,severity,held\n1,astra,high,yes\n")
 	if _, err := readTables(studio); err == nil || !strings.Contains(err.Error(), "the studio's "+FindingsFile+" has no finding column; the tally reads pr, finding, grade by name") {
@@ -399,13 +416,13 @@ func words(s string) string { return strings.Join(strings.Fields(s), " ") }
 // counted read marked and a read of effort session not, so not recorded. The
 // Builder's sums say on how many its medium-lows and lows were not recorded,
 // in the printout and the JSON. Each reader prints its findings by outcome
-// and grade over its window and how many of its window's reads carry outcomes
-// yes, from the rows it found with an outcome and a day in the window: a row
-// found not, one with an empty outcome, and one dated before the window not
-// counted; one with an outcome and no day, or a time that is no day, and one
-// of effort session left out and named; the count's start from reads.csv's
-// held counts unchanged. A row with an outcome and a reader's name the table
-// lacks is refused.
+// and grade at its reads' level, 3, from the rows it found with an outcome: a
+// row found not and one with an empty outcome not counted; one dated before
+// its since counted, as a reader has no window; one with an outcome and no
+// day, or a time that is no day, and one of effort session left out and
+// named; and pull request 3's, of which reads.csv holds no read, named in the
+// summary's own list as of no read. A row with an outcome and a reader's name
+// the table lacks is named, and left out of that reader's counts.
 func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
 	var reads strings.Builder
 	reads.WriteString("pr,ticket,risk_level,read_kind,reader,tier,effort,found_h,found_m,found_l,held_h,held_m,held_l,unique_hm,tokens,minutes,audit,date,found_mh,found_ml,held_mh,held_ml,outcomes\n")
@@ -475,20 +492,23 @@ func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
 		t.Errorf("Opus's pull requests: %+v", p)
 	}
 	for _, c := range []struct {
-		key, found, moves                  string
-		reads, held, withOutcomes, results int
+		key, found string
+		reads      int
 	}{
-		{astra, "fixed high 1, fixed low 3, dropped medium 1, dropped medium-low 1, dropped low 1, wrong high 1, wrong medium-high 1, wrong low 1, intentional medium-high 1",
-			"[{5 10 false} {3 5 false}]", 4, 5, 3, 4},
-		{fable, "fixed low 1, backlog medium 1, wrong high 1", "[{4 5 false}]", 1, 1, 1, 0},
-		{opusXhigh, "intentional high 1", "[{5 10 false} {3 5 false}]", 1, 1, 0, 0},
-		{opusMax, "", "[{4 5 false}]", 0, 0, 0, 0},
+		{astra, "fixed high 2, fixed low 3, dropped medium-low 1, wrong high 1, wrong medium-high 1, wrong low 1, intentional medium-high 1", 5},
+		{fable, "fixed low 1, backlog medium 1, wrong high 1", 1},
+		{opusXhigh, "intentional high 1", 1},
 	} {
-		r := entry(t, entries, c.key).Reads
-		if r == nil || found(r.Findings) != c.found || r.Reads != c.reads || r.Held != c.held || r.WithOutcomes != c.withOutcomes || r.Results != c.results ||
-			r.Started != (c.results > 0) || fmt.Sprint(r.Moves) != c.moves {
-			t.Errorf("%s's reads: %+v, found %q", c.key, r, found(r.Findings))
+		r := entry(t, entries, c.key).Reader
+		if r == nil || len(r.Levels) != 1 || r.Levels[0].Level != 3 || found(r.Levels[0].Findings) != c.found || r.Levels[0].Every.Reads != c.reads {
+			t.Errorf("%s's summary: %+v", c.key, r)
 		}
+	}
+	if r := entry(t, entries, opusMax).Reader; r == nil || len(r.Levels) != 0 {
+		t.Errorf("Opus's at max, of no read: %+v", r)
+	}
+	if want := []omission{{file: FindingsFile, line: 24, why: noRead}, {file: FindingsFile, line: 27, why: noRead}}; !slices.Equal(tables.Summary.omitted, want) {
+		t.Errorf("the summary's own list %+v; want %+v", tables.Summary.omitted, want)
 	}
 	notByOutcome := "so it is left out of its reader's findings by outcome and grade alone"
 	if left := strings.Join(tables.LeftOut, "\n"); left != strings.Join([]string{
@@ -506,28 +526,28 @@ func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
 	if !strings.Contains(words(printed.String()), "held 2 high, 0 medium-high, 3 medium, 1 medium-low, 1 low (not recorded on 3 of the 4); $4.00") {
 		t.Errorf("Opus's pull requests, printed:\n%s", printed.String())
 	}
-	block := printed.String()[strings.Index(printed.String(), astra):]
-	block, _, _ = strings.Cut(strings.TrimRight(block, "\n"), "\n\n")
-	if lines := strings.Split(block, "\n"); len(lines) != 9 || words(strings.Join(lines[1:], "\n")) != words(`reads 4, holding 5 highs, medium-highs, and mediums: the count started
-		outcomes 3 of the 4 reads carry outcomes yes; what it found in its window, by outcome:
-		fixed 1 high, 0 medium-high, 0 medium, 0 medium-low, 3 low
+	block := printed.String()[strings.Index(printed.String(), "\n"+astra+"  tier "):]
+	block, _, _ = strings.Cut(strings.TrimLeft(block, "\n"), "\n\n")
+	if _, outcomes, _ := strings.Cut(block, "\n  outcomes "); words(outcomes) != words(`what it found at level 3, by outcome:
+		fixed 2 high, 0 medium-high, 0 medium, 0 medium-low, 3 low
 		backlog 0 high, 0 medium-high, 0 medium, 0 medium-low, 0 low
-		dropped 0 high, 0 medium-high, 1 medium, 1 medium-low, 1 low
+		dropped 0 high, 0 medium-high, 0 medium, 1 medium-low, 0 low
 		wrong 1 high, 1 medium-high, 0 medium, 0 medium-low, 1 low
-		intentional 0 high, 1 medium-high, 0 medium, 0 medium-low, 0 low
-		count 4 results: 4 of 10 for a move into tier 5; 4 of 5 for a move into tier 3`) {
-		t.Errorf("Astra's reads, printed:\n%s", block)
+		intentional 0 high, 1 medium-high, 0 medium, 0 medium-low, 0 low`) || !strings.Contains(block, "\n  level 3\n  every read     5 reads\n") {
+		t.Errorf("Astra's summary, printed:\n%s", block)
 	}
 	pulls, _ := json.Marshal(p)
-	reader, _ := json.Marshal(entry(t, entries, astra).Reads)
+	reader, _ := json.Marshal(entry(t, entries, astra).Reader)
 	if !strings.Contains(string(pulls), `"held":{"high":2,"low":1,"medium":3,"medium-high":0,"medium-low":1,"not-recorded":3}`) ||
-		!strings.Contains(string(reader), `"reads_with_outcomes":3,"findings":{"backlog":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},`) {
+		!strings.Contains(string(reader), `"own_past":"not yet counted","findings":{"backlog":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},`) {
 		t.Errorf("the JSON: %s\n%s", pulls, reader)
 	}
 
-	refused := strings.Replace(findings, ",fable-5.1,high,yes,wrong,", ",gemini-3,high,yes,wrong,", 1)
-	if _, err := readTables(studioOf(t, reads.String(), refused)); err == nil || !strings.Contains(err.Error(), "the studio's "+FindingsFile+`, row 5: reader "gemini-3" is not a name the tally knows (astra, astra-6.3, fable-5.1, opus-5.5, sonnet-5.5)`) {
-		t.Errorf("a row with an outcome and a reader's name the table lacks: %v", err)
+	unknown := strings.Replace(findings, ",fable-5.1,high,yes,wrong,", ",gemini-3,high,yes,wrong,", 1)
+	named, err := readTables(studioOf(t, reads.String(), unknown))
+	if err != nil || !names(named.LeftOut, FindingsFile, 5, `"gemini-3"`, "not a name the tally knows", "left out of its reader's findings by outcome and grade alone") ||
+		named.Findings[3].Line != 5 || named.Findings[3].Counted || named.Findings[3].Held {
+		t.Errorf("a row with an outcome and a reader's name the table lacks: %v, %q", err, named.LeftOut)
 	}
 }
 
@@ -537,13 +557,14 @@ func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
 // held low is recorded; of its findings on 2, each found with an outcome, the
 // fixed high and the backlog low are held for 2, and the wrong medium is not.
 // Neither its read nor its findings count for any reader's entry, Fable's at
-// high, of the same harness and effort, among them. The tally names them as
-// of no roster entry: TestTheTallyNamesSonnetsReadAndFindingAsOfNoRosterEntry.
+// high, of the same harness and effort, among them, in the readers' summary
+// at their level. The tally names them as of no roster entry:
+// TestTheTallyNamesSonnetsReadAndFindingAsOfNoRosterEntry.
 func TestSonnetsReadAndFindingsCountForTheirPullRequestAlone(t *testing.T) {
 	const sonnet = "inspector;review;claudecode;claude-sonnet-5-5;high"
-	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes\n" +
-		"1,astra,max,2026-10-11,1,0,0,yes\n" +
-		"2,sonnet-5.5,high,2026-10-12,1,0,1,yes\n"
+	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes,risk_level\n" +
+		"1,astra,max,2026-10-11,1,0,0,yes,3\n" +
+		"2,sonnet-5.5,high,2026-10-12,1,0,1,yes,3\n"
 	findings := "pr,finding,grade,reader,effort,found,outcome,date\n" +
 		"1,the lock is dropped,high,astra,max,yes,fixed,2026-10-11\n" +
 		"2,a race,high,sonnet-5.5,high,yes,fixed,2026-10-12\n" +
@@ -553,8 +574,8 @@ func TestSonnetsReadAndFindingsCountForTheirPullRequestAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sonnet's rows refused: %v", err)
 	}
-	if len(tables.Reads) != 2 || tables.Reads[1].Reader != "sonnet-5.5" || tables.Reads[1].Key.String() != sonnet || tables.Reads[1].PR != 2 || tables.Reads[1].Held != 2 ||
-		!tables.Reads[1].Outcomes || !tables.Marked[2] || len(tables.LeftOut) != 0 {
+	if len(tables.Reads) != 2 || tables.Reads[1].Reader != "sonnet-5.5" || tables.Reads[1].Key.String() != sonnet || tables.Reads[1].PR != 2 ||
+		!tables.Marked[2] || len(tables.LeftOut) != 0 {
 		t.Errorf("the reads %+v, the marks %v, left out %q", tables.Reads, tables.Marked, tables.LeftOut)
 	}
 	if len(tables.Findings) != 4 {
@@ -577,17 +598,13 @@ func TestSonnetsReadAndFindingsCountForTheirPullRequestAlone(t *testing.T) {
 	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 2 || fmt.Sprint(p.Held) != "map[high:2 low:1 medium:0 medium-high:0 medium-low:0 not-recorded:0]" {
 		t.Errorf("Opus's pull requests: %+v", p)
 	}
-	for _, c := range []struct {
-		key, found                string
-		reads, held, withOutcomes int
-	}{
-		{astra, "fixed high 1", 1, 1, 1},
-		{fable, "", 0, 0, 0},
-		{opusMax, "", 0, 0, 0},
-		{opusXhigh, "", 0, 0, 0},
-	} {
-		if r := entry(t, entries, c.key).Reads; r == nil || r.Reads != c.reads || r.Held != c.held || r.WithOutcomes != c.withOutcomes || found(r.Findings) != c.found {
-			t.Errorf("%s's reads: %+v", c.key, r)
+	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != 1 || found(r.Levels[0].Findings) != "fixed high 1" ||
+		r.Levels[0].Every.Percentages[RecallHighToMedium].LeftOut != 0 {
+		t.Errorf("Astra's summary: %+v", r)
+	}
+	for _, key := range []string{fable, opusMax, opusXhigh} {
+		if r := entry(t, entries, key).Reader; r == nil || len(r.Levels) != 0 {
+			t.Errorf("%s's summary: %+v", key, r)
 		}
 	}
 	for _, e := range entries {
@@ -598,7 +615,8 @@ func TestSonnetsReadAndFindingsCountForTheirPullRequestAlone(t *testing.T) {
 }
 
 // The command's help names each outcome and which are held, the read's mark,
-// the five grades, and "not recorded".
+// the five grades, "not recorded", and a reader's findings by outcome and
+// grade at each level.
 func TestTheTallysHelpNamesEachOutcome(t *testing.T) {
 	root := &cobra.Command{Use: "saasy"}
 	RegisterCommands(root, &cli.Output{})
@@ -610,7 +628,7 @@ func TestTheTallysHelpNamesEachOutcome(t *testing.T) {
 	for _, want := range []string{"each with its outcome", "fixed, backlog, and dropped are held, and so is an empty outcome", "wrong and intentional are not held, and are left out of every held count",
 		"any other outcome leaves its row out, named", "(high, medium-high, medium, medium-low, and low)", `its medium-lows and lows "not recorded", which is not 0`,
 		"every read of it carries outcomes yes, the read's mark that its findings at every grade were written with their outcomes",
-		"a reader prints how many carry outcomes yes and the findings it found in its window by outcome and grade"} {
+		"at each level", "by outcome and grade", "(found yes) with an outcome"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
 		}
@@ -618,7 +636,8 @@ func TestTheTallysHelpNamesEachOutcome(t *testing.T) {
 }
 
 // The readers' rows are read from the studio's results/reviewers/, and the
-// command's help names them, and the marks, by their paths in the studio.
+// command's help names them, and the tier criteria's page it never reads, by
+// their paths in the studio.
 func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
 	studio := t.TempDir()
 	for rel, text := range map[string]string{"results/reviewers/reads.csv": readsCSV(), "results/reviewers/findings.csv": findingsCSV()} {
@@ -647,11 +666,13 @@ func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
 		"of the studio named by --studio (results/reviewers/reads.csv and results/reviewers/findings.csv, as\nthey stand)",
 		"\n\nresults/reviewers/findings.csv holds every finding at every grade (high, medium-high,\n",
 		"unless it has a read in\nresults/reviewers/reads.csv and every read of it carries outcomes yes",
-		"not the marks, which live with the tier\ncriteria in the studio's blueprints/criteria/tiers.md, while the rows it\nreads stay in results/reviewers/. It changes no file;",
 	} {
 		if !strings.Contains(cmd.Long, want) {
 			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
 		}
+	}
+	if help := words(cmd.Long); !holds(help, "the tier criteria in the studio's blueprints/criteria/tiers.md", "never reads", "stay in results/reviewers/.", "It changes no file") {
+		t.Errorf("the help names not the tier criteria's page or the rows' folder:\n%s", cmd.Long)
 	}
 }
 

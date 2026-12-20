@@ -32,7 +32,7 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-10-22-the-architects-settings-proof-in-the-code.md` | How the Architect's settings are proven to load, and what of the harness's local file a start refuses | 2026-10-22 | intact |
 | `2026-10-24-sealing-the-credentials-folder.md` | How the credentials folder is sealed, locked, and cleared of saasy's own leftovers | 2026-10-24 | intact |
 | `2026-10-25-the-codes-interfaces.md` | Which interface types the code has, and which it does not | 2026-10-25 | intact |
-| `2026-10-27-the-run-index-and-its-migrations.md` | How the records are migrated, and how the index is versioned, built, and given its views | 2026-10-27 | intact |
+| `2026-10-27-the-run-index-and-its-migrations.md` | How the records are migrated, and how the index is versioned, built, and given its views | 2026-10-27 | revised |
 | `2026-10-30-shadow-runs-in-the-code.md` | How a shadow run is kept apart from its real run, judged, fingerprinted, and held to the account's usage | 2026-10-30 | intact |
 | `2026-11-07-markdown-and-front-matter-in-the-code.md` | How Markdown and front matter are read: one package over goldmark, and a strict parser of saasy's own | 2026-11-07 | intact |
 | `2026-11-07-one-fingerprint-function.md` | One function computes a living spec statement's fingerprint | 2026-11-07 | intact |
@@ -44,3 +44,4 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-11-24-a-sync-job-is-a-function-of-its-own.md` | A studio sync job is a function of its own, and the layout's home keeps the gotchas' two names | 2026-11-24 | intact |
 | `2026-12-02-the-launch-checks-socks-route-and-credentials-in-the-code.md` | How a launch's boundary check asks each SOCKS route for a host off the list and lists the credentials folder, and what each of its probes holds on | 2026-12-02 | intact |
 | `2026-12-15-the-tested-codex-version-in-one-place.md` | The Codex version saasy is tested on is written in one place, the pin's constant | 2026-12-15 | intact |
+| `2026-12-19-the-readers-summary-counted-in-go.md` | The readers' summary is counted in Go over the studio's rows, and a reader's name the table lacks is named | 2026-12-19 | intact |

@@ -35,7 +35,8 @@ type Reader struct {
 }
 
 // Readers is the one table of the readers' names the studio's tables hold: a
-// name it lacks is refused, naming its row.
+// row of a name it lacks is left out of that reader's counts and named, and
+// such a read of a pull request is still another reader of its read.
 var Readers = map[string]Reader{
 	"opus-5.5":   {config.VendorClaudeCode, "claude-opus-5-5"},
 	"astra":      {config.VendorCodex, "gpt-6-astra"},
@@ -62,16 +63,19 @@ var (
 
 // The tables' columns the tally reads, by name, as the studio keeps them: a
 // read's day, pull request, reader and effort, and its held highs,
-// medium-highs, and mediums, which a reader's count starts at; a finding's
-// pull request, text, and grade. A table without the others it reads reads as
+// medium-highs, and mediums, a cell no count leaving it out; a finding's pull
+// request, text, and grade. A table without the others it reads reads as
 // before, each cell of them empty: either table's repo, the repository its
 // pull request is of, which a project of more than one repository needs, as
-// each numbers its pull requests from 1; a read's outcomes, yes where its
-// findings at every grade were written with their outcomes; a finding's
-// reader, effort, found, yes where that reader found it, outcome, and date,
-// its read's day; and a read's batch, the from of the reader batch it was
-// read under, with its read_kind and round, which that batch judges it by
-// (BatchMark).
+// each numbers its pull requests from 1, and round, 1, 2, and on, or grade
+// for a finding a grade added; a read's outcomes, yes where its findings at
+// every grade were written with their outcomes, and risk_level, its pull
+// request's level; a finding's reader, effort, found, yes where that reader
+// found it, outcome, date, its read's day, cause, why it was there,
+// traced_to, the pull request an earlier-code finding is traced to, and
+// run_only, yes where it could only show when the code ran; and a read's
+// batch, the from of the reader batch it was read under, with its read_kind
+// and round, which that batch judges it by (BatchMark).
 var (
 	readColumns    = []string{"pr", "reader", "effort", "date", "held_h", "held_mh", "held_m"}
 	findingColumns = []string{"pr", "finding", "grade"}
@@ -87,21 +91,21 @@ const (
 )
 
 // Read is one row of reads.csv: a reader's read of a pull request on a day,
-// a first read, a fix's, a round's, or a data read alike, and the highs,
-// medium-highs, and mediums it held, from its own row; Outcomes whether it
-// carries outcomes yes. Repo is the row's repo as written, its pull request's
-// repository, "" where it gives none. Mark is what the row holds for the
-// reader batch its batch names, nil where its batch is empty.
+// the studio's own (studioDay), a first read, a fix's, a round's, or a data
+// read alike. Repo is the row's repo as written, its pull request's
+// repository, "" where it gives none, and Round its round as written; its
+// outcomes mark and its risk_level are its pull request's, kept by
+// Tables.Marked, Tables.MarkedIn, and Tables.readers. Mark is what the row
+// holds for the reader batch its batch names, nil where its batch is empty.
 type Read struct {
-	Line     int
-	Day      string
-	PR       int
-	Repo     string
-	Reader   string
-	Key      config.Key
-	Held     int
-	Outcomes bool
-	Mark     *BatchMark
+	Line   int
+	Day    string
+	PR     int
+	Repo   string
+	Round  string
+	Reader string
+	Key    config.Key
+	Mark   *BatchMark
 }
 
 // BatchMark is what a read marked with a reader batch holds for it: Batch,
@@ -116,23 +120,36 @@ type BatchMark struct {
 
 // Finding is one row of findings.csv: a finding on a pull request at its
 // grade, held or not, one row for each reader of the pull request, Held
-// whether its outcome is. Counted is whether the row counts in its reader's
-// findings by outcome and grade: found by it, with an outcome, a day (Day),
-// and an effort that places it in an entry (Key). Repo is as a Read's.
-// uncounted is why a row found with an outcome is not Counted, "" for none,
-// and unmatched whether Tally found its repo the repository of none of the
-// project's pull requests of its number.
+// whether its outcome is, and Found whether its row says that reader, Reader
+// and Effort as written, found it. Counted is whether the row counts in its
+// reader's findings by outcome and grade: found by it, with an outcome, a
+// day, and a reader's name and an effort that place it in an entry (Key).
+// Day is its date's day, the studio's own (studioDay), "" where it is no day.
+// Repo is as a Read's, and Round and TracedTo are as written; RunOnly is
+// whether its run_only is yes. cause is its cause cell's (causeOf), and
+// graded whether its round is grade, a finding a grade added, which counts in
+// no reader's summary. uncounted is why a row found with an outcome is not
+// Counted, "" for none, and unmatched whether Tally found its repo the
+// repository of none of the project's pull requests of its number.
 type Finding struct {
 	Line      int
 	PR        int
 	Repo      string
+	Round     string
 	Finding   string
 	Grade     string
 	Outcome   string
 	Held      bool
+	Reader    string
+	Effort    string
+	Found     bool
+	TracedTo  string
+	RunOnly   bool
 	Counted   bool
 	Key       config.Key
 	Day       string
+	cause     cause
+	graded    bool
 	uncounted string
 	unmatched bool
 }
@@ -162,14 +179,30 @@ func (f Finding) uncountedName() string {
 // marking are the rows Marked and MarkedIn are of, each by its line, its
 // repo, and its number: Tally names each that gives no repo where its number
 // is more than one repository's, taking the number out of Marked, and each
-// whose repo matches none (Tables.match).
+// whose repo matches none (Tables.match). readers are the same rows, kept
+// apart from Reads, which the reader batches count: each the other reader of
+// its pull request's reads of its round, whatever leaves it out of its own
+// counts. Summary is what Tally's readers' summary says beside its entries.
 type Tables struct {
 	Reads    []Read
 	Findings []Finding
 	Marked   map[int]bool
 	MarkedIn map[RepoPR]bool
 	LeftOut  []string
+	Summary  ReadersReport
 	marking  []marker
+	readers  []readRow
+}
+
+// readRow is a row of reads.csv whose pr is a positive number, counted for
+// its reader or left out of its own counts: its line, pull request, round,
+// reader's name, and effort as written, its risk_level as a level, 0 for
+// none, and whether it carries outcomes yes.
+type readRow struct {
+	line, pr                    int
+	repo, round, reader, effort string
+	level                       int
+	outcomes                    bool
 }
 
 // RepoPR is a pull request as a row names it with its repo: the repository's
@@ -181,10 +214,16 @@ type RepoPR struct {
 }
 
 // marker is a row of reads.csv that marks a pull request, by its line, and
-// the repo and number it names it by, its repo "" where it gives none.
+// the repo and number it names it by, its repo "" where it gives none. A row
+// whose reader's name Readers lacks (unknown) keeps that name, reader, and,
+// in named, the index in Tables.LeftOut of its name, which says it is still
+// another reader of its read until Tables.match finds whose pull request it
+// is cannot be told.
 type marker struct {
-	line, pr int
-	repo     string
+	line, pr     int
+	repo, reader string
+	unknown      bool
+	named        int
 }
 
 // mark puts a row's outcomes mark on the pull request at: yes while every
@@ -235,21 +274,22 @@ func table(root *os.Root, rel string, need []string) ([]map[string]string, error
 }
 
 // readTables reads reads.csv and findings.csv from the studio's folder, as
-// they stand, by the columns the tally reads. A read's reader's name Readers
-// lacks refuses them, naming its row, and so does a finding's that carries an
-// outcome; a read whose effort places it in no entry, and a row whose pull
+// they stand, by the columns the tally reads. A read whose reader's name
+// Readers lacks or whose effort places it in no entry, and a row whose pull
 // request, date, or held count cannot be read (a pull request written 6+7
-// among them), or whose grade or outcome is none, is left out and named. A
-// held count's empty cell is 0, as the older rows leave the medium-highs'
-// empty. A finding its reader found with an outcome, whose effort places it
-// in no entry or whose date is no day, is left out of its reader's findings
-// by outcome and grade, and named as left out of them alone, held or not as
-// its outcome says: Tally, which matches each row to one of the project's
-// pull requests by its repo and number, takes that name away where it takes
-// the row out, and drops its alone where the row's repo matches none, which
-// holds the finding for none (Tables.match). A read not left out whose batch
-// is set keeps what its reader batch judges it by (BatchMark); a row left out
-// keeps its own name, and no batch counts it.
+// among them), or whose grade or outcome is none, is left out and named; a
+// read left out whose pr is a positive number is still another reader of its
+// read. A held count's empty cell is 0, as the older rows leave the
+// medium-highs' empty. A finding its reader found with an outcome, whose reader's name
+// Readers lacks, whose effort places it in no entry, or whose date is no day,
+// is left out of its reader's findings by outcome and grade, and named as left
+// out of them alone, held or not as its outcome says: Tally, which matches
+// each row to one of the project's pull requests by its repo and number,
+// takes that name away where it takes the row out, and drops its alone where
+// the row's repo matches none, which holds the finding for none
+// (Tables.match). A read not left out whose batch is set keeps what its reader
+// batch judges it by (BatchMark); a row left out keeps its own name, and no
+// batch counts it.
 func readTables(studio string) (*Tables, error) {
 	root, err := os.OpenRoot(studio)
 	if err != nil {
@@ -270,44 +310,41 @@ func readTables(studio string) (*Tables, error) {
 	}
 	for i, row := range reads {
 		line := i + 2
-		r, ok := Readers[row["reader"]]
-		if !ok {
-			return nil, unknownReader(ReadsFile, line, row["reader"])
-		}
+		r, known := Readers[row["reader"]]
 		pr, perr := strconv.Atoi(row["pr"])
-		repo, marked := row["repo"], row["outcomes"] == "yes"
-		if perr == nil && pr > 0 {
+		repo, marked, numbered := row["repo"], row["outcomes"] == "yes", perr == nil && pr > 0
+		if numbered {
 			if repo == "" {
 				mark(t.Marked, pr, marked)
 			} else {
 				mark(t.MarkedIn, RepoPR{repo, pr}, marked)
 			}
-			t.marking = append(t.marking, marker{line, pr, repo})
+			// The name of a reader Readers lacks takes the next place in
+			// LeftOut, below, whatever else the row lacks.
+			t.marking = append(t.marking, marker{line: line, pr: pr, repo: repo, reader: row["reader"], unknown: !known, named: len(t.LeftOut)})
+			t.readers = append(t.readers, readRow{line: line, pr: pr, repo: repo, round: row["round"], reader: row["reader"], effort: row["effort"], level: levelOf(row["risk_level"]), outcomes: marked})
 		}
-		day, derr := dayOf(row["date"])
-		held, bad := 0, ""
+		dated := isDay(row["date"])
+		bad := ""
 		for _, name := range []string{"held_h", "held_mh", "held_m"} {
-			n, err := strconv.Atoi(row[name])
-			switch {
-			case row[name] == "":
-			case err != nil || n < 0:
+			if n, err := strconv.Atoi(row[name]); row[name] != "" && (err != nil || n < 0) {
 				bad = name
-			default:
-				held += n
 			}
 		}
 		switch effort := row["effort"]; {
+		case !known:
+			t.LeftOut = append(t.LeftOut, unknownRead(line, row["reader"], numbered))
 		case contains(unplaced, effort):
 			leave(ReadsFile, line, "effort %q places the read in no entry, so the ladder cannot count it", effort)
 		case perr != nil || pr <= 0:
 			leave(ReadsFile, line, "pr %q is no pull request's number", printable(row["pr"]))
-		case derr != nil:
+		case !dated:
 			leave(ReadsFile, line, "date %q is no day", printable(row["date"]))
 		case bad != "":
 			leave(ReadsFile, line, "%s %q is no count", bad, printable(row[bad]))
 		default:
 			key := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: r.Harness, Model: r.Model, Effort: effort}
-			read := Read{Line: line, Day: day, PR: pr, Repo: repo, Reader: row["reader"], Key: key, Held: held, Outcomes: marked}
+			read := Read{Line: line, Day: studioDay(row["date"]).String(), PR: pr, Repo: repo, Round: row["round"], Reader: row["reader"], Key: key}
 			if batch := row["batch"]; batch != "" {
 				read.Mark = &BatchMark{Batch: batch, Kind: row["read_kind"], Round: row["round"], Day: studioDay(row["date"])}
 			}
@@ -317,10 +354,7 @@ func readTables(studio string) (*Tables, error) {
 	for i, row := range findings {
 		line := i + 2
 		outcome := row["outcome"]
-		r, ok := Readers[row["reader"]]
-		if outcome != "" && !ok {
-			return nil, unknownReader(FindingsFile, line, row["reader"])
-		}
+		r, known := Readers[row["reader"]]
 		pr, perr := strconv.Atoi(row["pr"])
 		switch grade := row["grade"]; {
 		case perr != nil || pr <= 0:
@@ -330,16 +364,23 @@ func readTables(studio string) (*Tables, error) {
 		case outcome != "" && !contains(Outcomes, outcome):
 			leave(FindingsFile, line, "outcome %q is none of %s", printable(outcome), strings.Join(Outcomes, ", "))
 		default:
-			f := Finding{Line: line, PR: pr, Repo: row["repo"], Finding: row["finding"], Grade: grade, Outcome: outcome, Held: contains(heldOutcomes, outcome)}
-			if outcome != "" && row["found"] == "yes" {
-				day, derr := dayOf(row["date"])
+			f := Finding{Line: line, PR: pr, Repo: row["repo"], Round: row["round"], Finding: row["finding"], Grade: grade, Outcome: outcome, Held: contains(heldOutcomes, outcome),
+				Reader: row["reader"], Effort: row["effort"], Found: row["found"] == "yes", TracedTo: row["traced_to"], RunOnly: row["run_only"] == "yes",
+				cause: causeOf(row["cause"]), graded: row["round"] == gradeRound}
+			dated := isDay(row["date"])
+			if dated {
+				f.Day = studioDay(row["date"]).String()
+			}
+			if outcome != "" && f.Found {
 				switch effort := row["effort"]; {
+				case !known:
+					f.uncounted = unknownReader(row["reader"])
 				case contains(unplaced, effort):
 					f.uncounted = fmt.Sprintf("effort %q places the finding in no entry", effort)
-				case derr != nil:
+				case !dated:
 					f.uncounted = fmt.Sprintf("date %q is no day", printable(row["date"]))
 				default:
-					f.Counted, f.Day = true, day
+					f.Counted = true
 					f.Key = config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: r.Harness, Model: r.Model, Effort: effort}
 				}
 				if f.uncounted != "" {
@@ -352,27 +393,46 @@ func readTables(studio string) (*Tables, error) {
 	return t, nil
 }
 
-// unknownReader refuses the studio's tables for a row of rel whose reader's
-// name Readers lacks.
-func unknownReader(rel string, line int, name string) error {
-	return fmt.Errorf("the studio's %s, row %d: reader %q is not a name the tally knows (%s); a reader's name maps to an entry through saasy's table of them, which a new name is added to", rel, line, printable(name), strings.Join(readerNames(), ", "))
+// unknownReader says that a row's reader's name is none Readers holds, naming
+// those it does.
+func unknownReader(name string) string {
+	return fmt.Sprintf("reader %q is not a name the tally knows (%s; a reader's name maps to an entry through saasy's table of them, which a new name is added to)", printable(name), strings.Join(readerNames(), ", "))
 }
 
-// dayOf is a table's date as its day, YYYY-MM-DD, from a day or a time.
-func dayOf(s string) (string, error) {
-	if t, err := time.Parse(time.DateOnly, s); err == nil {
-		return t.Format(time.DateOnly), nil
+// unknownRead names the read of reads.csv at line whose reader's name is
+// none Readers holds, saying it is still another reader of its read where
+// another is, its pr a positive number whose pull request can be told.
+func unknownRead(line int, name string, another bool) string {
+	said := fmt.Sprintf("%s row %d: %s, so no entry counts the read", ReadsFile, line, unknownReader(name))
+	if another {
+		said += ", which is still another reader of its read"
 	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return "", err
-	}
-	return t.UTC().Format(time.DateOnly), nil
+	return said
 }
 
-// studioDay is a table's date, one dayOf reads, as the studio's own day: a
-// day as written, and a time's day in the machine's own zone, where the
-// studio writes its days, as a reader batch's are.
+// levelOf is a risk_level cell as a level, 1 to 5, and 0 for any other cell,
+// an empty one among them.
+func levelOf(cell string) int {
+	n, err := strconv.Atoi(cell)
+	if err != nil || n < charter.MinThreatLevel || n > charter.MaxThreatLevel {
+		return 0
+	}
+	return n
+}
+
+// isDay reports whether a table's date is a day or an RFC 3339 time.
+func isDay(s string) bool {
+	if _, err := time.Parse(time.DateOnly, s); err == nil {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
+}
+
+// studioDay is a table's date, one isDay holds a day, as the studio's own
+// day: a day as written, and a time's day in the machine's own zone, where
+// the studio writes its days, as a reader batch's and the readers' summary's
+// are.
 func studioDay(s string) charter.Day {
 	if t, err := time.Parse(time.DateOnly, s); err == nil {
 		return charter.DayOf(t)

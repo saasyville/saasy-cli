@@ -5,13 +5,16 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 // pull is one of the project's pull requests, by its address and the path of
-// its repository in that address.
+// its repository in that address, with the harness and model of its build's
+// first run.
 type pull struct {
-	address, repo string
+	address, repo  string
+	harness, model string
 }
 
 // pulls are the project's pull requests by their number: each repository
@@ -21,21 +24,50 @@ type pulls map[int][]pull
 // pullsOf are project's pull requests in the index's pull_requests view on
 // conn, each number's in the order of their addresses.
 func pullsOf(ctx context.Context, conn *sql.Conn, project string) (pulls, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT pr_url, pr FROM main.pull_requests WHERE project = ? AND pr > 0 ORDER BY pr_url`, project)
+	rows, err := conn.QueryContext(ctx, `SELECT pr_url, pr, coalesce(harness, ''), coalesce(model, '') FROM main.pull_requests WHERE project = ? AND pr > 0 ORDER BY pr_url`, project)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	ps := pulls{}
 	for rows.Next() {
-		var address string
+		var p pull
 		var pr int
-		if err := rows.Scan(&address, &pr); err != nil {
+		if err := rows.Scan(&p.address, &pr, &p.harness, &p.model); err != nil {
 			return nil, err
 		}
-		ps[pr] = append(ps[pr], pull{address: address, repo: repoOf(address)})
+		p.repo = repoOf(p.address)
+		ps[pr] = append(ps[pr], p)
 	}
 	return ps, rows.Err()
+}
+
+// key names the pull request a row of either table reads by its repo and
+// number pr, so that rows of one pull request share it: its address where the
+// row is matched to one of the project's, and otherwise its repo, in lower
+// case, and number, so that rows matched to none still read one pull request
+// together. A row that gives no repo for a number more than one repository's
+// is out of the tables before this is asked (Tables.match).
+func (ps pulls) key(repo string, pr int) string {
+	if at := ps.address(repo, pr); at != "" {
+		return at
+	}
+	return strings.ToLower(repo) + "#" + strconv.Itoa(pr)
+}
+
+// traced is the address of the project's pull request a finding's traced_to,
+// written <owner>/<repo>#<number>, names, matched as a row's repo and pr are,
+// "" where it names none.
+func (ps pulls) traced(to string) string {
+	at := strings.LastIndex(to, "#")
+	if at < 0 {
+		return ""
+	}
+	pr, err := strconv.Atoi(to[at+1:])
+	if err != nil || pr <= 0 {
+		return ""
+	}
+	return ps.address(to[:at], pr)
 }
 
 // repoOf is the path of the repository on its host in a pull request's
@@ -128,17 +160,23 @@ func (ps pulls) unmatchedName(rel string, line int, repo string, pr int, so stri
 // cannot be told, and names, once, each of those and each row whose repo
 // matches none. A row that gives no repo where its number is more than one
 // repository's is taken out of t: whose pull request it is cannot be told, so
-// it marks none, holds its finding for none, and counts in no reader's reads
-// or findings, and a finding's earlier name, which says it is held still,
-// goes. A row whose repo is the repository of none of the project's pull
-// requests of its number stays: it marks none and holds its finding for none,
-// and counts for its reader as a row of a number no pull request has does,
-// and a finding's earlier name no longer says it is held still. A read's
-// earlier names stay, as none says what it marks.
+// it marks none, holds its finding for none, counts in no reader's reads or
+// findings, and is no other reader of any read, and a finding's earlier name,
+// which says it is held still, goes, as does a read's that says it is still
+// another reader. A row whose repo is the repository of none of the project's
+// pull requests of its number stays: it marks none and holds its finding for
+// none, and counts for its reader as a row of a number no pull request has
+// does, and a finding's earlier name no longer says it is held still. A
+// read's other earlier names stay, as none says what it marks.
 func (t *Tables) match(ps pulls) {
 	for _, m := range t.marking {
 		switch {
 		case ps.shared(m.repo, m.pr):
+			// Before any name is taken out of LeftOut below, so the index
+			// readTables kept is still the name's.
+			if m.unknown {
+				t.LeftOut[m.named] = unknownRead(m.line, m.reader, false)
+			}
 			t.LeftOut = append(t.LeftOut, ps.sharedName(ReadsFile, m.line, m.pr))
 			delete(t.Marked, m.pr)
 		case ps.unmatched(m.repo, m.pr):
@@ -146,6 +184,7 @@ func (t *Tables) match(ps pulls) {
 		}
 	}
 	t.Reads = slices.DeleteFunc(t.Reads, func(r Read) bool { return ps.shared(r.Repo, r.PR) })
+	t.readers = slices.DeleteFunc(t.readers, func(r readRow) bool { return ps.shared(r.repo, r.pr) })
 	var findings []Finding
 	for _, f := range t.Findings {
 		named := -1

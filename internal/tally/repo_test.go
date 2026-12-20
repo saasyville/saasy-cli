@@ -80,20 +80,21 @@ func TestARowsRepoMatchesItToThatRepositorysPullRequestAlone(t *testing.T) {
 }
 
 // Two repositories' pull requests 1, and rows of pr 1 that give no repo: a
-// read that would count, its held count and its want of outcomes yes among
-// them; a short row whose effort leaves it out of the counts, which would
-// still mark; and two findings of a high. Each is left out of every count and
-// mark, Astra's reads and findings by outcome and each pull request's held
-// findings and lows, and named with its table, its line, and the repo to
-// give; the read of no entry is named for its effort too. A read of pr 2, a
-// number no pull request of the project shares, still counts for its reader.
+// read that would count, its want of outcomes yes among them; a short row
+// whose effort leaves it out of the counts, which would still mark; and two
+// findings of a high. Each is left out of every count and mark, Astra's
+// reads, the completeness of their pull requests, and findings by outcome,
+// and each pull request's held findings and lows, and named with its table,
+// its line, and the repo to give; the read of no entry is named for its
+// effort too. A read of pr 2, a number no pull request of the project shares,
+// still counts for its reader.
 func TestARowWithNoRepoOfANumberTwoRepositoriesShareIsLeftOutAndNamed(t *testing.T) {
-	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes,repo\n" +
-		"1,astra,max,2026-10-11,0,0,0,yes,example/api\n" +
-		"1,astra,max,2026-10-11,0,0,0,yes,example/app\n" +
-		"1,astra,max,2026-10-12,2,0,0,,\n" + // row 4
+	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes,repo,risk_level\n" +
+		"1,astra,max,2026-10-11,0,0,0,yes,example/api,3\n" +
+		"1,astra,max,2026-10-11,0,0,0,yes,example/app,3\n" +
+		"1,astra,max,2026-10-12,2,0,0,,,3\n" + // row 4
 		"1,opus-5.5,session,2026-10-12,0,0,0\n" +
-		"2,astra,max,2026-10-13,0,1,0,yes\n"
+		"2,astra,max,2026-10-13,0,1,0,yes,,3\n"
 	findings := "pr,finding,grade,reader,effort,found,outcome,date,repo\n" +
 		"1,a low of example/api,low,astra,max,yes,fixed,2026-10-11,example/api\n" +
 		"1,a high of either,high,astra,max,yes,fixed,2026-10-12\n" + // row 3
@@ -102,8 +103,9 @@ func TestARowWithNoRepoOfANumberTwoRepositoriesShareIsLeftOutAndNamed(t *testing
 	entries := tallied(t, rosterOf(t, map[string]int{opus: 4, codex: 4, astra: 4, fable: 5}), tables,
 		run(1, 10, 1, "merged", in("example/api", 1, opus)),
 		run(2, 11, 1, "merged", in("example/app", 1, codex)))
-	if r := entry(t, entries, astra).Reads; r == nil || r.Reads != 3 || r.Held != 1 || r.WithOutcomes != 3 || found(r.Findings) != "fixed low 1" {
-		t.Errorf("Astra's reads: %+v, found %q", r, found(r.Findings))
+	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != 3 || r.Levels[0].Every.Percentages[RecallHighToMedium].LeftOut != 0 ||
+		found(r.Levels[0].Findings) != "fixed low 1" {
+		t.Errorf("Astra's summary: %+v", r)
 	}
 	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:1 medium:0 medium-high:0 medium-low:0 not-recorded:0]" {
 		t.Errorf("Opus's pull request, example/api's 1: %+v", p)
@@ -169,11 +171,12 @@ func TestARowsRepoMatchesItsPullRequestInAnyLetterCase(t *testing.T) {
 // recording its lows. A row whose repo spells example/api as an address does
 // is matched to that address before the other: its high is held for Codex's
 // pull request alone, and its read, lacking yes, leaves that one's lows not
-// recorded and Opus's recorded. Astra counts both reads.
+// recorded and Opus's recorded. Astra counts both reads, each of its own pull
+// request: Opus's build, another family's, and Codex's, its own family's.
 func TestARowsRepoSpelledAsAnAddressDoesIsMatchedToItBeforeOneInOtherLetters(t *testing.T) {
-	reads := "repo,pr,reader,effort,date,held_h,held_mh,held_m,outcomes\n" +
-		",1,astra,max,2026-10-11,0,1,0,yes\n" +
-		"example/api,1,astra,max,2026-10-12,1,0,0,\n"
+	reads := "repo,pr,reader,effort,date,held_h,held_mh,held_m,outcomes,risk_level\n" +
+		",1,astra,max,2026-10-11,0,1,0,yes,3\n" +
+		"example/api,1,astra,max,2026-10-12,1,0,0,,3\n"
 	findings := "pr,finding,grade,repo\n" +
 		"1,a race,medium-high,\n" +
 		"1,a typo,low,\n" +
@@ -188,8 +191,8 @@ func TestARowsRepoSpelledAsAnAddressDoesIsMatchedToItBeforeOneInOtherLetters(t *
 	if p := entry(t, entries, codex).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:1 low:0 medium:0 medium-high:0 medium-low:0 not-recorded:1]" {
 		t.Errorf("Codex's pull request, example/api's 1: %+v", p)
 	}
-	if r := entry(t, entries, astra).Reads; r == nil || r.Reads != 2 || r.Held != 2 {
-		t.Errorf("Astra's reads: %+v", r)
+	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != 2 || r.Levels[0].Own.Reads != 1 || r.Levels[0].Other.Reads != 1 {
+		t.Errorf("Astra's summary: %+v", r)
 	}
 	if len(tables.LeftOut) != 0 {
 		t.Errorf("left out: %q", tables.LeftOut)
@@ -216,14 +219,15 @@ func unmatchedOf(rel string, line int, repo string, pr int, in string) string {
 // recorded by its one matched read; each finding is held for none,
 // example/api's 1 holding the low of the row that matches it alone; and each
 // counts for its reader, Astra's five reads and its findings by outcome among
-// them, as a row of a number no pull request has does.
+// them, as a row of a number no pull request has does, each read of a pull
+// request it names alone, of no build, and lacking outcomes yes.
 func TestARowsRepoOfNoneOfItsNumbersPullRequestsIsNamedAndCountsForItsReader(t *testing.T) {
-	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes,repo\n" +
-		"1,astra,max,2026-10-11,1,0,0,yes,example/api\n" +
-		"1,astra,max,2026-10-11,0,1,0,,https://github.com/example/api\n" +
-		"1,astra,max,2026-10-12,0,0,1,,example/api.git\n" +
-		"1,astra,max,2026-10-12,0,0,0,,exmaple/api\n" +
-		"9,astra,max,2026-10-13,0,0,0,,example/api\n"
+	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes,repo,risk_level\n" +
+		"1,astra,max,2026-10-11,1,0,0,yes,example/api,3\n" +
+		"1,astra,max,2026-10-11,0,1,0,,https://github.com/example/api,3\n" +
+		"1,astra,max,2026-10-12,0,0,1,,example/api.git,3\n" +
+		"1,astra,max,2026-10-12,0,0,0,,exmaple/api,3\n" +
+		"9,astra,max,2026-10-13,0,0,0,,example/api,3\n"
 	findings := "pr,finding,grade,reader,effort,found,outcome,date,repo\n" +
 		"1,a typo,low,astra,max,yes,fixed,2026-10-11,example/api\n" +
 		"1,the lock is dropped,high,astra,max,yes,fixed,2026-10-11,https://github.com/example/api\n" +
@@ -240,9 +244,9 @@ func TestARowsRepoOfNoneOfItsNumbersPullRequestsIsNamedAndCountsForItsReader(t *
 	if p := entry(t, entries, codex).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:0 medium:0 medium-high:0 medium-low:0 not-recorded:1]" {
 		t.Errorf("Codex's pull request, example/app's 1: %+v", p)
 	}
-	if r := entry(t, entries, astra).Reads; r == nil || r.Reads != 5 || r.Held != 3 || r.WithOutcomes != 1 ||
-		found(r.Findings) != "fixed high 1, fixed medium-high 1, fixed medium 1, fixed low 1, backlog high 1" {
-		t.Errorf("Astra's reads: %+v, found %q", r, found(r.Findings))
+	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != 5 || r.Levels[0].Other.Reads != 1 || r.Levels[0].NoBuild != 4 ||
+		r.Levels[0].Every.Percentages[RecallHighToMedium].LeftOut != 4 || found(r.Levels[0].Findings) != "fixed high 1, fixed medium-high 1, fixed medium 1, fixed low 1, backlog high 1" {
+		t.Errorf("Astra's summary: %+v", r)
 	}
 	ofOne, ofNine := "those numbered 1 are in example/api, example/app", "it has none numbered 9"
 	var want []string
@@ -282,8 +286,8 @@ func TestARowNamedForItsMatchKeepsNoNameThatSaysItIsHeldStill(t *testing.T) {
 	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:0 medium:1 medium-high:0 medium-low:0 not-recorded:1]" {
 		t.Errorf("Opus's pull request, example/api's 1: %+v", p)
 	}
-	if r := entry(t, entries, astra).Reads; r == nil || r.Reads != 0 || found(r.Findings) != "" {
-		t.Errorf("Astra's reads: %+v, found %q", r, found(r.Findings))
+	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 0 {
+		t.Errorf("Astra's summary: %+v", r)
 	}
 	shared := func(rel string, line int) string {
 		return fmt.Sprintf("%s row %d: pr 1 is a pull request's number in more than one repository (example/api, example/app), so the row is matched to none of them and counts nowhere: give its repo, the path of the repository whose pull request it is", rel, line)

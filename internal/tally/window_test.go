@@ -71,8 +71,9 @@ func roundOf(first *ticket.RunRecord) func(r *ticket.RunRecord) {
 // A roster of an Architect's entry, a Builder's, and two Inspectors' is
 // tallied and printed by role, then by key, each in alphabetical order; the
 // Architect's entry, of a role whose results are not counted, prints that
-// none are, and holds no pull requests, shadows, or reads, in the text or in
-// JSON.
+// none are, and holds no pull requests, shadows, reads, or reader's summary,
+// in the text or in JSON; and an Inspector's entry of no read prints that it
+// has none at any level.
 func TestTheEntriesPrintByRoleThenKeyAndAnArchitectsCountsNothing(t *testing.T) {
 	architect := "architect;design;claudecode;claude-opus-5-5;xhigh"
 	entries := tallied(t, rosterOf(t, map[string]int{astra: 4, opusXhigh: 4, opus: 4, architect: 5}), &Tables{})
@@ -97,22 +98,24 @@ func TestTheEntriesPrintByRoleThenKeyAndAnArchitectsCountsNothing(t *testing.T) 
 		t.Errorf("the Architect's entry, printed:\n%s", block)
 	}
 	raw, err := json.Marshal(entries[0])
-	if err != nil || strings.Contains(string(raw), "pull_requests") || strings.Contains(string(raw), "shadows") || strings.Contains(string(raw), "reads") {
+	if err != nil || strings.Contains(string(raw), "pull_requests") || strings.Contains(string(raw), "shadows") || strings.Contains(string(raw), "reads") || strings.Contains(string(raw), "reader") {
 		t.Errorf("the Architect's entry in JSON: %s, %v", raw, err)
+	}
+	if block := text[at[2]:at[3]]; !strings.Contains(block, "\n  no read at any level\n") {
+		t.Errorf("an Inspector's entry of no read:\n%s", block)
 	}
 }
 
-// An entry's window, from a since of 2026-10-01, holds a read dated that day
-// and one whose time is that day in UTC, and not one of the day before; a
-// pull request whose first run started at the window's first second, and not
-// one whose first run started a second before it, though its later run is
-// in the window; and a finding dated that day in its reader's findings by
-// outcome, and not one of the day before.
+// A Builder entry's window, from a since of 2026-10-01, holds a pull request
+// whose first run started at the window's first second, and not one whose
+// first run started a second before it, though its later run is in the
+// window. A reader has no window: its reads and findings dated that day, the
+// day before, and at a time that is the day before in UTC all count.
 func TestAWindowOpensOnItsSinceDayInUTC(t *testing.T) {
-	reads := "pr,reader,effort,date,held_h,held_mh,held_m\n" +
-		"1,astra,max,2026-10-01,1,0,0\n" +
-		"2,astra,max,2026-09-30,0,10,0\n" +
-		"3,astra,max,2026-09-30T23:30:00-01:00,0,0,100\n"
+	reads := "pr,reader,effort,date,held_h,held_mh,held_m,risk_level\n" +
+		"1,astra,max,2026-10-01,1,0,0,3\n" +
+		"2,astra,max,2026-09-30,0,10,0,3\n" +
+		"3,astra,max,2026-09-30T23:30:00-01:00,0,0,100,3\n"
 	findings := "pr,finding,grade,reader,effort,found,outcome,date\n" +
 		"1,in the window,high,astra,max,yes,fixed,2026-10-01\n" +
 		"1,before it,low,astra,max,yes,fixed,2026-09-30\n"
@@ -120,9 +123,8 @@ func TestAWindowOpensOnItsSinceDayInUTC(t *testing.T) {
 	entries := tallied(t, roster(t), tablesOf(t, reads, findings),
 		run(21, 1, 21, "merged", startedAt("2026-10-01T00:00:00Z", nil)),
 		early, run(122, 2, 22, "merged", roundOf(early)))
-	// The held counts of rows 1 and 3, 1 and 100, and not row 2's 10.
-	if r := entry(t, entries, astra).Reads; r == nil || r.Reads != 2 || r.Held != 101 || found(r.Findings) != "fixed high 1" {
-		t.Errorf("Astra's reads: %+v, found %q", r, found(r.Findings))
+	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != 3 || found(r.Levels[0].Findings) != "fixed high 1, fixed low 1" {
+		t.Errorf("Astra's summary: %+v", r)
 	}
 	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || p.Merged != 1 || p.CostUSD != 1 || len(p.LeftOut) != 0 {
 		t.Errorf("Opus's pull requests: %+v", p)
@@ -195,22 +197,36 @@ func TestAShadowWithNoGateOrNoLinesCountsAndHoldsNoFindings(t *testing.T) {
 	}
 }
 
-// A reader whose window's reads hold 4 highs, medium-highs, and mediums
-// between them has not started its count, which is 0, and says 4 of 5 are
-// held; at 5 it has started, its count its reads.
-func TestAReadersCountStartsAtFiveHeld(t *testing.T) {
-	const head = "pr,reader,effort,date,held_h,held_mh,held_m\n"
-	held4 := head + "1,astra,max,2026-10-11,2,0,0\n2,astra,max,2026-10-12,0,1,0\n3,astra,max,2026-10-13,0,0,1\n"
-	entries := tallied(t, roster(t), tablesOf(t, held4, "pr,finding,grade\n"))
-	if r := entry(t, entries, astra).Reads; r == nil || r.Reads != 3 || r.Held != 4 || r.Started || r.Results != 0 {
-		t.Errorf("Astra's reads holding 4: %+v", r)
-	}
-	if text := printed(entries); !strings.Contains(text, "reads          3, holding 4 highs, medium-highs, and mediums: the count has not started: 4 of 5 held") {
-		t.Errorf("Astra's reads holding 4, printed:\n%s", text)
-	}
-	entries = tallied(t, roster(t), tablesOf(t, held4+"4,astra,max,2026-10-14,1,0,0\n", "pr,finding,grade\n"))
-	if r := entry(t, entries, astra).Reads; r == nil || r.Reads != 4 || r.Held != 5 || !r.Started || r.Results != 4 {
-		t.Errorf("Astra's reads holding 5: %+v", r)
+// A reader's summary has no count that starts at five held, no window, and
+// no move: its reads holding 4 highs, medium-highs, and mediums between them,
+// and holding 5, each print their reads at their level with no word of a
+// start, a held count, a window, a result, or a move, in the text or in
+// JSON, one before its since among them; the Builder's entry beside it prints
+// its count and its moves as before.
+func TestAReaderPrintsNoStartAtFiveHeldNoWindowAndNoMove(t *testing.T) {
+	const head = "pr,reader,effort,date,held_h,held_mh,held_m,risk_level\n"
+	held4 := head + "1,astra,max,2026-10-11,2,0,0,3\n2,astra,max,2026-10-12,0,1,0,3\n3,astra,max,2026-09-13,0,0,1,3\n"
+	for reads, n := range map[string]int{held4: 3, held4 + "4,astra,max,2026-10-14,1,0,0,3\n": 4} {
+		entries := tallied(t, roster(t), tablesOf(t, reads, "pr,finding,grade\n"), run(1, 10, 1, "merged", nil))
+		if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != n {
+			t.Errorf("Astra's %d reads: %+v", n, r)
+		}
+		text := printed(entries)
+		block, _, _ := strings.Cut(text[strings.Index(text, "\n"+astra+"  "):], "\n\n")
+		for _, word := range []string{"held", "start", "window", "result", "move", " met "} {
+			if strings.Contains(block, word) {
+				t.Errorf("Astra's %d reads print %q:\n%s", n, word, block)
+			}
+		}
+		raw, err := json.Marshal(entry(t, entries, astra))
+		for _, key := range []string{`"held"`, `"started"`, `"results"`, `"moves"`, `"reads_with_outcomes"`} {
+			if err != nil || strings.Contains(string(raw), key) {
+				t.Errorf("Astra's %d reads in JSON hold %s: %s, %v", n, key, raw, err)
+			}
+		}
+		if !strings.Contains(words(text), "count 1 results: 1 of 10 for a move into tier 5; 1 of 5 for a move into tier 3 shadows") {
+			t.Errorf("Opus's Builder's count and moves:\n%s", text)
+		}
 	}
 }
 

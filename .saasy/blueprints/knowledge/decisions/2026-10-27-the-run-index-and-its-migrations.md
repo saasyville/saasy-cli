@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # How the records are migrated, and how the index is versioned, built, and given its views
 
-*Status: intact.*
+*Status: revised: point 4's views are the scores over the run records, the tally's readers' summary counted in Go over the studio's rows, for which the Rejected "Scores computed in Go, the query hidden" gives way, and for nothing else; and point 6's name the table lacks is named and left out of that reader's counts, not refused; by `2026-12-19-the-readers-summary-counted-in-go`.*
 
 **Decision:**
 

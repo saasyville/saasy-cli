@@ -41,7 +41,7 @@ func TestTheTallyReportsARowOfASharedNumberThatGivesNoRepo(t *testing.T) {
 		}
 	}
 	notInRoster := " entry inspector;review;codex;gpt-6-astra;max is not in the roster"
-	if !slices.Contains(rep.LeftOut, ReadsFile+" row 2:"+notInRoster+", so no window counts the read") || slices.ContainsFunc(rep.LeftOut, func(s string) bool { return strings.HasPrefix(s, ReadsFile+" row 3:"+notInRoster) }) {
+	if !names(rep.LeftOut, ReadsFile, 2, notInRoster, "still another reader") || slices.ContainsFunc(rep.LeftOut, func(s string) bool { return strings.HasPrefix(s, ReadsFile+" row 3:"+notInRoster) }) {
 		t.Errorf("the reads named for no roster entry: %q", rep.LeftOut)
 	}
 }

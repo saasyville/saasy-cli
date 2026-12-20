@@ -28,8 +28,8 @@ func TestTheTablesAreReadTrimmedAndByExactWords(t *testing.T) {
 	tables := tablesOf(t, reads, findings)
 	key := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: config.VendorCodex, Model: "gpt-6-astra", Effort: "max"}
 	want := []Read{
-		{Line: 2, Day: "2026-10-11", PR: 1, Reader: "astra", Key: key, Held: 6, Outcomes: true},
-		{Line: 3, Day: "2026-10-12", PR: 2, Reader: "astra", Key: key, Held: 1},
+		{Line: 2, Day: "2026-10-11", PR: 1, Reader: "astra", Key: key},
+		{Line: 3, Day: "2026-10-12", PR: 2, Reader: "astra", Key: key},
 		{Line: 4, Day: "2026-10-13", PR: 3, Reader: "astra", Key: key},
 	}
 	if !slices.Equal(tables.Reads, want) || len(tables.LeftOut) != 0 {
@@ -55,11 +55,11 @@ func TestAstra63IsReadAsGPT63AstraAndAstraStillAsGPT6Astra(t *testing.T) {
 	astra := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: config.VendorCodex, Model: "gpt-6-astra", Effort: "max"}
 	astra63 := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: config.VendorCodex, Model: "gpt-6.3-astra", Effort: "high"}
 	want := []Read{
-		{Line: 2, Day: "2026-12-14", PR: 1, Reader: "astra", Key: astra, Held: 1, Outcomes: true},
-		{Line: 3, Day: "2026-12-15", PR: 2, Reader: "astra-6.3", Key: astra63, Held: 1, Outcomes: true},
+		{Line: 2, Day: "2026-12-14", PR: 1, Reader: "astra", Key: astra},
+		{Line: 3, Day: "2026-12-15", PR: 2, Reader: "astra-6.3", Key: astra63},
 	}
-	if !slices.Equal(tables.Reads, want) || len(tables.LeftOut) != 0 {
-		t.Errorf("the reads %+v, left out %q; want %+v", tables.Reads, tables.LeftOut, want)
+	if !slices.Equal(tables.Reads, want) || len(tables.LeftOut) != 0 || !tables.Marked[1] || !tables.Marked[2] {
+		t.Errorf("the reads %+v, the marks %v, left out %q; want %+v", tables.Reads, tables.Marked, tables.LeftOut, want)
 	}
 	if len(tables.Findings) != 1 || !tables.Findings[0].Counted || tables.Findings[0].Key != astra63 {
 		t.Errorf("astra-6.3's finding: %+v", tables.Findings)
@@ -102,7 +102,7 @@ func TestTheTablesAreReadAsRegularFilesOfOneNameWithin16MiB(t *testing.T) {
 			tc.change(t, studio, filepath.Join(studio, filepath.FromSlash(ReadsFile)))
 			tables, err := readTables(studio)
 			if tc.says == "" {
-				if err != nil || len(tables.Reads) != 1 || !tables.Reads[0].Outcomes {
+				if err != nil || len(tables.Reads) != 1 || !tables.Marked[1] {
 					t.Errorf("a table at its bound: %v", err)
 				}
 				return

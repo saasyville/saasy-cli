@@ -119,7 +119,7 @@ func TestTheTallyNamesTheCommitsItRead(t *testing.T) {
 	}
 	// The reads of an entry the roster lacks, Astra's reader here, are named,
 	// and so are the findings it found with an outcome.
-	if left := strings.Join(rep.LeftOut, "\n"); !strings.Contains(left, ReadsFile+" row 3: entry inspector;review;codex;gpt-6-astra;max is not in the roster") ||
+	if left := strings.Join(rep.LeftOut, "\n"); !names(rep.LeftOut, ReadsFile, 3, "entry inspector;review;codex;gpt-6-astra;max is not in the roster", "still another reader") ||
 		!strings.Contains(left, FindingsFile+" row 2: entry inspector;review;codex;gpt-6-astra;max is not in the roster, so it is left out of its reader's findings by outcome and grade alone") {
 		t.Errorf("the reads and findings of no roster entry: %q", rep.LeftOut)
 	}
@@ -227,9 +227,10 @@ func TestTheTallyCountsTheRecordsAsTheyStandWhereOriginIsOutOfReach(t *testing.T
 	}
 }
 
-// `saasy tally` takes no argument, and --studio is a required flag; with two
-// projects it is refused without --project, and goes on with --project naming
-// one of them.
+// `saasy tally` takes no argument, and --studio is a required flag; --assess
+// takes each of the seven readers' percentages by name, given more than once,
+// and refuses any other, naming the seven; with two projects it is refused
+// without --project, and goes on with --project naming one of them.
 func TestTheTallyTakesNoArgumentItsStudioAndOneProject(t *testing.T) {
 	p, cfg, _ := tallyWorld(t, worldReads, worldFindings)
 	if _, _, err := tally(t, false, "extra", "--studio", p.Studio("p")); err == nil || !strings.Contains(err.Error(), `"extra"`) {
@@ -237,6 +238,15 @@ func TestTheTallyTakesNoArgumentItsStudioAndOneProject(t *testing.T) {
 	}
 	if _, _, err := tally(t, false); err == nil || !strings.Contains(err.Error(), `required flag(s) "studio" not set`) {
 		t.Errorf("no --studio: %v", err)
+	}
+	raw, warned, err := tally(t, true, "--studio", p.Studio("p"), "--assess", "recall-high", "--assess", "recall-low", "--assess", "false-findings")
+	var rep Report
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil || !slices.Equal(rep.Readers.Assessed, []string{RecallHighToMedium, FalseFindings, "recall-high", "recall-low"}) {
+		t.Errorf("--assess given three times: %+v, %v\n%s%s", rep.Readers, err, raw, warned)
+	}
+	if _, _, err := tally(t, false, "--studio", p.Studio("p"), "--assess", "unique-high"); err == nil ||
+		!holds(err.Error(), append([]string{`--assess "unique-high"`, "none of the readers' percentages"}, Percentages...)...) {
+		t.Errorf("--assess of a name it does not take: %v", err)
 	}
 	cfg.Projects["q"] = config.Project{}
 	if err := config.Save(p, cfg); err != nil {
@@ -287,20 +297,46 @@ func TestAReadOfNoRosterEntryIsNamedWithItsEffortWhole(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil {
 		t.Fatalf("--json: %v\n%s%s", err, raw, warned)
 	}
-	want := ReadsFile + " row 3: entry inspector;review;codex;gpt-6-astra;" + effort + " is not in the roster, so no window counts the read"
-	if !slices.Contains(rep.LeftOut, want) {
-		t.Errorf("left out %q; want %q", rep.LeftOut, want)
+	whole := "entry inspector;review;codex;gpt-6-astra;" + effort + " is not in the roster"
+	if !names(rep.LeftOut, ReadsFile, 3, whole) {
+		t.Errorf("left out %q; want row 3 named with %q", rep.LeftOut, whole)
 	}
-	if out, _, err := tally(t, false, "--studio", p.Studio("p")); err != nil || !strings.Contains(out, want) {
+	if out, _, err := tally(t, false, "--studio", p.Studio("p")); err != nil || !strings.Contains(out, ReadsFile+" row 3: "+whole) {
+		t.Errorf("printed, %v:\n%s", err, out)
+	}
+}
+
+// `saasy tally` over a read and a finding whose reader's name saasy's table
+// lacks refuses neither and goes on: it names each, the read left out of its
+// reader's counts and still another reader of its read, and the finding left
+// out of its reader's findings by outcome and grade, in its report and its
+// text. Its other readers' counts are
+// TestCoReaderRecallCountsWhatAnotherReaderOfTheReadFound.
+func TestTheTallyNamesAReaderTheTableLacksAndGoesOn(t *testing.T) {
+	reads := "date,pr,reader,effort,held_h,held_mh,held_m\n2026-10-30,1,gemini-3,high,1,0,0\n"
+	findings := "pr,finding,grade,reader,effort,found,outcome,date\n1,the lock is dropped,high,gemini-3,high,yes,fixed,2026-10-30\n"
+	p, _, _ := tallyWorld(t, reads, findings)
+	raw, warned, err := tally(t, true, "--studio", p.Studio("p"))
+	var rep Report
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil {
+		t.Fatalf("--json: %v\n%s%s", err, raw, warned)
+	}
+	unknown := []string{`reader "gemini-3"`, "not a name the tally knows", "astra, astra-6.3, fable-5.1, opus-5.5, sonnet-5.5"}
+	if len(rep.LeftOut) != 2 || !names(rep.LeftOut, ReadsFile, 2, append(unknown, "still another reader")...) ||
+		!names(rep.LeftOut, FindingsFile, 2, append(unknown, "left out of its reader's findings by outcome and grade alone")...) {
+		t.Errorf("left out %q", rep.LeftOut)
+	}
+	out, _, err := tally(t, false, "--studio", p.Studio("p"))
+	if err != nil || !strings.Contains(out, ReadsFile+` row 2: reader "gemini-3"`) || !strings.Contains(out, FindingsFile+` row 2: reader "gemini-3"`) {
 		t.Errorf("printed, %v:\n%s", err, out)
 	}
 }
 
 // `saasy tally` over a read of Sonnet 5.5 at high, a reader the table names
 // and the roster lacks, and a finding it found with an outcome, refuses
-// neither: it names the read as of no roster entry, counted by no window, and
-// the finding as left out of its reader's findings by outcome and grade
-// alone, and names nothing else. The counts are
+// neither: it names the read as of no roster entry, counted in no reader's
+// summary, and the finding as left out of its reader's findings by outcome
+// and grade alone, and names nothing else. The counts are
 // TestSonnetsReadAndFindingsCountForTheirPullRequestAlone.
 func TestTheTallyNamesSonnetsReadAndFindingAsOfNoRosterEntry(t *testing.T) {
 	reads := "date,pr,reader,effort,held_h,held_mh,held_m,outcomes\n2026-10-30,1,sonnet-5.5,high,1,0,0,yes\n"
@@ -312,15 +348,12 @@ func TestTheTallyNamesSonnetsReadAndFindingAsOfNoRosterEntry(t *testing.T) {
 		t.Fatalf("--json: %v\n%s%s", err, raw, warned)
 	}
 	notInRoster := " entry inspector;review;claudecode;claude-sonnet-5-5;high is not in the roster, "
-	want := []string{
-		ReadsFile + " row 2:" + notInRoster + "so no window counts the read",
-		FindingsFile + " row 2:" + notInRoster + "so it is left out of its reader's findings by outcome and grade alone",
-	}
-	if !slices.Equal(rep.LeftOut, want) {
-		t.Errorf("left out %q; want %q", rep.LeftOut, want)
+	finding := FindingsFile + " row 2:" + notInRoster + "so it is left out of its reader's findings by outcome and grade alone"
+	if len(rep.LeftOut) != 2 || !names(rep.LeftOut, ReadsFile, 2, notInRoster, "no reader's summary counts the read", "still another reader") || !slices.Contains(rep.LeftOut, finding) {
+		t.Errorf("left out %q", rep.LeftOut)
 	}
 	out, _, err := tally(t, false, "--studio", p.Studio("p"))
-	if err != nil || !strings.Contains(out, want[0]) || !strings.Contains(out, want[1]) {
+	if err != nil || !strings.Contains(out, ReadsFile+" row 2:"+notInRoster) || !strings.Contains(out, finding) {
 		t.Errorf("printed, %v:\n%s", err, out)
 	}
 }
