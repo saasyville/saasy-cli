@@ -110,6 +110,11 @@ const (
 	StudioBuildersDir     = StudioResultsDir + "/builders"
 	StudioComparisonsFile = StudioBuildersDir + "/comparisons.csv"
 
+	// StudioEvaluationsDir holds each evaluation's record, a Markdown file
+	// named by the day its counts were taken, which the tally finds the last
+	// evaluation by, reading the names alone.
+	StudioEvaluationsDir = StudioResultsDir + "/evaluations"
+
 	// StudioMarksFile holds the marks, which the tally leaves to it: the tier
 	// criteria, among the values work is judged by.
 	StudioMarksFile = StudioCriteriaDir + "/tiers.md"

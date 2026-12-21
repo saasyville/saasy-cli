@@ -262,8 +262,9 @@ func judgeSession(rec *ticket.RunRecord, cause string) Judgement {
 // interrupted, a run whose process was gone before its commit was verified),
 // a real run's and a shadow's alike, since a shadow is judged as a real run
 // is. A run judged gate again is a result: the gate judged again continues
-// it, its verdict that run's; so is one sent again from the branch, the
-// work's own gate failure, which GateReturn marks. The index's views and the
+// it, its verdict that run's; so is one the table judges again from its
+// branch, the work's own gate failure, which GateReturn marks where the
+// daemon started the run. The index's views and the
 // export read it, planted in package ticket by main (ticket.SetNoResult).
 func NoResult(r *ticket.RunRecord) string {
 	if r.Status != ticket.StatusFailed || r.Failure == nil {

@@ -34,10 +34,12 @@ const (
 
 // fakeProgram is a shell script standing in for saasy, started by the
 // daemon as `saasy run <ticket> --unattended ...`. It records its arguments
-// under record, a shadow's (--shadow anywhere among them, a shadow's
-// gate-again's after --gate-again) under <ticket>-shadow for <ticket>
-// throughout, what came on its secrets' pipe, and which of the secrets'
-// variables and the session's its environment holds (record/env-<ticket>,
+// under record (record/args-<ticket>, moved there whole, since a test takes
+// the file as the sign the child started and reads it then), a shadow's
+// (--shadow anywhere among them, a shadow's gate-again's after --gate-again)
+// under <ticket>-shadow for <ticket> throughout, what came on its secrets'
+// pipe, and which of the secrets' variables and the session's its
+// environment holds (record/env-<ticket>,
 // there once the rest is), and does what record/mode-<ticket> says: "refuse" ends with
 // an error before any run ID; "claim" says its run ID, waits for
 // record/end-<ticket>, prints a result, and ends; a stop signal makes a
@@ -55,7 +57,8 @@ func fakeProgram(t *testing.T) (program, record string) {
 rec='` + record + `'
 ticket="$2"
 case " $* " in *" --shadow "*) ticket="$2-shadow" ;; esac
-printf '%s\n' "$@" > "$rec/args-$ticket"
+printf '%s\n' "$@" > "$rec/args-$ticket.part"
+mv "$rec/args-$ticket.part" "$rec/args-$ticket"
 cat 2>/dev/null <&3 > "$rec/pipe-$ticket"
 env | grep -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|SAASY_GITHUB_APP_KEY|SAASY_GITHUB_APP_KEY_FILE|GITLAB_TOKEN|SAASY_SESSION)=' | sed 's/=.*/=set/' | sort > "$rec/env-$ticket.part"
 mv "$rec/env-$ticket.part" "$rec/env-$ticket"

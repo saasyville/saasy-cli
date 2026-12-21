@@ -567,7 +567,7 @@ func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
 	pulls, _ := json.Marshal(p)
 	reader, _ := json.Marshal(entry(t, entries, astra).Reader)
 	if !strings.Contains(string(pulls), `"held":{"by_grade":{"high":1,"low":1,"medium":2,"medium-high":1,"medium-low":1},`) || !strings.Contains(string(pulls), `"comparison":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},"left_out":3,"from":"2026-10-10"}`) ||
-		!strings.Contains(string(reader), `"own_past":"not yet counted","findings":{"backlog":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},`) {
+		!strings.Contains(string(reader), `"own_past":[{"metric":"recall-high-to-medium","standing":"","no_evaluation":true,"undated":0},{"metric":"false-findings","standing":"","no_evaluation":true,"undated":0}],"findings":{"backlog":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},`) {
 		t.Errorf("the JSON: %s\n%s", pulls, reader)
 	}
 
@@ -650,6 +650,41 @@ func TestSonnetsReadAndFindingsCountForTheirPullRequestAlone(t *testing.T) {
 	}
 }
 
+// A finding's outcome cell is read once into its outcome, by its exact words,
+// an empty cell none: whether a finding of it is held, every outcome but wrong
+// and intentional, none among them; and whether a row of round comparison of
+// it is settled, counted as a finding of its pull request, every outcome but
+// held and none, which count in the paired findings alone. Any other words
+// are refused, and each outcome's word is its cell's.
+func TestAFindingsOutcomeIsReadOnceIntoItsClass(t *testing.T) {
+	for _, c := range []struct {
+		cell          string
+		want          Outcome
+		held, settled bool
+	}{
+		{"", OutcomeNone, true, false},
+		{"fixed", OutcomeFixed, true, true},
+		{"backlog", OutcomeBacklog, true, true},
+		{"dropped", OutcomeDropped, true, true},
+		{"held", OutcomeHeld, true, false},
+		{"wrong", OutcomeWrong, false, true},
+		{"intentional", OutcomeIntentional, false, true},
+	} {
+		got, ok := outcomeOf(c.cell)
+		if !ok || got != c.want || got.held() != c.held || got.settled() != c.settled || got.String() != c.cell {
+			t.Errorf("outcome %q: %d, %v, held %v, settled %v, word %q; want %d, held %v, settled %v", c.cell, got, ok, got.held(), got.settled(), got.String(), c.want, c.held, c.settled)
+		}
+	}
+	for _, cell := range []string{"fixd", "Fixed", "held ", "none", "settled", "yes"} {
+		if got, ok := outcomeOf(cell); ok {
+			t.Errorf("outcome %q read as %d", cell, got)
+		}
+	}
+	if len(Outcomes) != int(OutcomeIntentional) {
+		t.Errorf("%d words of outcomes, %d outcomes", len(Outcomes), OutcomeIntentional)
+	}
+}
+
 // The command's help names each outcome and which are held, held among them,
 // the read's mark and the complete rows it makes, the five grades, and a
 // reader's findings by outcome and grade at each level.
@@ -674,13 +709,15 @@ func TestTheTallysHelpNamesEachOutcome(t *testing.T) {
 }
 
 // The readers' rows and the Chief's checks are read from the studio's
-// results/reviewers/, and the comparisons from its results/builders/, and the
-// command's help names the four, and the tier criteria's page it never reads,
-// by their paths in the studio.
+// results/reviewers/, the comparisons from its results/builders/, and the
+// evaluations' records from its results/evaluations/, and the command's help
+// names the four tables, read as they stand, the evaluations' folder, and the
+// tier criteria's page it never reads, by their paths in the studio.
 func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
 	studio := t.TempDir()
 	for rel, text := range map[string]string{"results/reviewers/reads.csv": readsCSV(), "results/reviewers/findings.csv": findingsCSV(),
-		"results/reviewers/chief-checks.csv": "pr,round,result\n1,1,passed\n", "results/builders/comparisons.csv": "ticket,pr,level,builder,preferred\nex-0000001,1,3,web,\n"} {
+		"results/reviewers/chief-checks.csv": "pr,round,result\n1,1,passed\n", "results/builders/comparisons.csv": "ticket,pr,level,builder,preferred\nex-0000001,1,3,web,\n",
+		"results/evaluations/2026-12-20-the-first.md": "# an evaluation\n"} {
 		path := filepath.Join(studio, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -696,6 +733,9 @@ func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
 	if len(tables.Reads) == 0 || len(tables.Findings) == 0 || len(tables.Checks) != 1 || len(tables.Comparisons) != 1 || len(tables.Missing) != 0 {
 		t.Errorf("read %d reads, %d findings, %d checks, and %d comparisons from the studio, %q missing", len(tables.Reads), len(tables.Findings), len(tables.Checks), len(tables.Comparisons), tables.Missing)
 	}
+	if ev, unread, err := readEvaluations(studio); err != nil || ev.Day != "2026-12-20" || !slices.Equal(ev.Names, []string{"2026-12-20-the-first.md"}) || len(unread) != 0 {
+		t.Errorf("the evaluations read from the studio: %+v, %q, %v", ev, unread, err)
+	}
 	root := &cobra.Command{Use: "saasy"}
 	RegisterCommands(root, &cli.Output{})
 	cmd, _, err := root.Find([]string{"tally"})
@@ -705,13 +745,13 @@ func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
 	if !strings.Contains(cmd.Long, "\n\nresults/reviewers/findings.csv holds every finding at every grade (high, medium-high,\n") {
 		t.Errorf("the help's findings.csv paragraph:\n%s", cmd.Long)
 	}
-	// The sentence that names the four tables says they are read for this run
-	// alone and never stored; the two before its "which must be there" are the
-	// ones that must be, and the two after it the ones read as empty when
-	// missing.
+	// The sentence that names the four tables says they are read as they
+	// stand, for this run alone, and never stored; the two before its "which
+	// must be there" are the ones that must be, and the two after it the ones
+	// read as empty when missing.
 	four := sentenceHolding(words(cmd.Long), "four tables")
 	required, optional, split := strings.Cut(four, "which must be there")
-	if !split || !holds(four, "for this run alone", "never stored in the index") || !holds(required, "results/reviewers/reads.csv", "results/reviewers/findings.csv") ||
+	if !split || !holds(four, "read as they stand", "for this run alone", "never stored in the index") || !holds(required, "results/reviewers/reads.csv", "results/reviewers/findings.csv") ||
 		strings.Contains(required, "chief-checks.csv") || strings.Contains(required, "comparisons.csv") ||
 		!holds(optional, "results/reviewers/chief-checks.csv", "results/builders/comparisons.csv", "read as empty when it is missing") {
 		t.Errorf("the help's sentence of the four tables: %q", four)
@@ -720,6 +760,8 @@ func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
 		{"groups the rows of", "results/builders/comparisons.csv", "by ticket and builder"},
 		{"round 1 row of", "results/reviewers/chief-checks.csv", "passed or none"},
 		{"paired findings", "the lead's pull request in", "results/reviewers/findings.csv"},
+		{"lists the names", "in the studio's", "results/evaluations/", "never opening a file there", "the last evaluation"},
+		{"an evaluation is recorded by a file", "in the studio's", "results/evaluations/"},
 	} {
 		if sentenceHolding(words(cmd.Long), together...) == "" {
 			t.Errorf("no sentence of the help holds all of %q:\n%s", together, cmd.Long)

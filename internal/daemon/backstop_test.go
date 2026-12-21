@@ -43,14 +43,16 @@ func (l *lockedLog) String() string {
 // lingering is a stand-in for a run that will not end: it says its run ID,
 // starts a session in a process group of its own and writes the group where
 // the launcher writes it, notes each stop signal in record/term and goes on.
+// It sets its trap before it says its run ID, since a test sends the stop
+// signal once it has the ID, and one sent before the trap ends the stand-in.
 func lingering(t *testing.T, runDir, record string) string {
 	t.Helper()
 	script := `#!/bin/sh
+trap 'echo term >> "` + filepath.Join(record, "term") + `"' TERM
 echo "run ` + backstopRun + `"
 perl -e 'setpgrp(0, 0); sleep 300' &
 echo "$!" > '` + filepath.Join(runDir, runner.GroupFile) + `'
 echo "$!" > '` + filepath.Join(record, "session") + `'
-trap 'echo term >> "` + filepath.Join(record, "term") + `"' TERM
 while true; do sleep 0.1; done
 `
 	program := filepath.Join(t.TempDir(), "saasy")

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,14 +58,56 @@ var unplaced = []string{"", "session"}
 // Severities are a finding's grades, highest first.
 var Severities = []string{"high", "medium-high", "medium", "medium-low", "low"}
 
-// Outcomes are how a finding was answered: fixed, backlog, dropped, and held,
-// a shadow's finding the check bears out, are held, and so is an empty
-// outcome, every row written before outcomes were (heldOutcomes); wrong and
-// intentional are not, and are left out of every held count.
-var (
-	Outcomes     = []string{"fixed", "backlog", "dropped", "held", "wrong", "intentional"}
-	heldOutcomes = []string{"", "fixed", "backlog", "dropped", "held"}
+// Outcome is how a finding was answered, read once from findings.csv's
+// outcome cell (outcomeOf): OutcomeNone for an empty cell, every row written
+// before outcomes were, or one of the six words of Outcomes.
+type Outcome int
+
+const (
+	OutcomeNone Outcome = iota
+	OutcomeFixed
+	OutcomeBacklog
+	OutcomeDropped
+	OutcomeHeld
+	OutcomeWrong
+	OutcomeIntentional
 )
+
+// Outcomes are the outcomes' words as findings.csv writes them, in the order
+// Outcome numbers them and a reader's findings by outcome print them.
+var Outcomes = []string{"fixed", "backlog", "dropped", "held", "wrong", "intentional"}
+
+// outcomeOf is an outcome cell's outcome: OutcomeNone where it is empty, the
+// outcome its words name exactly, and false for any other words, whose row is
+// left out.
+func outcomeOf(cell string) (Outcome, bool) {
+	if cell == "" {
+		return OutcomeNone, true
+	}
+	if i := slices.Index(Outcomes, cell); i >= 0 {
+		return Outcome(i + 1), true
+	}
+	return OutcomeNone, false
+}
+
+// String is the outcome's word, "" for none.
+func (o Outcome) String() string {
+	if o < OutcomeFixed || int(o) > len(Outcomes) {
+		return ""
+	}
+	return Outcomes[o-1]
+}
+
+// held reports whether a finding of the outcome is held: every outcome but
+// wrong and intentional, which are left out of every held count, none among
+// them.
+func (o Outcome) held() bool { return o != OutcomeWrong && o != OutcomeIntentional }
+
+// settled reports whether a row of round comparison of the outcome counts as
+// a finding of its pull request, joined to another of its text where one
+// stands: fixed, backlog, dropped, wrong, and intentional. A row of round
+// comparison held or of none counts in its shadow's paired findings alone.
+func (o Outcome) settled() bool { return o != OutcomeNone && o != OutcomeHeld }
 
 // CheckResult is a run of the Chief's check's result, read once from
 // chief-checks.csv's result cell (checkResults): CheckNone where the ticket
@@ -167,8 +210,8 @@ type BatchMark struct {
 }
 
 // Finding is one row of findings.csv: a finding on a pull request at its
-// grade, held or not, one row for each reader of the pull request, Held
-// whether its outcome is, and Found whether its row says that reader, Reader
+// grade, held or not, one row for each reader of the pull request, Outcome
+// its outcome, Held whether it is, and Found whether its row says that reader, Reader
 // and Effort as written, found it. Counted is whether the row counts in its
 // reader's findings by outcome and grade: found by it, with an outcome, a
 // day, and a reader's name and an effort that place it in an entry (Key).
@@ -180,9 +223,11 @@ type BatchMark struct {
 // written before the column writes none. cause is its cause cell's (causeOf),
 // and compared whether its round is comparison, a finding a shadow's
 // comparison added or wrote again, which counts in no reader's summary and is
-// named for none of a reader's reasons. uncounted is why a row found with an
-// outcome is not Counted, "" for none, and unmatched whether Tally found its
-// repo the repository of none of the project's pull requests of its number.
+// named for none of a reader's reasons; pairedOnly whether its outcome is not
+// settled too (Outcome.settled), counted in its shadow's paired findings alone.
+// uncounted is why a row found with an outcome is not Counted, "" for none,
+// and unmatched whether Tally found its repo the repository of none of the
+// project's pull requests of its number.
 type Finding struct {
 	Line          int
 	PR            int
@@ -190,7 +235,7 @@ type Finding struct {
 	Round         string
 	Finding       string
 	Grade         string
-	Outcome       string
+	Outcome       Outcome
 	Held          bool
 	Reader        string
 	Effort        string
@@ -204,6 +249,7 @@ type Finding struct {
 	Day           string
 	cause         cause
 	compared      bool
+	pairedOnly    bool
 	missedWritten bool
 	uncounted     string
 	unmatched     bool
@@ -278,8 +324,11 @@ func (f Finding) uncountedName() string {
 // apart from Reads, which the reader batches count: each the other reader of
 // its pull request's reads of its round, whatever leaves it out of its own
 // counts, and each giving its pull request's outcomes mark and level, and a
-// build's round 1 read_kind. Summary is what Tally's readers' summary says
-// beside its entries, and Builders what its Builders' summary says.
+// build's round 1 read_kind. Evaluation is the last evaluation the studio's
+// records name (readEvaluations), none where it is the zero value, which the
+// own past and the flag are judged against. Summary is what Tally's readers'
+// summary says beside its entries, Builders what its Builders' summary says,
+// and Flag the cases of its flag that fire.
 type Tables struct {
 	Reads       []Read
 	Findings    []Finding
@@ -289,8 +338,10 @@ type Tables struct {
 	MarkedIn    map[RepoPR]bool
 	LeftOut     []string
 	Missing     []string
+	Evaluation  Evaluation
 	Summary     ReadersReport
 	Builders    BuildersReport
+	Flag        []Case
 	marking     []marker
 	readers     []readRow
 }
@@ -489,7 +540,7 @@ func readTables(studio string) (*Tables, error) {
 	}
 	for i, row := range findings {
 		line := i + 2
-		outcome := row["outcome"]
+		outcome, answered := outcomeOf(row["outcome"])
 		r, known := Readers[row["reader"]]
 		pr, perr := strconv.Atoi(row["pr"])
 		switch grade := row["grade"]; {
@@ -497,18 +548,19 @@ func readTables(studio string) (*Tables, error) {
 			leave(FindingsFile, line, "pr %q is no pull request's number", printable(row["pr"]))
 		case !contains(Severities, grade):
 			leave(FindingsFile, line, "grade %q is none of %s", printable(grade), strings.Join(Severities, ", "))
-		case outcome != "" && !contains(Outcomes, outcome):
-			leave(FindingsFile, line, "outcome %q is none of %s", printable(outcome), strings.Join(Outcomes, ", "))
+		case !answered:
+			leave(FindingsFile, line, "outcome %q is none of %s", printable(row["outcome"]), strings.Join(Outcomes, ", "))
 		default:
-			f := Finding{Line: line, PR: pr, Repo: row["repo"], Round: row["round"], Finding: row["finding"], Grade: grade, Outcome: outcome, Held: contains(heldOutcomes, outcome),
+			f := Finding{Line: line, PR: pr, Repo: row["repo"], Round: row["round"], Finding: row["finding"], Grade: grade, Outcome: outcome, Held: outcome.held(),
 				Reader: row["reader"], Effort: row["effort"], Found: row["found"] == "yes", TracedTo: row["traced_to"], RunOnly: row["run_only"] == "yes",
 				MissedBy: missedBy(row["missed_by"]), Likelihood: row["likelihood"],
 				cause: causeOf(row["cause"]), compared: row["round"] == comparisonRound, missedWritten: row["missed_by"] != ""}
+			f.pairedOnly = f.compared && !outcome.settled()
 			dated := isDay(row["date"])
 			if dated {
 				f.Day = studioDay(row["date"]).String()
 			}
-			if outcome != "" && f.Found && !f.compared {
+			if outcome != OutcomeNone && f.Found && !f.compared {
 				switch effort := row["effort"]; {
 				case !known:
 					f.uncounted = unknownReader(row["reader"])

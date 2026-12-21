@@ -239,6 +239,7 @@ func TestTheStudioLayoutKeepsItsPlaces(t *testing.T) {
 		{StudioReviewersDir, "results/reviewers"},
 		{StudioReadsFile, "results/reviewers/reads.csv"},
 		{StudioFindingsFile, "results/reviewers/findings.csv"},
+		{StudioEvaluationsDir, "results/evaluations"},
 		{StudioMarksFile, "blueprints/criteria/tiers.md"},
 		{StudioWorkflowsDir, "workflows"},
 		{StudioRunsFile, "results/builders/runs.csv"},

@@ -1276,7 +1276,8 @@ func TestTheReadsLeftOutOfTheirOwnCountsAreKeptApartFromTheBatchesReads(t *testi
 
 // --json carries the readers' summary as the text prints it: each reader
 // entry's rows by level, its family rows, its assessments and their leaders,
-// its own past not yet counted, and its findings by outcome; and beside them
+// its own past on each, with no evaluation to split it at, and its findings
+// by outcome; and beside them
 // the percentages assessed, the days causes and traced findings start, the
 // leaders, and the summary's own list of what it left out. The text prints
 // each assessment against its leader, the own past, and the readers' lines
@@ -1306,7 +1307,7 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 					Own         map[string]any            `json:"own_family"`
 					Other       map[string]any            `json:"other_families"`
 					Assessments []map[string]any          `json:"assessments"`
-					OwnPast     string                    `json:"own_past"`
+					OwnPast     []map[string]any          `json:"own_past"`
 					Findings    map[string]map[string]int `json:"findings"`
 				} `json:"levels"`
 			} `json:"reader"`
@@ -1337,7 +1338,8 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 		fmt.Sprint(l.Every.Percentages["recall-medium-high"]) != "map[count:0 from: left_out:0 of:0 pull_requests:0]" ||
 		fmt.Sprint(l.Every.UniqueFinds) != "map[by_grade:map[high:0 low:0 medium:1 medium-high:0 medium-low:0] from:2026-09-20 left_out:0]" ||
 		fmt.Sprint(l.Every.LateMisses) != "map[count:0 from: left_out:0]" || l.Other["reads"] != float64(1) || l.Own["reads"] != float64(0) ||
-		l.OwnPast != NotYetCounted || l.Findings["fixed"]["high"] != 1 {
+		fmt.Sprint(l.OwnPast) != "[map[metric:recall-high-to-medium no_evaluation:true standing: undated:0] map[metric:false-findings no_evaluation:true standing: undated:0]]" ||
+		l.Findings["fixed"]["high"] != 1 {
 		t.Errorf("Astra's level 2 in JSON: %+v", l)
 	}
 	// Astra and Fable, both at tier 4, are each early: Astra leads co-reader
@@ -1365,7 +1367,7 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 		"\n" + astra + "  tier 4, since 2026-10-01\n  level 2\n",
 		"assessed       recall-high-to-medium: the leader, ",
 		"false-findings: " + standingSaid(cli.Palette{}, Early) + ", " + fable + "\n",
-		"own past       " + NotYetCounted + "\n",
+		"own past       none",
 		"\n  level 4\n",
 		"assessed       recall-high-to-medium: the leader, ",
 		"\nreaders        assessed: ",
@@ -1385,6 +1387,9 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 	}
 	if line := lineOf(text, "readers        assessed: "); !holds(line, "core percentages", RecallHighToMedium, FalseFindings) {
 		t.Errorf("the percentages assessed, printed %q", line)
+	}
+	if line := lineOf(text, "own past"); !holds(line, "none", "no evaluation") {
+		t.Errorf("Astra's own past with no evaluation, printed %q", line)
 	}
 	// On a terminal, an assessment and a leader keep their colors, never
 	// written out as text.
@@ -1419,9 +1424,11 @@ func sentenceHolding(text string, facts ...string) string {
 // leader early, no leader for a percentage where no entry of a tier that takes
 // work has it in a row at a level, two ranges that meet at an end close,
 // --assess and
-// the seven names, the own past, and that a reader's name saasy's table lacks
+// the seven names, where the rows' own past is said, and that a reader's name
+// saasy's table lacks
 // is named, never refused; and no longer a reader's window, its count from
-// five held, its moves, or that the tally leaves the marks alone. Each group
+// five held, its moves, that its own past is not yet counted, or that the
+// tally leaves the marks alone. Each group
 // of facts is found in any one sentence that holds the whole of it.
 func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 	root := &cobra.Command{Use: "saasy"}
@@ -1440,7 +1447,7 @@ func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 		"Late misses leave no read out", "how many reads it left out and the first day it counts", "machine's local day",
 		"core percentages", "--assess <metric>", "take work", "more counted", "key's order",
 		"ahead or behind", "90% Wilson range (z = 1.645)", "close", "early", "10 counted", "5 pull requests",
-		"neither ever leads", "retired", "no leader", `"not yet counted"`, "named, never refused", "still another reader")
+		"neither ever leads", "retired", "no leader", "an own past", "named, never refused", "still another reader")
 	for _, want := range facts {
 		if !strings.Contains(help, want) {
 			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
@@ -1463,7 +1470,8 @@ func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 		{"overlap", "meet at an end", "close", "gap between them", "ahead or behind"},
 		{"inactive entries and retired ones", "keep their rows in the print", "assessed", "neither ever leads"},
 		{"a retired one", "not set against a leader", "there is none"},
-		{"own past", `"not yet counted"`},
+		{"set against their own past", "under own past, below"},
+		{"the summary prints those two days", "no row of round comparison", "sets either of the two", "whatever its outcome"},
 	} {
 		if sentenceHolding(help, together...) == "" {
 			t.Errorf("no sentence of the help holds all of %q", together)
@@ -1474,7 +1482,7 @@ func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 	if tie := sentenceHolding(help, "a tie", "more counted", "key's order"); strings.Index(tie, "more counted") > strings.Index(tie, "key's order") {
 		t.Errorf("the help's tie names the key's order before the larger count: %q", tie)
 	}
-	for _, gone := range []string{"counted once they held 5", "in its window by outcome", "is refused, naming its row", "and a reader's row whose effort", "never the marks", "not the marks"} {
+	for _, gone := range []string{"counted once they held 5", "in its window by outcome", "is refused, naming its row", "and a reader's row whose effort", "never the marks", "not the marks", "not yet counted"} {
 		if strings.Contains(help, gone) || strings.Contains(cmd.Short, gone) {
 			t.Errorf("the help still says %q:\n%s", gone, cmd.Long)
 		}

@@ -35,7 +35,8 @@ alone and never stored in the index: ` + ReadsFile + ` and
 ` + FindingsFile + `, which must be there, and
 ` + ChecksFile + ` and ` + ComparisonsFile + `,
 each read as empty when it is missing, which a line under the commits' lines
-says.
+says. It also lists the names in the studio's ` + EvaluationsDir + `/,
+never opening a file there, to find the last evaluation (Evaluations, below).
 
 ` + FindingsFile + ` holds every finding at every grade (high, medium-high,
 medium, medium-low, and low), held or not, a row for each reader of the pull
@@ -54,8 +55,8 @@ entry's tier does not cap it: a build above the tier still counts, at its own
 level. Nothing splits an entry by its sinces, so all its builds count
 together. An open pull request is passed over without a word. A build goes
 on the entry's left-out list when a run of it swapped its model or it has no
-level from its first run or its pull request, its reads still counting for
-their readers.
+level from its first run or its pull request: it then counts in none of its
+Builder's rows, its reads still counting for their readers.
 
 Next the tally asks the records which kind each build is. If any run of it
 is a fix (its ticket names the ticket it fixes, or the import marked it a
@@ -74,14 +75,26 @@ on a row of new work alone; the round 1 held findings at each grade;
 unfulfilled findings, the round 1 held ones whose cause is unfulfilled; late
 misses; fix rounds; gate returns; cost; minutes; and behaviour lines.
 
-A gate return is a run the daemon started that the retry table judges again
-from its branch: its gate, which no interrupt or time limit stopped, failed
-only on checks the work can mend, its branch at origin. A gate judged again
-so judged is a return of the run it continues. gate returns sums each
-build's returns, every round's and on any check, over how many builds, split
-by check: a return on test and lint counts once in the total and once under
-each, so the split may sum past the total. It leaves out a build with a
-failed check naming no mender, saying how many, and is never assessed.
+A gate return is a run the daemon started that the retry table judges to go
+again from its branch: its gate failed it on checks the Builder's work can
+mend and on nothing else, after it had pushed its branch to origin, and
+neither an interrupt nor the run's time limit cut the gate short. That
+judgement of the run's record is the whole of the count, whatever followed
+it. Most often the daemon then hands the ticket back with no retry counted,
+and the next run carries on from that branch with the gate's report as its
+input. A shadow's end hands back no ticket; a ticket moved since the run
+failed, or taken up by another run, is left where it is; and once the
+ticket's round has had all the runs its limit allows, the next claim writes
+the ticket blocked in place of a next run. When a gate judged again fails
+that way, the return is counted for the run it continues.
+
+For each row, gate returns adds up its builds' returns, from every round and
+on any check, says over how many builds, and splits the total by the check
+that failed. A return that failed test and lint counts once in the total and
+once under each of the two, so the split can add up to more than the total.
+A build with a failed check that names no one to mend it is left out, and
+the line says how many; --assess does not take gate returns, which is a
+count.
 
 clean-first-builds asks three questions of a build of new work. Did its
 gate first pass after nothing but gate returns on the further test tiers,
@@ -98,12 +111,19 @@ under check unknown, a number the row prints, clean or not.
 Which Builder a finding counts against comes from missed_by, the charter's
 names of Builders with ";" between them. Every Builder named on any of the
 finding's rows is charged; if no row fills the column in, as rows older than
-it do, the build's own Builder is charged; the word none charges no one. A
-row of round comparison is a comparer's. Where it has the same text as the
-first finding of another round on its pull request, the tally merges the two
-into one finding. Where it has no such match it stands on its own: it is
-charged to the Builders it names, printed on a line apart from round 1's,
-and kept out of every clean first build's round 1.
+it do, the build's own Builder is charged; the word none charges no one.
+
+A row of round comparison counts by its outcome alone. Held or empty, it
+counts in its shadow's paired findings and nowhere else: it merges with no
+other finding, even one of the same text, and adds nothing to any Builder's
+own held findings, unfulfilled findings, clean first builds, or late misses.
+Settled, that is fixed, backlog, dropped, wrong, or intentional, it counts
+as a finding of its pull request. Where it has the same text as the first
+finding of another round on its pull request, the tally merges the two into
+one finding. Where it has no such match it stands on its own, kept out of
+every clean first build's round 1. Fixed, backlog, or dropped, it is
+charged to the Builders it names and printed on a line apart from round
+1's; wrong or intentional, it is charged to no one and printed on no line.
 
 To count late misses the tally takes each finding at high or medium-high
 whose cause is earlier-code and that has a traced_to. Whatever rows hold it,
@@ -123,24 +143,26 @@ no comparer and no preferred, even one with no shadow or pr, though neither
 percentage does.
 
 A whole shadow goes on the left-out list when its shadow column opens none
-or several shadow runs, or when its entry is not in the roster. A row is
-left out when its preferred is neither Builder nor both, when it has no
-comparer and prefers any but the lead's Builder, or when it has no comparer
-beside rows of its shadow that have one. A row still counts but is named
-when its batch is not one of its Builder's [[shadow_batch]] batches at that
-level, its provider is not the maker of the comparer's model, or saasy's
-table of readers does not know its comparer.
+or several shadow runs, when its shadow column is empty and the charter has
+no Builder of its builder's name, or when its entry is not in the roster. A
+row is left out when its preferred is neither Builder nor both, when it has
+no comparer and prefers any but the lead's Builder, or when it has no
+comparer beside rows of its shadow that have one. A row still counts but is
+named when its batch is not one of its Builder's [[shadow_batch]] batches at
+that level, its provider is not the maker of the comparer's model, or
+saasy's table of readers does not know its comparer.
 
 What a row of shadows prints: the number of shadows; how many of them a
 comparer compared; the paired findings; shadow-part-high-to-medium;
 matched-or-beaten; each provider's calls; and the split. For the paired
 findings the tally looks at the lead's pull request in
 ` + FindingsFile + `. It takes the rows a comparer of the shadow found (found yes, with the reader
-and effort of one of its comparer rows) in round 1 or round comparison, and
-charges each held finding, once, at its grade, to each build whose Builder
-missed_by names. It prints the lead's counts and the shadow's, then for each
-shadow its highs to mediums minus its lead's; shadow-part-high-to-medium is
-the shadow's highs to mediums out of the pair's.
+and effort of one of its comparer rows) in round comparison, never a
+comparer's round 1 rows, and charges each held finding, once, at its grade,
+to each build whose Builder missed_by names. It prints the lead's counts and
+the shadow's, then for each shadow its highs to mediums minus its lead's;
+shadow-part-high-to-medium is the shadow's highs to mediums out of the
+pair's.
 
 matched-or-beaten gives each shadow one score. All comparer rows naming the
 shadow's builder or both score 1; all naming the lead's Builder score 0, and
@@ -225,12 +247,13 @@ first day any cause is written, and counts as any finding before it. Late
 misses leave no read out: each counts on its own day, from the first traced
 finding's day. Each metric prints how many reads it left out and the first
 day it counts, and the summary prints those two days; none is fixed in the
-code. A row's day is the studio's own, the machine's local day.
+code, and no row of round comparison sets either of the two, whatever its
+outcome. A row's day is the studio's own, the machine's local day.
 
 Assessments. Each run judges a reader's row of all reads on two core
 percentages, recall-high-to-medium and false-findings, and also on any other
-of the seven above that --assess <metric> names for this run; the flag may be
-given as often as needed. A row is set against a leader, picked apart for
+of the seven above that --assess <metric> names for this run; --assess may
+be given as often as needed. A row is set against a leader, picked apart for
 each tier, level, and percentage, and only from entries that take work,
 meaning active and at tier 1 to 5, whose row there is not early: the best
 value wins. On a tie the entry with more counted wins, and after that the one
@@ -247,8 +270,8 @@ the two side by side. Ranges that overlap, or that just meet at an end, give
 close; ranges with a gap between them give ahead or behind, by the
 percentage's direction. Inactive entries and retired ones keep their rows in
 the print and are assessed, but neither ever leads; a retired one is not set
-against a leader at all, and its rows say there is none. The own past of
-each row reads "not yet counted".
+against a leader at all, and its rows say there is none. Which rows are also
+set against their own past, and how, is under Own past, below.
 
 Builders' rows are assessed the same way, and each kind, assigned and
 shadow, has leaders of its own. A row of new work is set against its leader
@@ -262,6 +285,69 @@ gate-first-try, clean-first-builds, shadow-part-high-to-medium,
 matched-or-beaten, and shadow-gate-passes; each is higher better except the
 shadow's part. Rows of fixes are never assessed, and rows of shadow tries
 only on shadow-gate-passes, when --assess names it.
+
+Evaluations. An evaluation is recorded by a file in the studio's
+` + EvaluationsDir + `/ whose name starts with its day:
+2026-12-20-tier-review.md records an evaluation on 2026-12-20. A record is a
+regular file named <YYYY-MM-DD>-<words>.md whose date is a day on the
+calendar; the tally passes over index.md, and puts any other name, a link, a
+folder, or another kind of file on the left-out list, unread. The folder is
+reached as the tables are: a link on the way that stays inside the studio is
+followed, and one that leads out of it refuses the tally. The latest day a
+record names is the last evaluation, however many records name it, and the
+latest earlier day is the evaluation before it. The evaluation's line, under
+the commits' lines and the missing tables', gives the last evaluation's day,
+its records' names, and the day of the one before, or says there is none; a
+missing folder is said there and never as a missing table.
+
+Own past. Every assessed row prints an own past on each percentage it is
+assessed on, whatever its leader: an inactive or retired entry's row and a
+row with no leader have one too. It splits what the percentage counted, its
+units, at the last evaluation's day, and sets those after it against those
+on or before it as a row is set against its leader, early where either side
+has fewer than an assessment needs: behind means the row has done worse
+since the evaluation than before it. Each percentage prints a line with both
+sides and, where any unit has no day, how many. Until the studio holds a
+record, the own past is one line saying there is none yet. A row of fixes,
+a family row, and a row of shadow tries with no --assess have no own past.
+
+A unit's day depends on what it is. A finding, for recall and false
+findings, takes the day of its read; a build, the UTC day its first run
+started; a Builder shadow, the UTC day the earliest shadow run of its ticket
+by its Builder started, or no day where the records hold none; and a shadow
+try, the UTC day it started. Near midnight such a UTC day can fall a day to
+either side of the evaluation's, which is the studio's own. A unit on the
+evaluation's day is on or before it. A unit with no day still counts in the
+percentage now, but on neither side of the own past, and not in the flag's
+count as of the evaluation.
+
+The flag. Between the evaluation's line and the entries, the tally prints a
+line for each case that has come to hold since the last evaluation, or one
+line saying no case fires. A case is a row behind or ahead on one core
+percentage, and its line names the entry, the level, the kind of row
+(reader, assigned Builder, or Builder shadow), the percentage, and what the
+row is behind or ahead of, with the entry it is set against where there is
+one. A case that held at the last evaluation too prints nothing, and so does
+one that no longer holds; with no evaluation recorded, every case that holds
+now fires.
+
+Only an entry that takes work has cases, never an inactive or retired one.
+On recall-high-to-medium, false-findings, clean-first-builds, and
+matched-or-beaten, a case holds when the row is behind its own past, behind
+its tier's leader, or ahead of the worst entry of the tier above at its
+level and of its kind. That worst entry is the lowest where higher is
+better and the highest on false-findings, among the entries of the tier
+above that take work and are not early, a tie going to the one with more
+counted and then to the first in the key's order. On
+shadow-part-high-to-medium a case holds when the row is behind its own past
+or behind half. A comparison that comes out early never holds.
+
+To tell what held at the last evaluation, the tally works the cases out
+again over the units on or before its day, with the roster as it stands now
+and each own past split at the evaluation before; where there was none
+before, no row was behind its own past then. A case that was early then and
+holds now fires. Nothing of the flag is kept: each tally works it out
+afresh.
 
 Under its rows, a reader prints at each level what it found by outcome and
 grade: the rows it found (found yes) with an outcome, a reader's name and an
@@ -324,8 +410,9 @@ holds no batch, which the tally says.
 
 Its first lines name the project's records commit and the studio's commit
 the tables and the reader batches came from, saying so when the tables hold
-rows that commit lacks (rows not in that commit), and when the reader
-batches' file differs from it (batches not in that commit). It prints each
+rows that commit lacks (rows not in that commit), when the reader batches'
+file differs from it (batches not in that commit), and when a record of the
+evaluations does (evaluations not in that commit). It prints each
 entry's measures and assessments and moves no tier, leaving whether an entry
 moves to the tier criteria in the studio's ` + config.StudioMarksFile + `,
 which it never reads, while the rows it reads stay in
@@ -352,7 +439,9 @@ which it never reads, while the rows it reads stay in
 // studio, the readers' reads and findings and the Chief's checks and the
 // shadows' comparisons: the readers' summary and the Builders', each assessing
 // its core percentages and those of its own that assess names, each a name
-// CheckAssess takes; and the batches.
+// CheckAssess takes, and setting them against their own past; the last
+// evaluation the studio's records name, and the flag against it; and the
+// batches.
 func Of(ctx context.Context, out *cli.Output, project, studio string, assess ...string) (*Report, error) {
 	if err := CheckAssess(assess); err != nil {
 		return nil, err
@@ -385,6 +474,11 @@ func Of(ctx context.Context, out *cli.Output, project, studio string, assess ...
 	if err != nil {
 		return nil, err
 	}
+	evaluation, unread, err := readEvaluations(rep.Studio)
+	if err != nil {
+		return nil, err
+	}
+	tables.Evaluation = evaluation
 	readerRead, fileNamed, err := readReaderBatches(rep.Studio)
 	if err != nil {
 		return nil, err
@@ -409,11 +503,13 @@ func Of(ctx context.Context, out *cli.Output, project, studio string, assess ...
 		return nil, err
 	}
 	rep.Readers, rep.Builders, rep.Missing = tables.Summary, tables.Builders, tables.Missing
+	rep.LastEvaluation, rep.Flag = tables.Evaluation, tables.Flag
 	// After the tally, which takes out of the tables each row that gives no
 	// repo where its number is more than one repository's, and tells the
 	// findings whose repo matches none of the project's pull requests, which a
 	// name here does not call held still (Finding.byOutcome).
 	rep.LeftOut = append(rep.LeftOut, tables.LeftOut...)
+	rep.LeftOut = append(rep.LeftOut, unread...)
 	for _, r := range tables.Reads {
 		if _, ok := ch.Roster.Find(r.Key); !ok {
 			rep.LeftOut = append(rep.LeftOut, fmt.Sprintf("%s row %d: entry %s is not in the roster, so no reader's summary counts the read, which is still another reader of its read", ReadsFile, r.Line, r.Key))
@@ -433,9 +529,10 @@ func Of(ctx context.Context, out *cli.Output, project, studio string, assess ...
 var now = time.Now
 
 // studioAt is the studio at dir as the tally reads it: its folder, its commit,
-// and which of its four tables, and the reader batches' file, differ from
-// that commit. The Architect's session writes the studio's files and not its
-// git folder, which the floor closes to it; the studio is a held repository
+// and which of its four tables, the reader batches' file, and the
+// evaluations' records differ from that commit. The Architect's session
+// writes the studio's files and not its git folder, which the floor closes to
+// it; the studio is a held repository
 // still (vcs.Repo.Held), as one a person writes, its origin the one the
 // machine's config names for the project whose studio it is, and none for
 // any other folder.
@@ -467,7 +564,7 @@ func studioAt(ctx context.Context, p config.Paths, cfg *config.Config, dir strin
 	}
 	uncommitted := []string{}
 	for _, path := range changed {
-		if path == ReadsFile || path == FindingsFile || path == ChecksFile || path == ComparisonsFile || path == ReaderShadowsFile {
+		if path == ReadsFile || path == FindingsFile || path == ChecksFile || path == ComparisonsFile || path == ReaderShadowsFile || isRecord(path) {
 			uncommitted = append(uncommitted, path)
 		}
 	}
@@ -495,11 +592,14 @@ func printReport(w io.Writer, c cli.Palette, rep *Report) {
 	label := func(s string) string { return c.Dim(fmt.Sprintf("%-14s", s)) }
 	fmt.Fprintf(w, "%s %s at %s\n", label("records"), c.Bold(rep.Project), orNone(rep.RecordsCommit))
 	studio := fmt.Sprintf("%s at %s", rep.Studio, orNone(rep.StudioCommit))
-	var rows, batches []string
+	var rows, batches, records []string
 	for _, path := range rep.Uncommitted {
-		if path == ReaderShadowsFile {
+		switch {
+		case path == ReaderShadowsFile:
 			batches = append(batches, path)
-		} else {
+		case isRecord(path):
+			records = append(records, cli.WrittenOut(path))
+		default:
 			rows = append(rows, path)
 		}
 	}
@@ -509,9 +609,27 @@ func printReport(w io.Writer, c cli.Palette, rep *Report) {
 	if len(batches) > 0 {
 		studio += "; " + c.Yellow("batches not in that commit: "+strings.Join(batches, ", "))
 	}
+	if len(records) > 0 {
+		studio += "; " + c.Yellow("evaluations not in that commit: "+strings.Join(records, ", "))
+	}
 	fmt.Fprintf(w, "%s %s\n", label("studio"), studio)
 	for _, missing := range rep.Missing {
 		fmt.Fprintf(w, "%s %s\n", label("missing"), c.Yellow(missing))
+	}
+	fmt.Fprintf(w, "%s %s\n", label("evaluation"), evaluationSaid(c, rep.LastEvaluation))
+	var flag []string
+	for _, k := range rep.Flag {
+		flag = append(flag, caseSaid(c, k))
+	}
+	if len(flag) == 0 {
+		flag = []string{c.Dim("no case fires")}
+	}
+	for i, said := range flag {
+		at := label("flag")
+		if i > 0 {
+			at = strings.Repeat(" ", 14)
+		}
+		fmt.Fprintf(w, "%s %s\n", at, said)
 	}
 	readers, builders := false, false
 	for _, e := range rep.Entries {
@@ -589,7 +707,7 @@ func printReader(w io.Writer, c cli.Palette, label func(string) string, r *Reade
 			assessed = append(assessed, assessmentSaid(c, a))
 		}
 		lines(w, label("assessed"), assessed)
-		fmt.Fprintf(w, "  %s %s\n", label("own past"), l.OwnPast)
+		lines(w, label("own past"), pastsSaid(c, l.OwnPast))
 		fmt.Fprintf(w, "  %s what it found at level %d, by outcome:\n", label("outcomes"), l.Level)
 		for _, outcome := range Outcomes {
 			fmt.Fprintf(w, "  %s %s\n", label("  "+outcome), grades(l.Findings[outcome]))
@@ -880,9 +998,9 @@ func orNoDay(day string) string {
 // printBuilder prints a Builder entry's summary: each row of its builds of new
 // work, of its builds of fixes, of its shadows, and of its shadow tries, by
 // level, each with its metrics, a row of new work or of shadows with its
-// assessments and its own past, a row of tries with its assessments where
-// --assess gave it any; then the builds and tries it left out, the builds it
-// names, and the tries whose skew cannot be told.
+// assessments and its own past, a row of tries with its assessments and its
+// own past where --assess gave it any; then the builds and tries it left
+// out, the builds it names, and the tries whose skew cannot be told.
 func printBuilder(w io.Writer, c cli.Palette, label func(string) string, b *BuilderSummary) {
 	if len(b.NewWork)+len(b.Fixes)+len(b.Shadows)+len(b.Tries) == 0 {
 		fmt.Fprintf(w, "  %s\n", c.Dim("no build or shadow at any level"))
@@ -918,7 +1036,7 @@ func printBuilder(w io.Writer, c cli.Palette, label func(string) string, b *Buil
 		for _, line := range said {
 			fmt.Fprintf(w, "  %s %s\n", under, line)
 		}
-		printAssessed(w, c, label, r.Assessments, "")
+		printAssessed(w, c, label, r.Assessments, r.OwnPast)
 	}
 	list(w, label("left out"), b.LeftOut)
 	list(w, label("named"), b.Named)
@@ -927,15 +1045,115 @@ func printBuilder(w io.Writer, c cli.Palette, label func(string) string, b *Buil
 
 // printAssessed prints a row's assessments, where it has any, and its own
 // past, where it has one.
-func printAssessed(w io.Writer, c cli.Palette, label func(string) string, assessments []Assessment, ownPast string) {
+func printAssessed(w io.Writer, c cli.Palette, label func(string) string, assessments []Assessment, ownPast []Past) {
 	var assessed []string
 	for _, a := range assessments {
 		assessed = append(assessed, assessmentSaid(c, a))
 	}
 	lines(w, label("assessed"), assessed)
-	if ownPast != "" {
-		fmt.Fprintf(w, "  %s %s\n", label("own past"), ownPast)
+	lines(w, label("own past"), pastsSaid(c, ownPast))
+}
+
+// pastsSaid are a row's own past, a line each percentage, or one line where
+// there is no evaluation to split it at; none where it has no own past.
+func pastsSaid(c cli.Palette, pasts []Past) []string {
+	if len(pasts) > 0 && pasts[0].NoEvaluation {
+		return []string{c.Dim("none yet: no evaluation's record to split its units at")}
 	}
+	var said []string
+	for _, p := range pasts {
+		said = append(said, p.Metric+": "+pastSaid(c, p))
+	}
+	return said
+}
+
+// pastSaid is a percentage set against its own past: its standing, then its
+// units after the last evaluation's day against those on or before it, and
+// those it counted with no day, in neither.
+func pastSaid(c cli.Palette, p Past) string {
+	said := pastStandingSaid(c, p.Assessment)
+	if p.After == nil || p.Before == nil {
+		return said
+	}
+	said += fmt.Sprintf(", %s after the last evaluation against %s on or before it", percentSaid(*p.After), percentSaid(*p.Before))
+	if p.Undated > 0 {
+		said += fmt.Sprintf("; %d with no day in neither", p.Undated)
+	}
+	return said
+}
+
+// pastStandingSaid is a standing's words against its own past, the one place
+// a person's are built.
+func pastStandingSaid(c cli.Palette, s Standing) string {
+	switch s {
+	case Behind:
+		return c.Yellow("behind") + " its own past"
+	case Ahead:
+		return c.Green("ahead") + " of its own past"
+	case Close:
+		return "close to its own past"
+	case Early:
+		return c.Dim("early") + " against its own past"
+	}
+	return "not set against its own past"
+}
+
+// evaluationSaid is the last evaluation: its day, the names of its records,
+// and the day of the one before it; or that there is none, the studio holding
+// no folder of them or no record in it.
+func evaluationSaid(c cli.Palette, ev Evaluation) string {
+	const so = ", so no row is set against its own past, and every case that holds now fires"
+	switch {
+	case ev.NoFolder:
+		return c.Yellow("none: the studio has no "+EvaluationsDir+" folder") + so
+	case ev.Day == "":
+		return c.Yellow("none: "+EvaluationsDir+" holds no evaluation's record") + so
+	}
+	names := make([]string, len(ev.Names))
+	for i, name := range ev.Names {
+		names[i] = cli.WrittenOut(printable(name))
+	}
+	said := "the last on " + c.Bold(ev.Day) + ", " + strings.Join(names, " and ")
+	if ev.Before == "" {
+		return said + "; none before it"
+	}
+	return said + "; the one before it on " + ev.Before
+}
+
+// caseSaid is a case of the flag that fires: its entry, level, kind, and
+// percentage, and the comparison it holds with its assessment.
+func caseSaid(c cli.Palette, k Case) string {
+	return fmt.Sprintf("%s, level %d, %s, %s: %s", c.Bold(k.Key), k.Level, kindSaid(k.Kind), k.Metric, versusSaid(c, k))
+}
+
+// kindSaid is a kind of row's name for a person.
+func kindSaid(kind string) string {
+	switch kind {
+	case KindAssigned:
+		return "assigned Builder"
+	case KindShadow:
+		return "Builder shadow"
+	}
+	return "reader"
+}
+
+// versusSaid is the comparison a case of the flag holds, with its
+// assessment: its standing in the words its comparison's own are built in
+// (pastStandingSaid, standingSaid, halfSaid), with the tier and the entry it
+// is set against where it has one. A case against the worst of the tier above
+// holds only ahead of it, whose words are built here alone.
+func versusSaid(c cli.Palette, k Case) string {
+	switch k.Versus {
+	case VersusOwnPast:
+		return pastStandingSaid(c, k.Assessment)
+	case VersusLeader:
+		return standingSaid(c, k.Assessment) + " of its tier, " + c.Bold(k.Other)
+	case VersusWorstAbove:
+		return c.Green("ahead") + fmt.Sprintf(" of the worst of tier %d that takes work, ", k.Tier+1) + c.Bold(k.Other)
+	case VersusHalf:
+		return halfSaid(c, k.Assessment)
+	}
+	return ""
 }
 
 // buildRowSaid are a row of builds' metrics, a line each, each with its span:

@@ -213,17 +213,26 @@ func TestAShadowWithNoGateOrNoLinesCountsAndHoldsNoFindings(t *testing.T) {
 // no move: its reads holding 4 highs, medium-highs, and mediums between them,
 // and holding 5, each print their reads at their level with no word of a
 // start, a held count, a window, a result, or a move, in the text or in
-// JSON, one before its since among them, the outcome held its findings' alone;
-// the Builder's entry beside it prints no count toward a move and no move.
+// JSON, one before its since among them, the outcome held its findings' alone,
+// its own past split at an evaluation among them; the Builder's entry beside
+// it prints no count toward a move and no move; and neither do the
+// evaluation's line and the flag's.
 func TestAReaderPrintsNoStartAtFiveHeldNoWindowAndNoMove(t *testing.T) {
 	const head = "pr,reader,effort,date,held_h,held_mh,held_m,risk_level\n"
 	held4 := head + "1,astra,max,2026-10-11,2,0,0,3\n2,astra,max,2026-10-12,0,1,0,3\n3,astra,max,2026-09-13,0,0,1,3\n"
 	for reads, n := range map[string]int{held4: 3, held4 + "4,astra,max,2026-10-14,1,0,0,3\n": 4} {
-		entries := tallied(t, roster(t), tablesOf(t, reads, "pr,finding,grade\n"), run(1, 10, 1, "merged", nil))
-		if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != n {
+		tables := tablesOf(t, reads, "pr,finding,grade\n")
+		tables.Evaluation = Evaluation{Day: "2026-10-12", Names: []string{"2026-10-12-the-first.md"}, Before: "2026-10-01"}
+		entries := tallied(t, roster(t), tables, run(1, 10, 1, "merged", nil))
+		if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != n || r.Levels[0].OwnPast[0].After == nil {
 			t.Errorf("Astra's %d reads: %+v", n, r)
 		}
-		text := printed(entries)
+		var whole strings.Builder
+		printReport(&whole, cli.Palette{}, &Report{Entries: entries, LastEvaluation: tables.Evaluation, Flag: tables.Flag})
+		text := whole.String()
+		if top, _, _ := strings.Cut(text, "\n\n"); !holds(lineOf(top, "evaluation "), "2026-10-12") || !holds(top, "\nflag ") {
+			t.Errorf("the evaluation's line and the flag's:\n%s", top)
+		}
 		block, _, _ := strings.Cut(text[strings.Index(text, "\n"+astra+"  "):], "\n\n")
 		rows, outcomes, _ := strings.Cut(block, "\n  outcomes ")
 		if strings.Contains(rows, "held") {
@@ -247,9 +256,10 @@ func TestAReaderPrintsNoStartAtFiveHeldNoWindowAndNoMove(t *testing.T) {
 			t.Errorf("Astra's %d reads in JSON hold held but as an outcome: %s", n, raw)
 		}
 		builder, _, _ := strings.Cut(text[strings.Index(text, "\n"+opus+"  "):], "\n\n")
+		top, _, _ := strings.Cut(text, "\n\n")
 		for _, word := range []string{"move", " met ", "results:"} {
-			if strings.Contains(builder, word) {
-				t.Errorf("Opus's Builder prints %q:\n%s", word, builder)
+			if strings.Contains(builder, word) || strings.Contains(top, word) {
+				t.Errorf("Opus's Builder, or the evaluation's line or the flag's, prints %q:\n%s\n%s", word, top, builder)
 			}
 		}
 	}
@@ -257,18 +267,38 @@ func TestAReaderPrintsNoStartAtFiveHeldNoWindowAndNoMove(t *testing.T) {
 
 // The tally prints no move: a Builder entry at tier 4 with 10 builds of new
 // work at level 3, and 10 shadow tries, prints its rows with no count toward
-// a move, no move, and no line saying one is met, in the text and in JSON.
+// a move, no move, and no line saying one is met, in the text and in JSON,
+// its own past split at an evaluation, the evaluation's line, and the flag's
+// among them, with no evaluation and with one, and with a case firing.
 func TestTheTallyPrintsNoMoveNorAMetLine(t *testing.T) {
 	var runs []*ticket.RunRecord
 	for n := 1; n <= 10; n++ {
 		real := run(n, 10+n, n, "merged", nil)
 		runs = append(runs, real, shadowOf(100+n, real, nil))
 	}
-	entries := tallied(t, roster(t), &Tables{}, runs...)
-	b := entry(t, entries, opus).Builder
-	if newWork(t, entries, opus, 3).Builds != 10 || len(b.Tries) != 1 || b.Tries[0].Results != 10 {
-		t.Fatalf("Opus's builds and shadow tries: %+v", b)
+	for _, ev := range []Evaluation{{Names: []string{}, NoFolder: true}, {Names: []string{}}, {Day: "2026-10-15", Names: []string{"2026-10-15-the-first.md"}, Before: "2026-10-01"}} {
+		tables := &Tables{Evaluation: ev}
+		entries := tallied(t, roster(t), tables, runs...)
+		b := entry(t, entries, opus).Builder
+		if newWork(t, entries, opus, 3).Builds != 10 || len(b.Tries) != 1 || b.Tries[0].Results != 10 || len(b.NewWork[0].OwnPast) != 1 {
+			t.Fatalf("Opus's builds and shadow tries: %+v", b)
+		}
+		rep := &Report{Entries: entries, LastEvaluation: ev, Flag: append(tables.Flag, Case{Key: opus, Tier: 4, Level: 3, Kind: KindAssigned, Metric: CleanFirstBuilds, Versus: VersusWorstAbove, Assessment: Ahead, Other: codex})}
+		var text strings.Builder
+		printReport(&text, cli.Palette{}, rep)
+		raw, err := json.Marshal(rep)
+		for _, word := range []string{"move", " met ", "met for", "results:", "into tier"} {
+			if strings.Contains(text.String(), word) {
+				t.Errorf("the tally prints %q:\n%s", word, text.String())
+			}
+		}
+		for _, key := range []string{`"moves"`, `"met"`, `"need"`, `"into"`} {
+			if err != nil || strings.Contains(string(raw), key) {
+				t.Errorf("the JSON holds %s: %s, %v", key, raw, err)
+			}
+		}
 	}
+	entries := tallied(t, roster(t), &Tables{}, runs...)
 	text := printed(entries)
 	raw, err := json.Marshal(entries)
 	for _, word := range []string{"move", " met ", "met for", "results:", "into tier"} {

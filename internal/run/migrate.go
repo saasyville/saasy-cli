@@ -85,14 +85,22 @@ equivalent of a run on a person's plan and never money, on an account of
 kind subscription or of the plan kinds since removed, claude and chatgpt,
 which a sum keeps apart from money, and no for any other run, one whose
 record names no account, its kind unknown, among them, its cost counted as
-money, then gate_return, yes where the daemon's retry table judges the run,
-or a gate judged again of it, again from its branch: an unattended run whose
-gate, which no interrupt or time limit stopped, failed only on checks the
-work can mend, its branch at origin; and no for any other, then every field
-of the record, the Builder's own as
+money, then gate_return, yes for an unattended run, one the daemon started,
+that the daemon's retry table judges again from its branch, and no for any
+other run, then every field of the record, the Builder's own as
 builder.<name> and one a leading column names as record.<name>, a structure as
 its JSON; a line of JSONL holds records_commit, the row's columns, and the
-record whole. A run of a merged pull request shows the merged run's behaviour
+record whole. The table judges a run again from its branch where its gate
+failed it on checks the work can mend and on nothing else, after it had
+pushed its branch to origin, and neither an interrupt nor the time limit cut
+the gate short; a run is yes too where a gate judged again of it fails that
+way. gate_return is that judgement of the record alone, whatever followed
+it: the daemon most often hands the ticket back then, with no retry counted,
+for the next run to carry on from the branch; but a shadow's end hands back
+no ticket; a ticket moved since the run failed, or taken up by another run,
+is left where it is; and once the ticket's round has had all the runs its
+limit allows, the next claim writes the ticket blocked in place of a next
+run. A run of a merged pull request shows the merged run's behaviour
 lines, earlier_head yes where they are a head's before the one merged, unknown
 where that cannot be told; no_result is yes where the daemon's retry table
 says the run's end is not the work's, so that it is no result and no first

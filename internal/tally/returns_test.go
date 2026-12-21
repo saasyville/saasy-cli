@@ -86,7 +86,7 @@ func buildOf(before ...step) []*ticket.RunRecord {
 // clean, and so is one returned on test-tier-1, on two tiers in one return, or
 // twice on a tier; one returned on test, boundary-test-tier-1, the leak scan,
 // lint, or a tier and lint together is not. A run the retry table sends again
-// for the vendor's failure is passed over before a return on a tier; a gate
+// for its session's interrupt is passed over before a return on a tier; a gate
 // judged again gives its return, with its verdict, to the run it continues,
 // clean on a tier and not on test. A write in place of a claim started no
 // session and is no try: three returns on a tier, the write at the runs of the

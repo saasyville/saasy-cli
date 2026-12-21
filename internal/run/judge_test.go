@@ -8,19 +8,19 @@ import (
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
-// The retry table marks a gate return each run it sends again from the
-// branch, with its failed checks' names in their order and none that passed:
-// an unattended run failed at its gate, not interrupted, every failed check
-// the work's to mend, its branch at origin, a gate judged again and a shadow
-// so failed among them. A run started by hand so failed, which the table
-// would send again from the branch were it judged, is none; so are one whose
+// The retry table marks a gate return each unattended run it judges again
+// from its branch, with its failed checks' names in their order and none that
+// passed: an unattended run failed at its gate, not interrupted, every failed
+// check the work's to mend, its branch at origin, a gate judged again and a
+// shadow so failed among them. A run started by hand so failed, which the
+// table judges again from its branch all the same, is none; so are one whose
 // branch did not reach origin, one beside a failed check of the Chief's or
 // the machine's, one whose failed check names no mender, one interrupted at
 // its gate, one the run's time limit stopped there, one failed there with no
 // check failed, the gate's own error, which the table judges gate again, one
 // failed at collect, one whose Builder declared it failed, and one that
 // passed. A returned run is a result: the table calls none of them no result.
-func TestTheRetryTableMarksEachRunSentAgainFromItsBranchAGateReturn(t *testing.T) {
+func TestTheRetryTableMarksEachUnattendedRunItJudgesAgainFromItsBranchAGateReturn(t *testing.T) {
 	t.Parallel()
 	failed := func(change func(r *ticket.RunRecord), checks ...ticket.GateResult) *ticket.RunRecord {
 		r := &ticket.RunRecord{RunID: boundRun, Ticket: "ex-3f9a1c2", Attempt: ticket.AttemptFirst, Status: ticket.StatusFailed, Unattended: true, SessionEnd: ticket.SessionSuccess,

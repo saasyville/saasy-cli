@@ -26,7 +26,8 @@ import (
 // that run's, and so is its gate return; a run whose end the retry table says
 // is not the work's says so, by the table planted, and a run it marks a gate
 // return, by the mark planted beside it; and with either not planted, the
-// export is refused, as CSV and as JSONL.
+// export is refused, as CSV and as JSONL, printing nothing in either form,
+// not even the CSV's header.
 func TestTheExportPrintsTheBuildersRows(t *testing.T) {
 	svc := newTestService(t, "p")
 	noResultOf(t, "000000000c01")
@@ -162,13 +163,13 @@ func TestTheExportPrintsTheBuildersRows(t *testing.T) {
 		t.Errorf("%d lines of JSONL", n)
 	}
 
-	// No table planted: the export is refused in either form, no line of
-	// JSONL written; and so it is with the table and no mark of its gate
-	// returns.
+	// No table planted: the export is refused in either form, nothing
+	// written, neither a line of JSONL nor the CSV's header; and so it is with
+	// the table and no mark of its gate returns.
 	SetNoResult(nil)
 	for _, jsonl := range []bool{false, true} {
 		out.Reset()
-		if err := svc.ExportRows(&out, jsonl); err == nil || !strings.Contains(err.Error(), "no retry table planted") || out.Len() > 0 && jsonl {
+		if err := svc.ExportRows(&out, jsonl); err == nil || !strings.Contains(err.Error(), "no retry table planted") || out.Len() > 0 {
 			t.Errorf("the export with no retry table planted, JSONL %v: %v\n%s", jsonl, err, out.String())
 		}
 	}
@@ -176,7 +177,7 @@ func TestTheExportPrintsTheBuildersRows(t *testing.T) {
 	SetGateReturn(nil)
 	for _, jsonl := range []bool{false, true} {
 		out.Reset()
-		if err := svc.ExportRows(&out, jsonl); err == nil || !strings.Contains(err.Error(), "no mark of the retry table's gate returns planted") || out.Len() > 0 && jsonl {
+		if err := svc.ExportRows(&out, jsonl); err == nil || !strings.Contains(err.Error(), "no mark of the retry table's gate returns planted") || out.Len() > 0 {
 			t.Errorf("the export with no mark of the gate returns planted, JSONL %v: %v\n%s", jsonl, err, out.String())
 		}
 	}

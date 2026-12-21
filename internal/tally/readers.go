@@ -153,10 +153,6 @@ func (n NoLeader) String() string {
 // MarshalText writes the reason as its word.
 func (n NoLeader) MarshalText() ([]byte, error) { return []byte(n.String()), nil }
 
-// NotYetCounted is what each reader row's own past says: it is set against
-// the last evaluation, which the tally does not read yet.
-const NotYetCounted = "not yet counted"
-
 // cause is why a finding was there, read once from findings.csv's cause
 // (causeOf): none written, one of the four the summary acts on, or any
 // other, which it counts as a cause written and nothing more.
@@ -214,9 +210,9 @@ type ReaderSummary struct {
 // in neither where its pull request has no build in the records (NoBuild) or
 // a model, its build's or its reader's, has no maker in saasy's list
 // (NoMaker); Assessments, each assessed percentage of Every's against its
-// leader; OwnPast, NotYetCounted; and Findings, the rows it found at the
-// level with an outcome, by outcome and then grade, every outcome and grade
-// present.
+// leader; OwnPast, each of them against its own past; and Findings, the rows
+// it found at the level with an outcome, by outcome and then grade, every
+// outcome and grade present.
 type ReaderLevel struct {
 	Level       int                       `json:"level"`
 	Every       ReaderRow                 `json:"every_read"`
@@ -225,18 +221,20 @@ type ReaderLevel struct {
 	NoBuild     int                       `json:"no_build"`
 	NoMaker     int                       `json:"no_maker"`
 	Assessments []Assessment              `json:"assessments"`
-	OwnPast     string                    `json:"own_past"`
+	OwnPast     []Past                    `json:"own_past"`
 	Findings    map[string]map[string]int `json:"findings"`
 }
 
 // ReaderRow is the metrics over some of a reader's reads at a level: how many
 // reads; each of Percentages by its name; its unique finds at each grade; and
-// its late misses.
+// its late misses. units are the units each percentage counted, by its name,
+// which the own past and the flag split by their days.
 type ReaderRow struct {
 	Reads       int                   `json:"reads"`
 	Percentages map[string]Percentage `json:"percentages"`
 	UniqueFinds UniqueFinds           `json:"unique_finds"`
 	LateMisses  LateMisses            `json:"late_misses"`
+	units       units
 }
 
 // Span is what a metric counted over: LeftOut, how many rows it left out as
@@ -472,8 +470,10 @@ type readName struct {
 }
 
 // finding is one finding across readers, the rows of one pull request,
-// round, and finding text, and the rows of round comparison of the same pull
-// request and text joined to it: its first row in the file, which its grade,
+// round, and finding text, and the rows of round comparison of a settled
+// outcome of the same pull request and text joined to it; or the rows of
+// round comparison of one pull request and text whose outcome is held or
+// none, which join no other finding: its first row in the file, which its grade,
 // outcome, cause, traced_to, and run_only are read from, a row of its own
 // round before any joined; which readers' rows of its own round say they
 // found it; its day, the earliest of its own round's rows'; every row; and its
@@ -509,12 +509,16 @@ func (f *finding) add(row Finding) {
 // carries outcomes yes; the readers of each pull request's round, each once,
 // whatever leaves a row out of its own counts, and each read's first row by
 // its line; the findings of each, in the file's order, a row of round
-// comparison joined to the first finding of another round of its pull request
-// and text where one stands, and of round comparison where none does; each
-// read's rows of findings.csv; how many late misses fall on each round 1 read;
-// every finding in the file's order, the joined ones before those of round
-// comparison alone, and each pull request's; the builds by their address; the
-// first days causes and traced findings are written; and what it leaves out.
+// comparison of a settled outcome joined to the first finding of another
+// round of its pull request and text where one stands, and of round
+// comparison where none does; each read's rows of findings.csv; how many late
+// misses fall on each round 1 read; every finding in the file's order, the
+// joined ones before those of round comparison alone, and each pull
+// request's; each pull request's findings of rows of round comparison whose
+// outcome is held or none (Finding.pairedOnly), apart from every other, which
+// count in a shadow's paired findings alone; the builds by their address; the
+// first days causes and traced findings are written, from every row but one
+// of round comparison; and what it leaves out.
 type reading struct {
 	levels     map[string]int
 	complete   map[string]bool
@@ -525,6 +529,7 @@ type reading struct {
 	late       map[readName]int
 	order      []*finding
 	byPull     map[string][]*finding
+	pairedOnly map[string][]*finding
 	builds     map[string]pull
 	causesFrom string
 	tracedFrom string
@@ -553,7 +558,7 @@ func earliest(day, than string) string {
 // requests (Tables.match).
 func readingOf(t *Tables, ps pulls) *reading {
 	rd := &reading{levels: map[string]int{}, complete: map[string]bool{}, readers: map[pullRound][]who{}, rows: map[readName]int{}, findings: map[pullRound][]*finding{},
-		rowsOf: map[readName][]Finding{}, late: map[readName]int{}, byPull: map[string][]*finding{}, builds: map[string]pull{}}
+		rowsOf: map[readName][]Finding{}, late: map[readName]int{}, byPull: map[string][]*finding{}, pairedOnly: map[string][]*finding{}, builds: map[string]pull{}}
 	for _, of := range ps {
 		for _, p := range of {
 			rd.builds[p.address] = p
@@ -590,12 +595,6 @@ func readingOf(t *Tables, ps pulls) *reading {
 	}
 	note := func(f Finding, at pullRound) {
 		rd.rowsOf[readName{at, who{f.Reader, f.Effort}}] = append(rd.rowsOf[readName{at, who{f.Reader, f.Effort}}], f)
-		if f.cause != causeNone {
-			rd.causesFrom = earliest(f.Day, rd.causesFrom)
-		}
-		if f.TracedTo != "" {
-			rd.tracedFrom = earliest(f.Day, rd.tracedFrom)
-		}
 	}
 	for _, f := range t.Findings {
 		if f.compared {
@@ -612,23 +611,47 @@ func readingOf(t *Tables, ps pulls) *reading {
 			firstOf[pullText{at.pull, f.Finding}] = one
 		}
 		note(f, at)
+		// A row of round comparison counts for no reader, so the first days a
+		// cause and a traced finding are written are read from the others.
+		if f.cause != causeNone {
+			rd.causesFrom = earliest(f.Day, rd.causesFrom)
+		}
+		if f.TracedTo != "" {
+			rd.tracedFrom = earliest(f.Day, rd.tracedFrom)
+		}
 	}
-	// A row of round comparison joins the first finding of its pull request
-	// and text where one stands, one finding with it in a Builder's counts,
-	// and is otherwise a finding of round comparison of its own; it adds no
-	// reader's find and no day to a finding it joins.
+	// A row of round comparison whose outcome is held or none counts in its
+	// shadow's paired findings alone: it joins no finding of another round,
+	// nor one of a settled outcome, whatever its text, the rows of one pull
+	// request and text being one finding among themselves. One of a settled
+	// outcome joins the first finding of its pull request and text where one
+	// stands, one finding with it in a Builder's counts, and is otherwise a
+	// finding of round comparison of its own; it adds no reader's find and no
+	// day to a finding it joins.
+	paired := map[pullText]*finding{}
 	for _, f := range t.Findings {
 		if !f.compared {
 			continue
 		}
 		at := pullRound{ps.key(f.Repo, f.PR), f.Round}
+		note(f, at)
+		if f.pairedOnly {
+			one := paired[pullText{at.pull, f.Finding}]
+			if one == nil {
+				one = &finding{first: f, found: map[who]bool{}, missedBy: map[string]bool{}}
+				paired[pullText{at.pull, f.Finding}] = one
+				rd.pairedOnly[at.pull] = append(rd.pairedOnly[at.pull], one)
+			}
+			one.add(f)
+			one.day = earliest(f.Day, one.day)
+			continue
+		}
 		one := firstOf[pullText{at.pull, f.Finding}]
 		if one == nil {
 			one = open(at, f)
 			one.day = earliest(f.Day, one.day)
 		}
 		one.add(f)
-		note(f, at)
 	}
 	// A late miss is counted once a finding, whatever its rows, for each
 	// round 1 reader of the pull request it is traced to. A read keeps only
@@ -659,11 +682,12 @@ func readingOf(t *Tables, ps pulls) *reading {
 // counting is a percentage being counted: its count, its total, the pull
 // requests, builds, or shadow tries of the rows its total holds, or the
 // tickets of its shadows, the earliest day of a row that added to its total,
-// and how many that did have no day.
+// how many that did have no day, and each unit it counted with its day.
 type counting struct {
 	count, of, undated int
 	pulls              map[string]bool
 	from               string
+	units              []unit
 }
 
 // rowCount is a reader's row being counted: its reads, its percentages by
@@ -696,6 +720,7 @@ func (c *rowCount) add(metric, pull, day string, yes bool) {
 	}
 	p.pulls[pull] = true
 	p.from = earliest(day, p.from)
+	p.units = append(p.units, oneOf(yes, pull, day))
 }
 
 // foundByAnother is whether another reader of the read named found f: a row
@@ -757,7 +782,7 @@ func (rd *reading) count(row *rowCount, r Read, name readName) {
 // traced finding's day.
 func (c *rowCount) row(tracedFrom string) ReaderRow {
 	r := ReaderRow{Reads: c.reads, Percentages: map[string]Percentage{}, UniqueFinds: UniqueFinds{ByGrade: map[string]int{}, Span: Span{LeftOut: c.unmarked, From: c.uniqueFrom}},
-		LateMisses: LateMisses{Count: c.lateMisses}}
+		LateMisses: LateMisses{Count: c.lateMisses}, units: units{}}
 	if c.reads > 0 {
 		r.LateMisses.From = tracedFrom
 	}
@@ -770,6 +795,7 @@ func (c *rowCount) row(tracedFrom string) ReaderRow {
 		if counted := c.percentages[metric]; counted != nil {
 			span.From = counted.from
 			p = percentage(float64(counted.count), counted.of, len(counted.pulls), span)
+			r.units[metric] = counted.units
 		}
 		r.Percentages[metric] = p
 	}
@@ -820,7 +846,9 @@ type levelCount struct {
 // first; at its level, a read at none named; and in its family's row as well.
 // Each finding its reader found with an outcome counts at its read's level,
 // one of round comparison at none, and one whose read is at no level, of no
-// row, or left out by the table's checks named for which.
+// row, or left out by the table's checks named for which. Each row of every
+// read is set against its own past on each percentage it is assessed on,
+// split at t's last evaluation.
 func summarize(entries []Entry, t *Tables, ps pulls, rd *reading, assess []string) (ReadersReport, error) {
 	s := ReadersReport{Assessed: assessedOf(assess), CausesFrom: rd.causesFrom, TracedFrom: rd.tracedFrom, Leaders: []Leader{}, LeftOut: []string{}}
 	byKey := map[string]*Entry{}
@@ -883,7 +911,7 @@ func summarize(entries []Entry, t *Tables, ps pulls, rd *reading, assess []strin
 		}
 		name := readName{pullRound{ps.key(f.Repo, f.PR), f.Round}, who{f.Reader, f.Effort}}
 		if at, ok := placed[name]; ok {
-			counts[at].findings[f.Outcome][f.Grade]++
+			counts[at].findings[f.Outcome.String()][f.Grade]++
 			continue
 		}
 		o := omission{file: FindingsFile, line: f.Line, why: noRead}
@@ -901,16 +929,18 @@ func summarize(entries []Entry, t *Tables, ps pulls, rd *reading, assess []strin
 	for at, lc := range counts {
 		e := byKey[at.key]
 		e.Reader.Levels = append(e.Reader.Levels, ReaderLevel{Level: at.level, Every: lc.every.row(rd.tracedFrom), Own: lc.own.row(rd.tracedFrom), Other: lc.other.row(rd.tracedFrom),
-			NoBuild: lc.noBuild, NoMaker: lc.noMaker, Assessments: []Assessment{}, OwnPast: NotYetCounted, Findings: lc.findings})
+			NoBuild: lc.noBuild, NoMaker: lc.noMaker, Assessments: []Assessment{}, OwnPast: []Past{}, Findings: lc.findings})
 	}
 	for _, e := range byKey {
 		sort.Slice(e.Reader.Levels, func(i, j int) bool { return e.Reader.Levels[i].Level < e.Reader.Levels[j].Level })
 	}
-	leaders, err := assessAll(entries, s.Assessed)
+	rows := readerRows(entries)
+	leaders, err := assessRows(rows, s.Assessed)
 	if err != nil {
 		return ReadersReport{}, err
 	}
 	s.Leaders = leaders
+	ownPasts(rows, s.Assessed, t.Evaluation)
 	return s, nil
 }
 
@@ -929,14 +959,42 @@ func takesWork(e Entry) bool {
 func retired(e Entry) bool { return e.Tier == 0 }
 
 // rated is a row of an entry's the summary assesses: its entry; its kind, a
-// Builder's row's, "" for a reader's; its level; its percentages by name; and
-// its assessments, which the assessing fills.
+// Builder's row's, "" for a reader's; its level; its percentages by name, and
+// the units each counted; and its assessments and its own past, which the
+// assessing fills.
 type rated struct {
 	e           *Entry
 	kind        string
 	level       int
 	percentages map[string]Percentage
+	units       units
 	assessments *[]Assessment
+	past        *[]Past
+}
+
+// readerRows are the rows of the reader entries of entries the summary
+// assesses, each one's row of every read at each of its levels, in the order
+// of entries.
+func readerRows(entries []Entry) []rated {
+	var rows []rated
+	for i := range entries {
+		rows = append(rows, readerRowsOf(&entries[i])...)
+	}
+	return rows
+}
+
+// readerRowsOf are e's rows of every read, by level, none where it is no
+// reader entry.
+func readerRowsOf(e *Entry) []rated {
+	if e.Reader == nil {
+		return nil
+	}
+	var rows []rated
+	for j := range e.Reader.Levels {
+		l := &e.Reader.Levels[j]
+		rows = append(rows, rated{e: e, level: l.Level, percentages: l.Every.Percentages, units: l.Every.units, assessments: &l.Assessments, past: &l.OwnPast})
+	}
+	return rows
 }
 
 // assessAll picks the leader of each tier, level, and percentage of assessed
@@ -946,18 +1004,7 @@ type rated struct {
 // the order of assessed, and refuses a percentage of assessed that has no
 // direction.
 func assessAll(entries []Entry, assessed []string) ([]Leader, error) {
-	var rows []rated
-	for i := range entries {
-		e := &entries[i]
-		if e.Reader == nil {
-			continue
-		}
-		for j := range e.Reader.Levels {
-			l := &e.Reader.Levels[j]
-			rows = append(rows, rated{e: e, level: l.Level, percentages: l.Every.Percentages, assessments: &l.Assessments})
-		}
-	}
-	return assessRows(rows, assessed)
+	return assessRows(readerRows(entries), assessed)
 }
 
 // assessRows picks the leader of each tier, level, kind, and percentage of

@@ -4,7 +4,9 @@
 // studio's tables (builders.go); and each reader entry's reads (readers.go);
 // the studio's tables read for the tally's own run, never stored in the index.
 // It assesses each entry's core percentages against the leader of its tier, or
-// a shadow's part of its paired findings against half; and counts each shadow
+// a shadow's part of its paired findings against half, and against its own
+// past, split at the last evaluation the studio's records name, flagging each
+// case that holds now and did not before it (past.go); and counts each shadow
 // batch, the charter's Builder batches by the run records and the studio's
 // reader batches by its reads (batches.go). It prints the measures and the
 // assessments, moves no tier, and leaves whether any entry moves to the tier
@@ -97,16 +99,23 @@ func shadowLeftSQL() string {
 type Report struct {
 	// Project and RecordsCommit are the project and its records' commit the
 	// rows were read at; Studio and StudioCommit the studio the tables came
-	// from and its commit, and Uncommitted the tables, and the reader
-	// batches' file, that differ from that commit. Missing says each table
-	// that may be missing and is, which reads as empty.
-	Project       string   `json:"project"`
-	RecordsCommit string   `json:"records_commit"`
-	Studio        string   `json:"studio"`
-	StudioCommit  string   `json:"studio_commit"`
-	Uncommitted   []string `json:"uncommitted"`
-	Missing       []string `json:"missing"`
-	Entries       []Entry  `json:"entries"`
+	// from and its commit, and Uncommitted the tables, the reader batches'
+	// file, and the evaluations' records that differ from that commit.
+	// Missing says each table that may be missing and is, which reads as
+	// empty. LastEvaluation is the last evaluation the studio's records name,
+	// which the rows' own past and Flag are judged against, and Flag the cases
+	// that fire, each an entry's row and core percentage that holds a
+	// comparison now and did not over the units dated on or before that
+	// evaluation's day.
+	Project        string     `json:"project"`
+	RecordsCommit  string     `json:"records_commit"`
+	Studio         string     `json:"studio"`
+	StudioCommit   string     `json:"studio_commit"`
+	Uncommitted    []string   `json:"uncommitted"`
+	Missing        []string   `json:"missing"`
+	LastEvaluation Evaluation `json:"last_evaluation"`
+	Flag           []Case     `json:"flag"`
+	Entries        []Entry    `json:"entries"`
 	// Readers is what the readers' summary says beside each reader entry's
 	// rows: the percentages it assesses, the days its causes and its traced
 	// findings start, the leaders, and its own list of what it left out, none
@@ -127,7 +136,8 @@ type Report struct {
 	// requests of its number, which marks none and holds its finding for none
 	// and still counts for its reader; and a finding left out of its reader's
 	// findings by outcome and grade, saying "alone" where it is held or not as
-	// its outcome says, and not where its repo matches none.
+	// its outcome says, and not where its repo matches none; and each name in
+	// the evaluations' folder that is no record, which is not read.
 	LeftOut []string `json:"left_out"`
 }
 
@@ -161,7 +171,9 @@ type Entry struct {
 // tables, and one whose repo is the repository of none of the project's pull
 // requests of its number marks none and holds its finding for none, each
 // named in tables' LeftOut. The entries come in the order of their role and
-// then their key.
+// then their key. Each row assessed is set against its own past, and the
+// flag's cases that fire go in tables' Flag, each judged against tables'
+// Evaluation.
 func Tally(ctx context.Context, conn *sql.Conn, project string, ch *charter.Charter, tables *Tables, assess ...string) ([]Entry, error) {
 	ps, err := pullsOf(ctx, conn, project)
 	if err != nil {
@@ -196,6 +208,7 @@ func Tally(ctx context.Context, conn *sql.Conn, project string, ch *charter.Char
 	if tables.Builders, err = summarizeBuilders(ctx, conn, project, out, ch, tables, ps, rd, assess); err != nil {
 		return nil, err
 	}
+	tables.Flag = flagOf(flagRows(out), tables.Evaluation)
 	return out, nil
 }
 

@@ -345,11 +345,12 @@ func TestAPullRequestsGateReturnsAreItsMarkedRunsAndThoseBeforeItsFirstPass(t *t
 // tier, the write at the runs of the round, and a pass leave the three returns
 // before the first pass; the same with a return on lint among them leave the
 // three, lint's listed; a vendor's failure, the hold for the Chief's approval,
-// and a pass leave a first try that passed; and a return, a write on the pull
+// and a pass leave a first try that passed; a return, a write on the pull
 // request a person settled, closed by the poll after or not, and a pass leave
-// the return alone.
+// the return alone; and a vendor's failure, then a write on the pull request
+// a person merged, which the poll merged after, leave no try at all.
 func TestAWriteInPlaceOfAClaimIsNoTryOfItsPullRequest(t *testing.T) {
-	noResultOf(t, "00000003w001")
+	noResultOf(t, "00000003w001", "00000006w001")
 	gateReturnOf(t, "00000001w001", "00000001w002", "00000001w003", "00000002w001", "00000002w002", "00000002w003", "00000004w001", "00000005w001")
 	returned := func(check string) func(r *RunRecord) {
 		return func(r *RunRecord) {
@@ -391,6 +392,14 @@ func TestAWriteInPlaceOfAClaimIsNoTryOfItsPullRequest(t *testing.T) {
 		}
 		runs = append(runs, tallyRun(fmt.Sprintf("0000000%dw%03d", c.n, len(c.before)+1), tk, 10*len(c.before), 10*len(c.before)+5, "passed", 1, passed(40+c.n)))
 	}
+	runs = append(runs,
+		tallyRun("00000006w001", "ex-6666666", 0, 5, "", 1, func(r *RunRecord) {
+			r.Status, r.SessionEnd, r.Failure = StatusFailed, SessionServer, &RunFailure{Stage: "session", Reason: "the server ended it"}
+		}),
+		tallyRun("00000006w002", "ex-6666666", 10, 15, "", 1, func(r *RunRecord) {
+			settled("00000006w001", 46, false)(r)
+			r.Status, r.MergedCommit, r.MergedHead = StatusDone, headB, headA
+		}))
 	got := pullRows(t, runs, `pr, coalesce(first_try, 'none'), gate_returns, coalesce(returned_first, 'none')`)
 	want := []string{
 		`41 0 3 [["test-tier-1"],["test-tier-1"],["test-tier-1"]]`,
@@ -398,6 +407,7 @@ func TestAWriteInPlaceOfAClaimIsNoTryOfItsPullRequest(t *testing.T) {
 		`43 1 0 []`,
 		`44 0 1 [["test-tier-2"]]`,
 		`45 0 1 [["test-tier-2"]]`,
+		`46 none 0 none`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the pull requests' tries around a write in place of a claim:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

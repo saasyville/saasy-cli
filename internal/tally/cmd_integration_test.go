@@ -111,6 +111,11 @@ func TestTheTallyNamesTheCommitsItRead(t *testing.T) {
 		lines[2] != "missing        "+missingSaid(ChecksFile) || lines[3] != "missing        "+missingSaid(ComparisonsFile) {
 		t.Errorf("the first lines:\n%s", out)
 	}
+	// The studio holds no evaluations' folder: its line, after the missing
+	// tables', says so, and the flag's follows it.
+	if len(lines) < 6 || !strings.HasPrefix(lines[4], "evaluation ") || !holds(lines[4], "none", EvaluationsDir, "folder") || !strings.HasPrefix(lines[5], "flag ") {
+		t.Errorf("the evaluation's line and the flag's:\n%s", out)
+	}
 	if !strings.Contains(out, "builder;code;claudecode;claude-fable-5-1;high  tier 5, since 2026-10-29") {
 		t.Errorf("no entry of the roster:\n%s", out)
 	}
@@ -312,6 +317,60 @@ func TestTheTallyRefusesAStudioItsGuardRefuses(t *testing.T) {
 	testutil.Git(t, studio, "config", "--local", "--unset", "core.hooksPath")
 	if out, warned, err := tally(t, false, "--studio", studio); err != nil {
 		t.Errorf("the studio mended: %v\n%s%s", err, out, warned)
+	}
+}
+
+// `saasy tally` prints the evaluation's line after the commits' lines and the
+// missing tables', and the flag after it, before the entries, and --json
+// carries last_evaluation and flag between missing and the entries. The
+// studio's line names a record of the evaluations' folder the studio's commit
+// lacks, as it names a table, never one the commit holds nor a name of no
+// record's, and --json's uncommitted holds it; a name of no record's is
+// named among what is left out; and the folder as a link out of the studio
+// refuses the tally.
+func TestTheEvaluationsLineAndTheFlagFollowTheCommitsLines(t *testing.T) {
+	p, _, _ := tallyWorld(t, worldReads, worldFindings)
+	studio := p.Studio("p")
+	folder := filepath.Join(studio, filepath.FromSlash(EvaluationsDir))
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTable(t, filepath.Join(folder, "2026-12-01-the-first.md"), "# an evaluation\n")
+	testutil.Git(t, studio, "add", "-A")
+	testutil.Git(t, studio, "commit", "-q", "-m", "an evaluation's record")
+	writeTable(t, filepath.Join(folder, "2026-12-20-the-second.md"), "# an evaluation\n")
+	writeTable(t, filepath.Join(folder, "notes.txt"), "notes\n")
+	out, warned, err := tally(t, false, "--studio", studio)
+	if err != nil {
+		t.Fatalf("%v\n%s%s", err, out, warned)
+	}
+	second := EvaluationsDir + "/2026-12-20-the-second.md"
+	lines := strings.Split(out, "\n")
+	if len(lines) < 7 || !strings.HasPrefix(lines[1], "studio") || !strings.Contains(lines[1], "evaluations not in that commit: "+second) || strings.Contains(lines[1], "2026-12-01") ||
+		strings.Contains(lines[1], "notes.txt") || strings.Contains(lines[1], "rows not in that commit") || !strings.HasPrefix(lines[2], "missing ") || !strings.HasPrefix(lines[3], "missing ") ||
+		!strings.HasPrefix(lines[4], "evaluation ") || !holds(lines[4], "2026-12-20", "2026-12-20-the-second.md", "2026-12-01") || strings.Contains(lines[4], "the-first") ||
+		strings.Index(lines[4], "2026-12-20") > strings.Index(lines[4], "2026-12-01") || !strings.HasPrefix(lines[5], "flag ") || !holds(lines[5], "no case fires") || lines[6] != "" {
+		t.Errorf("the first lines:\n%s", out)
+	}
+	if !strings.Contains(out, EvaluationsDir+"/notes.txt: "+unreadName.words()) {
+		t.Errorf("the name of no record's is not left out:\n%s", out)
+	}
+	raw, _, err := tally(t, true, "--studio", studio)
+	var rep Report
+	at := func(key string) int { return strings.Index(raw, `"`+key+`":`) }
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil || !slices.Equal(rep.Uncommitted, []string{second}) || rep.LastEvaluation.Day != "2026-12-20" ||
+		rep.LastEvaluation.Before != "2026-12-01" || rep.Flag == nil || len(rep.Flag) != 0 || at("missing") > at("last_evaluation") || at("last_evaluation") > at("flag") || at("flag") > at("entries") {
+		t.Errorf("--json: %+v, %v\n%s", rep, err, raw)
+	}
+	outside := t.TempDir()
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, folder); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := tally(t, false, "--studio", studio); err == nil || !strings.Contains(err.Error(), "the studio's "+EvaluationsDir+": ") {
+		t.Errorf("the folder as a link out of the studio: %v", err)
 	}
 }
 

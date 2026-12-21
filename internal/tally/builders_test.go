@@ -209,7 +209,8 @@ func TestABuildOfNewWorkAndOfAFixPrintInRowsOfTheirOwn(t *testing.T) {
 	if newWorkRow.Builds != 1 || fixes.Builds != 3 {
 		t.Errorf("Opus's new work %+v, fixes %+v", newWorkRow, fixes)
 	}
-	if _, clean := fixes.Percentages[CleanFirstBuilds]; clean || fixes.Assessments != nil || fixes.OwnPast != "" || len(newWorkRow.Assessments) != 1 || newWorkRow.OwnPast != NotYetCounted {
+	if _, clean := fixes.Percentages[CleanFirstBuilds]; clean || fixes.Assessments != nil || fixes.OwnPast != nil || len(newWorkRow.Assessments) != 1 ||
+		len(newWorkRow.OwnPast) != 1 || newWorkRow.OwnPast[0].Metric != CleanFirstBuilds || !newWorkRow.OwnPast[0].NoEvaluation {
 		t.Errorf("the fixes are assessed, or the new work not: %+v, %+v", fixes, newWorkRow)
 	}
 	b := entry(t, entries, opus).Builder
@@ -227,7 +228,7 @@ func TestABuildOfNewWorkAndOfAFixPrintInRowsOfTheirOwn(t *testing.T) {
 		t.Errorf("the rows printed:\n%s", text)
 	}
 	raw, err := json.Marshal(entry(t, entries, opus).Builder.Fixes)
-	if err != nil || strings.Contains(string(raw), CleanFirstBuilds) || strings.Contains(string(raw), "assessments") || !strings.Contains(string(raw), `"builds":3,`) {
+	if err != nil || strings.Contains(string(raw), CleanFirstBuilds) || strings.Contains(string(raw), "assessments") || strings.Contains(string(raw), "own_past") || !strings.Contains(string(raw), `"builds":3,`) {
 		t.Errorf("the fixes in JSON: %s, %v", raw, err)
 	}
 }
@@ -238,10 +239,16 @@ func TestABuildOfNewWorkAndOfAFixPrintInRowsOfTheirOwn(t *testing.T) {
 // one whose cell names it beside another, and two whose two rows name it and
 // another Builder each, one in each order, so that neither row's word alone
 // decides, count; one naming another Builder, none, one not
-// held, and one of round 2 do not. A row of round comparison of the same text
-// joins the round 1 finding, its repo given where theirs is not and its text
-// written with spaces around it, and it still counts once; one of a text no
-// other round holds counts apart, where it names the Builder. A build one read
+// held, and one of round 2 do not. A row of round comparison of a settled
+// outcome and the same text joins the round 1 finding, its repo given where
+// theirs is not and its text written with spaces around it, and it still
+// counts once; one of a settled outcome and a text no other round holds
+// counts apart, where it names the Builder, and not where it names another
+// alone. A row of round comparison whose
+// outcome is held, or none, counts in neither, naming the Builder or not; and
+// one held with a round 1 finding's text joins none, so the round 1 finding
+// of an empty missed_by still counts against the Builder, not taking the
+// row's missed_by of another Builder. A build one read
 // of whose pull request lacks outcomes yes is left out as incomplete. A
 // comparison's row is named for none of a reader's reasons, its comparer's
 // name saasy's table lacks, and one by a reader the table knows is in none of
@@ -265,9 +272,12 @@ func TestABuildsHeldFindingsAreItsRound1ReadsNamingItsBuilder(t *testing.T) {
 		"1,1,a wrong one,low,astra,max,yes,wrong,2026-10-10,api,\n" +
 		"1,1,a split cell,low,astra,max,yes,fixed,2026-10-10, kit ; api ,\n" +
 		"1,2,a round 2 slip,high,opus-5.5,xhigh,yes,fixed,2026-10-12,api,\n" +
-		"1,comparison,  a lock dropped  ,high,gemini-4-neon,xhigh,yes,held,2026-10-14,api;web,o/api\n" +
-		"1,comparison,a comparer's own,medium-low,gemini-4-neon,xhigh,yes,held,2026-10-14,api,\n" +
-		"1,comparison,a comparer's other,low,gemini-4-neon,xhigh,yes,held,2026-10-14,web,\n" +
+		"1,comparison,  a lock dropped  ,high,gemini-4-neon,xhigh,yes,fixed,2026-10-14,api;web,o/api\n" +
+		"1,comparison,a comparer's own,medium-low,gemini-4-neon,xhigh,yes,backlog,2026-10-14,api,\n" +
+		"1,comparison,a comparer's other,low,gemini-4-neon,xhigh,yes,backlog,2026-10-14,web,\n" +
+		"1,comparison,a review's high,high,gemini-4-neon,xhigh,yes,held,2026-10-14,api,\n" +
+		"1,comparison,a review's undecided one,medium-high,gemini-4-neon,xhigh,yes,,2026-10-14,api,\n" +
+		"1,comparison,an old race,medium-high,gemini-4-neon,xhigh,yes,held,2026-10-14,web,\n" +
 		"1,comparison,astra's comparison find,high,astra,max,yes,held,2026-10-14,none,\n" +
 		"2,1,a high of an incomplete build,high,astra,max,yes,fixed,2026-10-11,api,\n"
 	entries, tables := builderTally(t, buildersCharter(t), map[string]string{ReadsFile: reads, FindingsFile: findings}, nil, nil,
@@ -293,8 +303,9 @@ func TestABuildsHeldFindingsAreItsRound1ReadsNamingItsBuilder(t *testing.T) {
 // held findings of round 1 hold no high or medium-high, and whose round 1 row
 // of chief-checks.csv is passed or none: of ten builds, one whose check
 // passed, one whose ticket holds none and whose high is another Builder's,
-// one whose check passed in round 1 and failed in round 2, and one whose high
-// a comparison alone added are clean; one whose check failed or was skipped,
+// one whose check passed in round 1 and failed in round 2, and one whose
+// highs rows of round comparison alone added, one settled and one held, are
+// clean; one whose check failed or was skipped,
 // one whose gate failed, and one holding a medium-high are not; one with no
 // round 1 row is judged on its gate and reads alone and counted as check
 // unknown, as is one whose two round 1 rows disagree, which is named and
@@ -315,7 +326,8 @@ func TestACleanFirstBuildPassedItsGateHeldNoHighAndPassedItsCheck(t *testing.T) 
 	findings := "pr,round,finding,grade,reader,effort,found,outcome,date,missed_by\n" +
 		"2,1,the shadow's high,high,astra,max,yes,held,2026-10-11,web\n" +
 		"6,1,a race,medium-high,astra,max,yes,fixed,2026-10-15,api\n" +
-		"9,comparison,a comparer's high,high,gemini-4-neon,xhigh,yes,held,2026-10-20,api\n"
+		"9,comparison,a comparer's high,high,gemini-4-neon,xhigh,yes,fixed,2026-10-20,api\n" +
+		"9,comparison,a review's high,high,gemini-4-neon,xhigh,yes,held,2026-10-20,api\n"
 	checks := "pr,round,result,date\n" +
 		"1,1,passed,2026-10-11\n2,1,none,2026-10-12\n3,1,failed,2026-10-13\n4,1,skipped,2026-10-14\n5,1,passed,2026-10-15\n6,1,passed,2026-10-16\n" +
 		"8,1,passed,2026-10-18\n8,1,failed,2026-10-18\n9,1,passed,2026-10-19\n10,1,passed,2026-10-20\n10,2,failed,2026-10-21\n" +
@@ -343,9 +355,10 @@ func TestACleanFirstBuildPassedItsGateHeldNoHighAndPassedItsCheck(t *testing.T) 
 // unfulfilled that count against its Builder, counted only where every
 // finding of its round 1 carries a cause: a held one naming it and one of an
 // empty missed_by count; one not held, one naming another Builder, one of
-// another cause, and a comparison's do not; a comparison's row with no cause
-// leaves no build out; a build one of whose round 1 findings has no cause,
-// and one one of whose reads lacks outcomes yes, are left out.
+// another cause, and a comparison's, settled or held, do not; a comparison's
+// row with no cause, settled or of no outcome, leaves no build out; a build
+// one of whose round 1 findings has no cause, and one one of whose reads
+// lacks outcomes yes, are left out.
 func TestUnfulfilledFindingsCountWhereEveryRound1FindingHasACause(t *testing.T) {
 	reads := "pr,round,reader,effort,date,held_h,held_mh,held_m,outcomes,risk_level\n" +
 		"1,1,astra,max,2026-10-10,0,0,0,yes,3\n2,1,astra,max,2026-10-11,0,0,0,yes,3\n3,1,astra,max,2026-10-12,0,0,0,,3\n"
@@ -355,8 +368,10 @@ func TestUnfulfilledFindingsCountWhereEveryRound1FindingHasACause(t *testing.T) 
 		"1,1,an ask read wrong,high,astra,max,yes,wrong,2026-10-10,unfulfilled,api\n" +
 		"1,1,the shadow's missed ask,low,astra,max,yes,held,2026-10-10,unfulfilled,web\n" +
 		"1,1,a bug,medium,astra,max,yes,fixed,2026-10-10,builder,api\n" +
-		"1,comparison,a comparer's ask,low,gemini-4-neon,xhigh,yes,held,2026-10-14,unfulfilled,api\n" +
-		"1,comparison,a comparer's own,low,gemini-4-neon,xhigh,yes,held,2026-10-14,,api\n" +
+		"1,comparison,a comparer's ask,low,gemini-4-neon,xhigh,yes,fixed,2026-10-14,unfulfilled,api\n" +
+		"1,comparison,a comparer's own,low,gemini-4-neon,xhigh,yes,backlog,2026-10-14,,api\n" +
+		"1,comparison,a review's ask,low,gemini-4-neon,xhigh,yes,held,2026-10-14,unfulfilled,api\n" +
+		"1,comparison,a review's own,low,gemini-4-neon,xhigh,yes,,2026-10-14,,api\n" +
 		"2,1,a missed ask of 2,medium,astra,max,yes,fixed,2026-10-11,unfulfilled,api\n" +
 		"2,1,an uncaused one,low,astra,max,yes,fixed,2026-10-11,,api\n" +
 		"3,1,a missed ask of 3,medium,astra,max,yes,fixed,2026-10-12,unfulfilled,api\n"
@@ -374,8 +389,9 @@ func TestUnfulfilledFindingsCountWhereEveryRound1FindingHasACause(t *testing.T) 
 // A finding with a traced_to, its cause earlier-code, at high or
 // medium-high, is one late miss of the Builder of the pull request it is
 // traced to, at that pull request's level, in any letter case, run_only or
-// not, a comparison's own among them: two readers' rows of one count once; a
-// medium, one of cause builder, and one with no day do not. Each row counts
+// not, a comparison's own of a settled outcome among them: two readers' rows
+// of one count once; a medium, one of cause builder, one with no day, and a
+// comparison's own whose outcome is held or none do not. Each row counts
 // from the first traced finding's day.
 func TestABuildersLateMissFallsAtTheTracedPullRequestsLevel(t *testing.T) {
 	findings := "pr,round,finding,grade,reader,effort,found,outcome,date,cause,traced_to,run_only\n" +
@@ -385,6 +401,8 @@ func TestABuildersLateMissFallsAtTheTracedPullRequestsLevel(t *testing.T) {
 		"4,1,an old nit,medium,astra,max,yes,fixed,2026-10-21,earlier-code,o/api#1,\n" +
 		"4,1,the build's,high,astra,max,yes,fixed,2026-10-21,builder,o/api#1,\n" +
 		"4,comparison,a comparer's old one,high,gemini-4-neon,xhigh,yes,held,2026-10-22,earlier-code,o/api#1,\n" +
+		"4,comparison,a review's old one,medium-high,gemini-4-neon,xhigh,yes,,2026-10-22,earlier-code,o/api#1,\n" +
+		"4,comparison,a comparer's checked old one,high,gemini-4-neon,xhigh,yes,fixed,2026-10-22,earlier-code,o/api#1,\n" +
 		"4,1,kit's old one,high,astra,max,yes,fixed,2026-10-21,earlier-code,o/api#3,\n" +
 		"4,1,an undated one,high,astra,max,yes,fixed,,earlier-code,o/api#2,\n"
 	entries, _ := builderTally(t, buildersCharter(t), map[string]string{FindingsFile: findings}, nil, nil,
@@ -573,14 +591,17 @@ func TestAShadowIsReadFromComparisonsAndEachRowNamedForWhy(t *testing.T) {
 
 // A shadow's paired findings are each build's held findings at each grade on
 // its lead's pull request, counted from the rows its comparers found, a
-// comparer row's reader and effort and found yes, of round 1 or round
-// comparison, by the Builder their missed_by names: a round 1 finding of a
-// comparer's that another comparer's row of round comparison joins counts
-// once, for each build it names; a comparer's round 1 row no comparison row
-// joins, naming both Builders, counts for both; one a comparer's row says it
-// did not find, beside another reader's that did, one no comparer's row
-// holds, one of another effort, one of round 2, one not held, and one naming
-// none count for neither. The shadow's part of the pair's held highs to
+// comparer row's reader and effort and found yes, of round comparison alone,
+// by the Builder their missed_by names: a round 1 finding of a comparer's
+// that another comparer's row of round comparison of a settled outcome joins
+// counts once, for each build that row names; a row of round comparison whose
+// outcome is held, or none, counts at its own grade, joining no round 1
+// finding of its text; a comparer's round 1 row no comparison row joins,
+// naming both Builders, counts for neither; and one of round comparison a
+// comparer's row says it did not find, its other row another reader's that
+// did, one no comparer's row holds, one of another effort, one of round 2,
+// one not held, and one naming none count for neither. The shadow's part of
+// the pair's held highs to
 // mediums, and its difference from its lead, follow; a shadow whose comparer
 // makes no call, and one with no comparer that prefers its lead's Builder,
 // are left out of them, the second counted in matched or beaten.
@@ -598,31 +619,33 @@ func TestAShadowsPairedFindingsAreItsComparersRowsOnItsLead(t *testing.T) {
 		"1,comparison,a lead's gap,medium,gemini-4-neon,xhigh,yes,held,2026-10-20,api\n" +
 		"1,comparison,a lead's leak,medium-high,gemini-4-neon,xhigh,yes,held,2026-10-20,api\n" +
 		"1,1,a first reader's find,medium,fable-5.1,high,yes,fixed,2026-10-10,api\n" +
-		"1,1,a missed one,medium-high,astra,max,no,fixed,2026-10-10,api\n" +
-		"1,1,a missed one,medium-high,fable-5.1,high,yes,fixed,2026-10-10,api\n" +
+		"1,comparison,a missed one,medium-high,gemini-4-neon,xhigh,no,fixed,2026-10-20,api\n" +
+		"1,comparison,a missed one,medium-high,fable-5.1,high,yes,fixed,2026-10-20,api\n" +
 		"1,1,both missed,medium,astra,max,yes,fixed,2026-10-10,api;web\n" +
 		"1,2,a round 2 one,high,astra,max,yes,fixed,2026-10-12,web\n" +
 		"1,comparison,another effort's,high,gemini-4-neon,high,yes,held,2026-10-20,api\n" +
 		"1,comparison,a wrong one,high,gemini-4-neon,xhigh,yes,wrong,2026-10-20,web\n" +
 		"1,comparison,a low,low,gemini-4-neon,xhigh,yes,held,2026-10-20,web\n" +
 		"1,comparison,no one's,medium,gemini-4-neon,xhigh,yes,held,2026-10-20,none\n" +
+		"1,comparison,a first reader's find,high,gemini-4-neon,xhigh,yes,held,2026-10-20,api\n" +
+		"1,comparison,a review's unsettled one,low,gemini-4-neon,xhigh,yes,,2026-10-20,api\n" +
 		"2,comparison,an incomplete one's,high,gemini-4-neon,xhigh,yes,held,2026-10-21,web\n"
 	entries, _ := builderTally(t, buildersCharter(t), map[string]string{FindingsFile: findings, ComparisonsFile: comparisons}, nil, nil,
 		run(1, 10, 1, "merged", nil), run(2, 11, 2, "merged", nil), run(3, 12, 3, "merged", nil))
 	r := shadowRowAt(t, entries, codexXhigh, 4)
 	p := r.Paired
-	if gradesSaid(p.Lead) != "1 1 2 0 0" || gradesSaid(p.Shadow) != "1 1 1 0 1" || p.Tickets != 1 || fmt.Sprint(p.Differences) != "map[ex-0000001:-1]" || p.Span != (Span{LeftOut: 2, From: "2026-10-20"}) {
+	if gradesSaid(p.Lead) != "2 1 1 0 1" || gradesSaid(p.Shadow) != "1 1 0 0 1" || p.Tickets != 1 || fmt.Sprint(p.Differences) != "map[ex-0000001:-2]" || p.Span != (Span{LeftOut: 2, From: "2026-10-20"}) {
 		t.Errorf("the paired findings: the lead's %s, the shadow's %s, %+v", gradesSaid(p.Lead), gradesSaid(p.Shadow), p)
 	}
-	if part := r.Percentages[ShadowPart]; part.Count != 3 || part.Of != 7 || part.PullRequests != 1 || part.Span != (Span{LeftOut: 2, From: "2026-10-20"}) {
+	if part := r.Percentages[ShadowPart]; part.Count != 2 || part.Of != 6 || part.PullRequests != 1 || part.Span != (Span{LeftOut: 2, From: "2026-10-20"}) {
 		t.Errorf("the shadow's part: %+v", part)
 	}
 	if m := r.Percentages[MatchedOrBeaten]; m.Count != 1 || m.Of != 2 || m.Span != (Span{LeftOut: 1, From: "2026-10-20"}) {
 		t.Errorf("matched or beaten: %+v", m)
 	}
 	text := printed(entries)
-	if !holds(lineOf(text, "paired held"), "the lead's 1 high, 1 medium-high, 2 medium, 0 medium-low, 0 low", "the shadow's 1 high, 1 medium-high, 1 medium, 0 medium-low, 1 low", "over 1 ticket", "2 shadows left out as incomplete") ||
-		!holds(lineOf(text, "the shadow's held highs to mediums"), "ex-0000001 -1") || !holds(lineOf(text, ShadowPart), "3 of 7 (42.9%)") {
+	if !holds(lineOf(text, "paired held"), "the lead's 2 high, 1 medium-high, 1 medium, 0 medium-low, 1 low", "the shadow's 1 high, 1 medium-high, 0 medium, 0 medium-low, 1 low", "over 1 ticket", "2 shadows left out as incomplete") ||
+		!holds(lineOf(text, "the shadow's held highs to mediums"), "ex-0000001 -2") || !holds(lineOf(text, ShadowPart), "2 of 6 (33.3%)") {
 		t.Errorf("the paired findings, printed:\n%s", text)
 	}
 }
@@ -1111,17 +1134,23 @@ func TestMissedByAndLikelihoodAreReadWhereTheyStand(t *testing.T) {
 // The command's help says the Builders' summary in its own words: a build,
 // its entry and level, the kinds and the records that tell them, the builds
 // left out and named, a row's metrics, a write in place of a claim no try, a
-// gate return and the count of them by check, a clean first build, its gate
+// gate return, the retry table's judgement it rests on apart from what most
+// often follows it and what the code does instead, each its own fact, and the
+// count of them by check, a clean first build, its gate
 // excused its returns on the further test tiers alone, the fast tier's among
-// those it is not, and its check, missed_by, a comparison's rows and their
-// join, a late miss, a shadow and its entry and lead, its rows named and left
+// those it is not, and its check, missed_by, a comparison's rows by their
+// outcome alone, held or none in the paired findings alone and settled joined by
+// their text, one with no match charged and printed or not by its outcome, a
+// late miss, a shadow and its entry and lead, its rows named and left
 // out, the paired findings, matched or beaten and its fraction, the calls and
 // the split over the compared shadows with a call, the shadow tries and their
 // gate returns, the complete rows and each metric's span, and the Builders'
 // core percentages, assessed against half and against a leader, with the
-// names --assess takes; and no longer a window, a count toward a move, or a
-// "met" line. Each group of facts is found in any one sentence that holds the
-// whole of it.
+// names --assess takes; and no longer a window, a count toward a move, a
+// "met" line, who wrote a comparison's row, the daemon's next step as part
+// of a gate return, or a lost lease among what follows one, which the daemon
+// waits out before it lets the lease go. Each group of facts is found in any
+// one sentence that holds the whole of it.
 func TestTheTallysHelpSaysTheBuildersSummaryAndItsAssessments(t *testing.T) {
 	root := &cobra.Command{Use: "saasy"}
 	RegisterCommands(root, &cli.Output{})
@@ -1139,38 +1168,50 @@ func TestTheTallysHelpSaysTheBuildersSummaryAndItsAssessments(t *testing.T) {
 		{"above the tier still counts", "own level"},
 		{"sinces", "count together"},
 		{"open pull request", "passed over"},
-		{"left-out list", "swapped its model", "reads still counting for their readers", "no level"},
+		{"left-out list", "swapped its model", "reads still counting for their readers", "no level", "counts in none of its builder's rows"},
 		{"any run of it is a fix", "names the ticket it fixes", "import marked it", "new work"},
 		{"each kind gets a row of its own"},
 		{"named list", "round 1 reads", "read_kind", "fix where the records say new work", "first where they say a fix", "records' kind is the one counted"},
 		{"gate-first-try", "retry table", "unfulfilled", "late misses", "fix rounds", "gate returns", "cost", "minutes", "behaviour lines"},
 		{"gate-first-try", "a gate return failing it", "nor a write in place of a claim", "started no session", "is a try"},
-		{"a gate return is a run the daemon started", "retry table judges again from its branch", "no interrupt or time limit", "only on checks the work can mend", "branch at origin"},
-		{"gate judged again", "a return of the run it continues"},
-		{"gate returns sums each build's returns", "every round's and on any check", "over how many builds", "split by check"},
-		{"a return on test and lint", "once in the total", "once under each", "split may sum past the total"},
-		{"leaves out a build with a failed check naming no mender", "saying how many", "never assessed"},
-		{"gate first pass after nothing but gate returns on the further test tiers", "its tries taken as gate-first-try takes them", "free of highs and medium-highs", "round 1 row of " + ChecksFile,
-			"passed or none", "failed or skipped", "not clean"},
+		{"a gate return is a run", "the daemon started", "retry table judges", "again from its branch", "gate failed it", "checks the builder's work can mend", "on nothing else",
+			"pushed its branch to origin", "neither an interrupt nor the run's time limit"},
+		{"that judgement", "the run's record", "whole of the count", "whatever followed it"},
+		{"most often", "hands the ticket back", "no retry counted", "next run carries on from that branch", "gate's report as its input"},
+		{"a shadow's end hands back no ticket"},
+		{"a ticket moved since the run failed", "or taken up by another run", "is left where it is"},
+		{"once the ticket's round has had all the runs its limit allows", "the next claim writes the ticket blocked", "in place of a next run"},
+		{"gate judged again", "counted for the run it continues"},
+		{"gate returns adds up its builds' returns", "every round", "on any check", "over how many builds", "splits the total by the check that failed"},
+		{"a return that failed test and lint", "once in the total", "once under each", "split can add up to more than the total"},
+		{"a build with a failed check", "names no one to mend it", "left out", "says how many", "--assess does not take gate returns"},
+		{"gate first pass", "after nothing but gate returns", "on the further test tiers", "its tries", "as gate-first-try takes them", "free of highs and medium-highs",
+			"round 1 row of " + ChecksFile, "passed or none", "failed or skipped", "not clean"},
 		{"further test tiers", "the checks the gate runs after test", "named test-tier-1, test-tier-2, and on"},
 		{"a return on test,", "lint", "the leak scan", "the type check", "an anti-cheat", "boundary-test-tier-1", "makes it not clean"},
 		{"no round 1 check row", "two that disagree", "check unknown", "clean or not"},
 		{"missed_by", "charter's names", `";"`},
 		{"no row fills the column in", "build's own builder"},
 		{"none charges no one"},
+		{"a row of round comparison", "counts by its outcome alone"},
+		{"held or empty", "paired findings", "nowhere else", "merges with no other finding", "even one of the same text", "any builder's own held findings", "unfulfilled findings",
+			"clean first builds", "late misses"},
+		{"settled", "fixed", "backlog", "dropped", "wrong", "intentional", "a finding of its pull request"},
 		{"same text as the first finding of another round", "merges"},
-		{"charged to the builders it names", "line apart", "out of every clean first build's round 1"},
+		{"no such match", "out of every clean first build's round 1"},
+		{"fixed, backlog, or dropped", "charged to the builders it names", "printed on a line apart from round 1's"},
+		{"wrong or intentional", "charged to no one", "printed on no line"},
 		{"late misses", "high or medium-high", "earlier-code", "traced_to"},
 		{"run_only", "one late miss", "builder of the pull request traced_to names", "that pull request's level", "the day the finding was written"},
 		{ComparisonsFile, "by ticket and builder", "builder shadow", "level"},
-		{"first eight characters of a run's id", "the one shadow run of the project whose id they open gives the shadow's entry"},
+		{"first eight characters of a run's id", "the one shadow run of the project", "whose id they open", "gives the shadow's entry"},
 		{"empty shadow column", "builder's entry in the charter"},
-		{"whole shadow goes on the left-out list", "opens none or several shadow runs", "entry is not in the roster"},
-		{"number of shadows takes in a lone row with no comparer and no preferred", "even one with no shadow or pr", "neither percentage"},
+		{"whole shadow goes on the left-out list", "opens none or several shadow runs", "shadow column is empty", "charter has no builder of its builder's name", "entry is not in the roster"},
+		{"number of shadows", "takes in a lone row", "no comparer", "no preferred", "even one with no shadow or pr", "neither percentage"},
 		{"no comparer", "prefers the lead's builder", "real build was the better"},
 		{"still counts but is named", "[[shadow_batch]]", "maker of the comparer's model", "table of readers does not know its comparer"},
 		{"a row is left out", "neither builder nor both", "no comparer and prefers any but the lead's builder", "no comparer beside rows of its shadow"},
-		{"found yes", "reader and effort", "round 1 or round comparison", "missed_by"},
+		{"found yes", "reader and effort", "in round comparison", "never a comparer's round 1 rows", "missed_by"},
 		{"shadow-part-high-to-medium is", "the shadow's highs to mediums", "out of the pair's"},
 		{"comparer rows naming the shadow's builder or both score 1", "lead's builder score 0", "loss with no comparer", "share of rows"},
 		{"both ways round", "two rows"},
@@ -1180,7 +1221,7 @@ func TestTheTallysHelpSaysTheBuildersSummaryAndItsAssessments(t *testing.T) {
 		{"row of shadow tries", "level its records give"},
 		{"finished", "results by the retry table", "skewed", "ticket version or inputs' digest"},
 		{"shadow-gate-passes", "cost and time of every try", "gate returns of every run", "counted on its result's row"},
-		{"no result", "swapped its model", "skewed", "left-out list", "a shadow with no result counted counts no run's returns"},
+		{"no result", "swapped its model", "skewed", "left-out list", "a shadow with no result counted", "counts no run's returns"},
 		{"every read of its pull request carries outcomes yes", "not a comparison's own"},
 		{"unfulfilled findings also want a cause"},
 		{"paired findings want a comparer row", "preferred", "lead"},
@@ -1197,7 +1238,11 @@ func TestTheTallysHelpSaysTheBuildersSummaryAndItsAssessments(t *testing.T) {
 			t.Errorf("no sentence of the help holds all of %q", together)
 		}
 	}
-	for _, gone := range []string{"window, from", "A move's count is met", "met for a move", "as a candidate", "Count each Builder"} {
+	// A comparison's row counts by its outcome, the help naming no writer of
+	// it; and a gate return is the retry table's judgement, not what the
+	// daemon did next.
+	for _, gone := range []string{"window, from", "A move's count is met", "met for a move", "as a candidate", "Count each Builder", "blind review", "no one checked",
+		"checked on the lead's build", "The daemon then hands", "a lost lease"} {
 		if strings.Contains(help, gone) || strings.Contains(cmd.Short, gone) {
 			t.Errorf("the help still says %q:\n%s", gone, cmd.Long)
 		}
