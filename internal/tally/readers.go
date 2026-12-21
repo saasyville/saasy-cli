@@ -443,7 +443,7 @@ type finding struct {
 // carries outcomes yes; the readers of each pull request's round, each once,
 // whatever leaves a row out of its own counts, and each read's first row by
 // its line; the findings of each, in the file's order; each read's rows of
-// findings.csv; each round 1 read's late misses by their days; the builds by
+// findings.csv; how many late misses fall on each round 1 read; the builds by
 // their address; the first days causes and traced findings are written; and
 // what it leaves out.
 type reading struct {
@@ -453,7 +453,7 @@ type reading struct {
 	rows       map[readName]int
 	findings   map[pullRound][]*finding
 	rowsOf     map[readName][]Finding
-	late       map[readName][]string
+	late       map[readName]int
 	builds     map[string]pull
 	causesFrom string
 	tracedFrom string
@@ -472,7 +472,7 @@ func earliest(day, than string) string {
 // requests (Tables.match).
 func readingOf(t *Tables, ps pulls) *reading {
 	rd := &reading{levels: map[string]int{}, complete: map[string]bool{}, readers: map[pullRound][]who{}, rows: map[readName]int{}, findings: map[pullRound][]*finding{},
-		rowsOf: map[readName][]Finding{}, late: map[readName][]string{}, builds: map[string]pull{}}
+		rowsOf: map[readName][]Finding{}, late: map[readName]int{}, builds: map[string]pull{}}
 	for _, of := range ps {
 		for _, p := range of {
 			rd.builds[p.address] = p
@@ -517,7 +517,10 @@ func readingOf(t *Tables, ps pulls) *reading {
 		}
 	}
 	// A late miss is counted once a finding, whatever its rows, for each
-	// round 1 reader of the pull request it is traced to.
+	// round 1 reader of the pull request it is traced to. A read keeps only
+	// how many fall on it, not their days: every row's late misses count from
+	// the first traced finding's day, so nothing reads a miss's own day once
+	// it is known to have one.
 	for _, one := range order {
 		f := one.first
 		if f.TracedTo == "" || f.cause != causeEarlierCode || !slices.Contains(lateGrades, f.Grade) || f.RunOnly || f.graded {
@@ -532,7 +535,7 @@ func readingOf(t *Tables, ps pulls) *reading {
 		default:
 			at := pullRound{traced, firstRound}
 			for _, w := range rd.readers[at] {
-				rd.late[readName{at, w}] = append(rd.late[readName{at, w}], one.day)
+				rd.late[readName{at, w}]++
 			}
 		}
 	}
@@ -596,7 +599,8 @@ func (rd *reading) foundByAnother(f *finding, name readName) bool {
 // find. False findings count a read only where its pull request is complete
 // so, and every row of findings.csv of the read carries a cause: each row of
 // it that says it found it, toward its total, and toward its count where it
-// is not held and its cause is reader. Its late misses count by their days.
+// is not held and its cause is reader. Every late miss that falls on the read
+// counts, whatever the read's completeness.
 func (rd *reading) count(row *rowCount, r Read, name readName) {
 	row.reads++
 	complete := rd.complete[name.pull]
@@ -631,7 +635,7 @@ func (rd *reading) count(row *rowCount, r Read, name readName) {
 	} else {
 		row.uncaused++
 	}
-	row.lateMisses += len(rd.late[name])
+	row.lateMisses += rd.late[name]
 }
 
 // row is the row counted, its late misses counted from tracedFrom, the first
@@ -954,10 +958,18 @@ func assessAgainst(d Direction, own, leader Percentage) Standing {
 	return Unassessed
 }
 
+// touching is how near two ranges' ends are to be taken as one point. Wilson's
+// formula reaches an end through a square root and a division, so two ends
+// equal in exact arithmetic can come out apart in their last digits: 174 of
+// 800 ends and 4,017 of 16,200 begins at 8/33, yet in floating point the
+// second begins just above where the first ends.
+const touching = 1e-9
+
 // overlap reports whether two ranges overlap: each one's low end at or below
-// the other's high end, so that two which touch overlap.
+// the other's high end, or within touching above it, so that two which touch
+// overlap.
 func overlap(aLow, aHigh, bLow, bHigh float64) bool {
-	return aLow <= bHigh && bLow <= aHigh
+	return aLow <= bHigh+touching && bLow <= aHigh+touching
 }
 
 // wilson is the 90% range by Wilson's score formula, at wilsonZ, of k counted

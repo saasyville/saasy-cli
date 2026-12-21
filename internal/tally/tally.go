@@ -391,6 +391,12 @@ func Tally(ctx context.Context, conn *sql.Conn, project string, roster *charter.
 		}
 		out = append(out, e)
 	}
+	// A failure partway through the rows ends the loop as their end does, so
+	// it is asked for before the summary is built over the entries read.
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}

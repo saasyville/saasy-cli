@@ -12,7 +12,7 @@ revises: [2026-10-27-the-run-index-and-its-migrations]
 **Decision:**
 
 1. **Beside point 4 of `2026-10-27-the-run-index-and-its-migrations`:** the tally's readers' summary is counted in Go (`internal/tally/readers.go`), over the studio's rows as `readTables` reads them and `Tables.match` matches them to the project's pull requests, never in a view. That decision's rejection of scores computed in Go gives way here, for this summary alone. The scores over the run records stay the index's views, and a Builder's counts the tally's temporary views over them.
-2. **In place of point 6:** a row of the studio's tables whose reader's name saasy's table lacks is left out of that reader's counts and named, and stays another reader of its read; the tally goes on.
+2. **In place of point 6:** a read whose reader's name saasy's table lacks, and a finding of such a reader found with an outcome, are left out of that reader's counts and named; the read stays another reader of its read where its pull request can be told, and the tally goes on.
 
 **Why:**
 

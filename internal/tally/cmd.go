@@ -68,11 +68,13 @@ with the same pr, repo, round, reader, and effort. It counts for the
 Inspector's review entry of its reader's model at its effort, at its pull
 request's level: the highest risk_level, 1 to 5, on any of that pull
 request's rows. A read at no level is kept out of the summary and listed
-under it. Two rows sit beside each, never assessed: own family, the reads
-of builds whose first run's model has the same maker as the reader's model
-in saasy's list of models, and other families, the rest. A read of a pull
-request with no build in the records, or where either model has no maker in
-that list, is in the first row alone, and the level says how many.
+under it. Beside each level's row sit two more, never assessed, that part
+its reads by who made the build's model, each model's maker as saasy's list
+of models gives it: own family, the reads of builds whose first run's model
+comes from the reader's model's maker, and other families, those of builds
+from any other maker. A read of a pull request with no build in the
+records, or where either model has no maker in that list, is in the first
+row alone, and the level says how many.
 
 What a row holds, and which way is better:
 
@@ -95,28 +97,32 @@ What a row holds, and which way is better:
   run_only not yes, is one miss for each round 1 reader of that pull
   request, at its level, on the finding's own day.
 
-A finding of cause known counts in no recall or unique finds, and one of
-round grade in no reader's metric. A metric leaves out what is not complete
-for it rather than guess: recall and unique finds need outcomes yes on every
-read of the pull request, and false findings a cause on every finding of the
-read. A known finding is told apart only from the first day any cause is
-written, and counts as any finding before it. Late misses leave no read
-out: each counts on its own day, from the first traced finding's day. Each
-metric prints how many reads it left out and the first day it counts, and
-the summary prints those two days; none is fixed in the code. A row's day is
-the studio's own, the machine's local day.
+Recall and unique finds pass over any finding whose cause is known, and no
+reader's metric takes in a finding whose round is grade. A metric leaves out
+what is not complete for it rather than guess. Recall and unique finds need
+outcomes yes on every read of the pull request. False findings need two
+things: outcomes yes on every read of the pull request too, and a cause on
+every finding of the read. A known finding is told apart only from the
+first day any cause is written, and counts as any finding before it. Late
+misses leave no read out: each counts on its own day, from the first traced
+finding's day. Each metric prints how many reads it left out and the first
+day it counts, and the summary prints those two days; none is fixed in the
+code. A row's day is the studio's own, the machine's local day.
 
-The core percentages are recall-high-to-medium and false-findings, and each
-row of all reads is assessed on them; --assess <metric>, given once or more,
-assesses any of the seven above too, for this run. For each tier, level,
-and percentage, the leader is the best entry that takes work (active, at
-tier 1 to 5) and is not early; a tie goes to the larger count, then to the
-key. If all are early the best still leads, and every assessment against it
-is early. A row is ahead of or behind its leader when their 90% Wilson
-ranges (z = 1.645) do not overlap, close when they do, and early when either
-side has fewer than 10 counted or fewer than 5 pull requests. An inactive or
-retired entry prints its rows and never leads, and a retired one is assessed
-against no leader. Each row's own past says "not yet counted".
+Every row of all reads is assessed on two core percentages,
+recall-high-to-medium and false-findings, and for this run on any other of
+the seven above that --assess <metric> names, the flag given once or more.
+Each tier, level, and percentage has a leader: among the entries that take
+work, active at tier 1 to 5, the best one that is not early, where a tie
+goes to the one with more counted and then to the key's order. Where every
+one is early, the best of them leads all the same, and each assessment
+against it is early. An assessment is early where the row or its leader
+rests on fewer than 10 counted or fewer than 5 pull requests; otherwise
+their 90% Wilson ranges (z = 1.645) decide it, the row close to its leader
+where the two overlap, as two ranges that meet at an end do, and ahead or
+behind where they do not. An entry that is inactive or retired still prints
+its rows but never leads, and a retired one has no leader to be assessed
+against. Each row's own past reads "not yet counted".
 
 Under its rows, a reader prints at each level what it found by outcome and
 grade: the rows it found (found yes) with an outcome, a reader's name and an

@@ -218,6 +218,8 @@ func TestEachReaderHasARowPerLevelOfEveryReadAcrossItsSinces(t *testing.T) {
 	}{
 		{level2, "recall-high ", []string{"1 of 1 (100.0%)", "none left out", "counted from 2026-09-20"}},
 		{level2, "recall-medium-high ", []string{"0 of 0", "none left out", "none counted"}},
+		{level2, "recall-medium ", []string{"0 of 0", "none left out", "none counted"}},
+		{level2, "recall-medium-low ", []string{"0 of 0", "none left out", "none counted"}},
 		{level2, "recall-low ", []string{"0 of 1 (0.0%)", "counted from 2026-09-20"}},
 		{level2, "recall-high-to-medium ", []string{"1 of 1 (100.0%)", "counted from 2026-09-20"}},
 		{level2, "unique finds ", []string{"0 high, 0 medium-high, 1 medium, 0 medium-low, 0 low", "none left out", "counted from 2026-09-20"}},
@@ -713,7 +715,10 @@ func TestWilsonsRangeMatchesValuesWorkedByHand(t *testing.T) {
 
 // Two ranges overlap where each one's low end is at or below the other's high
 // end, so two whose ends touch overlap, in either order, and two a little
-// apart do not.
+// apart do not. Wilson's ranges of 174 of 800 and 4,017 of 16,200 meet at
+// 8/33 in exact arithmetic, the first's high end the second's low, and
+// overlap however their ends round, in either order; those of 174 of 800 and
+// 4,018 of 16,200, their ends more than 1e-6 apart, do not.
 func TestTwoRangesThatTouchOverlap(t *testing.T) {
 	for _, c := range []struct {
 		name                     string
@@ -728,6 +733,35 @@ func TestTwoRangesThatTouchOverlap(t *testing.T) {
 	} {
 		if got := overlap(c.aLow, c.aHigh, c.bLow, c.bHigh); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	rangeOf := func(k, n int) (float64, float64) {
+		t.Helper()
+		low, high, ok := wilson(k, n)
+		if !ok {
+			t.Fatalf("%d of %d has no range", k, n)
+		}
+		return low, high
+	}
+	for _, c := range []struct {
+		name        string
+		lower       [2]int
+		upper       [2]int
+		touch, want bool
+	}{
+		{"174 of 800 and 4,017 of 16,200, meeting at 8/33", [2]int{174, 800}, [2]int{4017, 16200}, true, true},
+		{"174 of 800 and 4,018 of 16,200, apart", [2]int{174, 800}, [2]int{4018, 16200}, false, false},
+	} {
+		aLow, aHigh := rangeOf(c.lower[0], c.lower[1])
+		bLow, bHigh := rangeOf(c.upper[0], c.upper[1])
+		// The ends are where the case says: within rounding of 8/33 both,
+		// or more than 1e-6 apart.
+		if gap := bLow - aHigh; c.touch && (math.Abs(aHigh-8.0/33) > 1e-12 || math.Abs(bLow-8.0/33) > 1e-12) || !c.touch && gap <= 1e-6 {
+			t.Errorf("%s: the ends %.17g and %.17g, %.3g apart", c.name, aHigh, bLow, gap)
+		}
+		if overlap(aLow, aHigh, bLow, bHigh) != c.want || overlap(bLow, bHigh, aLow, aHigh) != c.want {
+			t.Errorf("%s: %.17g to %.17g against %.17g to %.17g overlap %v, the other first %v; want %v",
+				c.name, aLow, aHigh, bLow, bHigh, overlap(aLow, aHigh, bLow, bHigh), overlap(bLow, bHigh, aLow, aHigh), c.want)
 		}
 	}
 }
@@ -1355,12 +1389,26 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 	}
 }
 
-// The command's help says the readers' summary and its family rows, its
-// metrics and their directions, the complete rows, the core percentages, the
-// assessments and the leader, --assess and the seven names, the own past,
-// and that a reader's name saasy's table lacks is named, never refused; and
-// no longer a reader's window, its count from five held, its moves, or that
-// the tally leaves the marks alone.
+// sentenceOf is the sentence of text that holds fact, in lower case, both read
+// without letter case; "" for none.
+func sentenceOf(text, fact string) string {
+	for _, s := range strings.Split(strings.ToLower(text), ". ") {
+		if strings.Contains(s, strings.ToLower(fact)) {
+			return s
+		}
+	}
+	return ""
+}
+
+// The command's help says the readers' summary and its family rows, by the
+// maker of the model of each build's first run, its metrics and their
+// directions, the complete rows, false findings needing both outcomes yes on
+// every read of the pull request and a cause on every finding of the read,
+// the core percentages, the assessments and the leader, two ranges that meet
+// at an end close, --assess and the seven names, the own past, and that a
+// reader's name saasy's table lacks is named, never refused; and no longer a
+// reader's window, its count from five held, its moves, or that the tally
+// leaves the marks alone.
 func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 	root := &cobra.Command{Use: "saasy"}
 	RegisterCommands(root, &cli.Output{})
@@ -1371,17 +1419,37 @@ func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 	help := words(cmd.Long)
 	facts := append(slices.Clone(Percentages),
 		"Readers have no window", "a row for every level", "risk_level", "1 to 5", "kept out of the summary and listed",
-		"own family", "other families", "same maker", "saasy's list of models", "no build in the records", "no maker",
+		"own family", "other families", "first run's model", "saasy's list of models", "no build in the records", "no maker",
 		"co-reader recall, higher better", "false-findings, lower better", "unique finds", "never from unique_hm",
 		"late misses", "traced_to", "earlier-code", "run_only not yes", "round 1 reader",
-		"cause known", "round grade", "outcomes yes on every read", "a cause on every finding", "first day any cause is written",
+		"cause is known", "round is grade", "outcomes yes on every read", "a cause on every finding", "first day any cause is written",
 		"Late misses leave no read out", "how many reads it left out and the first day it counts", "machine's local day",
-		"The core percentages are recall-high-to-medium and false-findings", "--assess <metric>", "takes work", "larger count", "then to the key",
-		"ahead of or behind", "90% Wilson ranges (z = 1.645)", "close", "early", "fewer than 10 counted", "fewer than 5 pull requests",
-		"never leads", "retired one is assessed against no leader", `"not yet counted"`, "named, never refused", "still another reader")
+		"core percentages", "--assess <metric>", "take work", "more counted", "key's order",
+		"ahead or behind", "90% Wilson ranges (z = 1.645)", "close", "early", "fewer than 10 counted", "fewer than 5 pull requests",
+		"never leads", "retired", "no leader", `"not yet counted"`, "named, never refused", "still another reader")
 	for _, want := range facts {
 		if !strings.Contains(help, want) {
 			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
+		}
+	}
+	// Facts that hold only together: the sentence of the help that holds the
+	// first of each holds the rest.
+	for _, together := range [][]string{
+		{"first run's model", "own family", "reader's model's maker", "saasy's list of models", "other families", "other maker", "never assessed"},
+		{"cause is known", "recall", "unique finds"},
+		{"round is grade", "no reader's metric"},
+		{"false findings need", "outcomes yes on every read of the pull request", "a cause on every finding of the read"},
+		{"core percentages", RecallHighToMedium, FalseFindings, "--assess <metric>", "for this run"},
+		{"take work", "active", "tier 1 to 5", "not early"},
+		{"a tie", "more counted", "key's order"},
+		{"every one is early", "best", "leads", "against it is early"},
+		{"fewer than 10 counted", "early", "the row or its leader", "fewer than 5 pull requests", "90% wilson ranges (z = 1.645)", "close", "overlap", "meet at an end", "ahead or behind", "do not"},
+		{"never leads", "inactive or retired", "prints its rows"},
+		{"a retired one", "no leader", "assessed against"},
+		{"own past", `"not yet counted"`},
+	} {
+		if said := sentenceOf(help, together[0]); !holds(said, together[1:]...) {
+			t.Errorf("the help's sentence of %q lacks one of %q: %q", together[0], together[1:], said)
 		}
 	}
 	for _, gone := range []string{"counted once they held 5", "in its window by outcome", "is refused, naming its row", "and a reader's row whose effort", "never the marks", "not the marks"} {
