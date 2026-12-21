@@ -31,10 +31,11 @@ var RowColumns = []string{"run", "ticket", "pr", "risk_level", "run_kind", "mode
 // a fix answers, whether the behaviour lines are an earlier head's, whether
 // the retry table says the run's end is not the work's, so that it is no
 // result and no first try: one it sends again, and one the vendor ended on a
-// refused login or account; and whether cost_usd is an API-rate equivalent
-// on a person's plan and not money (RunRecord.CostEquivalent), which a sum
-// keeps apart, a record that names no account money.
-var rowsAfter = []string{"records_commit", "fixes", "earlier_head", "no_result", "cost_equivalent"}
+// refused login or account; whether cost_usd is an API-rate equivalent on a
+// person's plan and not money (RunRecord.CostEquivalent), which a sum keeps
+// apart, a record that names no account money; and whether the retry table
+// marks the run, or a gate judged again of it, a gate return (SetGateReturn).
+var rowsAfter = []string{"records_commit", "fixes", "earlier_head", "no_result", "cost_equivalent", "gate_return"}
 
 // recordFields are a run record's shared fields by their names, in its order,
 // the Builder's part last; builderFields the part's own.
@@ -123,8 +124,10 @@ func PullsOf(runs []*RunRecord) map[string]string {
 // its verdict, the last one judged, on the row of the run it continues, and
 // its minutes beside that run's. A row says whether the retry table says its
 // run's end is not the work's, by the table main planted (SetNoResult), and
-// the export is refused where none is planted. Each line of JSONL is escaped
-// as every --json output is (cli.EscapedJSON).
+// whether it marks the run or a gate judged again of it a gate return, by the
+// mark planted beside it (SetGateReturn), and the export is refused where
+// either is not planted. Each line of JSONL is escaped as every --json output
+// is (cli.EscapedJSON).
 func (s *Service) ExportRows(w io.Writer, jsonl bool) error {
 	commit, err := s.Index.Head(s.Project)
 	if err != nil {
@@ -181,7 +184,11 @@ func (s *Service) ExportRows(w io.Writer, jsonl bool) error {
 		if err != nil {
 			return err
 		}
-		row, fields, err := exportRow(r, commit, fixes[r.Ticket], pulls[r.RunID], agains[r.RunID], merged[pulls[r.RunID]], none != "")
+		returned, err := returnedWith(r, agains[r.RunID])
+		if err != nil {
+			return err
+		}
+		row, fields, err := exportRow(r, commit, fixes[r.Ticket], pulls[r.RunID], agains[r.RunID], merged[pulls[r.RunID]], none != "", returned)
 		if err != nil {
 			return err
 		}
@@ -199,15 +206,33 @@ func (s *Service) ExportRows(w io.Writer, jsonl bool) error {
 	return cw.Error()
 }
 
+// returnedWith reports whether the retry table marks run r, or one of agains,
+// the gates judged again of it, a gate return, by the mark planted
+// (SetGateReturn): a gate judged again is no row of its own, and its return
+// is the run's it continues.
+func returnedWith(r *RunRecord, agains []*RunRecord) (bool, error) {
+	returned := false
+	for _, x := range append([]*RunRecord{r}, agains...) {
+		checks, err := judgedGateReturn(x)
+		if err != nil {
+			return false, err
+		}
+		returned = returned || len(checks) > 0
+	}
+	return returned, nil
+}
+
 // exportRow is a run's row: the columns of RowColumns and rowsAfter, and its
 // record's fields one column each. pull is the pull request it is of
 // (PullsOf), agains the gates judged again of it, oldest first, the last that
 // judged its verdict the row's and each one's minutes beside its own, m the
-// merged run of the pull request, nil for none, and none whether the retry
-// table says its end is not the work's. gate_passed, merged, and no_result
-// say yes and no, as runs.csv does; earlier_head yes, no, or unknown on a
-// merged pull request's rows, where its head or verified commit is absent.
-func exportRow(r *RunRecord, commit, fixes, pull string, agains []*RunRecord, m *RunRecord, none bool) (row, fields []string, err error) {
+// merged run of the pull request, nil for none, none whether the retry table
+// says its end is not the work's, and returned whether it marks the run or a
+// gate judged again of it a gate return. gate_passed, merged, no_result, and
+// gate_return say yes and no, as runs.csv does; earlier_head yes, no, or
+// unknown on a merged pull request's rows, where its head or verified commit
+// is absent.
+func exportRow(r *RunRecord, commit, fixes, pull string, agains []*RunRecord, m *RunRecord, none, returned bool) (row, fields []string, err error) {
 	num := func(n int) string {
 		if n == 0 {
 			return ""
@@ -260,7 +285,7 @@ func exportRow(r *RunRecord, commit, fixes, pull string, agains []*RunRecord, m 
 	pr := num(prNumber(pull))
 	row = []string{r.RunID[:min(8, len(r.RunID))], r.Ticket, pr, risk, kindOf(r, fixes), r.Model, r.Effort, num(r.Tier), r.Status, stage, passed,
 		strconv.Itoa(r.Turns), strconv.FormatFloat(r.CostUSD, 'f', -1, 64), minutes, strconv.Itoa(r.DiffLines), strconv.Itoa(len(r.Denials)),
-		yes(m != nil), r.Versions["saasy"], r.StartedAt.UTC().Format("2006-01-02"), lines, commit, fixes, earlier, yes(none), yes(r.CostEquivalent())}
+		yes(m != nil), r.Versions["saasy"], r.StartedAt.UTC().Format("2006-01-02"), lines, commit, fixes, earlier, yes(none), yes(r.CostEquivalent()), yes(returned)}
 	top, part, err := fieldMaps(r)
 	if err != nil {
 		return nil, nil, err

@@ -13,6 +13,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -91,12 +92,12 @@ type BuilderSummary struct {
 // and their round 1 held findings alone, clean or not; their held findings;
 // their unfulfilled findings; their late misses; their fix rounds, summed over
 // the FixRoundsOver of them written where the records count rounds by the
-// ticket (ticket.RoundsVersion); their cost, money and plans' equivalents
-// apart, and minutes; and their behaviour lines, beside how many held no
-// count, and the merged ones whose head was pushed after the gate beside
-// those it cannot be told of. Each metric has its span: the rows it left out
-// and the first day it counts. A row of new work carries its assessments and
-// its own past.
+// ticket (ticket.RoundsVersion); their gate returns; their cost, money and
+// plans' equivalents apart, and minutes; and their behaviour lines, beside
+// how many held no count, and the merged ones whose head was pushed after the
+// gate beside those it cannot be told of. Each metric has its span: the rows
+// it left out and the first day it counts. A row of new work carries its
+// assessments and its own past.
 type BuildRow struct {
 	Level            int                   `json:"level"`
 	Builds           int                   `json:"builds"`
@@ -110,6 +111,7 @@ type BuildRow struct {
 	FixRounds        int                   `json:"fix_rounds"`
 	FixRoundsOver    int                   `json:"fix_rounds_over"`
 	FixRoundsSpan    Span                  `json:"fix_rounds_span"`
+	GateReturns      Returns               `json:"gate_returns"`
 	CostUSD          float64               `json:"cost_usd"`
 	EquivalentUSD    float64               `json:"cost_equivalent_usd"`
 	CostSpan         Span                  `json:"cost_span"`
@@ -140,21 +142,55 @@ type Counted struct {
 	Span
 }
 
+// Returns are a row's gate returns, the runs the retry table marks so
+// (run.GateReturn), a gate judged again counting for the run it continues,
+// over the builds or shadow tries it counted: Count, their returns, every
+// round's and on any check; Over, how many builds or tries; and ByCheck, how
+// many returns failed each check, a return counted under each check it
+// failed, so that the split's sum may pass Count. Its span leaves out a build
+// or a try where a failed check of one of its runs names no mender. It is a
+// count, and no assessment reaches it.
+type Returns struct {
+	Count   int            `json:"count"`
+	Over    int            `json:"over"`
+	ByCheck map[string]int `json:"by_check"`
+	Span
+}
+
+// add counts the returns of a build or a shadow try of day, each the names of
+// the checks it failed, where mended, every failed check of its runs naming
+// its mender, and leaves it out otherwise.
+func (g *Returns) add(returns [][]string, mended bool, day string) {
+	if !mended {
+		g.LeftOut++
+		return
+	}
+	g.Over++
+	g.take(day)
+	for _, checks := range returns {
+		g.Count++
+		for _, check := range slices.Compact(slices.Sorted(slices.Values(checks))) {
+			g.ByCheck[check]++
+		}
+	}
+}
+
 // ShadowRow is a Builder's shadows of comparisons.csv at one level: how many,
-// and how many a comparer compared; their paired findings; ShadowPart and
-// MatchedOrBeaten; each provider's calls; Split, the share of the compared
-// shadows with a call whose comparers' rows disagree; its assessments; and its
-// own past.
+// and how many a comparer compared, with the span of those; their paired
+// findings; ShadowPart and MatchedOrBeaten; each provider's calls; Split, the
+// share of the compared shadows with a call whose comparers' rows disagree;
+// its assessments; and its own past.
 type ShadowRow struct {
-	Level       int                   `json:"level"`
-	Shadows     int                   `json:"shadows"`
-	Compared    int                   `json:"compared"`
-	Paired      Paired                `json:"paired"`
-	Percentages map[string]Percentage `json:"percentages"`
-	Calls       map[string]Calls      `json:"calls"`
-	Split       Percentage            `json:"split"`
-	Assessments []Assessment          `json:"assessments"`
-	OwnPast     string                `json:"own_past"`
+	Level        int                   `json:"level"`
+	Shadows      int                   `json:"shadows"`
+	Compared     int                   `json:"compared"`
+	ComparedSpan Span                  `json:"compared_span"`
+	Paired       Paired                `json:"paired"`
+	Percentages  map[string]Percentage `json:"percentages"`
+	Calls        map[string]Calls      `json:"calls"`
+	Split        Percentage            `json:"split"`
+	Assessments  []Assessment          `json:"assessments"`
+	OwnPast      string                `json:"own_past"`
 }
 
 // Paired are the paired findings of a row's shadows: each build's held
@@ -180,12 +216,14 @@ type Calls struct {
 
 // TriesRow is a Builder's finished shadow tries that are their tickets'
 // results, none skewed, at one level of their records: how many, their gate
-// passes (ShadowGatePasses), every try's cost and time with them, and their
-// behaviour lines, beside how many held no count, each with its span.
+// passes (ShadowGatePasses), the gate returns of every run of their shadows,
+// every try's cost and time with them, and their behaviour lines, beside how
+// many held no count, each with its span.
 type TriesRow struct {
 	Level            int                   `json:"level"`
 	Results          int                   `json:"results"`
 	Percentages      map[string]Percentage `json:"percentages"`
+	GateReturns      Returns               `json:"gate_returns"`
 	CostUSD          float64               `json:"cost_usd"`
 	EquivalentUSD    float64               `json:"cost_equivalent_usd"`
 	CostSpan         Span                  `json:"cost_span"`
@@ -241,10 +279,14 @@ var skews = map[string]skew{"no": skewNone, "skewed": skewSkewed, "unknown": ske
 // it: its address, number, and ticket; its entry's key and its level, its
 // first run's, else its pr_level; its state; whether a run of it swapped its
 // model; whether its first try's gate passed; its fix rounds, nil where not
-// counted; its cost, its equivalent, and its minutes; its behaviour lines and
-// whether they are an earlier head's, each nil where not told; its day, its
-// first run's start's in UTC; its Builder by its name, its first run's; and
-// whether the records call a run of it a fix.
+// counted; its gate returns, each the names of the checks it failed, and
+// whether every failed check of its runs names its mender; whether its gate
+// first passed after nothing but gate returns, its runs taken as its first
+// try is, and the checks each of those returns failed; its cost, its
+// equivalent, and its minutes; its behaviour lines and whether they are an
+// earlier head's, each nil where not told; its day, its first run's start's
+// in UTC; its Builder by its name, its first run's; and whether the records
+// call a run of it a fix.
 type build struct {
 	address, ticket           string
 	pr                        int
@@ -253,10 +295,35 @@ type build struct {
 	state                     buildState
 	swapped, firstTry         bool
 	fixRounds, lines          *int
+	returns                   [][]string
+	mended                    bool
+	cleared                   bool
+	clearedBy                 [][]string
 	earlier                   *bool
 	cost, equivalent, minutes float64
 	day, builder              string
 	fix                       bool
+}
+
+// cleanGate reports whether build b's gate first passed with no failure
+// before it but gate returns whose every failed check is a further test tier.
+func (b *build) cleanGate() bool {
+	return b.cleared && !slices.ContainsFunc(b.clearedBy, func(checks []string) bool {
+		return slices.ContainsFunc(checks, func(check string) bool { return !furtherTier(check) })
+	})
+}
+
+// furtherTier reports whether check is one of the repository's further test
+// tiers, a tier the gate runs after test, by its whole name as the gate gives
+// it (gate.TierCheck): test-tier-1 is one, and test, boundary-test-tier-1,
+// and anti-cheat-tier-1 are not.
+func furtherTier(check string) bool {
+	n, ok := strings.CutPrefix(check, gate.CheckTestTier+"-")
+	if !ok {
+		return false
+	}
+	tier, err := strconv.Atoi(n)
+	return err == nil && tier >= 1 && gate.TierCheck(tier) == check
 }
 
 // name names the build for a person: its number, else its address, and its
@@ -317,8 +384,9 @@ func (why noted) leaves() bool {
 
 // note is a build, a shadow try, or a row of comparisons.csv the Builders'
 // summary names, and why: the build; the try, with its reason for being no
-// result and the pairs its skew differs by; or the row, the first of its
-// shadow's where the whole shadow is left out; and what why names beside it:
+// result and the pairs its skew differs by; or the row, where the whole
+// shadow is left out the first of its shadow's, or the first whose shadow
+// column is not empty where that column is why; and what why names beside it:
 // lines, rows of reads.csv or chief-checks.csv; results, the round 1 checks'
 // results; runs, how many shadow runs a row's shadow begins the IDs of; and
 // text, the maker of a comparer's model, or a shadow's entry's key.
@@ -339,7 +407,7 @@ func (n note) words() string {
 	var why string
 	switch n.why {
 	case noteSwappedBuild:
-		why = "a run of it swapped its model, so it is left out of its Builder's metrics; its reads still count for their readers"
+		why = "a run of it swapped its model, so its Builder's rows leave it out; its reads still count for their readers"
 	case noteNoLevel:
 		why = "neither its first run nor its pull request holds a level, so it is at no level of its Builder's summary and left out of its metrics"
 	case noteMarkedOtherWay:
@@ -369,17 +437,17 @@ func (n note) words() string {
 	case noteNoEntry:
 		why = fmt.Sprintf("its shadow's entry, %s, is not in the roster, so %s is left out of every Builder's summary", n.text, n.shadowSaid())
 	case notePreferredNeither:
-		why = fmt.Sprintf("preferred %q names neither its lead's Builder, nor its own, %s, nor both, so the row is left out", printable(n.row.Preferred), printable(n.row.Builder))
+		why = fmt.Sprintf("the row is left out: a preferred names the lead's Builder, the shadow's, %s, or both, and %q is none of them", printable(n.row.Builder), printable(n.row.Preferred))
 	case noteLonePreference:
 		why = fmt.Sprintf("preferred %q, with no comparer, is not its lead's Builder, the one such a row may prefer, so the row is left out", printable(n.row.Preferred))
 	case noteNoComparerBeside:
 		why = "it has no comparer beside rows of its shadow that have one, so it is no call and the row is left out"
 	case noteNoBatch:
-		why = fmt.Sprintf("batch %q names no [[shadow_batch]] of builder %s that holds level %d; the row still counts", printable(n.row.Batch), printable(n.row.Builder), n.row.Level)
+		why = fmt.Sprintf("the row still counts, but batch %q is not one of builder %s's [[shadow_batch]] batches at level %d", printable(n.row.Batch), printable(n.row.Builder), n.row.Level)
 	case noteUnknownComparer:
-		why = fmt.Sprintf("comparer %q is not a name saasy's table of readers knows (%s); the row still counts", printable(n.row.Comparer), strings.Join(readerNames(), ", "))
+		why = fmt.Sprintf("the row still counts, but saasy does not know comparer %q: saasy's table of readers holds %s", printable(n.row.Comparer), strings.Join(readerNames(), ", "))
 	case noteOtherProvider:
-		why = fmt.Sprintf("provider %q is not %s, the maker of its comparer's model in saasy's list; the row still counts", printable(n.row.Provider), n.text)
+		why = fmt.Sprintf("the row still counts, but provider %q is not the maker of its comparer's model, %s in saasy's list of models", printable(n.row.Provider), n.text)
 	}
 	return n.subject() + ": " + why
 }
@@ -421,11 +489,13 @@ func placed(notes []note) (leftOut, named, unknown []string) {
 // on conn, by their address, each with its Builder and whether the records
 // call it a fix, read from its real Builder runs' records and their tickets'
 // fixes there: a build's Builder is its first run's, a gate judged again
-// after the rest, and it is a fix where any run of it is (ticket.IsFix).
+// after the rest, and it is a fix where any run of it is (ticket.IsFix), the
+// runs read in their order whatever the order of the map that places them.
 func buildsOf(ctx context.Context, conn *sql.Conn, project string) (map[string]*build, error) {
 	rows, err := conn.QueryContext(ctx, `SELECT pr_url, coalesce(pr, 0), coalesce(ticket, ''), coalesce(role, ''), coalesce(kind, ''), coalesce(harness, ''), coalesce(model, ''),
 		coalesce(effort, ''), coalesce(nullif(level, 0), pr_level, 0), state, coalesce(swapped, 0), coalesce(first_try, 0), fix_rounds, coalesce(cost_usd, 0),
-		coalesce(cost_equivalent_usd, 0), coalesce(minutes, 0), behaviour_lines, earlier_head, coalesce(started_at, '')
+		coalesce(cost_equivalent_usd, 0), coalesce(minutes, 0), behaviour_lines, earlier_head, coalesce(started_at, ''),
+		coalesce(returned_checks, '[]'), coalesce(mends_named, 1), returned_first
 		FROM main.pull_requests WHERE project = ?`, project)
 	if err != nil {
 		return nil, err
@@ -436,10 +506,19 @@ func buildsOf(ctx context.Context, conn *sql.Conn, project string) (map[string]*
 		var b build
 		var k config.Key
 		var fixRounds, lines, earlier sql.NullInt64
-		var state, started string
+		var state, started, returned string
+		var first sql.NullString
 		if err := rows.Scan(&b.address, &b.pr, &b.ticket, &k.Role, &k.Kind, &k.Harness, &k.Model, &k.Effort, &b.level, &state, &b.swapped, &b.firstTry, &fixRounds,
-			&b.cost, &b.equivalent, &b.minutes, &lines, &earlier, &started); err != nil {
+			&b.cost, &b.equivalent, &b.minutes, &lines, &earlier, &started, &returned, &b.mended, &first); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal([]byte(returned), &b.returns); err != nil {
+			return nil, fmt.Errorf("pull request %s's gate returns: %w", b.address, err)
+		}
+		if b.cleared = first.Valid; b.cleared {
+			if err := json.Unmarshal([]byte(first.String), &b.clearedBy); err != nil {
+				return nil, fmt.Errorf("pull request %s's gate returns before its gate first passed: %w", b.address, err)
+			}
 		}
 		b.key, b.state, b.day = k.String(), buildStates[state], started[:min(len(started), len("2006-01-02"))]
 		if fixRounds.Valid {
@@ -463,17 +542,14 @@ func buildsOf(ctx context.Context, conn *sql.Conn, project string) (map[string]*
 	if err != nil {
 		return nil, err
 	}
-	byID := map[string]*ticket.RunRecord{}
-	for _, r := range runs {
-		byID[r.RunID] = r
-	}
+	pulls := ticket.PullsOf(runs)
 	first := map[string]*ticket.RunRecord{}
-	for id, at := range ticket.PullsOf(runs) {
+	for _, r := range runs {
+		at := pulls[r.RunID]
 		b := builds[at]
 		if b == nil {
 			continue
 		}
-		r := byID[id]
 		b.fix = b.fix || ticket.IsFix(r, fixes[r.Ticket])
 		if f := first[at]; f == nil || before(r, f) {
 			first[at] = r
@@ -541,8 +617,10 @@ func realRunsOf(ctx context.Context, conn *sql.Conn, project string) ([]*ticket.
 // reads it: the run's ID, its entry's key, its level, its ticket; why it is
 // no result, 0 where it is one; whether it swapped its model, its skew and
 // the pairs that differ, and whether it is finished; its gate's pass; its
-// shadow's every try's cost, equivalent, and minutes; its behaviour lines,
-// nil for none; and its day, its start's in UTC.
+// shadow's every run's gate returns, each the names of the checks it failed,
+// and whether every failed check of them names its mender; its shadow's
+// every try's cost, equivalent, and minutes; its behaviour lines, nil for
+// none; and its day, its start's in UTC.
 type shadowRun struct {
 	id, key                   string
 	level                     int
@@ -552,6 +630,8 @@ type shadowRun struct {
 	skew                      skew
 	skewedBy                  string
 	finished, passed          bool
+	returns                   [][]string
+	mended                    bool
 	cost, equivalent, minutes float64
 	lines                     *int
 	day                       string
@@ -563,7 +643,8 @@ type shadowRun struct {
 func shadowRunsOf(ctx context.Context, conn *sql.Conn, project string) ([]shadowRun, error) {
 	rows, err := conn.QueryContext(ctx, `SELECT s.run_id, coalesce(s.role, ''), coalesce(s.kind, ''), coalesce(s.harness, ''), coalesce(s.model, ''), coalesce(s.effort, ''),
 		coalesce(s.level, 0), coalesce(s.ticket, ''), `+shadowLeftSQL()+`, coalesce(s.swapped, 0), coalesce(s.skew, ''), coalesce(s.skewed_by, ''), coalesce(s.finished, 0),
-		coalesce(s.gate_passed, 0), s.tries_cost_usd, s.tries_equivalent_usd, s.tries_minutes, s.behaviour_lines, coalesce(s.started_at, '')
+		coalesce(s.gate_passed, 0), coalesce(s.tries_returned_checks, '[]'), coalesce(s.tries_mends_named, 1), s.tries_cost_usd, s.tries_equivalent_usd, s.tries_minutes,
+		s.behaviour_lines, coalesce(s.started_at, '')
 		FROM main.shadows s WHERE s.project = ? ORDER BY s.run_id`, project)
 	if err != nil {
 		return nil, err
@@ -573,11 +654,14 @@ func shadowRunsOf(ctx context.Context, conn *sql.Conn, project string) ([]shadow
 	for rows.Next() {
 		var s shadowRun
 		var k config.Key
-		var skewed string
+		var skewed, returned string
 		var lines sql.NullInt64
 		if err := rows.Scan(&s.id, &k.Role, &k.Kind, &k.Harness, &k.Model, &k.Effort, &s.level, &s.ticket, &s.left, &s.swapped, &skewed, &s.skewedBy, &s.finished,
-			&s.passed, &s.cost, &s.equivalent, &s.minutes, &lines, &s.day); err != nil {
+			&s.passed, &returned, &s.mended, &s.cost, &s.equivalent, &s.minutes, &lines, &s.day); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal([]byte(returned), &s.returns); err != nil {
+			return nil, fmt.Errorf("shadow run %s's gate returns: %w", s.id, err)
 		}
 		s.key, s.skew, s.day = k.String(), skews[skewed], s.day[:min(len(s.day), len("2006-01-02"))]
 		if lines.Valid {
@@ -600,7 +684,8 @@ type buildCount struct {
 
 // newBuildCount is a row of builds at level, none counted yet.
 func newBuildCount(level int) *buildCount {
-	return &buildCount{row: BuildRow{Level: level, Percentages: map[string]Percentage{}, Held: Held{ByGrade: zeroGrades(), Comparison: zeroGrades()}},
+	return &buildCount{row: BuildRow{Level: level, Percentages: map[string]Percentage{}, Held: Held{ByGrade: zeroGrades(), Comparison: zeroGrades()},
+		GateReturns: Returns{ByCheck: map[string]int{}}},
 		gate: counting{pulls: map[string]bool{}}, clean: counting{pulls: map[string]bool{}}}
 }
 
@@ -614,7 +699,8 @@ func zeroGrades() map[string]int {
 }
 
 // tick counts one toward c's total, and toward its count where yes, of the
-// build or shadow try named address, on day.
+// build or shadow try named address, or the shadow named by its ticket, on
+// day.
 func (c *counting) tick(address, day string, yes bool) {
 	c.of++
 	if yes {
@@ -821,12 +907,14 @@ func sortedBuilds(builds map[string]*build) []*build {
 
 // add counts build b, its round 1 check's result given, none for unknown, and
 // late its late misses. Gate passed first try, cost, and minutes count every
-// build; fix rounds a build written where rounds count, and behaviour lines
-// one that holds a count of them; the held findings and clean first builds a
+// build; fix rounds a build written where rounds count, gate returns one
+// every failed check of whose runs names its mender, and behaviour lines one
+// that holds a count of them; the held findings and clean first builds a
 // build every read of whose pull request carries outcomes yes; and
 // unfulfilled findings such a build every row of whose round 1 findings
 // carries a cause. Each leaves out the rest, and takes the day of each build
-// it counts.
+// it counts. A clean first build's gate passed at once, or after nothing but
+// gate returns on the further test tiers (build.cleanGate).
 func (c *buildCount) add(b *build, rd *reading, result CheckResult, late int) {
 	r := &c.row
 	c.counted = true
@@ -840,6 +928,7 @@ func (c *buildCount) add(b *build, rd *reading, result CheckResult, late int) {
 	} else {
 		r.FixRoundsSpan.LeftOut++
 	}
+	r.GateReturns.add(b.returns, b.mended, b.day)
 	r.CostUSD += b.cost
 	r.EquivalentUSD += b.equivalent
 	r.CostSpan.take(b.day)
@@ -889,7 +978,7 @@ func (c *buildCount) add(b *build, rd *reading, result CheckResult, late int) {
 		if result == 0 {
 			r.CheckUnknown++
 		}
-		c.clean.tick(b.address, b.day, b.firstTry && highs == 0 && (result == 0 || result.clean()))
+		c.clean.tick(b.address, b.day, b.cleanGate() && highs == 0 && (result == 0 || result.clean()))
 	}
 	caused := !slices.ContainsFunc(first, func(f *finding) bool {
 		return slices.ContainsFunc(f.rows, func(row Finding) bool { return !row.compared && row.cause == causeNone })
@@ -963,9 +1052,10 @@ func (s *shadow) leadBuilder() string {
 // of the one shadow run of runs its shadow's eight characters begin, else,
 // with none given, its Builder's in the charter ch, and its lead the build of
 // builds its first row with a pr is matched to (ps). A shadow is left out,
-// noted once by its first row, where its run is none or several of runs,
-// where it gives none and its Builder is none of the charter's, and where
-// listed, which tells the roster's Builder entries, lacks its entry. Of a
+// noted once, where its run is none or several of runs, by the row whose
+// shadow column gave the eight characters; and by its first row where it
+// gives none and its Builder is none of the charter's, and where listed,
+// which tells the roster's Builder entries, lacks its entry. Of a
 // shadow kept, a row is noted and left out where it prefers a Builder neither
 // its lead's nor its own, nor both; where it has no comparer and prefers any
 // but its lead's Builder; and where it has no comparer beside rows of its
@@ -988,14 +1078,9 @@ func shadowsOf(comparisons []Comparison, ps pulls, builds map[string]*build, run
 	for _, at := range order {
 		rows := groups[at]
 		sh := &shadow{ticket: at.ticket, builder: at.builder, level: rows[0].Level}
-		run := ""
-		for _, c := range rows {
-			if c.Shadow != "" {
-				run = c.Shadow
-				break
-			}
-		}
-		if run != "" {
+		given := slices.IndexFunc(rows, func(c Comparison) bool { return c.Shadow != "" })
+		if given >= 0 {
+			run := rows[given].Shadow
 			var of []shadowRun
 			for _, r := range runs {
 				if len(r.id) >= 8 && r.id[:8] == run {
@@ -1003,7 +1088,7 @@ func shadowsOf(comparisons []Comparison, ps pulls, builds map[string]*build, run
 				}
 			}
 			if len(of) != 1 {
-				notes = append(notes, note{why: noteNoShadowRun, row: rows[0], runs: len(of)})
+				notes = append(notes, note{why: noteNoShadowRun, row: rows[given], runs: len(of)})
 				continue
 			}
 			sh.key = of[0].key
@@ -1145,7 +1230,8 @@ func highToMediumOf(by map[string]int) int {
 }
 
 // shadowRows are shadows' rows by level. A shadow counts in its level's
-// shadows, and one a comparer compared in its compared. Each comparer's row
+// shadows, and one a comparer compared in its compared, which leaves out the
+// rest. Each comparer's row
 // counts in its provider's calls where it prefers a Builder or both, and is
 // left out of them where it prefers none yet. A compared shadow with a call
 // counts in the split, and one with none is left out of it. Matched or beaten
@@ -1199,11 +1285,14 @@ func shadowRows(shadows []*shadow, rd *reading) []ShadowRow {
 		calls := sh.calls()
 		if sh.compared() {
 			r.Compared++
+			r.ComparedSpan.take(sh.day)
 			if len(calls) > 0 {
 				lc.split.tick(sh.ticket, sh.day, len(preferred) > 1)
 			} else {
 				lc.splitLeft++
 			}
+		} else {
+			r.ComparedSpan.LeftOut++
 		}
 		if share, counted := sh.matched(); counted {
 			lc.matched += share
@@ -1245,7 +1334,9 @@ func shadowRows(shadows []*shadow, rd *reading) []ShadowRow {
 // runs: each try that counts, at its record's level, each with its span; and
 // notes each left out, for its reason to be no result, its swapped model, or
 // its skew, in that order, and each counted whose skew cannot be told. A try
-// left out only for its want of a finish is not named.
+// left out only for its want of a finish is not named. Every run of a shadow
+// counts its gate returns on its result try's row, an earlier try's among
+// them, so a shadow with no counted result counts none of its runs' returns.
 func tries(runs []shadowRun, byKey map[string]*Entry) {
 	type place struct {
 		key   string
@@ -1280,11 +1371,12 @@ func tries(runs []shadowRun, byKey map[string]*Entry) {
 		at := place{s.key, s.level}
 		r := counts[at]
 		if r == nil {
-			r = &TriesRow{Level: s.level}
+			r = &TriesRow{Level: s.level, GateReturns: Returns{ByCheck: map[string]int{}}}
 			counts[at], passes[at] = r, &counting{pulls: map[string]bool{}}
 		}
 		r.Results++
 		passes[at].tick(s.id, s.day, s.passed)
+		r.GateReturns.add(s.returns, s.mended, s.day)
 		r.CostUSD += s.cost
 		r.EquivalentUSD += s.equivalent
 		r.CostSpan.take(s.day)

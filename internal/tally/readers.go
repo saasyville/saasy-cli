@@ -657,8 +657,9 @@ func readingOf(t *Tables, ps pulls) *reading {
 }
 
 // counting is a percentage being counted: its count, its total, the pull
-// requests, builds, or shadow tries of the rows its total holds, the earliest
-// day of a row that added to its total, and how many that did have no day.
+// requests, builds, or shadow tries of the rows its total holds, or the
+// tickets of its shadows, the earliest day of a row that added to its total,
+// and how many that did have no day.
 type counting struct {
 	count, of, undated int
 	pulls              map[string]bool

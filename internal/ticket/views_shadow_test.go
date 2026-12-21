@@ -101,10 +101,13 @@ func TestAContinuedShadowsViewTakesItsLastRunsEnd(t *testing.T) {
 // end's time, finished and the result; a try whose gate judged again is going
 // reads going, not finished, the gate judged again no try; and a try that was
 // a result followed by a try whose end is no result leaves the shadow with no
-// result, never the earlier one.
+// result, never the earlier one. Each row carries its shadow's gate returns,
+// every run's: the try failed at its gate on test, a return the mark planted
+// gives, on both its shadow's rows, and none on the others'.
 func TestAShadowsViewTakesItsLastEffectiveEnd(t *testing.T) {
 	svc := newTestService(t, "p")
 	noResultOf(t, "000000000t22")
+	gateReturnOf(t, "000000000t21")
 	verified := strings.Repeat("b", 40)
 	var records []*RunRecord
 	for i, title := range []string{"judged again", "judged again, going", "no result last"} {
@@ -153,27 +156,29 @@ func TestAShadowsViewTakesItsLastEffectiveEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := svc.Index.db.Query(`SELECT run_id, status, coalesce(gate_passed, -1), finished, result, tries, coalesce(behaviour_lines, -1), coalesce(ended_at, '') FROM shadows ORDER BY run_id`)
+	got, err := svc.Index.db.Query(`SELECT run_id, status, coalesce(gate_passed, -1), finished, result, tries, coalesce(behaviour_lines, -1), coalesce(ended_at, ''),
+		tries_gate_returns, tries_returned_checks, tries_mends_named FROM shadows ORDER BY run_id`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer got.Close()
 	var said []string
 	for got.Next() {
-		var run, status, ended string
-		var gate, finished, result, tries, lines int
-		if err := got.Scan(&run, &status, &gate, &finished, &result, &tries, &lines, &ended); err != nil {
+		var run, status, ended, returned string
+		var gate, finished, result, tries, lines, returns, named int
+		if err := got.Scan(&run, &status, &gate, &finished, &result, &tries, &lines, &ended, &returns, &returned, &named); err != nil {
 			t.Fatal(err)
 		}
-		said = append(said, fmt.Sprintf("%s: %s, gate %d, finished %d, result %d, of %d tries, %d lines, ended %q", run[len(run)-3:], status, gate, finished, result, tries, lines, ended))
+		said = append(said, fmt.Sprintf("%s: %s, gate %d, finished %d, result %d, of %d tries, %d lines, ended %q, %d returns %s, named %d",
+			run[len(run)-3:], status, gate, finished, result, tries, lines, ended, returns, returned, named))
 	}
 	want := []string{
-		`t01: done, gate 1, finished 1, result 1, of 1 tries, 7 lines, ended "2026-10-30T10:00:00.000Z"`,
-		`t02: done, gate 1, finished 1, result 0, of 1 tries, 7 lines, ended "2026-10-30T10:00:00.000Z"`,
-		`t11: in_progress, gate -1, finished 0, result 1, of 1 tries, -1 lines, ended ""`,
-		`t12: in_progress, gate -1, finished 0, result 0, of 1 tries, -1 lines, ended ""`,
-		`t21: failed, gate 0, finished 1, result 0, of 2 tries, -1 lines, ended "2026-10-30T09:25:00.000Z"`,
-		`t22: failed, gate -1, finished 1, result 0, of 2 tries, -1 lines, ended "2026-10-30T09:34:00.000Z"`,
+		`t01: done, gate 1, finished 1, result 1, of 1 tries, 7 lines, ended "2026-10-30T10:00:00.000Z", 0 returns [], named 1`,
+		`t02: done, gate 1, finished 1, result 0, of 1 tries, 7 lines, ended "2026-10-30T10:00:00.000Z", 0 returns [], named 1`,
+		`t11: in_progress, gate -1, finished 0, result 1, of 1 tries, -1 lines, ended "", 0 returns [], named 1`,
+		`t12: in_progress, gate -1, finished 0, result 0, of 1 tries, -1 lines, ended "", 0 returns [], named 1`,
+		`t21: failed, gate 0, finished 1, result 0, of 2 tries, -1 lines, ended "2026-10-30T09:25:00.000Z", 1 returns [["test"]], named 1`,
+		`t22: failed, gate -1, finished 1, result 0, of 2 tries, -1 lines, ended "2026-10-30T09:34:00.000Z", 1 returns [["test"]], named 1`,
 	}
 	if strings.Join(said, "\n") != strings.Join(want, "\n") {
 		t.Errorf("the shadows' rows:\n%s\nwant\n%s", strings.Join(said, "\n"), strings.Join(want, "\n"))

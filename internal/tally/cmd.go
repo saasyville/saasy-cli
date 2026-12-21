@@ -52,10 +52,10 @@ finds its first run. That run's entry owns the build, and that run's level
 places it; with no level there, the pull request's pr_level does. The
 entry's tier does not cap it: a build above the tier still counts, at its own
 level. Nothing splits an entry by its sinces, so all its builds count
-together. An open pull request is passed over without a word. Two builds are
-put on the entry's left-out list instead of counted: one a run of which
-swapped its model, whose reads still count for their readers, and one with
-no level from its first run or its pull request.
+together. An open pull request is passed over without a word. A build goes
+on the entry's left-out list when a run of it swapped its model or it has no
+level from its first run or its pull request, its reads still counting for
+their readers.
 
 Next the tally asks the records which kind each build is. If any run of it
 is a fix (its ticket names the ticket it fixes, or the import marked it a
@@ -66,28 +66,41 @@ round 1 reads in ` + ReadsFile + ` give the opposite read_kind
 records' kind is the one counted.
 
 What a row of builds prints: the number of builds; gate-first-try, the
-builds whose first try passed the gate (a gate judged again goes with the
-run it continues, and a run the retry table sends again, for the vendor's or
-the machine's failure, is not a first try); clean-first-builds, on a row of
-new work alone; the round 1 held findings at each grade; unfulfilled
-findings, the round 1 held ones whose cause is unfulfilled; late misses; fix
-rounds; cost; minutes; and behaviour lines.
+builds whose first try passed the gate, a gate return failing it (a gate
+judged again goes with the run it continues, and neither a run the retry
+table sends again for the vendor's or the machine's failure nor a write in
+place of a claim, which started no session, is a try); clean-first-builds,
+on a row of new work alone; the round 1 held findings at each grade;
+unfulfilled findings, the round 1 held ones whose cause is unfulfilled; late
+misses; fix rounds; gate returns; cost; minutes; and behaviour lines.
+
+A gate return is a run the daemon started that the retry table judges again
+from its branch: its gate, which no interrupt or time limit stopped, failed
+only on checks the work can mend, its branch at origin. A gate judged again
+so judged is a return of the run it continues. gate returns sums each
+build's returns, every round's and on any check, over how many builds, split
+by check: a return on test and lint counts once in the total and once under
+each, so the split may sum past the total. It leaves out a build with a
+failed check naming no mender, saying how many, and is never assessed.
 
 clean-first-builds asks three questions of a build of new work. Did its
-first try pass the gate? Are its round 1 held findings free of highs and
-medium-highs? Does its round 1 row of ` + ChecksFile + ` say passed or
-none? A yes to all three makes it clean; a check of failed or skipped makes
-it not clean. When the build has no round 1 check row, or two that disagree
-(it is then named), the third question goes unasked: the build is judged on
-the first two and counted under check unknown, a number the row prints, clean
-or not.
+gate first pass after nothing but gate returns on the further test tiers,
+the checks the gate runs after test, named test-tier-1, test-tier-2, and on,
+its tries taken as gate-first-try takes them? Are its round 1 held findings
+free of highs and medium-highs? Does its round 1 row of ` + ChecksFile + `
+say passed or none? A yes to all three makes it clean; a check of failed or
+skipped, or a return on test, lint, the leak scan, the type check, an
+anti-cheat, or boundary-test-tier-1, makes it not clean. When the build has
+no round 1 check row, or two that disagree (it is then named), the third
+question goes unasked: the build is judged on the first two and counted
+under check unknown, a number the row prints, clean or not.
 
 Which Builder a finding counts against comes from missed_by, the charter's
 names of Builders with ";" between them. Every Builder named on any of the
 finding's rows is charged; if no row fills the column in, as rows older than
 it do, the build's own Builder is charged; the word none charges no one. A
-row of round comparison is a comparer's. Where it has the same text as a
-finding of an earlier round on its pull request, the tally merges the two
+row of round comparison is a comparer's. Where it has the same text as the
+first finding of another round on its pull request, the tally merges the two
 into one finding. Where it has no such match it stands on its own: it is
 charged to the Builders it names, printed on a line apart from round 1's,
 and kept out of every clean first build's round 1.
@@ -100,25 +113,23 @@ on the day the finding was written.
 
 Shadows. The tally groups the rows of ` + ComparisonsFile + ` by
 ticket and builder, and each group is one Builder shadow, at the group's
-level. Its shadow column holds the first eight characters of a run's ID.
-When they open the ID of exactly one shadow run of the project, that run's
-record gives the shadow's entry; when they open none or several, the shadow
-goes on the left-out list. An empty shadow column sends the tally to the
-builder's entry in the charter instead. The lead is the pull request that pr
-and repo point to. A group whose single row has no comparer and no preferred
-is a shadow all the same, but neither percentage counts it, whatever its
-shadow and pr say. A row with no comparer that prefers the lead's Builder
-says the real build was the better, and counts as a loss.
+level. Its shadow column holds the first eight characters of a run's ID:
+the one shadow run of the project whose ID they open gives the shadow's
+entry, and an empty shadow column sends the tally to the builder's entry in
+the charter. The lead is the pull request that pr and repo point to. A row
+with no comparer that prefers the lead's Builder says the real build was the
+better, and counts as a loss. The number of shadows takes in a lone row with
+no comparer and no preferred, even one with no shadow or pr, though neither
+percentage does.
 
-The tally keeps two lists for these rows. On the named list go rows that
-still count: a batch that, with the row's builder and level, matches no
-[[shadow_batch]] of that Builder holding the level; a provider that is not
-the comparer's model's maker in saasy's list of models; a comparer missing
-from saasy's table of readers. On the left-out list go rows that do not: a
-preferred that is neither Builder and not both; a preferred other than the
-lead's Builder on a row with no comparer; a row with no comparer among rows
-of its shadow that have one. A shadow whose entry is not in the roster goes
-on the left-out list whole.
+A whole shadow goes on the left-out list when its shadow column opens none
+or several shadow runs, or when its entry is not in the roster. A row is
+left out when its preferred is neither Builder nor both, when it has no
+comparer and prefers any but the lead's Builder, or when it has no comparer
+beside rows of its shadow that have one. A row still counts but is named
+when its batch is not one of its Builder's [[shadow_batch]] batches at that
+level, its provider is not the maker of the comparer's model, or saasy's
+table of readers does not know its comparer.
 
 What a row of shadows prints: the number of shadows; how many of them a
 comparer compared; the paired findings; shadow-part-high-to-medium;
@@ -144,9 +155,10 @@ with at least one call, and of those, the ones whose comparer rows disagree.
 A row of shadow tries sits at the level its records give. It holds the tries
 that finished and are their tickets' results by the retry table, leaving out
 a skewed one, whose ticket version or Inputs' digest differs from its real
-run's. It prints shadow-gate-passes and the cost and time of every try. A
-try that is no result, that swapped its model, or that is skewed goes on the
-left-out list.
+run's. It prints shadow-gate-passes, the cost and time of every try, and the
+gate returns of every run, each shadow's counted on its result's row. A try
+that is no result, that swapped its model, or that is skewed goes on the
+left-out list; a shadow with no result counted counts no run's returns.
 
 Every Builder metric skips the rows it cannot judge yet. The held findings,
 clean-first-builds, and unfulfilled findings take a build only when every
@@ -224,8 +236,9 @@ meaning active and at tier 1 to 5, whose row there is not early: the best
 value wins. On a tie the entry with more counted wins, and after that the one
 first in the key's order. When all of them are early, the tally still makes
 the best one the leader, and every assessment set against it comes out
-early. When no entry of the tier that takes work has a row at the level,
-there is no one to pick: rows there have no leader, and print that.
+early. When no entry of the tier that takes work has the percentage in a row
+at the level, there is no one to pick: rows there have no leader for it, and
+print that.
 
 To assess a row the tally checks the counts first. The row and its leader
 each need 10 counted and 5 pull requests; if either has fewer, the answer is
@@ -243,10 +256,9 @@ on clean-first-builds, and a row of shadows on matched-or-beaten, both higher
 better. For matched-or-beaten the counted behind a tie are its shadows: the
 entry with more shadows wins it. Early, for these, is under 10 counted or
 under 5 builds or paired tickets. shadow-part-high-to-medium is lower better
-and has no leader; the tally sets it against one half. If its whole range
-lies below one half the row is ahead, if wholly above it is behind, if the
-range takes in one half it is close, and it is early as above. --assess also
-takes gate-first-try, clean-first-builds, shadow-part-high-to-medium,
+and has no leader: a row whose range reaches 50% is close, and one that does
+not is ahead below it and behind above it, early as above. --assess also takes
+gate-first-try, clean-first-builds, shadow-part-high-to-medium,
 matched-or-beaten, and shadow-gate-passes; each is higher better except the
 shadow's part. Rows of fixes are never assessed, and rows of shadow tries
 only on shadow-gate-passes, when --assess names it.
@@ -256,8 +268,8 @@ grade: the rows it found (found yes) with an outcome, a reader's name and an
 effort that place them, and a date that is a day. Any other row it found
 with an outcome is listed, and counts as its outcome says for the pull
 request it is matched to, as below. A row of round comparison is a
-comparer's, not a reader's: it is never in these counts, and never listed
-for any reason here or below.
+comparer's, not a reader's: it is never in these counts, and never named for
+a reader's own reasons here or below.
 
 A reader's name saasy's table does not know is named, never refused: its
 read and its findings are left out of that reader's counts, and the read is
@@ -891,7 +903,7 @@ func printBuilder(w io.Writer, c cli.Palette, label func(string) string, b *Buil
 	}
 	for _, r := range b.Shadows {
 		fmt.Fprintf(w, "  %s\n", c.Bold(fmt.Sprintf("level %d, shadows", r.Level)))
-		fmt.Fprintf(w, "  %s %s, %d of them compared\n", label("shadows"), shadowsSaid(r.Shadows), r.Compared)
+		fmt.Fprintf(w, "  %s %s, %d of them compared; %s\n", label("shadows"), shadowsSaid(r.Shadows), r.Compared, spanWith(r.ComparedSpan, shadowsSaid, " with no comparer row left out"))
 		for _, line := range shadowRowSaid(r) {
 			fmt.Fprintf(w, "  %s %s\n", under, line)
 		}
@@ -901,7 +913,7 @@ func printBuilder(w io.Writer, c cli.Palette, label func(string) string, b *Buil
 		fmt.Fprintf(w, "  %s\n", c.Bold(fmt.Sprintf("level %d, shadow tries", r.Level)))
 		fmt.Fprintf(w, "  %s %s\n", label("results"), triesSaid(r.Results))
 		passes := r.Percentages[ShadowGatePasses]
-		said := append([]string{ShadowGatePasses + " " + percentSaid(passes) + "; " + spanIn(passes.Span, triesSaid)},
+		said := append([]string{ShadowGatePasses + " " + percentSaid(passes) + "; " + spanIn(passes.Span, triesSaid), returnsSaid(r.GateReturns, triesSaid)},
 			measuresSaid(r.CostUSD, r.EquivalentUSD, r.CostSpan, r.Minutes, r.MinutesSpan, r.BehaviourLines, r.BehaviourSpan, triesSaid)...)
 		for _, line := range said {
 			fmt.Fprintf(w, "  %s %s\n", under, line)
@@ -929,7 +941,8 @@ func printAssessed(w io.Writer, c cli.Palette, label func(string) string, assess
 // buildRowSaid are a row of builds' metrics, a line each, each with its span:
 // its gate passed first try, its clean first builds beside those counted with
 // their check unknown, its held findings, its unfulfilled findings, its late
-// misses, its fix rounds, and its cost, minutes, and behaviour lines.
+// misses, its fix rounds, its gate returns, and its cost, minutes, and
+// behaviour lines.
 func buildRowSaid(r BuildRow) []string {
 	gate := r.Percentages[GateFirstTry]
 	said := []string{GateFirstTry + " " + percentSaid(gate) + "; " + spanIn(gate.Span, buildsSaid)}
@@ -945,10 +958,28 @@ func buildRowSaid(r BuildRow) []string {
 		"held, a comparison's alone, "+grades(r.Held.Comparison)+"; "+spanIn(r.Held.Span, buildsSaid),
 		fmt.Sprintf("unfulfilled %d; %s", r.Unfulfilled.Count, spanIn(r.Unfulfilled.Span, buildsSaid)),
 		fmt.Sprintf("late misses %d; %s", r.LateMisses.Count, late),
-		fmt.Sprintf("fix rounds %d over %s; %s", r.FixRounds, buildsSaid(r.FixRoundsOver), spanIn(r.FixRoundsSpan, buildsSaid)))
+		fmt.Sprintf("fix rounds %d over %s; %s", r.FixRounds, buildsSaid(r.FixRoundsOver), spanIn(r.FixRoundsSpan, buildsSaid)),
+		returnsSaid(r.GateReturns, buildsSaid))
 	said = append(said, measuresSaid(r.CostUSD, r.EquivalentUSD, r.CostSpan, r.Minutes, r.MinutesSpan, r.BehaviourLines, r.BehaviourSpan, buildsSaid)...)
 	said[len(said)-1] += earlier(r.EarlierHeads, r.UnknownHeads)
 	return said
+}
+
+// returnsSaid says a row's gate returns over the builds or shadow tries it
+// counted, said by said, and how many failed each check, saying that the
+// split's sum may pass the total, a return counted under each check it
+// failed; with its span, which leaves out a build or a try where a failed
+// check of its runs names no mender.
+func returnsSaid(g Returns, said func(int) string) string {
+	line := fmt.Sprintf("gate returns %d over %s", g.Count, said(g.Over))
+	if len(g.ByCheck) > 0 {
+		var by []string
+		for _, check := range slices.Sorted(maps.Keys(g.ByCheck)) {
+			by = append(by, fmt.Sprintf("%d %s", g.ByCheck[check], printable(check)))
+		}
+		line += ", by the check each failed: " + strings.Join(by, ", ") + " (a return counts under each check it failed, so these may sum past the total)"
+	}
+	return line + "; " + spanWith(g.Span, said, " left out where a failed check names no mender")
 }
 
 // measuresSaid are a row's cost, its money and its equivalent apart, its

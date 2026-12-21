@@ -46,3 +46,4 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-12-15-the-tested-codex-version-in-one-place.md` | The Codex version saasy is tested on is written in one place, the pin's constant | 2026-12-15 | intact |
 | `2026-12-19-the-readers-summary-counted-in-go.md` | The readers' summary is counted in Go over the studio's rows, and a reader's name the table lacks is named | 2026-12-19 | revised |
 | `2026-12-20-the-builders-summary-counted-in-go.md` | The Builders' summary is counted in Go over the index's views' rows and the studio's tables, and the tally loads nothing into the index's connection | 2026-12-20 | intact |
+| `2026-12-21-gate-returns-in-the-views-the-tiers-in-go.md` | A build's gate returns are carried by the index's views as lists of failed checks, and the tally judges the further tiers in Go | 2026-12-21 | intact |

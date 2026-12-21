@@ -29,7 +29,8 @@ const envRole = "SAASY_TEST_RUN_ENV"
 // the arguments after its name, when pipeRole is set, and a program that
 // names its environment when envRole is: the branch is here, before the
 // testing package writes anything. Either way the index's views and the
-// export read the retry table, as main plants it.
+// export read the retry table, its word on a run's result and its mark of a
+// gate return, as main plants them.
 //
 // The tests themselves run with SAASY_SESSION unset, once for all of them, so
 // that a root a test makes is a terminal's whatever shell started the tests:
@@ -43,6 +44,7 @@ const envRole = "SAASY_TEST_RUN_ENV"
 // side may draw out.
 func TestMain(m *testing.M) {
 	ticket.SetNoResult(NoResult)
+	ticket.SetGateReturn(GateReturn)
 	ticket.SetShadowWaiting(ShadowWaiting)
 	if os.Getenv(pipeRole) != "" {
 		os.Exit(asSaasy(os.Args[1:]))

@@ -76,12 +76,12 @@ func TestPreflightsLevelAndTierRule(t *testing.T) {
 // generated from its record, the tags read as a list with SQLite's JSON
 // functions, at IndexVersion 4, 10 since the views, the views changed again,
 // their results by the retry table, its no_result, each run's written
-// version, and their costs summed apart. The copy at the claim is run's test
-// of this name.
+// version, their costs summed apart, and their gate returns. The copy at the
+// claim is run's test of this name.
 func TestTheClaimCopiesLevelTierAndTags(t *testing.T) {
 	t.Parallel()
-	if IndexVersion != 12 {
-		t.Errorf("the index's version is %d, and its columns for the levels made it 4, the views 5, the views changed again 6, their results by the retry table 7, their no_result 8, each run's written version 9, their costs summed apart 10, a continued shadow's view 11, and that view's chosen end and graded Builder 12", IndexVersion)
+	if IndexVersion != 13 {
+		t.Errorf("the index's version is %d, and its columns for the levels made it 4, the views 5, the views changed again 6, their results by the retry table 7, their no_result 8, each run's written version 9, their costs summed apart 10, a continued shadow's view 11, that view's chosen end and graded Builder 12, and the views' gate returns 13", IndexVersion)
 	}
 	svc := newTestService(t, "p")
 	rec := &RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e11", Ticket: "ex-3f9a1c2", Project: "p", RunEntry: claude, Attempt: AttemptFirst,

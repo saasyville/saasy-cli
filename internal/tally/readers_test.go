@@ -1415,8 +1415,10 @@ func sentenceHolding(text string, facts ...string) string {
 // directions, the complete rows, false findings needing both outcomes yes on
 // every read of the pull request and a cause on every finding of the read,
 // the core percentages, the assessments and the leader, a tie going to the
-// larger count before the key's order, no leader where no entry of a tier
-// takes work at a level, two ranges that meet at an end close, --assess and
+// larger count before the key's order, every assessment against an early
+// leader early, no leader for a percentage where no entry of a tier that takes
+// work has it in a row at a level, two ranges that meet at an end close,
+// --assess and
 // the seven names, the own past, and that a reader's name saasy's table lacks
 // is named, never refused; and no longer a reader's window, its count from
 // five held, its moves, or that the tally leaves the marks alone. Each group
@@ -1454,8 +1456,8 @@ func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 		{"core percentages", RecallHighToMedium, FalseFindings, "--assess <metric>", "for this run"},
 		{"take work", "active", "tier 1 to 5", "not early"},
 		{"a tie", "more counted", "key's order"},
-		{"all of them are early", "best one the leader", "every assessment set against it comes out early"},
-		{"no entry", "takes work", "at the level", "no leader"},
+		{"all of them are early", "best one", "the leader", "every assessment set against it", "comes out early"},
+		{"no entry", "takes work", "has the percentage in a row", "at the level", "no leader for it"},
 		{"the row and its leader", "10 counted", "5 pull requests", "fewer", "early"},
 		{"90% wilson range (z = 1.645)", "side by side"},
 		{"overlap", "meet at an end", "close", "gap between them", "ahead or behind"},

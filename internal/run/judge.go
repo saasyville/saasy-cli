@@ -12,7 +12,8 @@ import (
 // and the vendor's structured fields, and never by its text. The daemon judges
 // a real run's end by it (its retry), and a shadow's end too, counted on the
 // shadow's own records, here and in the daemon alike (ShadowNow), and the
-// scores read a run's result by it (NoResult).
+// scores read a run's result by it (NoResult) and its gate returns
+// (GateReturn).
 
 // The verdicts of the judgement.
 const (
@@ -262,8 +263,8 @@ func judgeSession(rec *ticket.RunRecord, cause string) Judgement {
 // a real run's and a shadow's alike, since a shadow is judged as a real run
 // is. A run judged gate again is a result: the gate judged again continues
 // it, its verdict that run's; so is one sent again from the branch, the
-// work's own gate failure. The index's views and the export read it, planted
-// in package ticket by main (ticket.SetNoResult).
+// work's own gate failure, which GateReturn marks. The index's views and the
+// export read it, planted in package ticket by main (ticket.SetNoResult).
 func NoResult(r *ticket.RunRecord) string {
 	if r.Status != ticket.StatusFailed || r.Failure == nil {
 		return ""
@@ -276,6 +277,24 @@ func NoResult(r *ticket.RunRecord) string {
 		return ticket.NoResultAgain
 	}
 	return ""
+}
+
+// GateReturn is the names of the failed checks of an unattended run whose
+// record Judge gives VerdictFromBranch, a gate return, and nil for any other
+// run. Judge asks nothing of who started a run, so GateReturn asks it: a run
+// started by hand is no gate return. Main plants it in package ticket beside
+// NoResult (ticket.SetGateReturn).
+func GateReturn(r *ticket.RunRecord) []string {
+	if !r.Unattended || r.Status != ticket.StatusFailed || r.Failure == nil || Judge(r).Verdict != VerdictFromBranch {
+		return nil
+	}
+	var failed []string
+	for _, g := range r.Gate {
+		if !g.Passed {
+			failed = append(failed, g.Check)
+		}
+	}
+	return failed
 }
 
 // transient reports whether an HTTP status the session ended on is the

@@ -19,9 +19,11 @@ import (
 )
 
 // TestMain plants the daemon's retry table for the index's views, as main
-// does: the tally reads a run's result by run's own verdict.
+// does: the tally reads a run's result and its gate returns by run's own
+// verdict.
 func TestMain(m *testing.M) {
 	ticket.SetNoResult(saasyrun.NoResult)
+	ticket.SetGateReturn(saasyrun.GateReturn)
 	os.Exit(m.Run())
 }
 
@@ -661,11 +663,13 @@ func TestTheTallysHelpNamesEachOutcome(t *testing.T) {
 	help := words(cmd.Long)
 	for _, want := range []string{"each with its outcome", "fixed, backlog, dropped, and held are held, and so is an empty outcome", "wrong and intentional are not held, and are left out of every held count",
 		"any other outcome leaves its row out, named", "(high, medium-high, medium, medium-low, and low)",
-		"take a build only when every read of its pull request carries outcomes yes, the read's mark that its readers wrote their findings at every grade with their outcomes",
 		"at each level", "by outcome and grade", "(found yes) with an outcome"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
 		}
+	}
+	if sentenceHolding(help, "take a build only when", "every read of its pull request carries outcomes yes", "the read's mark", "readers wrote their findings", "at every grade", "with their outcomes") == "" {
+		t.Errorf("no sentence of the help says a read's outcomes mark and the builds it lets count:\n%s", cmd.Long)
 	}
 }
 
@@ -701,14 +705,24 @@ func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
 	if !strings.Contains(cmd.Long, "\n\nresults/reviewers/findings.csv holds every finding at every grade (high, medium-high,\n") {
 		t.Errorf("the help's findings.csv paragraph:\n%s", cmd.Long)
 	}
-	for _, want := range []string{
-		"read as they stand for this run alone and never stored in the index: results/reviewers/reads.csv and results/reviewers/findings.csv, which must be there, and results/reviewers/chief-checks.csv and results/builders/comparisons.csv, each read as empty when it is missing",
-		"The tally groups the rows of results/builders/comparisons.csv by ticket and builder",
-		"Does its round 1 row of results/reviewers/chief-checks.csv say passed or none?",
-		"For the paired findings the tally looks at the lead's pull request in results/reviewers/findings.csv.",
+	// The sentence that names the four tables says they are read for this run
+	// alone and never stored; the two before its "which must be there" are the
+	// ones that must be, and the two after it the ones read as empty when
+	// missing.
+	four := sentenceHolding(words(cmd.Long), "four tables")
+	required, optional, split := strings.Cut(four, "which must be there")
+	if !split || !holds(four, "for this run alone", "never stored in the index") || !holds(required, "results/reviewers/reads.csv", "results/reviewers/findings.csv") ||
+		strings.Contains(required, "chief-checks.csv") || strings.Contains(required, "comparisons.csv") ||
+		!holds(optional, "results/reviewers/chief-checks.csv", "results/builders/comparisons.csv", "read as empty when it is missing") {
+		t.Errorf("the help's sentence of the four tables: %q", four)
+	}
+	for _, together := range [][]string{
+		{"groups the rows of", "results/builders/comparisons.csv", "by ticket and builder"},
+		{"round 1 row of", "results/reviewers/chief-checks.csv", "passed or none"},
+		{"paired findings", "the lead's pull request in", "results/reviewers/findings.csv"},
 	} {
-		if !strings.Contains(words(cmd.Long), want) {
-			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
+		if sentenceHolding(words(cmd.Long), together...) == "" {
+			t.Errorf("no sentence of the help holds all of %q:\n%s", together, cmd.Long)
 		}
 	}
 	if help := words(cmd.Long); !holds(help, "the tier criteria in the studio's blueprints/criteria/tiers.md", "never reads", "stay in results/reviewers/ and results/builders/.", "It changes no file") {

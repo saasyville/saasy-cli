@@ -11,23 +11,29 @@ import (
 
 // `saasy records export` prints the Builder's rows from the index, as CSV,
 // the hand-kept runs.csv's columns first and in its order, then
-// records_commit, fixes, earlier_head, and no_result, then every shared field
-// and the Builder's own, one column each, no name twice, a shared field a
-// leading column names written record.<name>; and as JSONL, every line
-// holding records_commit, the row, and the record whole. Every row and line
-// carries the records' commit, a fix is shown from its ticket's fixes,
-// gate_passed, merged, and no_result say yes and no, and every run row of a
-// merged pull request shows the merged run's behaviour lines, said to be an
-// earlier head's where the head merged is not the one the gate verified. A
-// shadow beside a later round of its ticket is of no pull request, not
-// merged, its own behaviour lines and its own Builder on its row; a gate
-// judged again after a failed gate is no row, its verdict on the row of the
-// run it continues and its minutes beside that run's; a run whose end the
-// retry table says is not the work's says so, by the table planted; and with
-// no table planted, the export is refused, as CSV and as JSONL.
+// records_commit, fixes, earlier_head, no_result, cost_equivalent, and
+// gate_return, then every shared field and the Builder's own, one column
+// each, no name twice, a shared field a leading column names written
+// record.<name>; and as JSONL, every line holding records_commit, the row, and
+// the record whole. Every row and line carries the records' commit, a fix is
+// shown from its ticket's fixes, gate_passed, merged, no_result, and
+// gate_return say yes and no, and every run row of a merged pull request shows
+// the merged run's behaviour lines, said to be an earlier head's where the
+// head merged is not the one the gate verified. A shadow beside a later round
+// of its ticket is of no pull request, not merged, its own behaviour lines and
+// its own Builder on its row; a gate judged again after a failed gate is no
+// row, its verdict on the row of the run it continues and its minutes beside
+// that run's, and so is its gate return; a run whose end the retry table says
+// is not the work's says so, by the table planted, and a run it marks a gate
+// return, by the mark planted beside it; and with either not planted, the
+// export is refused, as CSV and as JSONL.
 func TestTheExportPrintsTheBuildersRows(t *testing.T) {
 	svc := newTestService(t, "p")
 	noResultOf(t, "000000000c01")
+	// The planted mark says what it will: the first run of the fix, and the
+	// gate judged again of b01, each a return.
+	returns := map[string][]string{"0b5c1c9e-6a53-4c5e-9a55-000000000a01": {"test"}, "0b5c1c9e-6a53-4c5e-9a55-000000000b02": {"leak-scan"}}
+	SetGateReturn(func(r *RunRecord) []string { return returns[r.RunID] })
 	first := mustCreate(t, svc, Ticket{Title: "first", Level: 2})
 	fix := mustCreate(t, svc, Ticket{Title: "its fix", Level: 2, Fixes: first.ID})
 	records := []*RunRecord{
@@ -72,8 +78,8 @@ func TestTheExportPrintsTheBuildersRows(t *testing.T) {
 		t.Fatalf("the CSV: %d rows, %v\n%s", len(table), err, out.String())
 	}
 	header := table[0]
-	if strings.Join(header[:24], ",") != "run,ticket,pr,risk_level,run_kind,model,effort,tier,status,failed_stage,gate_passed,turns,cost_usd,minutes,diff_lines,denials,merged,saasy,date,behaviour_lines,records_commit,fixes,earlier_head,no_result" {
-		t.Errorf("the columns: %v", header[:24])
+	if strings.Join(header[:26], ",") != "run,ticket,pr,risk_level,run_kind,model,effort,tier,status,failed_stage,gate_passed,turns,cost_usd,minutes,diff_lines,denials,merged,saasy,date,behaviour_lines,records_commit,fixes,earlier_head,no_result,cost_equivalent,gate_return" {
+		t.Errorf("the columns: %v", header[:26])
 	}
 	col := map[string]int{}
 	for i, name := range header {
@@ -102,18 +108,18 @@ func TestTheExportPrintsTheBuildersRows(t *testing.T) {
 	// and shows the merged run's behaviour lines, an earlier head's; its
 	// shadow is of none, and shows its own Builder. The gate judged again of
 	// b01 is no row, its pass on b01's and its two minutes beside b01's
-	// twenty. A run of b01's ticket that the server ended is no result, and
-	// of b01's pull request.
+	// twenty, and its return on b01's. A run of b01's ticket that the server
+	// ended is no result, and of b01's pull request.
 	if _, ok := byID["0b5c1c9e-6a53-4c5e-9a55-000000000b02"]; ok {
 		t.Errorf("a gate judged again has a row of its own")
 	}
 	for id, want := range map[string]string{
-		"0b5c1c9e-6a53-4c5e-9a55-000000000a01": "7 fix 3 30.0 yes 50 " + first.ID + " yes no gate v9 2026-10-30 no api",
-		"0b5c1c9e-6a53-4c5e-9a55-000000000a02": "7 rerun 4 30.0 yes 50 " + first.ID + " yes yes   2026-10-30 no api",
-		"0b5c1c9e-6a53-4c5e-9a55-000000000a03": "7 round 3 10.0 yes 50 " + first.ID + " yes yes   2026-10-30 no api",
-		"0b5c1c9e-6a53-4c5e-9a55-000000000a04": " shadow 3 20.0 no 9 " + first.ID + "  yes   2026-10-30 no web",
-		"0b5c1c9e-6a53-4c5e-9a55-000000000b01": "8 first 3 22.0 no 5   yes gate  2026-10-30 no api",
-		"0b5c1c9e-6a53-4c5e-9a55-000000000c01": "8 first 3 5.0 no     session  2026-10-30 yes api",
+		"0b5c1c9e-6a53-4c5e-9a55-000000000a01": "7 fix 3 30.0 yes 50 " + first.ID + " yes no gate v9 2026-10-30 no api yes",
+		"0b5c1c9e-6a53-4c5e-9a55-000000000a02": "7 rerun 4 30.0 yes 50 " + first.ID + " yes yes   2026-10-30 no api no",
+		"0b5c1c9e-6a53-4c5e-9a55-000000000a03": "7 round 3 10.0 yes 50 " + first.ID + " yes yes   2026-10-30 no api no",
+		"0b5c1c9e-6a53-4c5e-9a55-000000000a04": " shadow 3 20.0 no 9 " + first.ID + "  yes   2026-10-30 no web no",
+		"0b5c1c9e-6a53-4c5e-9a55-000000000b01": "8 first 3 22.0 no 5   yes gate  2026-10-30 no api yes",
+		"0b5c1c9e-6a53-4c5e-9a55-000000000c01": "8 first 3 5.0 no     session  2026-10-30 yes api no",
 	} {
 		row := byID[id]
 		if row == nil {
@@ -121,7 +127,7 @@ func TestTheExportPrintsTheBuildersRows(t *testing.T) {
 			continue
 		}
 		var got []string
-		for _, name := range []string{"pr", "run_kind", "risk_level", "minutes", "merged", "behaviour_lines", "fixes", "earlier_head", "gate_passed", "failed_stage", "saasy", "date", "no_result", "builder.name"} {
+		for _, name := range []string{"pr", "run_kind", "risk_level", "minutes", "merged", "behaviour_lines", "fixes", "earlier_head", "gate_passed", "failed_stage", "saasy", "date", "no_result", "builder.name", "gate_return"} {
 			got = append(got, row[col[name]])
 		}
 		if strings.Join(got, " ") != want {
@@ -157,12 +163,21 @@ func TestTheExportPrintsTheBuildersRows(t *testing.T) {
 	}
 
 	// No table planted: the export is refused in either form, no line of
-	// JSONL written.
+	// JSONL written; and so it is with the table and no mark of its gate
+	// returns.
 	SetNoResult(nil)
 	for _, jsonl := range []bool{false, true} {
 		out.Reset()
 		if err := svc.ExportRows(&out, jsonl); err == nil || !strings.Contains(err.Error(), "no retry table planted") || out.Len() > 0 && jsonl {
 			t.Errorf("the export with no retry table planted, JSONL %v: %v\n%s", jsonl, err, out.String())
+		}
+	}
+	noResultOf(t, "000000000c01")
+	SetGateReturn(nil)
+	for _, jsonl := range []bool{false, true} {
+		out.Reset()
+		if err := svc.ExportRows(&out, jsonl); err == nil || !strings.Contains(err.Error(), "no mark of the retry table's gate returns planted") || out.Len() > 0 && jsonl {
+			t.Errorf("the export with no mark of the gate returns planted, JSONL %v: %v\n%s", jsonl, err, out.String())
 		}
 	}
 }

@@ -85,7 +85,11 @@ equivalent of a run on a person's plan and never money, on an account of
 kind subscription or of the plan kinds since removed, claude and chatgpt,
 which a sum keeps apart from money, and no for any other run, one whose
 record names no account, its kind unknown, among them, its cost counted as
-money, then every field of the record, the Builder's own as
+money, then gate_return, yes where the daemon's retry table judges the run,
+or a gate judged again of it, again from its branch: an unattended run whose
+gate, which no interrupt or time limit stopped, failed only on checks the
+work can mend, its branch at origin; and no for any other, then every field
+of the record, the Builder's own as
 builder.<name> and one a leading column names as record.<name>, a structure as
 its JSON; a line of JSONL holds records_commit, the row's columns, and the
 record whole. A run of a merged pull request shows the merged run's behaviour

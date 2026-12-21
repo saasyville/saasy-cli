@@ -42,7 +42,8 @@ func tallyRun(id, tk string, from, to int, gate string, cost float64, change fun
 func lines(n int) *int { return &n }
 
 // noResultOf plants a retry table that sends again the runs whose IDs end in
-// one of ids, no result, and no other, for the tests of the views and the
+// one of ids, no result, and no other, and marks no run a gate return
+// (gateReturnOf plants one that does), for the tests of the views and the
 // export, which cannot import run: the views read whatever the planted table
 // says. Run's own table read through them, a refused login among it, is
 // tally's TestAResultIsJudgedByTheRetryTable.
@@ -54,7 +55,29 @@ func noResultOf(t *testing.T, ids ...string) {
 		}
 		return ""
 	})
-	t.Cleanup(func() { SetNoResult(nil) })
+	SetGateReturn(func(*RunRecord) []string { return nil })
+	t.Cleanup(func() { SetNoResult(nil); SetGateReturn(nil) })
+}
+
+// gateReturnOf plants a mark of the retry table's gate returns that marks the
+// runs whose IDs end in one of ids, each with its failed checks' names, and
+// no other. Run's own mark read through the views is tally's
+// TestGateReturnsPerBuildPrintByCheck.
+func gateReturnOf(t *testing.T, ids ...string) {
+	t.Helper()
+	SetGateReturn(func(r *RunRecord) []string {
+		if !slices.ContainsFunc(ids, func(id string) bool { return strings.HasSuffix(r.RunID, id) }) {
+			return nil
+		}
+		var failed []string
+		for _, g := range r.Gate {
+			if !g.Passed {
+				failed = append(failed, g.Check)
+			}
+		}
+		return failed
+	})
+	t.Cleanup(func() { SetGateReturn(nil) })
 }
 
 // fixtureNoResult are the views' fixture runs the retry table sends again:
@@ -154,11 +177,16 @@ func tallyRecords() []*RunRecord {
 // result, each counting both tries' cost and time; one still going its
 // ticket's result; and a try sent again whose next try has not started no
 // result, though it is its ticket's newest. The views read the table main
-// plants (noResultOf here), its word in the shadows' no_result. The tally
-// reads them (tally's TestTheTallyCountsEachEntrysReadsAndResults).
+// plants (noResultOf here), its word in the shadows' no_result. Each view
+// carries the gate returns the mark planted beside it gives (gateReturnOf
+// here): the first run of pull request 7, failed at its gate on test, one
+// return on test before its gate first passed, every failed check naming its
+// mender; and the shadow of b01, its every run's. The tally reads them
+// (tally's TestTheTallyCountsEachEntrysReadsAndResults).
 func TestTheIndexViewsRowEachPullRequestAndShadow(t *testing.T) {
 	svc := newTestService(t, "p")
 	noResultOf(t, fixtureNoResult...)
+	gateReturnOf(t, "000000000a01", "000000000d02")
 	for _, r := range tallyRecords() {
 		if err := svc.Index.UpsertRun(r); err != nil {
 			t.Fatal(err)
@@ -169,69 +197,210 @@ func TestTheIndexViewsRowEachPullRequestAndShadow(t *testing.T) {
 		firstTry, behaviour, earlier        int64
 		ticket, model, state                string
 		cost, minutes                       float64
+		returns, named                      int64
+		returned, first                     string
 	}
 	rows, err := svc.Index.db.Query(`SELECT pr, ticket, model, level, runs, coalesce(fix_rounds, -1), coalesce(first_try, -1), state, coalesce(behaviour_lines, -1), coalesce(earlier_head, -1),
-		cost_usd, minutes, swapped FROM pull_requests ORDER BY pr`)
+		cost_usd, minutes, swapped, gate_returns, returned_checks, mends_named, coalesce(returned_first, 'none') FROM pull_requests ORDER BY pr`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []pull
 	for rows.Next() {
 		var p pull
-		if err := rows.Scan(&p.pr, &p.ticket, &p.model, &p.level, &p.runs, &p.fixRounds, &p.firstTry, &p.state, &p.behaviour, &p.earlier, &p.cost, &p.minutes, &p.swapped); err != nil {
+		if err := rows.Scan(&p.pr, &p.ticket, &p.model, &p.level, &p.runs, &p.fixRounds, &p.firstTry, &p.state, &p.behaviour, &p.earlier, &p.cost, &p.minutes, &p.swapped,
+			&p.returns, &p.returned, &p.named, &p.first); err != nil {
 			t.Fatal(err)
 		}
 		got = append(got, p)
 	}
 	rows.Close()
 	want := []pull{
-		{pr: 7, ticket: "ex-1111111", model: "claude-opus-5-5", level: 3, runs: 2, firstTry: 0, state: "merged", behaviour: 50, earlier: 1, cost: 3, minutes: 60},
-		{pr: 8, ticket: "ex-2222222", model: "claude-opus-5-5", level: 2, runs: 1, firstTry: 1, state: "closed", behaviour: -1, earlier: -1, cost: 0.5, minutes: 20},
-		{pr: 9, ticket: "ex-3333333", model: "claude-opus-5-5", level: 3, runs: 1, firstTry: 1, state: "open", behaviour: -1, earlier: -1, cost: 0.25, minutes: 10, swapped: 1},
-		{pr: 10, ticket: "ex-4444444", model: "claude-opus-5-5", level: 3, runs: 2, firstTry: 1, state: "merged", behaviour: 8, earlier: -1, cost: 1.5, minutes: 25},
-		{pr: 11, ticket: "ex-5555555", model: "claude-opus-5-5", level: 3, runs: 1, firstTry: 1, state: "open", behaviour: 6, earlier: -1, cost: 1, minutes: 25},
-		{pr: 12, ticket: "ex-6666666", model: "claude-opus-5-5", level: 3, runs: 2, firstTry: 1, state: "open", behaviour: -1, earlier: -1, cost: 1.5, minutes: 25},
+		{pr: 7, ticket: "ex-1111111", model: "claude-opus-5-5", level: 3, runs: 2, firstTry: 0, state: "merged", behaviour: 50, earlier: 1, cost: 3, minutes: 60, returns: 1, named: 1, returned: `[["test"]]`, first: `[["test"]]`},
+		{pr: 8, ticket: "ex-2222222", model: "claude-opus-5-5", level: 2, runs: 1, firstTry: 1, state: "closed", behaviour: -1, earlier: -1, cost: 0.5, minutes: 20, named: 1, returned: `[]`, first: `[]`},
+		{pr: 9, ticket: "ex-3333333", model: "claude-opus-5-5", level: 3, runs: 1, firstTry: 1, state: "open", behaviour: -1, earlier: -1, cost: 0.25, minutes: 10, swapped: 1, named: 1, returned: `[]`, first: `[]`},
+		{pr: 10, ticket: "ex-4444444", model: "claude-opus-5-5", level: 3, runs: 2, firstTry: 1, state: "merged", behaviour: 8, earlier: -1, cost: 1.5, minutes: 25, named: 1, returned: `[]`, first: `[]`},
+		{pr: 11, ticket: "ex-5555555", model: "claude-opus-5-5", level: 3, runs: 1, firstTry: 1, state: "open", behaviour: 6, earlier: -1, cost: 1, minutes: 25, named: 1, returned: `[]`, first: `[]`},
+		{pr: 12, ticket: "ex-6666666", model: "claude-opus-5-5", level: 3, runs: 2, firstTry: 1, state: "open", behaviour: -1, earlier: -1, cost: 1.5, minutes: 25, named: 1, returned: `[]`, first: `[]`},
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("the pull requests' rows:\n%v\nwant\n%v", got, want)
 	}
 
 	shadows, err := svc.Index.db.Query(`SELECT run_id, real_run, coalesce(gate_passed, -1), finished, no_result, result, cost_usd, minutes, tries, tries_cost_usd, tries_minutes,
-		coalesce(behaviour_lines, -1), skew, skewed_by FROM shadows ORDER BY run_id`)
+		coalesce(behaviour_lines, -1), skew, skewed_by, tries_gate_returns, tries_returned_checks, tries_mends_named FROM shadows ORDER BY run_id`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var said []string
 	for shadows.Next() {
-		var run, real, none, skew, by string
-		var gate, finished, result, tries, behaviour int
+		var run, real, none, skew, by, returned string
+		var gate, finished, result, tries, behaviour, returns, named int
 		var cost, minutes, triesCost, triesMinutes float64
-		if err := shadows.Scan(&run, &real, &gate, &finished, &none, &result, &cost, &minutes, &tries, &triesCost, &triesMinutes, &behaviour, &skew, &by); err != nil {
+		if err := shadows.Scan(&run, &real, &gate, &finished, &none, &result, &cost, &minutes, &tries, &triesCost, &triesMinutes, &behaviour, &skew, &by, &returns, &returned, &named); err != nil {
 			t.Fatal(err)
 		}
-		said = append(said, fmt.Sprintf("%s of %s: gate %d, finished %d, no_result %q, result %d, $%g, %g min, of %d tries $%g, %g min, %d lines, %s %q",
-			run[len(run)-4:], real[len(real)-4:], gate, finished, none, result, cost, minutes, tries, triesCost, triesMinutes, behaviour, skew, by))
+		said = append(said, fmt.Sprintf("%s of %s: gate %d, finished %d, no_result %q, result %d, $%g, %g min, of %d tries $%g, %g min, %d lines, %s %q, %d returns %s, named %d",
+			run[len(run)-4:], real[len(real)-4:], gate, finished, none, result, cost, minutes, tries, triesCost, triesMinutes, behaviour, skew, by, returns, returned, named))
 	}
 	shadows.Close()
 	wantShadows := []string{
-		`0d01 of 0a01: gate 1, finished 1, no_result "", result 1, $3, 20 min, of 1 tries $3, 20 min, 12 lines, no ""`,
-		`0d02 of 0b01: gate 0, finished 1, no_result "", result 1, $4, 20 min, of 1 tries $4, 20 min, -1 lines, skewed "ticket_version inputs_digest_end"`,
-		`0d03 of 0c01: gate -1, finished 0, no_result "", result 1, $0, 0 min, of 1 tries $0, 0 min, -1 lines, unknown ""`,
-		`0d04 of 0f01: gate -1, finished 0, no_result "again", result 0, $1, 4 min, of 2 tries $3, 24 min, -1 lines, no ""`,
-		`0d05 of 0f01: gate 1, finished 1, no_result "", result 1, $2, 20 min, of 2 tries $3, 24 min, 7 lines, no ""`,
-		`0d06 of 0e02: gate -1, finished 1, no_result "again", result 0, $0.5, 4 min, of 1 tries $0.5, 4 min, -1 lines, no ""`,
+		`0d01 of 0a01: gate 1, finished 1, no_result "", result 1, $3, 20 min, of 1 tries $3, 20 min, 12 lines, no "", 0 returns [], named 1`,
+		`0d02 of 0b01: gate 0, finished 1, no_result "", result 1, $4, 20 min, of 1 tries $4, 20 min, -1 lines, skewed "ticket_version inputs_digest_end", 1 returns [["test"]], named 1`,
+		`0d03 of 0c01: gate -1, finished 0, no_result "", result 1, $0, 0 min, of 1 tries $0, 0 min, -1 lines, unknown "", 0 returns [], named 1`,
+		`0d04 of 0f01: gate -1, finished 0, no_result "again", result 0, $1, 4 min, of 2 tries $3, 24 min, -1 lines, no "", 0 returns [], named 1`,
+		`0d05 of 0f01: gate 1, finished 1, no_result "", result 1, $2, 20 min, of 2 tries $3, 24 min, 7 lines, no "", 0 returns [], named 1`,
+		`0d06 of 0e02: gate -1, finished 1, no_result "again", result 0, $0.5, 4 min, of 1 tries $0.5, 4 min, -1 lines, no "", 0 returns [], named 1`,
 	}
 	if strings.Join(said, "\n") != strings.Join(wantShadows, "\n") {
 		t.Errorf("the shadows' rows:\n%s\nwant\n%s", strings.Join(said, "\n"), strings.Join(wantShadows, "\n"))
 	}
 	// With no table planted, each view refuses, and counts no run the daemon
-	// tries again as a result.
+	// tries again as a result; with the table and no mark of its gate returns,
+	// each refuses too, and counts no returned run as none.
 	SetNoResult(nil)
 	for _, q := range []string{`SELECT sum(first_try) FROM pull_requests`, `SELECT sum(result) FROM shadows`} {
 		var n sql.NullInt64
 		if err := svc.Index.db.QueryRow(q).Scan(&n); err == nil || !strings.Contains(err.Error(), "no retry table planted") {
 			t.Errorf("%s with no retry table planted: %v, %v", q, n, err)
 		}
+	}
+	noResultOf(t, fixtureNoResult...)
+	SetGateReturn(nil)
+	for _, q := range []string{`SELECT sum(gate_returns) FROM pull_requests`, `SELECT sum(tries_gate_returns) FROM shadows`} {
+		var n sql.NullInt64
+		if err := svc.Index.db.QueryRow(q).Scan(&n); err == nil || !strings.Contains(err.Error(), "no mark of the retry table's gate returns planted") || !strings.Contains(err.Error(), "ticket.SetGateReturn") {
+			t.Errorf("%s with no mark of the gate returns planted: %v, %v", q, n, err)
+		}
+	}
+}
+
+// A pull request's gate returns are its runs the planted mark makes so, every
+// round's and a gate judged again's among them, and its returned_first the
+// runs before its gate first passed, taken as its first try is: a return on
+// a tier before a pass, its checks; a run's gate judged again whose mark goes
+// with its verdict to the run it continues, its two checks in one return; a
+// run that is no result passed over, and a later run that failed with no
+// gate, which is no return, leaving none; a first try that passed, with a
+// later round's return counted all the same, an empty list; a failed check
+// that names no mender, its pull request's mends_named 0 and no return
+// before its pass; and a return whose pull request's gate never passed, none.
+func TestAPullRequestsGateReturnsAreItsMarkedRunsAndThoseBeforeItsFirstPass(t *testing.T) {
+	noResultOf(t, "0000000kr001")
+	gateReturnOf(t, "0000000ir001", "0000000jr002", "0000000kr002", "0000000mr002", "0000000or001")
+	failedOn := func(checks ...GateResult) func(r *RunRecord) {
+		return func(r *RunRecord) {
+			r.Status, r.Failure, r.VerifiedCommit, r.Pushed, r.Unattended = StatusFailed, &RunFailure{Stage: "gate", Reason: "r"}, headA, true, true
+			r.Gate = append([]GateResult{{Check: "diff-size", Passed: true}}, checks...)
+		}
+	}
+	work := func(check string) GateResult { return GateResult{Check: check, Mend: MendWork} }
+	again := func(of string, change func(r *RunRecord)) func(r *RunRecord) {
+		return func(r *RunRecord) {
+			change(r)
+			r.SessionEnd, r.Continues = "", "0b5c1c9e-6a53-4c5e-9a55-"+of
+		}
+	}
+	runs := []*RunRecord{
+		tallyRun("0000000ir001", "ex-1111111", 0, 5, "", 1, failedOn(work("test-tier-1"))),
+		tallyRun("0000000ir002", "ex-1111111", 10, 15, "passed", 1, func(r *RunRecord) { r.Attempt, r.PRURL = AttemptRound, prURL(31) }),
+		tallyRun("0000000jr001", "ex-2222222", 0, 5, "", 1, failedOn(GateResult{Check: "boundary-test", Mend: MendMachine})),
+		tallyRun("0000000jr002", "ex-2222222", 10, 15, "", 1, again("0000000jr001", failedOn(work("leak-scan"), work("test")))),
+		tallyRun("0000000jr003", "ex-2222222", 20, 25, "passed", 1, func(r *RunRecord) { r.Attempt, r.PRURL = AttemptRound, prURL(32) }),
+		tallyRun("0000000kr001", "ex-3333333", 0, 5, "", 1, func(r *RunRecord) {
+			r.Status, r.SessionEnd, r.Failure = StatusFailed, SessionServer, &RunFailure{Stage: "session", Reason: "the server ended it"}
+		}),
+		tallyRun("0000000kr002", "ex-3333333", 10, 15, "", 1, failedOn(work("test-tier-2"))),
+		tallyRun("0000000kr003", "ex-3333333", 20, 25, "", 1, func(r *RunRecord) {
+			r.Attempt, r.Status, r.SessionEnd, r.Declared, r.Failure = AttemptRound, StatusFailed, SessionDeclared, "cannot-complete", &RunFailure{Stage: "session", Reason: "declared"}
+		}),
+		tallyRun("0000000kr004", "ex-3333333", 30, 35, "passed", 1, func(r *RunRecord) { r.Attempt, r.PRURL = AttemptRound, prURL(33) }),
+		tallyRun("0000000mr001", "ex-4444444", 0, 5, "passed", 1, func(r *RunRecord) { r.PRURL = prURL(34) }),
+		tallyRun("0000000mr002", "ex-4444444", 10, 15, "", 1, func(r *RunRecord) {
+			failedOn(work("lint"))(r)
+			r.Attempt, r.Round, r.PRURL = AttemptRound, 2, prURL(34)
+		}),
+		tallyRun("0000000mr003", "ex-4444444", 20, 25, "passed", 1, func(r *RunRecord) { r.Attempt, r.Round, r.PRURL = AttemptRound, 3, prURL(34) }),
+		tallyRun("0000000nr001", "ex-5555555", 0, 5, "", 1, failedOn(GateResult{Check: "test"})),
+		tallyRun("0000000nr002", "ex-5555555", 10, 15, "passed", 1, func(r *RunRecord) { r.Attempt, r.PRURL = AttemptRound, prURL(35) }),
+		tallyRun("0000000or001", "ex-6666666", 0, 5, "", 1, failedOn(work("test-tier-1"))),
+		tallyRun("0000000or002", "ex-6666666", 10, 15, "", 1, func(r *RunRecord) { r.Attempt, r.PRURL = AttemptRound, prURL(36) }),
+	}
+	got := pullRows(t, runs, `pr, coalesce(first_try, 'none'), gate_returns, returned_checks, mends_named, coalesce(returned_first, 'none')`)
+	want := []string{
+		`31 0 1 [["test-tier-1"]] 1 [["test-tier-1"]]`,
+		`32 0 1 [["leak-scan","test"]] 1 [["leak-scan","test"]]`,
+		`33 0 1 [["test-tier-2"]] 1 none`,
+		`34 1 1 [["lint"]] 1 []`,
+		`35 0 0 [] 0 none`,
+		`36 0 1 [["test-tier-1"]] 1 none`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the pull requests' gate returns:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A write in place of a claim started no session: it is no try of its pull
+// request, and neither fails nor passes its gate. Three returns on a further
+// tier, the write at the runs of the round, and a pass leave the three returns
+// before the first pass; the same with a return on lint among them leave the
+// three, lint's listed; a vendor's failure, the hold for the Chief's approval,
+// and a pass leave a first try that passed; and a return, a write on the pull
+// request a person settled, closed by the poll after or not, and a pass leave
+// the return alone.
+func TestAWriteInPlaceOfAClaimIsNoTryOfItsPullRequest(t *testing.T) {
+	noResultOf(t, "00000003w001")
+	gateReturnOf(t, "00000001w001", "00000001w002", "00000001w003", "00000002w001", "00000002w002", "00000002w003", "00000004w001", "00000005w001")
+	returned := func(check string) func(r *RunRecord) {
+		return func(r *RunRecord) {
+			r.Status, r.Failure, r.VerifiedCommit, r.Pushed, r.Unattended = StatusFailed, &RunFailure{Stage: "gate", Reason: "r"}, headA, true, true
+			r.Gate = []GateResult{{Check: "diff-size", Passed: true}, {Check: check, Mend: MendWork}}
+		}
+	}
+	atLimit := func(r *RunRecord) {
+		r.Attempt, r.Status, r.SessionEnd, r.Branch, r.BaseCommit, r.ContinuedCommit = AttemptRound, StatusBlocked, "", "saasy/ex", headA, headA
+	}
+	held := func(r *RunRecord) { r.Status, r.SessionEnd = StatusBlocked, "" }
+	settled := func(of string, pr int, closed bool) func(r *RunRecord) {
+		return func(r *RunRecord) {
+			r.Attempt, r.SessionEnd, r.Continues, r.Branch, r.BaseCommit, r.ContinuedCommit, r.PRURL = AttemptRound, "", "0b5c1c9e-6a53-4c5e-9a55-"+of, "saasy/ex", headA, headA, prURL(pr)
+			if closed {
+				r.Status, r.Failure = StatusFailed, &RunFailure{Stage: StageReview, Reason: "the pull request was closed without merging"}
+			}
+		}
+	}
+	passed := func(pr int) func(r *RunRecord) {
+		return func(r *RunRecord) { r.Attempt, r.PRURL = AttemptRound, prURL(pr) }
+	}
+	var runs []*RunRecord
+	for _, c := range []struct {
+		n      int
+		before []func(r *RunRecord)
+	}{
+		{1, []func(r *RunRecord){returned("test-tier-1"), returned("test-tier-1"), returned("test-tier-1"), atLimit}},
+		{2, []func(r *RunRecord){returned("test-tier-1"), returned("lint"), returned("test-tier-1"), atLimit}},
+		{3, []func(r *RunRecord){func(r *RunRecord) {
+			r.Status, r.SessionEnd, r.Failure = StatusFailed, SessionServer, &RunFailure{Stage: "session", Reason: "the server ended it"}
+		}, held}},
+		{4, []func(r *RunRecord){returned("test-tier-2"), settled("00000004w001", 44, true)}},
+		{5, []func(r *RunRecord){returned("test-tier-2"), settled("00000005w001", 45, false)}},
+	} {
+		tk := "ex-" + strings.Repeat(fmt.Sprint(c.n), 7)
+		for i, change := range c.before {
+			runs = append(runs, tallyRun(fmt.Sprintf("0000000%dw%03d", c.n, i+1), tk, 10*i, 10*i+5, "", 1, change))
+		}
+		runs = append(runs, tallyRun(fmt.Sprintf("0000000%dw%03d", c.n, len(c.before)+1), tk, 10*len(c.before), 10*len(c.before)+5, "passed", 1, passed(40+c.n)))
+	}
+	got := pullRows(t, runs, `pr, coalesce(first_try, 'none'), gate_returns, coalesce(returned_first, 'none')`)
+	want := []string{
+		`41 0 3 [["test-tier-1"],["test-tier-1"],["test-tier-1"]]`,
+		`42 0 3 [["test-tier-1"],["lint"],["test-tier-1"]]`,
+		`43 1 0 []`,
+		`44 0 1 [["test-tier-2"]]`,
+		`45 0 1 [["test-tier-2"]]`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the pull requests' tries around a write in place of a claim:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

@@ -47,7 +47,11 @@ type Index struct {
 // request has settled. Version 12 is that view's every value read from the
 // end it chooses, the runs a gate judged again passed over no try, and its
 // result the marked Builder's alone, each row read by its project too.
-const IndexVersion = 12
+// Version 13 is both views' gate returns, each run's mark by the retry table
+// (gate_return) with its failed checks' names, whether every failed check
+// names who mends it, and a pull request's returns before its gate first
+// passed, a write in place of a claim no try of it.
+const IndexVersion = 13
 
 // What the retry table says of a run whose end is not the work's, so that it
 // is no result and no first try (run.NoResult): NoResultAgain, one it sends
@@ -80,26 +84,68 @@ func judgedNoResult(r *RunRecord) (string, error) {
 	return noResult(r), nil
 }
 
+// gateReturn is the retry table's mark of a gate return (run.GateReturn): the
+// names of the failed checks of a run it judges again from the branch, nil
+// for any other run. The views read it through their SQL function
+// gate_return, and the export beside them.
+var gateReturn func(*RunRecord) []string
+
+// SetGateReturn is called once from main wiring, beside SetNoResult, and by a
+// test that reads the views or the export.
+func SetGateReturn(fn func(*RunRecord) []string) { gateReturn = fn }
+
+// judgedGateReturn is the planted mark on r, refused where none is planted:
+// the scores would otherwise count a returned run as none.
+func judgedGateReturn(r *RunRecord) ([]string, error) {
+	if gateReturn == nil {
+		return nil, errors.New("this saasy has no mark of the retry table's gate returns planted (ticket.SetGateReturn, which main wires to run.GateReturn), so the index's views and the export cannot tell a run judged again from its branch")
+	}
+	return gateReturn(r), nil
+}
+
+// recordArg is the run record whose JSON a view's function named fn is given.
+func recordArg(fn string, arg driver.Value) (*RunRecord, error) {
+	var raw []byte
+	switch v := arg.(type) {
+	case string:
+		raw = []byte(v)
+	case []byte:
+		raw = v
+	default:
+		return nil, fmt.Errorf("%s reads a run record's JSON, not %T", fn, arg)
+	}
+	var r RunRecord
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, fmt.Errorf("%s: a run record's JSON: %w", fn, err)
+	}
+	return &r, nil
+}
+
 // The views' no_result(json): what the retry table says of the run whose
 // record's JSON it is given where its end is not the work's (NoResultAgain,
-// NoResultAccount), else "". An index file another program opens has no such
-// function, and its views cannot be read there.
+// NoResultAccount), else "". Their gate_return(json): the JSON list of its
+// failed checks' names where the table marks it a gate return, else NULL. An
+// index file another program opens has no such functions, and its views
+// cannot be read there.
 func init() {
 	sqlite.MustRegisterScalarFunction("no_result", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		var raw []byte
-		switch v := args[0].(type) {
-		case string:
-			raw = []byte(v)
-		case []byte:
-			raw = v
-		default:
-			return nil, fmt.Errorf("no_result reads a run record's JSON, not %T", args[0])
+		r, err := recordArg("no_result", args[0])
+		if err != nil {
+			return nil, err
 		}
-		var r RunRecord
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return nil, fmt.Errorf("no_result: a run record's JSON: %w", err)
+		return judgedNoResult(r)
+	})
+	sqlite.MustRegisterScalarFunction("gate_return", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		r, err := recordArg("gate_return", args[0])
+		if err != nil {
+			return nil, err
 		}
-		return judgedNoResult(&r)
+		checks, err := judgedGateReturn(r)
+		if err != nil || len(checks) == 0 {
+			return nil, err
+		}
+		raw, err := json.Marshal(checks)
+		return string(raw), err
 	})
 	// The views' plan_kind(kind): 1 where an account of the kind spends the
 	// person's plan, its runs' cost an API-rate equivalent (equivalentKinds),
@@ -140,10 +186,11 @@ func init() {
 // the run's it continues. Its entry, level, and tier are its first run's, its
 // fix rounds its highest round less its lowest where every run of it was
 // written at RoundsVersion or later and none where any was written before,
-// whose rounds count otherwise, its first try the verdict of its first run
-// whose end the retry table says is the work's (no_result: the vendor's
-// failure or the machine's, and a refused login or account, is no first
-// try), none where it said so of every run, and its state merged where a run
+// whose rounds count otherwise, its first try the verdict of its first try:
+// a run whose end the retry table says is the work's (no_result: the vendor's
+// failure or the machine's, and a refused login or account, is no try), and
+// never a write in place of a claim that started no session (wroteSQL),
+// none where it has no try, and its state merged where a run
 // names the merge, closed where its last run failed at the review (the poll's
 // close), else open. Its behaviour lines are the merged run's, else its last
 // run's, earlier_head marking a merged head that is not the commit the merged
@@ -153,6 +200,17 @@ func init() {
 // cost_equivalent_usd the API-rate equivalent of the runs on a person's plan,
 // a subscription account's or one of the plan kinds since removed
 // (RunRecord.CostEquivalent, plan_kind), each NULL where no run has one.
+// Its gate returns are its runs the retry table marks so (gate_return), a
+// gate judged again among them, which counts once, for the run it continues:
+// gate_returns counts them, and returned_checks is each one's failed checks'
+// names, a JSON list of lists; mends_named says whether every failed check of
+// every run of it names who mends it. returned_first decides whether every try
+// before its gate first passed was a gate return, its tries taken as its first
+// try takes them, a gate judged again's mark going with its verdict to the run
+// it continues: where every one was, it is their failed checks' names, one
+// list a try, empty where the first try passed; it is NULL where the gate
+// never passed, or a try before the pass is no gate return. Which of those
+// checks a clean first build excuses is the tally's to judge.
 //
 // A shadow's skew compares its ticket_version, and its Inputs' digest at its
 // start and at its end, with its real run's ticket_version and inputs_digest:
@@ -183,7 +241,9 @@ func init() {
 // tries counts every try of the shadow, and tries_cost_usd,
 // tries_equivalent_usd, and tries_minutes every run of it, under that one
 // verdict, its money and its plans' equivalents apart, and cost_equivalent
-// says whether its own cost_usd is an equivalent.
+// says whether its own cost_usd is an equivalent; tries_gate_returns,
+// tries_returned_checks, and tries_mends_named are the pull requests' three
+// over every run of it.
 // settledSQL is RealPullSettled in the shadows' view, over s.project and
 // s.ticket: the ticket done, or any real run's record naming its merge or
 // failed at the review by the poll's write of a close.
@@ -191,6 +251,27 @@ const settledSQL = `
     coalesce((SELECT x.status = 'done' FROM tickets x WHERE x.project = s.project AND x.id = s.ticket), 0)
     OR EXISTS (SELECT 1 FROM runs r WHERE r.project = s.project AND r.ticket = s.ticket AND r.attempt != 'shadow'
       AND (json_extract(r.json, '$.builder.merged_commit') IS NOT NULL OR r.status = 'failed' AND json_extract(r.json, '$.failure.stage') = '` + StageReview + `'))`
+
+// mendsNamedSQL is, in the views, 1 where every failed check of the gate list
+// of the record in table's json names who mends it, a record from before the
+// gate named them holding none, and 0 where one does not.
+func mendsNamedSQL(table string) string {
+	return `(SELECT count(*) = 0 FROM json_each(` + table + `.json, '$.builder.gate') AS g
+      WHERE NOT json_extract(g.value, '$.passed') AND coalesce(json_extract(g.value, '$.mend'), '') = '')`
+}
+
+// wroteSQL is, in the pull requests' view over runs, 1 where a real run's
+// record is a write in place of its claim, which started no session: no
+// session's marks and no verified commit, and blocked, as the write at the
+// runs of a round and the hold for the Chief's approval are, or naming the run
+// it continues and the pull request a person settled, as the write on a
+// settled pull request does, a merge or the poll's close of it after. Package
+// run tells the same writes by the same marks (internal/run/round.go's
+// waited, limited, and settledAt).
+const wroteSQL = `json_extract(json, '$.session_end') IS NULL AND json_extract(json, '$.session_id') IS NULL
+      AND json_extract(json, '$.builder.verified_commit') IS NULL
+      AND (status = 'blocked' OR json_extract(json, '$.builder.continues') IS NOT NULL AND json_extract(json, '$.builder.pr_url') IS NOT NULL
+        AND coalesce(json_extract(json, '$.failure.stage'), '` + StageReview + `') = '` + StageReview + `')`
 
 var indexSchema = `
 CREATE TABLE tickets (
@@ -242,24 +323,35 @@ WITH r AS (
     json_extract(json, '$.builder.continues') IS NOT NULL AND json_extract(json, '$.builder.verified_commit') IS NOT NULL
       AND json_extract(json, '$.session_end') IS NULL AND json_extract(json, '$.session_id') IS NULL AS again,
     no_result(json) != '' AS no_result,
+    (` + wroteSQL + `) AS wrote,
+    gate_return(json) AS returned, ` + mendsNamedSQL("runs") + ` AS mends_named,
     (SELECT CASE WHEN count(*) > 0 THEN min(json_extract(g.value, '$.passed')) END FROM json_each(runs.json, '$.builder.gate') AS g) AS gate_passed
   FROM runs WHERE role = 'builder' AND attempt != 'shadow'
 ),
 v AS (
-  SELECT r.*, CASE WHEN again THEN gate_passed ELSE coalesce((SELECT g.gate_passed FROM r g WHERE g.again AND g.project = r.project
-    AND g.continues = r.run_id AND g.gate_passed IS NOT NULL ORDER BY g.started_at DESC, g.run_id DESC LIMIT 1), gate_passed) END AS verdict
+  SELECT r.*, CASE WHEN NOT again THEN (SELECT g.run_id FROM r g WHERE g.again AND g.project = r.project
+    AND g.continues = r.run_id AND g.gate_passed IS NOT NULL ORDER BY g.started_at DESC, g.run_id DESC LIMIT 1) END AS judged_by
   FROM r
 ),
+w AS (
+  SELECT v.*, CASE WHEN j.run_id IS NULL THEN v.gate_passed ELSE j.gate_passed END AS verdict,
+    CASE WHEN j.run_id IS NULL THEN v.returned ELSE j.returned END AS judged
+  FROM v LEFT JOIN r j ON j.project = v.project AND j.run_id = v.judged_by
+),
 a AS (
-  SELECT v.*, coalesce(v.url, (SELECT x.url FROM r x WHERE x.project = v.project AND x.ticket = v.ticket AND x.url IS NOT NULL
-    AND x.started_at >= v.started_at ORDER BY x.started_at, x.run_id LIMIT 1)) AS pull
-  FROM v
+  SELECT w.*, (again OR no_result OR wrote) AS notry, coalesce(w.url, (SELECT x.url FROM r x WHERE x.project = w.project AND x.ticket = w.ticket AND x.url IS NOT NULL
+    AND x.started_at >= w.started_at ORDER BY x.started_at, x.run_id LIMIT 1)) AS pull
+  FROM w
 ),
 n AS (
   SELECT a.*, row_number() OVER (PARTITION BY project, pull ORDER BY again, started_at, run_id) AS nth,
-    row_number() OVER (PARTITION BY project, pull ORDER BY again OR no_result, started_at, run_id) AS try,
+    row_number() OVER (PARTITION BY project, pull ORDER BY notry, started_at, run_id) AS try,
     row_number() OVER (PARTITION BY project, pull ORDER BY started_at DESC, run_id DESC) AS back
   FROM a WHERE pull IS NOT NULL
+),
+m AS (
+  SELECT n.*, min(CASE WHEN NOT notry AND verdict THEN try END) OVER (PARTITION BY project, pull) AS passed_at
+  FROM n
 )
 SELECT project, pull AS pr_url,
   CASE WHEN instr(pull, '/pull/') > 0 THEN CAST(substr(pull, instr(pull, '/pull/') + 6) AS INTEGER) END AS pr,
@@ -270,7 +362,7 @@ SELECT project, pull AS pr_url,
   max(CASE WHEN nth = 1 THEN level END) AS level, max(CASE WHEN nth = 1 THEN tier END) AS tier, max(pr_level) AS pr_level,
   sum(NOT again) AS runs,
   CASE WHEN min(written) >= ` + fmt.Sprint(RoundsVersion) + ` THEN coalesce(max(round) - min(round), 0) END AS fix_rounds,
-  max(CASE WHEN try = 1 AND NOT (again OR no_result) THEN coalesce(verdict, 0) END) AS first_try,
+  max(CASE WHEN try = 1 AND NOT notry THEN coalesce(verdict, 0) END) AS first_try,
   CASE WHEN max(merged_commit IS NOT NULL) THEN 'merged'
     WHEN max(CASE WHEN back = 1 THEN status = 'failed' AND coalesce(failed_stage, '') = '` + StageReview + `' END) THEN 'closed'
     ELSE 'open' END AS state,
@@ -279,8 +371,13 @@ SELECT project, pull AS pr_url,
   sum(CASE WHEN NOT equivalent THEN cost_usd END) AS cost_usd,
   sum(CASE WHEN equivalent THEN cost_usd END) AS cost_equivalent_usd,
   round(coalesce(sum(CASE WHEN ended_at IS NOT NULL THEN (julianday(ended_at) - julianday(started_at)) * 1440 END), 0), 2) AS minutes,
-  max(swapped) AS swapped, min(started_at) AS started_at, max(ended_at) AS ended_at
-FROM n GROUP BY project, pull;
+  max(swapped) AS swapped, min(started_at) AS started_at, max(ended_at) AS ended_at,
+  sum(returned IS NOT NULL) AS gate_returns,
+  json_group_array(json(returned)) FILTER (WHERE returned IS NOT NULL) AS returned_checks,
+  min(mends_named) AS mends_named,
+  CASE WHEN max(passed_at) IS NOT NULL AND NOT coalesce(max(NOT notry AND try < passed_at AND judged IS NULL), 0)
+    THEN json_group_array(json(judged)) FILTER (WHERE NOT notry AND try < passed_at) END AS returned_first
+FROM m GROUP BY project, pull;
 CREATE VIEW shadows AS
 WITH r0 AS (
   SELECT run_id, project, ticket, role, kind, harness, model, effort, status, cost_usd, started_at, ended_at, level, tier, json,
@@ -308,6 +405,7 @@ s AS (
     coalesce(json_extract(json, '$.swapped'), 0) AS swapped,
     (SELECT CASE WHEN count(*) > 0 THEN min(json_extract(g.value, '$.passed')) END FROM json_each(r0.json, '$.builder.gate') AS g) AS gate_passed,
     no_result(json) AS no_result,
+    gate_return(json) AS returned, ` + mendsNamedSQL("r0") + ` AS mends_named,
     plan_kind(json_extract(json, '$.account.kind')) AS equivalent,
     CASE WHEN ended_at IS NOT NULL THEN (julianday(ended_at) - julianday(started_at)) * 1440 END AS spent
   FROM r0
@@ -327,6 +425,7 @@ g AS (
 e AS (
   SELECT g.run_id, g.project, g.ticket, g.role, g.kind, g.harness, g.model, g.effort, g.level, g.tier, g.builder, g.real_run, g.notry, g.marked, g.settled,
     g.status, g.cost_usd, g.equivalent, g.spent, g.swapped, g.started_at, g.ticket_version, g.studio_commit, g.studio_commit_end, g.inputs_digest, g.inputs_digest_end,
+    g.returned, g.mends_named,
     CASE WHEN j.run_id IS NOT NULL THEN j.status ELSE g.status END AS ended,
     CASE WHEN j.run_id IS NOT NULL THEN j.ended_at ELSE g.ended_at END AS end_at,
     CASE WHEN j.run_id IS NOT NULL THEN j.gate_passed ELSE g.gate_passed END AS verdict,
@@ -340,7 +439,10 @@ t AS (
     max(status = 'in_progress') OVER (PARTITION BY project, ticket, builder) AS going,
     sum(CASE WHEN NOT equivalent THEN cost_usd END) OVER (PARTITION BY project, ticket, builder) AS tries_cost,
     sum(CASE WHEN equivalent THEN cost_usd END) OVER (PARTITION BY project, ticket, builder) AS tries_equivalent,
-    sum(spent) OVER (PARTITION BY project, ticket, builder) AS tries_spent
+    sum(spent) OVER (PARTITION BY project, ticket, builder) AS tries_spent,
+    sum(returned IS NOT NULL) OVER (PARTITION BY project, ticket, builder) AS tries_returns,
+    json_group_array(json(returned)) FILTER (WHERE returned IS NOT NULL) OVER (PARTITION BY project, ticket, builder) AS tries_returned,
+    min(mends_named) OVER (PARTITION BY project, ticket, builder) AS tries_mended
   FROM e
 ),
 d AS (
@@ -355,6 +457,7 @@ d AS (
 SELECT project, run_id, ticket, role, kind, harness, model, effort, level, tier, real_run, ended AS status, verdict AS gate_passed,
   (ended = 'done' OR ended IN ('failed', 'blocked') AND settled AND NOT going) AS finished, no_result, result, NOT notry AS is_try, marked, tries, cost_usd, equivalent AS cost_equivalent, round(coalesce(spent, 0), 2) AS minutes,
   coalesce(tries_cost, 0) AS tries_cost_usd, coalesce(tries_equivalent, 0) AS tries_equivalent_usd, round(coalesce(tries_spent, 0), 2) AS tries_minutes,
+  tries_returns AS tries_gate_returns, tries_returned AS tries_returned_checks, tries_mended AS tries_mends_named,
   lines AS behaviour_lines, swapped, started_at, end_at AS ended_at, studio_commit, studio_commit_end,
   CASE WHEN by_ticket OR by_start OR by_end THEN 'skewed' WHEN absent THEN 'unknown' ELSE 'no' END AS skew,
   trim(CASE WHEN by_ticket THEN 'ticket_version ' ELSE '' END || CASE WHEN by_start THEN 'inputs_digest ' ELSE '' END ||
