@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,41 +26,146 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 	var assess []string
 	cmd := &cobra.Command{
 		Use:   "tally",
-		Short: "Count each Builder's results in its window, and sum up and assess each reader's reads by level",
-		Long: `Count each Builder entry of the project's roster over its window, from its
-since, and sum up each reader entry's reads by level, with no window, the
-records pulled first and read through the index's views, and the readers' rows
-of the studio named by --studio (` + ReadsFile + ` and ` + FindingsFile + `, as
-they stand) loaded for this run alone, never stored in the index.
-
-A Builder's results at its own tier are its pull requests in the window,
-merged or closed, at a level its tier takes, a gate judged again counting
-with the run it continues and a run the retry table sends again (the
-vendor's failure or the machine's) no first try; as a candidate, its
-finished shadows that are not skewed (their ticket version or Inputs' digest
-not their real run's), each its ticket's result: the try the retry table
-leaves as its result, every try's cost and time counted with it. A move's
-count is met at 5 results, at 10 into tier 5; a reader's reads meet no move.
-A pull request a swapped run is of, a skewed shadow, and a shadow's try sent
-again are left out and named (a shadow's result left out takes its every
-try's cost and time with it). A sum of behaviour lines
-says how many of its rows held no count. A sum of costs is money, and the
-cost of runs on a person's plan, on an account of kind subscription or of
-the plan kinds since removed, claude and chatgpt, priced at API rates as an
-equivalent and never money, is said beside it and never added to it; a run
-whose record names no account, its kind unknown, is counted as money.
+		Short: "Sum up and assess each Builder's builds and shadows and each reader's reads by level",
+		Long: `Sum up every entry of the project's roster by level and kind, with no
+window: each Builder entry's builds and shadows, and each reader entry's
+reads. The records are pulled first and read through the index's views. The
+studio named by --studio gives four tables, read as they stand for this run
+alone and never stored in the index: ` + ReadsFile + ` and
+` + FindingsFile + `, which must be there, and
+` + ChecksFile + ` and ` + ComparisonsFile + `,
+each read as empty when it is missing, which a line under the commits' lines
+says.
 
 ` + FindingsFile + ` holds every finding at every grade (high, medium-high,
 medium, medium-low, and low), held or not, a row for each reader of the pull
 request, each with its outcome, how the finding was answered: fixed, backlog,
-and dropped are held, and so is an empty outcome, the older rows'; wrong and
-intentional are not held, and are left out of every held count; any other
-outcome leaves its row out, named, as an unknown grade does. A pull request's
-held findings are its distinct findings at each of the five grades, its
-medium-lows and lows "not recorded", which is not 0, unless it has a read in
-` + ReadsFile + ` and every read of it carries outcomes yes, the read's mark
-that its findings at every grade were written with their outcomes; a Builder's
-sums say how many of its pull requests had them not recorded.
+dropped, and held are held, and so is an empty outcome, the older rows';
+wrong and intentional are not held, and are left out of every held count; any
+other outcome leaves its row out, named, as an unknown grade does. Its
+likelihood is read and counted nowhere yet. A comparer of a shadow writes its
+own rows there too, with round comparison: those are the comparer's, never a
+row for each reader.
+
+Builders. The tally treats each pull request of a Builder as one build and
+finds its first run. That run's entry owns the build, and that run's level
+places it; with no level there, the pull request's pr_level does. The
+entry's tier does not cap it: a build above the tier still counts, at its own
+level. Nothing splits an entry by its sinces, so all its builds count
+together. An open pull request is passed over without a word. Two builds are
+put on the entry's left-out list instead of counted: one a run of which
+swapped its model, whose reads still count for their readers, and one with
+no level from its first run or its pull request.
+
+Next the tally asks the records which kind each build is. If any run of it
+is a fix (its ticket names the ticket it fixes, or the import marked it a
+fix), the build is a fix; if none is, it is new work. Each kind gets a row
+of its own at each level. A build is put on the entry's named list when its
+round 1 reads in ` + ReadsFile + ` give the opposite read_kind
+(fix where the records say new work, first where they say a fix); the
+records' kind is the one counted.
+
+What a row of builds prints: the number of builds; gate-first-try, the
+builds whose first try passed the gate (a gate judged again goes with the
+run it continues, and a run the retry table sends again, for the vendor's or
+the machine's failure, is not a first try); clean-first-builds, on a row of
+new work alone; the round 1 held findings at each grade; unfulfilled
+findings, the round 1 held ones whose cause is unfulfilled; late misses; fix
+rounds; cost; minutes; and behaviour lines.
+
+clean-first-builds asks three questions of a build of new work. Did its
+first try pass the gate? Are its round 1 held findings free of highs and
+medium-highs? Does its round 1 row of ` + ChecksFile + ` say passed or
+none? A yes to all three makes it clean; a check of failed or skipped makes
+it not clean. When the build has no round 1 check row, or two that disagree
+(it is then named), the third question goes unasked: the build is judged on
+the first two and counted under check unknown, a number the row prints, clean
+or not.
+
+Which Builder a finding counts against comes from missed_by, the charter's
+names of Builders with ";" between them. Every Builder named on any of the
+finding's rows is charged; if no row fills the column in, as rows older than
+it do, the build's own Builder is charged; the word none charges no one. A
+row of round comparison is a comparer's. Where it has the same text as a
+finding of an earlier round on its pull request, the tally merges the two
+into one finding. Where it has no such match it stands on its own: it is
+charged to the Builders it names, printed on a line apart from round 1's,
+and kept out of every clean first build's round 1.
+
+To count late misses the tally takes each finding at high or medium-high
+whose cause is earlier-code and that has a traced_to. Whatever rows hold it,
+and whether run_only is set or not, it makes one late miss, charged to the
+Builder of the pull request traced_to names, at that pull request's level,
+on the day the finding was written.
+
+Shadows. The tally groups the rows of ` + ComparisonsFile + ` by
+ticket and builder, and each group is one Builder shadow, at the group's
+level. Its shadow column holds the first eight characters of a run's ID.
+When they open the ID of exactly one shadow run of the project, that run's
+record gives the shadow's entry; when they open none or several, the shadow
+goes on the left-out list. An empty shadow column sends the tally to the
+builder's entry in the charter instead. The lead is the pull request that pr
+and repo point to. A group whose single row has no comparer and no preferred
+is a shadow all the same, but neither percentage counts it, whatever its
+shadow and pr say. A row with no comparer that prefers the lead's Builder
+says the real build was the better, and counts as a loss.
+
+The tally keeps two lists for these rows. On the named list go rows that
+still count: a batch that, with the row's builder and level, matches no
+[[shadow_batch]] of that Builder holding the level; a provider that is not
+the comparer's model's maker in saasy's list of models; a comparer missing
+from saasy's table of readers. On the left-out list go rows that do not: a
+preferred that is neither Builder and not both; a preferred other than the
+lead's Builder on a row with no comparer; a row with no comparer among rows
+of its shadow that have one. A shadow whose entry is not in the roster goes
+on the left-out list whole.
+
+What a row of shadows prints: the number of shadows; how many of them a
+comparer compared; the paired findings; shadow-part-high-to-medium;
+matched-or-beaten; each provider's calls; and the split. For the paired
+findings the tally looks at the lead's pull request in
+` + FindingsFile + `. It takes the rows a comparer of the shadow found (found yes, with the reader
+and effort of one of its comparer rows) in round 1 or round comparison, and
+charges each held finding, once, at its grade, to each build whose Builder
+missed_by names. It prints the lead's counts and the shadow's, then for each
+shadow its highs to mediums minus its lead's; shadow-part-high-to-medium is
+the shadow's highs to mediums out of the pair's.
+
+matched-or-beaten gives each shadow one score. All comparer rows naming the
+shadow's builder or both score 1; all naming the lead's Builder score 0, and
+so does the loss with no comparer; a mix scores the share of rows naming the
+shadow's builder or both. A comparer that read the two builds both ways round
+(first lead, then first shadow) gives two rows. A score can thus be a
+fraction: it prints with two decimal places, and its Wilson range is worked
+out just as for a whole count. Each provider's calls count the comparer rows
+with a preferred, by what they prefer. The split counts the compared shadows
+with at least one call, and of those, the ones whose comparer rows disagree.
+
+A row of shadow tries sits at the level its records give. It holds the tries
+that finished and are their tickets' results by the retry table, leaving out
+a skewed one, whose ticket version or Inputs' digest differs from its real
+run's. It prints shadow-gate-passes and the cost and time of every try. A
+try that is no result, that swapped its model, or that is skewed goes on the
+left-out list.
+
+Every Builder metric skips the rows it cannot judge yet. The held findings,
+clean-first-builds, and unfulfilled findings take a build only when every
+read of its pull request carries outcomes yes, the read's mark that its
+readers wrote their findings at every grade with their outcomes; that mark
+covers the readers' rows, and not a comparison's own. Unfulfilled findings
+also want a cause on each finding of the build's round 1 reads. Fix rounds
+want a build written where rounds count, and behaviour lines a build that
+holds a count of them. The paired findings want a comparer row of the shadow
+with a preferred, and a lead; matched-or-beaten passes over a shadow whose
+comparers have not called it yet. Late misses count from the first traced
+finding's day. Every metric prints how many rows it left out, the first day
+it counts, and how many of the rows it counted have no day.
+
+A sum of costs is money, and the cost of runs on a person's plan, on an
+account of kind subscription or of the plan kinds since removed, claude and
+chatgpt, priced at API rates as an equivalent and never money, is said beside
+it and never added to it; a run whose record names no account, its kind
+unknown, is counted as money.
 
 Readers have no window: each reader entry gets a row for every level it has
 read at, holding all its reads there. A read is one row of
@@ -98,7 +204,7 @@ What a row holds, and which way is better:
   request, at its level, on the finding's own day.
 
 Recall and unique finds pass over any finding whose cause is known, and no
-reader's metric takes in a finding whose round is grade. A metric leaves out
+reader's metric takes in a finding whose round is comparison. A metric leaves out
 what is not complete for it rather than guess. Recall and unique finds need
 outcomes yes on every read of the pull request. False findings need two
 things: outcomes yes on every read of the pull request too, and a cause on
@@ -109,26 +215,49 @@ finding's day. Each metric prints how many reads it left out and the first
 day it counts, and the summary prints those two days; none is fixed in the
 code. A row's day is the studio's own, the machine's local day.
 
-Every row of all reads is assessed on two core percentages,
-recall-high-to-medium and false-findings, and for this run on any other of
-the seven above that --assess <metric> names, the flag given once or more.
-Each tier, level, and percentage has a leader: among the entries that take
-work, active at tier 1 to 5, the best one that is not early, where a tie
-goes to the one with more counted and then to the key's order. Where every
-one is early, the best of them leads all the same, and each assessment
-against it is early. An assessment is early where the row or its leader
-rests on fewer than 10 counted or fewer than 5 pull requests; otherwise
-their 90% Wilson ranges (z = 1.645) decide it, the row close to its leader
-where the two overlap, as two ranges that meet at an end do, and ahead or
-behind where they do not. An entry that is inactive or retired still prints
-its rows but never leads, and a retired one has no leader to be assessed
-against. Each row's own past reads "not yet counted".
+Assessments. Each run judges a reader's row of all reads on two core
+percentages, recall-high-to-medium and false-findings, and also on any other
+of the seven above that --assess <metric> names for this run; the flag may be
+given as often as needed. A row is set against a leader, picked apart for
+each tier, level, and percentage, and only from entries that take work,
+meaning active and at tier 1 to 5, whose row there is not early: the best
+value wins. On a tie the entry with more counted wins, and after that the one
+first in the key's order. When all of them are early, the tally still makes
+the best one the leader, and every assessment set against it comes out
+early. When no entry of the tier that takes work has a row at the level,
+there is no one to pick: rows there have no leader, and print that.
+
+To assess a row the tally checks the counts first. The row and its leader
+each need 10 counted and 5 pull requests; if either has fewer, the answer is
+early. Otherwise it draws each side's 90% Wilson range (z = 1.645) and lays
+the two side by side. Ranges that overlap, or that just meet at an end, give
+close; ranges with a gap between them give ahead or behind, by the
+percentage's direction. Inactive entries and retired ones keep their rows in
+the print and are assessed, but neither ever leads; a retired one is not set
+against a leader at all, and its rows say there is none. The own past of
+each row reads "not yet counted".
+
+Builders' rows are assessed the same way, and each kind, assigned and
+shadow, has leaders of its own. A row of new work is set against its leader
+on clean-first-builds, and a row of shadows on matched-or-beaten, both higher
+better. For matched-or-beaten the counted behind a tie are its shadows: the
+entry with more shadows wins it. Early, for these, is under 10 counted or
+under 5 builds or paired tickets. shadow-part-high-to-medium is lower better
+and has no leader; the tally sets it against one half. If its whole range
+lies below one half the row is ahead, if wholly above it is behind, if the
+range takes in one half it is close, and it is early as above. --assess also
+takes gate-first-try, clean-first-builds, shadow-part-high-to-medium,
+matched-or-beaten, and shadow-gate-passes; each is higher better except the
+shadow's part. Rows of fixes are never assessed, and rows of shadow tries
+only on shadow-gate-passes, when --assess names it.
 
 Under its rows, a reader prints at each level what it found by outcome and
 grade: the rows it found (found yes) with an outcome, a reader's name and an
 effort that place them, and a date that is a day. Any other row it found
 with an outcome is listed, and counts as its outcome says for the pull
-request it is matched to, as below.
+request it is matched to, as below. A row of round comparison is a
+comparer's, not a reader's: it is never in these counts, and never listed
+for any reason here or below.
 
 A reader's name saasy's table does not know is named, never refused: its
 read and its findings are left out of that reader's counts, and the read is
@@ -147,10 +276,13 @@ has none. A row without one is matched to the project's pull request of its
 number where that number is one repository's; where it is more than one
 repository's, the row is left out of every count and mark, and named. A
 project with more than one repository, each numbering its pull requests from
-1, writes repo on every row of both tables.
+1, writes repo on every row of both tables. A row of
+` + ChecksFile + `, and a row of ` + ComparisonsFile + `
+that gives a pr, is matched the same way: a check matched to none is of no
+build, and a shadow's row matched to none gives it no lead.
 
-It counts the shadow batches, after the entries and the readers' summary's
-own lines. Each [[shadow_batch]] of the
+It counts the shadow batches, after the entries and the summaries' own
+lines. Each [[shadow_batch]] of the
 charter, a Builder batch, counts its tickets by the count the daemon owes
 shadows by: a ticket counts once, whatever its tries and their ends, where a
 shadow of it by the batch's Builder started and the real run it shadows, by
@@ -181,12 +313,12 @@ holds no batch, which the tally says.
 Its first lines name the project's records commit and the studio's commit
 the tables and the reader batches came from, saying so when the tables hold
 rows that commit lacks (rows not in that commit), and when the reader
-batches' file differs from it (batches not in that commit). It
-prints each Builder's counts toward its moves and each reader's assessments,
-and leaves whether an entry moves to the tier criteria in the studio's
-` + config.StudioMarksFile + `, which it never reads, while the rows it
-reads stay in ` + config.StudioReviewersDir + `/. It changes no file; --json
-prints the same.`,
+batches' file differs from it (batches not in that commit). It prints each
+entry's measures and assessments and moves no tier, leaving whether an entry
+moves to the tier criteria in the studio's ` + config.StudioMarksFile + `,
+which it never reads, while the rows it reads stay in
+` + config.StudioReviewersDir + `/ and ` + config.StudioBuildersDir + `/. It changes no file;
+--json prints the same.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rep, err := Of(cmd.Context(), out, projectName, studio, assess...)
@@ -197,15 +329,18 @@ prints the same.`,
 		},
 	}
 	cmd.Flags().StringVar(&projectName, "project", "", "project name (optional when only one project is registered)")
-	cmd.Flags().StringVar(&studio, "studio", "", "the studio's folder, a git repository, whose readers' tables are read (required)")
-	cmd.Flags().StringArrayVar(&assess, "assess", nil, "a readers' percentage to assess for this run beside the core ones, by the name the summary prints: "+strings.Join(Percentages, ", ")+" (may be given more than once)")
+	cmd.Flags().StringVar(&studio, "studio", "", "the studio's folder, a git repository, whose tables are read (required)")
+	cmd.Flags().StringArrayVar(&assess, "assess", nil, "a percentage to assess for this run beside the core ones, by the name the summary prints: the readers' "+strings.Join(Percentages, ", ")+
+		", or the Builders' "+strings.Join(BuilderPercentages, ", ")+" (may be given more than once)")
 	_ = cmd.MarkFlagRequired("studio")
 	root.AddCommand(cmd)
 }
 
-// Of is the tally of project's entries with the readers' tables of the studio
-// at studio, the readers' summary assessing the core percentages and those
-// assess names, each a name CheckAssess takes.
+// Of is the tally of project's entries with the four tables of the studio at
+// studio, the readers' reads and findings and the Chief's checks and the
+// shadows' comparisons: the readers' summary and the Builders', each assessing
+// its core percentages and those of its own that assess names, each a name
+// CheckAssess takes; and the batches.
 func Of(ctx context.Context, out *cli.Output, project, studio string, assess ...string) (*Report, error) {
 	if err := CheckAssess(assess); err != nil {
 		return nil, err
@@ -230,7 +365,7 @@ func Of(ctx context.Context, out *cli.Output, project, studio string, assess ...
 	if warning := ch.Warning(); warning != "" {
 		out.Warnf("%s", warning)
 	}
-	rep := &Report{Project: name, Uncommitted: []string{}, LeftOut: []string{}}
+	rep := &Report{Project: name, Uncommitted: []string{}, Missing: []string{}, LeftOut: []string{}}
 	if rep.Studio, rep.StudioCommit, rep.Uncommitted, err = studioAt(ctx, p, cfg, studio); err != nil {
 		return nil, err
 	}
@@ -258,10 +393,10 @@ func Of(ctx context.Context, out *cli.Output, project, studio string, assess ...
 		return nil, err
 	}
 	defer conn.Close()
-	if rep.Entries, err = Tally(ctx, conn, name, ch.Roster, tables, assess...); err != nil {
+	if rep.Entries, err = Tally(ctx, conn, name, ch, tables, assess...); err != nil {
 		return nil, err
 	}
-	rep.Readers = tables.Summary
+	rep.Readers, rep.Builders, rep.Missing = tables.Summary, tables.Builders, tables.Missing
 	// After the tally, which takes out of the tables each row that gives no
 	// repo where its number is more than one repository's, and tells the
 	// findings whose repo matches none of the project's pull requests, which a
@@ -286,7 +421,7 @@ func Of(ctx context.Context, out *cli.Output, project, studio string, assess ...
 var now = time.Now
 
 // studioAt is the studio at dir as the tally reads it: its folder, its commit,
-// and which of the readers' tables, and the reader batches' file, differ from
+// and which of its four tables, and the reader batches' file, differ from
 // that commit. The Architect's session writes the studio's files and not its
 // git folder, which the floor closes to it; the studio is a held repository
 // still (vcs.Repo.Held), as one a person writes, its origin the one the
@@ -320,7 +455,7 @@ func studioAt(ctx context.Context, p config.Paths, cfg *config.Config, dir strin
 	}
 	uncommitted := []string{}
 	for _, path := range changed {
-		if path == ReadsFile || path == FindingsFile || path == ReaderShadowsFile {
+		if path == ReadsFile || path == FindingsFile || path == ChecksFile || path == ComparisonsFile || path == ReaderShadowsFile {
 			uncommitted = append(uncommitted, path)
 		}
 	}
@@ -363,13 +498,16 @@ func printReport(w io.Writer, c cli.Palette, rep *Report) {
 		studio += "; " + c.Yellow("batches not in that commit: "+strings.Join(batches, ", "))
 	}
 	fmt.Fprintf(w, "%s %s\n", label("studio"), studio)
-	readers := false
+	for _, missing := range rep.Missing {
+		fmt.Fprintf(w, "%s %s\n", label("missing"), c.Yellow(missing))
+	}
+	readers, builders := false, false
 	for _, e := range rep.Entries {
-		// A reader's header says it takes no work, as its rows are still
-		// assessed; a Builder's prints as it always has.
+		// A reader's and a Builder's header says it takes no work, as its rows
+		// are still assessed and it leads none.
 		header := fmt.Sprintf("tier %d, since %s", e.Tier, e.Since)
 		switch {
-		case e.Reader == nil:
+		case e.Reader == nil && e.Builder == nil:
 		case retired(e):
 			header += ", " + c.Yellow("retired: it takes no work")
 		case !e.Active:
@@ -377,18 +515,9 @@ func printReport(w io.Writer, c cli.Palette, rep *Report) {
 		}
 		fmt.Fprintf(w, "\n%s  %s\n", c.Bold(e.Key), header)
 		switch {
-		case e.Pulls != nil:
-			p := e.Pulls
-			fmt.Fprintf(w, "  %s %d (%d merged, %d closed): %d fix rounds over %d of %d pull requests, %d first-try gate passes, held %d high, %d medium-high, %d medium, %s; %s, %.1f min, %s%s\n",
-				label("pull requests"), p.Results, p.Merged, p.Closed, p.FixRounds, p.FixRoundsOver, p.Results, p.FirstTries, p.Held["high"], p.Held["medium-high"], p.Held["medium"], lows(p), dollars(p.CostUSD, p.EquivalentUSD), p.Minutes,
-				behaviour(p.BehaviourLines, p.NoBehaviourLines), earlier(p.EarlierHeads, p.UnknownHeads))
-			fmt.Fprintf(w, "  %s %s\n", label("  count"), count(c, p.Count))
-			list(w, label("  left out"), p.LeftOut)
-			s := e.Shadows
-			fmt.Fprintf(w, "  %s %d: %d gate passes; %s, %.1f min, %s\n", label("shadows"), s.Results, s.GatePasses, dollars(s.CostUSD, s.EquivalentUSD), s.Minutes, behaviour(s.BehaviourLines, s.NoBehaviourLines))
-			fmt.Fprintf(w, "  %s %s\n", label("  count"), count(c, s.Count))
-			list(w, label("  unknown"), s.Unknown)
-			list(w, label("  left out"), s.LeftOut)
+		case e.Builder != nil:
+			builders = true
+			printBuilder(w, c, label, e.Builder)
 		case e.Reader != nil:
 			readers = true
 			printReader(w, c, label, e.Reader)
@@ -398,6 +527,9 @@ func printReport(w io.Writer, c cli.Palette, rep *Report) {
 	}
 	if readers {
 		printReadersReport(w, c, label, rep.Readers)
+	}
+	if builders {
+		printBuildersReport(w, c, label, rep.Builders)
 	}
 	printBatches(w, c, label, rep.Batches)
 	if len(rep.LeftOut) > 0 {
@@ -480,38 +612,76 @@ func rowSaid(r ReaderRow) []string {
 }
 
 // percentSaid says a percentage as its count out of its total and, where the
-// total is not 0, its percentage.
+// total is not 0, its percentage, a count holding a share of one to two
+// decimal places.
 func percentSaid(p Percentage) string {
-	if p.Percent == nil {
-		return fmt.Sprintf("%d of %d", p.Count, p.Of)
+	count := fmt.Sprintf("%.2f", p.Count)
+	if p.Count == float64(int64(p.Count)) {
+		count = fmt.Sprintf("%d", int64(p.Count))
 	}
-	return fmt.Sprintf("%d of %d (%.1f%%)", p.Count, p.Of, *p.Percent)
+	if p.Percent == nil {
+		return fmt.Sprintf("%s of %d", count, p.Of)
+	}
+	return fmt.Sprintf("%s of %d (%.1f%%)", count, p.Of, *p.Percent)
 }
 
 // spanSaid says how many reads a metric left out as incomplete and the first
 // day it counts.
-func spanSaid(s Span) string {
+func spanSaid(s Span) string { return spanIn(s, readsSaid) }
+
+// spanIn says how many rows a metric left out as incomplete, by said, and the
+// first day it counts, with how many of the rows it counted have no day: a
+// metric that counted rows of no day alone says so, never that it counted
+// none.
+func spanIn(s Span, said func(int) string) string {
+	return spanWith(s, said, " left out as incomplete")
+}
+
+// spanWith is spanIn with its own words for why the rows it left out were.
+func spanWith(s Span, said func(int) string, why string) string {
 	left := "none left out"
 	if s.LeftOut > 0 {
-		left = readsSaid(s.LeftOut) + " left out as incomplete"
+		left = said(s.LeftOut) + why
 	}
-	if s.From == "" {
+	switch {
+	case s.From == "" && s.Undated == 0:
 		return left + ", none counted"
+	case s.From == "":
+		return left + ", " + said(s.Undated) + " counted with no day"
+	case s.Undated > 0:
+		return left + ", counted from " + s.From + ", and " + said(s.Undated) + " with no day"
 	}
 	return left + ", counted from " + s.From
 }
 
 // readsSaid says a number of reads.
-func readsSaid(n int) string {
+func readsSaid(n int) string { return counted(n, "read") }
+
+// buildsSaid says a number of builds, shadowsSaid of shadows, rowsCounted of
+// rows, and triesSaid of shadow tries.
+func buildsSaid(n int) string  { return counted(n, "build") }
+func shadowsSaid(n int) string { return counted(n, "shadow") }
+func rowsCounted(n int) string { return counted(n, "row") }
+func triesSaid(n int) string {
 	if n == 1 {
-		return "1 read"
+		return "1 shadow try"
 	}
-	return fmt.Sprintf("%d reads", n)
+	return fmt.Sprintf("%d shadow tries", n)
 }
 
-// assessmentSaid says an assessment against its leader.
+// counted says n of thing, one or more.
+func counted(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return fmt.Sprintf("%d %ss", n, thing)
+}
+
+// assessmentSaid says an assessment against its leader, or against half.
 func assessmentSaid(c cli.Palette, a Assessment) string {
 	switch {
+	case a.AgainstHalf:
+		return a.Metric + ": " + halfSaid(c, a.Assessment)
 	case a.NoLeader != HasLeader:
 		return a.Metric + ": " + c.Dim(noLeaderSaid(a.NoLeader))
 	case a.Leads && a.Assessment == Early:
@@ -538,6 +708,22 @@ func standingSaid(c cli.Palette, s Standing) string {
 	return "not assessed against the leader"
 }
 
+// halfSaid is a standing's words against half, lower better, the one place a
+// person's are built.
+func halfSaid(c cli.Palette, s Standing) string {
+	switch s {
+	case Behind:
+		return c.Yellow("behind") + " half, its range wholly above it"
+	case Ahead:
+		return c.Green("ahead") + " of half, its range wholly below it"
+	case Close:
+		return "close to half, its range holding it"
+	case Early:
+		return c.Dim("early") + " against half"
+	}
+	return "not assessed against half"
+}
+
 // noLeaderSaid is why an assessment has no leader, the one place a person's
 // words for it are built.
 func noLeaderSaid(n NoLeader) string {
@@ -545,7 +731,7 @@ func noLeaderSaid(n NoLeader) string {
 	case NoLeaderRetired:
 		return "no leader: the entry is retired, and a retired entry is assessed against none"
 	case NoLeaderAtLevel:
-		return "no leader: no entry of its tier that takes work reads at its level"
+		return "no leader: no entry of its tier that takes work has this percentage in a row of its level and kind"
 	}
 	return ""
 }
@@ -679,17 +865,168 @@ func orNoDay(day string) string {
 	return day
 }
 
-// count says a count and each move's.
-func count(c cli.Palette, n Count) string {
-	var said []string
-	for _, m := range n.Moves {
-		if m.Met {
-			said = append(said, c.Green(fmt.Sprintf("met for a move into tier %d (%d)", m.Into, m.Need)))
-		} else {
-			said = append(said, fmt.Sprintf("%d of %d for a move into tier %d", n.Results, m.Need, m.Into))
+// printBuilder prints a Builder entry's summary: each row of its builds of new
+// work, of its builds of fixes, of its shadows, and of its shadow tries, by
+// level, each with its metrics, a row of new work or of shadows with its
+// assessments and its own past, a row of tries with its assessments where
+// --assess gave it any; then the builds and tries it left out, the builds it
+// names, and the tries whose skew cannot be told.
+func printBuilder(w io.Writer, c cli.Palette, label func(string) string, b *BuilderSummary) {
+	if len(b.NewWork)+len(b.Fixes)+len(b.Shadows)+len(b.Tries) == 0 {
+		fmt.Fprintf(w, "  %s\n", c.Dim("no build or shadow at any level"))
+	}
+	under := strings.Repeat(" ", 14)
+	for _, kind := range []struct {
+		name string
+		rows []BuildRow
+	}{{"new work", b.NewWork}, {"fixes", b.Fixes}} {
+		for _, r := range kind.rows {
+			fmt.Fprintf(w, "  %s\n", c.Bold(fmt.Sprintf("level %d, %s", r.Level, kind.name)))
+			fmt.Fprintf(w, "  %s %s (%d merged, %d closed)\n", label("builds"), buildsSaid(r.Builds), r.Merged, r.Closed)
+			for _, line := range buildRowSaid(r) {
+				fmt.Fprintf(w, "  %s %s\n", under, line)
+			}
+			printAssessed(w, c, label, r.Assessments, r.OwnPast)
 		}
 	}
-	return fmt.Sprintf("%d results: %s", n.Results, strings.Join(said, "; "))
+	for _, r := range b.Shadows {
+		fmt.Fprintf(w, "  %s\n", c.Bold(fmt.Sprintf("level %d, shadows", r.Level)))
+		fmt.Fprintf(w, "  %s %s, %d of them compared\n", label("shadows"), shadowsSaid(r.Shadows), r.Compared)
+		for _, line := range shadowRowSaid(r) {
+			fmt.Fprintf(w, "  %s %s\n", under, line)
+		}
+		printAssessed(w, c, label, r.Assessments, r.OwnPast)
+	}
+	for _, r := range b.Tries {
+		fmt.Fprintf(w, "  %s\n", c.Bold(fmt.Sprintf("level %d, shadow tries", r.Level)))
+		fmt.Fprintf(w, "  %s %s\n", label("results"), triesSaid(r.Results))
+		passes := r.Percentages[ShadowGatePasses]
+		said := append([]string{ShadowGatePasses + " " + percentSaid(passes) + "; " + spanIn(passes.Span, triesSaid)},
+			measuresSaid(r.CostUSD, r.EquivalentUSD, r.CostSpan, r.Minutes, r.MinutesSpan, r.BehaviourLines, r.BehaviourSpan, triesSaid)...)
+		for _, line := range said {
+			fmt.Fprintf(w, "  %s %s\n", under, line)
+		}
+		printAssessed(w, c, label, r.Assessments, "")
+	}
+	list(w, label("left out"), b.LeftOut)
+	list(w, label("named"), b.Named)
+	list(w, label("unknown"), b.Unknown)
+}
+
+// printAssessed prints a row's assessments, where it has any, and its own
+// past, where it has one.
+func printAssessed(w io.Writer, c cli.Palette, label func(string) string, assessments []Assessment, ownPast string) {
+	var assessed []string
+	for _, a := range assessments {
+		assessed = append(assessed, assessmentSaid(c, a))
+	}
+	lines(w, label("assessed"), assessed)
+	if ownPast != "" {
+		fmt.Fprintf(w, "  %s %s\n", label("own past"), ownPast)
+	}
+}
+
+// buildRowSaid are a row of builds' metrics, a line each, each with its span:
+// its gate passed first try, its clean first builds beside those counted with
+// their check unknown, its held findings, its unfulfilled findings, its late
+// misses, its fix rounds, and its cost, minutes, and behaviour lines.
+func buildRowSaid(r BuildRow) []string {
+	gate := r.Percentages[GateFirstTry]
+	said := []string{GateFirstTry + " " + percentSaid(gate) + "; " + spanIn(gate.Span, buildsSaid)}
+	if clean, ok := r.Percentages[CleanFirstBuilds]; ok {
+		said = append(said, fmt.Sprintf("%s %s, the check unknown on %s; %s", CleanFirstBuilds, percentSaid(clean), buildsSaid(r.CheckUnknown), spanIn(clean.Span, buildsSaid)))
+	}
+	late := "none left out, as no finding is traced yet"
+	if r.LateMisses.From != "" {
+		late = "none left out, counted from " + r.LateMisses.From + ", the first traced finding's day"
+	}
+	said = append(said,
+		"held "+grades(r.Held.ByGrade)+"; "+spanIn(r.Held.Span, buildsSaid),
+		"held, a comparison's alone, "+grades(r.Held.Comparison)+"; "+spanIn(r.Held.Span, buildsSaid),
+		fmt.Sprintf("unfulfilled %d; %s", r.Unfulfilled.Count, spanIn(r.Unfulfilled.Span, buildsSaid)),
+		fmt.Sprintf("late misses %d; %s", r.LateMisses.Count, late),
+		fmt.Sprintf("fix rounds %d over %s; %s", r.FixRounds, buildsSaid(r.FixRoundsOver), spanIn(r.FixRoundsSpan, buildsSaid)))
+	said = append(said, measuresSaid(r.CostUSD, r.EquivalentUSD, r.CostSpan, r.Minutes, r.MinutesSpan, r.BehaviourLines, r.BehaviourSpan, buildsSaid)...)
+	said[len(said)-1] += earlier(r.EarlierHeads, r.UnknownHeads)
+	return said
+}
+
+// measuresSaid are a row's cost, its money and its equivalent apart, its
+// minutes, and its behaviour lines, a line each, each with its span, its rows
+// said by said: behaviour lines leave out the rows that hold no count of them.
+func measuresSaid(money, equivalent float64, cost Span, minutes float64, spent Span, lines int, counted Span, said func(int) string) []string {
+	return []string{
+		"cost " + dollars(money, equivalent) + "; " + spanIn(cost, said),
+		fmt.Sprintf("minutes %.1f; %s", minutes, spanIn(spent, said)),
+		fmt.Sprintf("behaviour lines %d; %s", lines, spanWith(counted, said, " with no count left out")),
+	}
+}
+
+// shadowRowSaid are a row of shadows' metrics, a line each, each with its
+// span: its paired findings, each build's, and each shadow's difference; its
+// shadow's part of them and its matched or beaten; each provider's calls; and
+// its split.
+func shadowRowSaid(r ShadowRow) []string {
+	var diffs []string
+	for _, tk := range slices.Sorted(maps.Keys(r.Paired.Differences)) {
+		diffs = append(diffs, fmt.Sprintf("%s %+d", printable(tk), r.Paired.Differences[tk]))
+	}
+	said := []string{fmt.Sprintf("paired held, the lead's %s; the shadow's %s; over %s; %s", grades(r.Paired.Lead), grades(r.Paired.Shadow), counted(r.Paired.Tickets, "ticket"), spanIn(r.Paired.Span, shadowsSaid))}
+	if len(diffs) > 0 {
+		said = append(said, "the shadow's held highs to mediums less the lead's: "+strings.Join(diffs, ", "))
+	}
+	for _, metric := range []string{ShadowPart, MatchedOrBeaten} {
+		p := r.Percentages[metric]
+		said = append(said, metric+" "+percentSaid(p)+"; "+spanIn(p.Span, shadowsSaid))
+	}
+	for _, provider := range slices.Sorted(maps.Keys(r.Calls)) {
+		by, name := r.Calls[provider], printable(provider)
+		if provider == "" {
+			name = "no provider"
+		}
+		said = append(said, fmt.Sprintf("calls of %s: %d for the lead's Builder, %d for the shadow's, %d both; %s", name, by.Lead, by.Shadow, by.Both, spanIn(by.Span, rowsCounted)))
+	}
+	return append(said, "split "+percentSaid(r.Split)+" of the compared shadows with a call, their comparers' rows disagreeing; "+spanIn(r.Split.Span, shadowsSaid))
+}
+
+// printBuildersReport prints what the Builders' summary says beside its rows:
+// the percentages assessed, each one's direction, the leaders, and its own
+// lists of the rows of comparisons.csv it leaves out and of those it names
+// that still count.
+func printBuildersReport(w io.Writer, c cli.Palette, label func(string) string, s BuildersReport) {
+	var extra []string
+	for _, metric := range s.Assessed {
+		if !slices.Contains(BuilderCorePercentages, metric) {
+			extra = append(extra, metric)
+		}
+	}
+	assessed := fmt.Sprintf("the core percentages %s, %s, against half, and %s", CleanFirstBuilds, ShadowPart, MatchedOrBeaten)
+	if len(extra) > 0 {
+		assessed += ", and " + strings.Join(extra, ", ") + " by --assess"
+	}
+	fmt.Fprintf(w, "\n%s assessed: %s\n", label("builders"), assessed)
+	var better []string
+	for _, d := range []Direction{Higher, Lower} {
+		var names []string
+		for _, metric := range BuilderPercentages {
+			if directions[metric] == d {
+				names = append(names, metric)
+			}
+		}
+		better = append(better, d.String()+": "+strings.Join(names, ", "))
+	}
+	fmt.Fprintf(w, "  %s %s\n", label("  better"), strings.Join(better, "; "))
+	var leaders []string
+	for _, l := range s.Leaders {
+		said := fmt.Sprintf("tier %d, level %d, %s, %s: %s", l.Tier, l.Level, l.Kind, l.Metric, c.Bold(l.Key))
+		if l.Early {
+			said += ", " + c.Yellow("early, as every entry it leads is")
+		}
+		leaders = append(leaders, said)
+	}
+	lines(w, label("  leaders"), leaders)
+	list(w, label("  left out"), s.LeftOut)
+	list(w, label("  named"), s.Named)
 }
 
 // list prints items under label, one a line, each written out.
@@ -712,18 +1049,6 @@ func lines(w io.Writer, label string, items []string) {
 	}
 }
 
-// lows says a Builder's held medium-lows and lows, and on how many of its pull
-// requests they were not recorded: "not recorded" alone where every one was.
-func lows(p *Pulls) string {
-	switch unrecorded := p.Held[NotRecorded]; {
-	case unrecorded > 0 && unrecorded == p.Results:
-		return "medium-low and low not recorded"
-	case unrecorded > 0:
-		return fmt.Sprintf("%d medium-low, %d low (not recorded on %d of the %d)", p.Held["medium-low"], p.Held["low"], unrecorded, p.Results)
-	}
-	return fmt.Sprintf("%d medium-low, %d low", p.Held["medium-low"], p.Held["low"])
-}
-
 // grades says a count at each grade, highest first.
 func grades(by map[string]int) string {
 	said := make([]string, len(Severities))
@@ -731,14 +1056,6 @@ func grades(by map[string]int) string {
 		said[i] = fmt.Sprintf("%d %s", by[grade], grade)
 	}
 	return strings.Join(said, ", ")
-}
-
-// behaviour says a sum of behaviour lines and how many of its rows held none.
-func behaviour(sum, none int) string {
-	if none == 0 {
-		return fmt.Sprintf("%d behaviour lines", sum)
-	}
-	return fmt.Sprintf("%d behaviour lines (%d with no count)", sum, none)
 }
 
 // earlier says how many merged pull requests' counts are an earlier head's,

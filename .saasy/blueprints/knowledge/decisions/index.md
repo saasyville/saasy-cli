@@ -44,4 +44,5 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-11-24-a-sync-job-is-a-function-of-its-own.md` | A studio sync job is a function of its own, and the layout's home keeps the gotchas' two names | 2026-11-24 | intact |
 | `2026-12-02-the-launch-checks-socks-route-and-credentials-in-the-code.md` | How a launch's boundary check asks each SOCKS route for a host off the list and lists the credentials folder, and what each of its probes holds on | 2026-12-02 | intact |
 | `2026-12-15-the-tested-codex-version-in-one-place.md` | The Codex version saasy is tested on is written in one place, the pin's constant | 2026-12-15 | intact |
-| `2026-12-19-the-readers-summary-counted-in-go.md` | The readers' summary is counted in Go over the studio's rows, and a reader's name the table lacks is named | 2026-12-19 | intact |
+| `2026-12-19-the-readers-summary-counted-in-go.md` | The readers' summary is counted in Go over the studio's rows, and a reader's name the table lacks is named | 2026-12-19 | revised |
+| `2026-12-20-the-builders-summary-counted-in-go.md` | The Builders' summary is counted in Go over the index's views' rows and the studio's tables, and the tally loads nothing into the index's connection | 2026-12-20 | intact |

@@ -17,8 +17,9 @@ import (
 )
 
 // summed is the tally of r's entries over an index holding runs, with the
-// readers' tables of a studio holding reads and findings, assessing assess
-// beside the core percentages, and what its summary says beside them.
+// readers' tables of a studio holding reads and findings, under a charter of
+// no Builder and no batch, assessing assess beside the core percentages, and
+// what its summary says beside them.
 func summed(t *testing.T, r *charter.Roster, reads, findings string, assess []string, runs ...*ticket.RunRecord) ([]Entry, ReadersReport) {
 	t.Helper()
 	tables := tablesOf(t, reads, findings)
@@ -27,7 +28,7 @@ func summed(t *testing.T, r *charter.Roster, reads, findings string, assess []st
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	entries, err := Tally(t.Context(), conn, "p", r, tables, assess...)
+	entries, err := Tally(t.Context(), conn, "p", &charter.Charter{Roster: r}, tables, assess...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func recalls(r ReaderRow) string {
 	var said []string
 	for _, metric := range Percentages[:len(Percentages)-1] {
 		p := r.Percentages[metric]
-		said = append(said, fmt.Sprintf("%d/%d", p.Count, p.Of))
+		said = append(said, fmt.Sprintf("%v/%d", p.Count, p.Of))
 	}
 	return strings.Join(said, " ")
 }
@@ -185,8 +186,8 @@ func TestEachReaderHasARowPerLevelOfEveryReadAcrossItsSinces(t *testing.T) {
 	} {
 		falses := c.row.Percentages[FalseFindings]
 		recall := c.row.Percentages[RecallHighToMedium]
-		if c.row.Reads != c.reads || recalls(c.row) != c.recall || uniques(c.row) != c.unique || fmt.Sprintf("%d/%d", falses.Count, falses.Of) != c.falses {
-			t.Errorf("%s: %d reads, recall %s, unique %s, false findings %d/%d", c.name, c.row.Reads, recalls(c.row), uniques(c.row), falses.Count, falses.Of)
+		if c.row.Reads != c.reads || recalls(c.row) != c.recall || uniques(c.row) != c.unique || fmt.Sprintf("%v/%d", falses.Count, falses.Of) != c.falses {
+			t.Errorf("%s: %d reads, recall %s, unique %s, false findings %v/%d", c.name, c.row.Reads, recalls(c.row), uniques(c.row), falses.Count, falses.Of)
 		}
 		// Each recall percentage counts from the first read that added to its
 		// total, every read here of one day, and from none where none did.
@@ -195,11 +196,11 @@ func TestEachReaderHasARowPerLevelOfEveryReadAcrossItsSinces(t *testing.T) {
 			if p.Of == 0 {
 				from = ""
 			}
-			if p.Span != (Span{c.leftOut, from}) {
+			if p.Span != (Span{LeftOut: c.leftOut, From: from}) {
 				t.Errorf("%s: %s %+v; want %d left out, from %q", c.name, metric, p, c.leftOut, from)
 			}
 		}
-		if c.row.UniqueFinds.Span != (Span{c.leftOut, c.from}) || falses.Span != (Span{c.falseLeftOut, c.from}) || recall.PullRequests != c.recallPulls || falses.PullRequests != c.falsePulls {
+		if c.row.UniqueFinds.Span != (Span{LeftOut: c.leftOut, From: c.from}) || falses.Span != (Span{LeftOut: c.falseLeftOut, From: c.from}) || recall.PullRequests != c.recallPulls || falses.PullRequests != c.falsePulls {
 			t.Errorf("%s: recall %+v, unique finds %+v, false findings %+v", c.name, recall, c.row.UniqueFinds.Span, falses)
 		}
 		if c.row.LateMisses != (LateMisses{}) {
@@ -264,7 +265,7 @@ func TestEachPercentageSaysTheFirstDayOfTheReadsItCounted(t *testing.T) {
 			t.Errorf("%s: %+v; want from %q", metric, got, from)
 		}
 	}
-	if row.UniqueFinds.Span != (Span{0, "2026-10-01"}) {
+	if row.UniqueFinds.Span != (Span{LeftOut: 0, From: "2026-10-01"}) {
 		t.Errorf("unique finds %+v", row.UniqueFinds.Span)
 	}
 	text := printed(entries)
@@ -322,8 +323,8 @@ func TestAReadsLevelIsTheHighestRiskLevelAmongItsPullRequestsRows(t *testing.T) 
 // and in no recall of that reader, and as missed in the recall of each other
 // reader of the read; a co-reader's miss never counts against a reader; a
 // reader with no row of a finding another found counts it missed; a finding
-// of cause known counts in no recall or unique finds; one of round grade in
-// no reader's metric; and a finding's row of a reader with no row of
+// of cause known counts in no recall or unique finds; one of round comparison
+// in no reader's metric; and a finding's row of a reader with no row of
 // reads.csv of that pull request and round is no other reader's. On pull
 // request 2, a row with a repo and one without are co-readers; and readers
 // whose entry the roster lacks, whose name saasy's table lacks, whose effort
@@ -354,7 +355,7 @@ func TestCoReaderRecallCountsWhatAnotherReaderOfTheReadFound(t *testing.T) {
 		"1,,1,Astra's medium-high,medium-high,opus-5.5,xhigh,no,fixed,2026-10-11,builder\n" +
 		"1,,1,a known one,high,astra,max,yes,fixed,2026-10-11,known\n" +
 		"1,,1,a known one,high,fable-5.1,high,no,fixed,2026-10-11,known\n" +
-		"1,,grade,a grade's,high,fable-5.1,high,yes,fixed,2026-10-11,builder\n" +
+		"1,,comparison,a comparison's,high,fable-5.1,high,yes,fixed,2026-10-11,builder\n" +
 		"1,,1,one a row of no read found,high,astra,max,yes,fixed,2026-10-11,builder\n" +
 		"1,,1,one a row of no read found,high,opus-5.5,max,yes,fixed,2026-10-11,builder\n" +
 		"2,example/api,1,Sonnet's,high,astra,max,no,fixed,2026-10-12,builder\n" +
@@ -406,12 +407,13 @@ func TestUniqueFindsAreCountedFromTheFindingsNeverFromUniqueHM(t *testing.T) {
 // not held whose cause is reader: a wrong one and an intentional one of cause
 // reader count; a wrong one of cause architect, a fixed one, a held one of
 // cause reader, and a known one, held or not, count toward the total alone; a
-// row found no, or found Yes, is no finding of that reader; and a grader's
-// read of round grade, its rows of round grade, counts in no metric.
+// row found no, or found Yes, is no finding of that reader; and a comparer's
+// read of round comparison, its rows of round comparison, counts in no
+// metric.
 func TestFalseFindingsAreTheFoundRowsNotHeldWhoseCauseIsReader(t *testing.T) {
 	reads := "pr,round,reader,effort,date,held_h,held_mh,held_m,outcomes,risk_level\n" +
 		"1,1,astra,max,2026-10-11,0,0,0,yes,3\n" +
-		"1,grade,astra,max,2026-10-12,0,0,0,yes,3\n"
+		"1,comparison,astra,max,2026-10-12,0,0,0,yes,3\n"
 	findings := "pr,round,finding,grade,reader,effort,found,outcome,date,cause\n" +
 		"1,1,a race that is none,high,astra,max,yes,wrong,2026-10-11,reader\n" +
 		"1,1,a design it meant,medium,astra,max,yes,intentional,2026-10-11,reader\n" +
@@ -421,11 +423,11 @@ func TestFalseFindingsAreTheFoundRowsNotHeldWhoseCauseIsReader(t *testing.T) {
 		"1,1,a known gap,low,astra,max,yes,wrong,2026-10-11,known\n" +
 		"1,1,one it did not find,low,astra,max,no,wrong,2026-10-11,reader\n" +
 		"1,1,one in capitals,low,astra,max,Yes,wrong,2026-10-11,reader\n" +
-		"1,grade,a grade's false one,high,astra,max,yes,wrong,2026-10-12,reader\n" +
-		"1,grade,a grade's held one,high,astra,max,yes,fixed,2026-10-12,builder\n"
+		"1,comparison,a comparison's false one,high,astra,max,yes,wrong,2026-10-12,reader\n" +
+		"1,comparison,a comparison's held one,high,astra,max,yes,fixed,2026-10-12,builder\n"
 	entries, _ := summed(t, roster(t), reads, findings, nil, run(1, 10, 1, "merged", nil))
 	row := levelAt(t, entries, astra, 3).Every
-	if falses := row.Percentages[FalseFindings]; falses.Count != 2 || falses.Of != 6 || falses.PullRequests != 1 || math.Abs(*falses.Percent-100.0/3) > 1e-9 || falses.Span != (Span{0, "2026-10-11"}) {
+	if falses := row.Percentages[FalseFindings]; falses.Count != 2 || falses.Of != 6 || falses.PullRequests != 1 || math.Abs(*falses.Percent-100.0/3) > 1e-9 || falses.Span != (Span{LeftOut: 0, From: "2026-10-11"}) {
 		t.Errorf("Astra's false findings: %+v", falses)
 	}
 	if row.Reads != 2 || uniques(row) != "1 0 0 1 0" || recalls(row) != "0/0 0/0 0/0 0/0 0/0 0/0" {
@@ -439,7 +441,7 @@ func TestFalseFindingsAreTheFoundRowsNotHeldWhoseCauseIsReader(t *testing.T) {
 // letter case, at that pull request's level and on the finding's own day, a
 // read made before the first traced day among them. Two readers' rows of one
 // finding count once; run_only no and run_only Yes count; one at medium, of
-// cause builder, run_only yes, with no traced_to, or of round grade, does
+// cause builder, run_only yes, with no traced_to, or of round comparison, does
 // not; a reader of a later round is no round 1 reader; and a traced_to naming
 // no pull request of the project is named in the summary's own list. Each
 // row with a read counts its late misses from the first traced finding's day,
@@ -460,14 +462,14 @@ func TestALateMissFallsOnEachRound1ReaderOfTheTracedPullRequestOnce(t *testing.T
 		"2,example/api,1,one that ran,high,astra,max,yes,fixed,2026-12-19,earlier-code,example/api#1,yes\n" +
 		"2,example/api,1,an untraced one,high,astra,max,yes,fixed,2026-12-19,earlier-code,,\n" +
 		"2,example/api,1,another project's,high,astra,max,yes,fixed,2026-12-19,earlier-code,example/web#9,\n" +
-		"2,example/api,grade,a grade's,high,fable-5.1,high,yes,fixed,2026-12-19,earlier-code,example/api#1,\n" +
+		"2,example/api,comparison,a comparison's,high,fable-5.1,high,yes,fixed,2026-12-19,earlier-code,example/api#1,\n" +
 		"2,example/api,1,one run in capitals,high,astra,max,yes,fixed,2026-12-19,earlier-code,example/api#1,Yes\n"
 	entries, summary := summed(t, roster(t), reads, findings, nil, run(1, 10, 1, "merged", in("example/api", 1, opus)), run(2, 11, 2, "merged", in("example/api", 2, opus)))
 	for _, key := range []string{astra, fable} {
-		if late := levelAt(t, entries, key, 4).Every.LateMisses; late != (LateMisses{3, Span{0, "2026-12-18"}}) {
+		if late := levelAt(t, entries, key, 4).Every.LateMisses; late != (LateMisses{3, Span{LeftOut: 0, From: "2026-12-18"}}) {
 			t.Errorf("%s's late misses at 4: %+v", key, late)
 		}
-		if late := levelAt(t, entries, key, 3).Every.LateMisses; late != (LateMisses{0, Span{0, "2026-12-18"}}) {
+		if late := levelAt(t, entries, key, 3).Every.LateMisses; late != (LateMisses{0, Span{LeftOut: 0, From: "2026-12-18"}}) {
 			t.Errorf("%s's late misses at 3: %+v", key, late)
 		}
 	}
@@ -525,15 +527,15 @@ func TestEachMetricCountsOnlyTheRowsCompleteForIt(t *testing.T) {
 		{"Fable's recall-high", fableRow.Percentages["recall-high"], 1, 1, 1, "2027-03-05"},
 		{"Fable's false findings", fableRow.Percentages[FalseFindings], 0, 0, 3, ""},
 	} {
-		if c.got.Count != c.count || c.got.Of != c.of || c.got.Span != (Span{c.leftOut, c.from}) {
+		if c.got.Count != float64(c.count) || c.got.Of != c.of || c.got.Span != (Span{LeftOut: c.leftOut, From: c.from}) {
 			t.Errorf("%s: %+v; want %d of %d, %d left out, from %q", c.name, c.got, c.count, c.of, c.leftOut, c.from)
 		}
 	}
-	if uniques(fableRow) != "1 0 0 0 0" || fableRow.UniqueFinds.Span != (Span{1, "2027-02-10"}) {
+	if uniques(fableRow) != "1 0 0 0 0" || fableRow.UniqueFinds.Span != (Span{LeftOut: 1, From: "2027-02-10"}) {
 		t.Errorf("Fable's unique finds %s, %+v", uniques(fableRow), fableRow.UniqueFinds.Span)
 	}
 	for _, row := range []ReaderRow{astraRow, fableRow} {
-		if row.LateMisses != (LateMisses{1, Span{0, "2027-03-07"}}) {
+		if row.LateMisses != (LateMisses{1, Span{LeftOut: 0, From: "2027-03-07"}}) {
 			t.Errorf("the late misses %+v", row.LateMisses)
 		}
 	}
@@ -576,7 +578,7 @@ func TestARowsDayIsTheMachinesLocalDay(t *testing.T) {
 	if got := row.Percentages["recall-high"]; got.From != "2026-10-11" || row.UniqueFinds.From != "2026-10-11" {
 		t.Errorf("Astra's recall-high %+v, unique finds %+v", got, row.UniqueFinds)
 	}
-	if row.LateMisses != (LateMisses{1, Span{0, "2026-12-18"}}) || summary.TracedFrom != "2026-12-18" || summary.CausesFrom != "2026-10-11" {
+	if row.LateMisses != (LateMisses{1, Span{LeftOut: 0, From: "2026-12-18"}}) || summary.TracedFrom != "2026-12-18" || summary.CausesFrom != "2026-10-11" {
 		t.Errorf("Astra's late misses %+v, traced from %q, causes from %q", row.LateMisses, summary.TracedFrom, summary.CausesFrom)
 	}
 }
@@ -703,7 +705,7 @@ func TestWilsonsRangeMatchesValuesWorkedByHand(t *testing.T) {
 		{10, 10, 0.7870284, 1},
 		{15, 20, 0.5677805, 0.8726313},
 	} {
-		low, high, ok := wilson(c.k, c.n)
+		low, high, ok := wilson(float64(c.k), c.n)
 		if !ok || math.Abs(low-c.low) > 1e-6 || math.Abs(high-c.high) > 1e-6 {
 			t.Errorf("%d of %d: %.7f to %.7f, %v; want %.7f to %.7f", c.k, c.n, low, high, ok, c.low, c.high)
 		}
@@ -737,7 +739,7 @@ func TestTwoRangesThatTouchOverlap(t *testing.T) {
 	}
 	rangeOf := func(k, n int) (float64, float64) {
 		t.Helper()
-		low, high, ok := wilson(k, n)
+		low, high, ok := wilson(float64(k), n)
 		if !ok {
 			t.Fatalf("%d of %d has no range", k, n)
 		}
@@ -767,7 +769,7 @@ func TestTwoRangesThatTouchOverlap(t *testing.T) {
 }
 
 // pct is a percentage of k out of n over pulls pull requests.
-func pct(k, n, pulls int) Percentage { return Percentage{Count: k, Of: n, PullRequests: pulls} }
+func pct(k float64, n, pulls int) Percentage { return Percentage{Count: k, Of: n, PullRequests: pulls} }
 
 // A percentage is early under 10 counted or under 5 pull requests, the bounds
 // as written: 10 counted over 5 pull requests is not, 9 counted is, 4 pull
@@ -960,7 +962,7 @@ func rosterWith(t *testing.T, entries ...rosterEntry) *charter.Roster {
 // 15 though Fable, inactive at tier 4 and at 15 of 15, is ahead of it and
 // assessed against it still; Opus at max, retired, is assessed against no
 // leader for being retired. The roster's inactive Builder entry and its
-// retired one print their headers as they always have.
+// retired one say the same in their headers, as their rows are assessed too.
 func TestAnInactiveAndARetiredEntryPrintTheirRowsAndNeverLead(t *testing.T) {
 	r := rosterWith(t, rosterEntry{astra, 4, true}, rosterEntry{fable, 4, false}, rosterEntry{opusMax, 0, true}, rosterEntry{opus, 4, false}, rosterEntry{codex, 0, true})
 	var reads, findings strings.Builder
@@ -986,7 +988,7 @@ func TestAnInactiveAndARetiredEntryPrintTheirRowsAndNeverLead(t *testing.T) {
 		high string
 	}{{astra, "10/15"}, {fable, "15/15"}, {opusMax, "15/15"}} {
 		p := levelAt(t, entries, c.key, 3).Every.Percentages[RecallHighToMedium]
-		if fmt.Sprintf("%d/%d", p.Count, p.Of) != c.high || p.PullRequests != 5 {
+		if fmt.Sprintf("%v/%d", p.Count, p.Of) != c.high || p.PullRequests != 5 {
 			t.Errorf("%s's co-reader recall %+v; want %s over 5", c.key, p, c.high)
 		}
 	}
@@ -1021,8 +1023,8 @@ func TestAnInactiveAndARetiredEntryPrintTheirRowsAndNeverLead(t *testing.T) {
 		{astra, "tier 4, since 2026-10-01\n", ""},
 		{fable, "tier 4, since 2026-10-01, ", "inactive"},
 		{opusMax, "tier 0, since 2026-10-01, ", "retired"},
-		{opus, "tier 4, since 2026-10-01\n", ""},
-		{codex, "tier 0, since 2026-10-01\n", ""},
+		{opus, "tier 4, since 2026-10-01, ", "inactive"},
+		{codex, "tier 0, since 2026-10-01, ", "retired"},
 	} {
 		at := strings.Index(text, "\n"+c.key+"  "+c.header)
 		if at < 0 {
@@ -1040,10 +1042,12 @@ func TestAnInactiveAndARetiredEntryPrintTheirRowsAndNeverLead(t *testing.T) {
 	}
 }
 
-// --assess takes each of the seven percentages the summary prints, each
-// giving that percentage its assessments and its leaders for the run, beside
-// the core ones; given more than once, or naming a core one, each is
-// assessed once. A name it does not take is refused, naming it and the seven.
+// --assess takes each of the readers' seven percentages the summary prints,
+// each giving that percentage its assessments and its leaders for the run,
+// beside the core ones; given more than once, or naming a core one, each is
+// assessed once. It takes the Builders' five too, which leave the readers'
+// assessed as they are. A name it does not take is refused, naming it, the
+// seven, and the five.
 func TestAssessGivesEachOfTheSevenPercentagesItsAssessments(t *testing.T) {
 	reads, findings, runs := perLevel()
 	for _, name := range Percentages {
@@ -1070,29 +1074,34 @@ func TestAssessGivesEachOfTheSevenPercentagesItsAssessments(t *testing.T) {
 	if want := []string{RecallHighToMedium, FalseFindings, "recall-high", "recall-low"}; !slices.Equal(summary.Assessed, want) {
 		t.Errorf("--assess twice: %q; want %q", summary.Assessed, want)
 	}
-	if err := CheckAssess(Percentages); err != nil {
-		t.Errorf("the seven refused: %v", err)
+	_, summary = summed(t, roster(t), reads, findings, BuilderPercentages, runs...)
+	if !slices.Equal(summary.Assessed, CorePercentages) {
+		t.Errorf("--assess of the Builders' five: the readers' assessed %q", summary.Assessed)
+	}
+	if err := CheckAssess(append(slices.Clone(Percentages), BuilderPercentages...)); err != nil {
+		t.Errorf("the seven and the five refused: %v", err)
 	}
 	for _, name := range []string{"unique-high", "late-misses", "Recall-High", ""} {
 		err := CheckAssess([]string{"recall-high", name})
-		if err == nil || !holds(err.Error(), fmt.Sprintf("--assess %q", name), "none of the readers' percentages") {
+		if err == nil || !holds(err.Error(), fmt.Sprintf("--assess %q", name), "none of the percentages the summary assesses") {
 			t.Errorf("--assess %q: %v", name, err)
 			continue
 		}
-		if !holds(err.Error(), Percentages...) {
-			t.Errorf("--assess %q names not the seven: %v", name, err)
+		if !holds(err.Error(), append(slices.Clone(Percentages), BuilderPercentages...)...) {
+			t.Errorf("--assess %q names not the seven and the five: %v", name, err)
 		}
 	}
 }
 
 // Every percentage the summary prints has its direction, by its name: each
-// co-reader recall higher better, and false findings lower. A name that has
-// none is refused, never judged higher, by DirectionOf and by the tally
-// asked to assess it.
+// co-reader recall higher better, and false findings lower; each of the
+// Builders' higher better but a shadow's part of its paired findings, lower.
+// A name that has none is refused, never judged higher, by DirectionOf and by
+// the tally asked to assess it.
 func TestAPercentageWithNoDirectionIsRefused(t *testing.T) {
-	for _, metric := range Percentages {
+	for _, metric := range append(slices.Clone(Percentages), BuilderPercentages...) {
 		want := Higher
-		if metric == FalseFindings {
+		if metric == FalseFindings || metric == ShadowPart {
 			want = Lower
 		}
 		if d, err := DirectionOf(metric); err != nil || d != want {
@@ -1110,7 +1119,7 @@ func TestAPercentageWithNoDirectionIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := Tally(t.Context(), conn, "p", roster(t), &Tables{}, "unique-high"); err == nil || !strings.Contains(err.Error(), `"unique-high"`) {
+	if _, err := Tally(t.Context(), conn, "p", &charter.Charter{Roster: roster(t)}, &Tables{}, "unique-high"); err == nil || !strings.Contains(err.Error(), `"unique-high"`) {
 		t.Errorf("the tally asked to assess a percentage of no direction: %v", err)
 	}
 }
@@ -1389,11 +1398,12 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 	}
 }
 
-// sentenceOf is the sentence of text that holds fact, in lower case, both read
-// without letter case; "" for none.
-func sentenceOf(text, fact string) string {
+// sentenceHolding is a sentence of text that holds every one of facts, in
+// lower case, all read without letter case, whichever sentence the first of
+// them is in; "" for none.
+func sentenceHolding(text string, facts ...string) string {
 	for _, s := range strings.Split(strings.ToLower(text), ". ") {
-		if strings.Contains(s, strings.ToLower(fact)) {
+		if !slices.ContainsFunc(facts, func(f string) bool { return !strings.Contains(s, strings.ToLower(f)) }) {
 			return s
 		}
 	}
@@ -1404,11 +1414,13 @@ func sentenceOf(text, fact string) string {
 // maker of the model of each build's first run, its metrics and their
 // directions, the complete rows, false findings needing both outcomes yes on
 // every read of the pull request and a cause on every finding of the read,
-// the core percentages, the assessments and the leader, two ranges that meet
-// at an end close, --assess and the seven names, the own past, and that a
-// reader's name saasy's table lacks is named, never refused; and no longer a
-// reader's window, its count from five held, its moves, or that the tally
-// leaves the marks alone.
+// the core percentages, the assessments and the leader, a tie going to the
+// larger count before the key's order, no leader where no entry of a tier
+// takes work at a level, two ranges that meet at an end close, --assess and
+// the seven names, the own past, and that a reader's name saasy's table lacks
+// is named, never refused; and no longer a reader's window, its count from
+// five held, its moves, or that the tally leaves the marks alone. Each group
+// of facts is found in any one sentence that holds the whole of it.
 func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 	root := &cobra.Command{Use: "saasy"}
 	RegisterCommands(root, &cli.Output{})
@@ -1422,42 +1434,50 @@ func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 		"own family", "other families", "first run's model", "saasy's list of models", "no build in the records", "no maker",
 		"co-reader recall, higher better", "false-findings, lower better", "unique finds", "never from unique_hm",
 		"late misses", "traced_to", "earlier-code", "run_only not yes", "round 1 reader",
-		"cause is known", "round is grade", "outcomes yes on every read", "a cause on every finding", "first day any cause is written",
+		"cause is known", "round is comparison", "outcomes yes on every read", "a cause on every finding", "first day any cause is written",
 		"Late misses leave no read out", "how many reads it left out and the first day it counts", "machine's local day",
 		"core percentages", "--assess <metric>", "take work", "more counted", "key's order",
-		"ahead or behind", "90% Wilson ranges (z = 1.645)", "close", "early", "fewer than 10 counted", "fewer than 5 pull requests",
-		"never leads", "retired", "no leader", `"not yet counted"`, "named, never refused", "still another reader")
+		"ahead or behind", "90% Wilson range (z = 1.645)", "close", "early", "10 counted", "5 pull requests",
+		"neither ever leads", "retired", "no leader", `"not yet counted"`, "named, never refused", "still another reader")
 	for _, want := range facts {
 		if !strings.Contains(help, want) {
 			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)
 		}
 	}
-	// Facts that hold only together: the sentence of the help that holds the
-	// first of each holds the rest.
+	// Facts that hold only together: some one sentence of the help holds the
+	// whole of each group.
 	for _, together := range [][]string{
 		{"first run's model", "own family", "reader's model's maker", "saasy's list of models", "other families", "other maker", "never assessed"},
 		{"cause is known", "recall", "unique finds"},
-		{"round is grade", "no reader's metric"},
+		{"round is comparison", "no reader's metric"},
 		{"false findings need", "outcomes yes on every read of the pull request", "a cause on every finding of the read"},
 		{"core percentages", RecallHighToMedium, FalseFindings, "--assess <metric>", "for this run"},
 		{"take work", "active", "tier 1 to 5", "not early"},
 		{"a tie", "more counted", "key's order"},
-		{"every one is early", "best", "leads", "against it is early"},
-		{"fewer than 10 counted", "early", "the row or its leader", "fewer than 5 pull requests", "90% wilson ranges (z = 1.645)", "close", "overlap", "meet at an end", "ahead or behind", "do not"},
-		{"never leads", "inactive or retired", "prints its rows"},
-		{"a retired one", "no leader", "assessed against"},
+		{"all of them are early", "best one the leader", "every assessment set against it comes out early"},
+		{"no entry", "takes work", "at the level", "no leader"},
+		{"the row and its leader", "10 counted", "5 pull requests", "fewer", "early"},
+		{"90% wilson range (z = 1.645)", "side by side"},
+		{"overlap", "meet at an end", "close", "gap between them", "ahead or behind"},
+		{"inactive entries and retired ones", "keep their rows in the print", "assessed", "neither ever leads"},
+		{"a retired one", "not set against a leader", "there is none"},
 		{"own past", `"not yet counted"`},
 	} {
-		if said := sentenceOf(help, together[0]); !holds(said, together[1:]...) {
-			t.Errorf("the help's sentence of %q lacks one of %q: %q", together[0], together[1:], said)
+		if sentenceHolding(help, together...) == "" {
+			t.Errorf("no sentence of the help holds all of %q", together)
 		}
+	}
+	// The tie goes to the larger count before the key's order, as the help
+	// says it.
+	if tie := sentenceHolding(help, "a tie", "more counted", "key's order"); strings.Index(tie, "more counted") > strings.Index(tie, "key's order") {
+		t.Errorf("the help's tie names the key's order before the larger count: %q", tie)
 	}
 	for _, gone := range []string{"counted once they held 5", "in its window by outcome", "is refused, naming its row", "and a reader's row whose effort", "never the marks", "not the marks"} {
 		if strings.Contains(help, gone) || strings.Contains(cmd.Short, gone) {
 			t.Errorf("the help still says %q:\n%s", gone, cmd.Long)
 		}
 	}
-	if usage := cmd.Flags().Lookup("assess").Usage; !holds(usage, Percentages...) {
+	if usage := cmd.Flags().Lookup("assess").Usage; !holds(usage, append(slices.Clone(Percentages), BuilderPercentages...)...) {
 		t.Errorf("--assess's usage: %q", usage)
 	}
 }

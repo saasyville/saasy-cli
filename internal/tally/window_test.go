@@ -2,7 +2,6 @@ package tally
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +14,7 @@ import (
 )
 
 // tallied is the tally of r's entries over an index holding runs, with the
-// readers' tables given.
+// readers' tables given, under a charter of no Builder and no batch.
 func tallied(t *testing.T, r *charter.Roster, tables *Tables, runs ...*ticket.RunRecord) []Entry {
 	t.Helper()
 	conn, err := indexOf(t, runs...).Conn(t.Context())
@@ -23,7 +22,7 @@ func tallied(t *testing.T, r *charter.Roster, tables *Tables, runs ...*ticket.Ru
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	entries, err := Tally(t.Context(), conn, "p", r, tables)
+	entries, err := Tally(t.Context(), conn, "p", &charter.Charter{Roster: r}, tables)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,12 +105,12 @@ func TestTheEntriesPrintByRoleThenKeyAndAnArchitectsCountsNothing(t *testing.T) 
 	}
 }
 
-// A Builder entry's window, from a since of 2026-10-01, holds a pull request
-// whose first run started at the window's first second, and not one whose
-// first run started a second before it, though its later run is in the
-// window. A reader has no window: its reads and findings dated that day, the
-// day before, and at a time that is the day before in UTC all count.
-func TestAWindowOpensOnItsSinceDayInUTC(t *testing.T) {
+// No entry has a window from its since, 2026-10-01: a Builder's builds whose
+// first run started at that day's first second, and a second before it, its
+// later run on the day, both count, each at its level; and a reader's reads
+// and findings dated that day, the day before, and at a time that is the day
+// before in UTC all count.
+func TestNoEntryHasAWindowFromItsSince(t *testing.T) {
 	reads := "pr,reader,effort,date,held_h,held_mh,held_m,risk_level\n" +
 		"1,astra,max,2026-10-01,1,0,0,3\n" +
 		"2,astra,max,2026-09-30,0,10,0,3\n" +
@@ -126,16 +125,16 @@ func TestAWindowOpensOnItsSinceDayInUTC(t *testing.T) {
 	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != 3 || found(r.Levels[0].Findings) != "fixed high 1, fixed low 1" {
 		t.Errorf("Astra's summary: %+v", r)
 	}
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || p.Merged != 1 || p.CostUSD != 1 || len(p.LeftOut) != 0 {
-		t.Errorf("Opus's pull requests: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 2 || r.Merged != 2 || r.CostUSD != 3 || len(entry(t, entries, opus).Builder.LeftOut) != 0 {
+		t.Errorf("Opus's builds: %+v", r)
 	}
 }
 
-// A Builder's entry at tier 4 judges a pull request by its first run's level,
-// else by its pr_level: a merged one at level 4 counts; at level 5 it is left
-// out, named above its entry's tier; at level 0 with a pr_level of 5 left out
-// and named; at level 0 with a pr_level of 4 counted; and at level 4 with a
-// later run's pr_level of 5 counted.
+// A Builder's entry at tier 4 counts a build at its first run's level, else
+// at its pr_level, one above its tier among them, none left out: a merged one
+// at level 4 at 4; at level 5 at 5; at level 0 with a pr_level of 5 at 5; at
+// level 0 with a pr_level of 4 at 4; and at level 4 with a later run's
+// pr_level of 5 at 4.
 func TestAPullRequestIsJudgedByItsFirstRunsLevelElseItsPRLevel(t *testing.T) {
 	levels := func(level, prLevel int) func(r *ticket.RunRecord) {
 		return func(r *ticket.RunRecord) { r.Level, r.PRLevel = level, prLevel }
@@ -145,12 +144,11 @@ func TestAPullRequestIsJudgedByItsFirstRunsLevelElseItsPRLevel(t *testing.T) {
 		run(31, 10, 31, "merged", levels(4, 0)), run(32, 11, 32, "merged", levels(5, 0)),
 		run(33, 12, 33, "merged", levels(0, 5)), run(34, 13, 34, "merged", levels(0, 4)),
 		first, run(135, 15, 35, "merged", func(r *ticket.RunRecord) { roundOf(first)(r); r.Level, r.PRLevel = 4, 5 }))
-	p := entry(t, entries, opus).Pulls
-	if p == nil || p.Results != 3 || p.Merged != 3 {
-		t.Errorf("Opus's pull requests: %+v", p)
+	if at4, at5 := newWork(t, entries, opus, 4), newWork(t, entries, opus, 5); at4.Builds != 3 || at4.Merged != 3 || at5.Builds != 2 || at5.Merged != 2 {
+		t.Errorf("Opus's builds at 4 and 5: %+v, %+v", at4, at5)
 	}
-	if want := []string{"pull request 32 (ex-0000020): above its entry's tier", "pull request 33 (ex-0000021): above its entry's tier"}; p == nil || !slices.Equal(p.LeftOut, want) {
-		t.Errorf("left out %q; want %q", p.LeftOut, want)
+	if b := entry(t, entries, opus).Builder; len(b.NewWork) != 2 || len(b.LeftOut) != 0 {
+		t.Errorf("Opus's builds: %+v", b)
 	}
 }
 
@@ -164,12 +162,13 @@ func TestAShadowUnfinishedIsNamedOnlyForItsSkewAndAnyLevelCounts(t *testing.T) {
 		shadowOf(141, real41, inProgress),
 		shadowOf(142, real42, func(r *ticket.RunRecord) { inProgress(r); r.TicketVersion = 3 }),
 		shadowOf(143, real43, func(r *ticket.RunRecord) { r.Level = 5 }))
-	s := entry(t, entries, opus).Shadows
-	if s == nil || s.Results != 1 || s.CostUSD != 1 || len(s.Unknown) != 0 {
-		t.Errorf("Opus's shadows: %+v", s)
+	b := entry(t, entries, opus).Builder
+	if len(b.Tries) != 1 || b.Tries[0].Level != 5 || b.Tries[0].Results != 1 || b.Tries[0].CostUSD != 1 || len(b.Unknown) != 0 {
+		t.Errorf("Opus's shadow tries: %+v", b.Tries)
 	}
-	if s == nil || len(s.LeftOut) != 1 || !strings.Contains(s.LeftOut[0], "000000000142 (ex-000002a): skewed by ticket_version") {
-		t.Errorf("Opus's shadows left out: %q", s.LeftOut)
+	if len(b.LeftOut) != 1 || !strings.Contains(b.LeftOut[0], "000000000142 (ex-000002a): skewed by ticket_version") ||
+		!slices.Equal(notedOf(b.notes), []noted{noteSkewedTry}) || !strings.HasSuffix(b.notes[0].try.id, "000000000142") || b.notes[0].try.skewedBy != "ticket_version" {
+		t.Errorf("Opus's shadow tries left out: %q, noted %+v", b.LeftOut, b.notes)
 	}
 	if text := printed(entries); strings.Contains(text, "000000000141") {
 		t.Errorf("the shadow in progress is named:\n%s", text)
@@ -178,22 +177,35 @@ func TestAShadowUnfinishedIsNamedOnlyForItsSkewAndAnyLevelCounts(t *testing.T) {
 
 // A finished shadow result with no gate check counts, with no gate pass; one
 // with no count of behaviour lines counts, and is the one said to hold none;
-// and the shadows' JSON holds no held findings.
+// and the shadow tries' JSON holds no held findings.
 func TestAShadowWithNoGateOrNoLinesCountsAndHoldsNoFindings(t *testing.T) {
 	real51, real52 := run(51, 10, 51, "merged", nil), run(52, 11, 52, "merged", nil)
 	entries := tallied(t, roster(t), &Tables{}, real51, real52,
 		shadowOf(151, real51, func(r *ticket.RunRecord) { r.Gate = []ticket.GateResult{} }),
 		shadowOf(152, real52, func(r *ticket.RunRecord) { r.BehaviourLines = nil }))
-	s := entry(t, entries, opus).Shadows
-	if s == nil || s.Results != 2 || s.GatePasses != 1 || s.BehaviourLines != 10 || s.NoBehaviourLines != 1 || len(s.LeftOut) != 0 {
-		t.Errorf("Opus's shadows: %+v", s)
+	b := entry(t, entries, opus).Builder
+	if len(b.Tries) != 1 || len(b.LeftOut) != 0 {
+		t.Fatalf("Opus's shadow tries: %+v", b)
+	}
+	s := b.Tries[0]
+	if s.Results != 2 || s.Percentages[ShadowGatePasses].Count != 1 || s.BehaviourLines != 10 || s.NoBehaviourLines != 1 {
+		t.Errorf("Opus's shadow tries: %+v", s)
 	}
 	raw, err := json.Marshal(s)
-	if err != nil || strings.Contains(string(raw), "held") || !strings.Contains(string(raw), `"gate_passes":1`) {
-		t.Errorf("the shadows' JSON: %s, %v", raw, err)
+	if err != nil || strings.Contains(string(raw), "held") || !strings.Contains(string(raw), `"`+ShadowGatePasses+`":{"count":1,"of":2,`) {
+		t.Errorf("the shadow tries' JSON: %s, %v", raw, err)
 	}
-	if text := printed(entries); !strings.Contains(text, "shadows        2: 1 gate passes; $2.00, 60.0 min, 10 behaviour lines (1 with no count)") {
-		t.Errorf("the shadows, printed:\n%s", text)
+	tries := blockOf(printed(entries), "level 3, shadow tries")
+	for line, facts := range map[string][]string{
+		"results":        {"2 shadow tries"},
+		ShadowGatePasses: {"1 of 2 (50.0%)"},
+		"cost":           {"$2.00"},
+		"minutes":        {"60.0"},
+		"behaviour":      {"behaviour lines 10", "1 shadow try with no count left out"},
+	} {
+		if !holds(lineOf(tries, line), facts...) {
+			t.Errorf("the shadow tries' %s, printed:\n%s", line, tries)
+		}
 	}
 }
 
@@ -201,8 +213,8 @@ func TestAShadowWithNoGateOrNoLinesCountsAndHoldsNoFindings(t *testing.T) {
 // no move: its reads holding 4 highs, medium-highs, and mediums between them,
 // and holding 5, each print their reads at their level with no word of a
 // start, a held count, a window, a result, or a move, in the text or in
-// JSON, one before its since among them; the Builder's entry beside it prints
-// its count and its moves as before.
+// JSON, one before its since among them, the outcome held its findings' alone;
+// the Builder's entry beside it prints no count toward a move and no move.
 func TestAReaderPrintsNoStartAtFiveHeldNoWindowAndNoMove(t *testing.T) {
 	const head = "pr,reader,effort,date,held_h,held_mh,held_m,risk_level\n"
 	held4 := head + "1,astra,max,2026-10-11,2,0,0,3\n2,astra,max,2026-10-12,0,1,0,3\n3,astra,max,2026-09-13,0,0,1,3\n"
@@ -213,51 +225,67 @@ func TestAReaderPrintsNoStartAtFiveHeldNoWindowAndNoMove(t *testing.T) {
 		}
 		text := printed(entries)
 		block, _, _ := strings.Cut(text[strings.Index(text, "\n"+astra+"  "):], "\n\n")
-		for _, word := range []string{"held", "start", "window", "result", "move", " met "} {
+		rows, outcomes, _ := strings.Cut(block, "\n  outcomes ")
+		if strings.Contains(rows, "held") {
+			t.Errorf("Astra's %d reads print held:\n%s", n, block)
+		}
+		for _, word := range []string{"start", "window", "result", "move", " met "} {
 			if strings.Contains(block, word) {
 				t.Errorf("Astra's %d reads print %q:\n%s", n, word, block)
 			}
 		}
+		if line := lineOf(outcomes, "held "); !strings.HasPrefix(words(line), "held 0 high, ") || strings.Count(outcomes, "held") != 1 {
+			t.Errorf("Astra's %d reads print held but as an outcome: %q\n%s", n, line, block)
+		}
 		raw, err := json.Marshal(entry(t, entries, astra))
-		for _, key := range []string{`"held"`, `"started"`, `"results"`, `"moves"`, `"reads_with_outcomes"`} {
+		for _, key := range []string{`"started"`, `"results"`, `"moves"`, `"reads_with_outcomes"`} {
 			if err != nil || strings.Contains(string(raw), key) {
 				t.Errorf("Astra's %d reads in JSON hold %s: %s, %v", n, key, raw, err)
 			}
 		}
-		if !strings.Contains(words(text), "count 1 results: 1 of 10 for a move into tier 5; 1 of 5 for a move into tier 3 shadows") {
-			t.Errorf("Opus's Builder's count and moves:\n%s", text)
+		if strings.Count(string(raw), `"held"`) != 1 || !strings.Contains(string(raw), `"held":{"high":0,`) {
+			t.Errorf("Astra's %d reads in JSON hold held but as an outcome: %s", n, raw)
+		}
+		builder, _, _ := strings.Cut(text[strings.Index(text, "\n"+opus+"  "):], "\n\n")
+		for _, word := range []string{"move", " met ", "results:"} {
+			if strings.Contains(builder, word) {
+				t.Errorf("Opus's Builder prints %q:\n%s", word, builder)
+			}
 		}
 	}
 }
 
-// The moves an entry's tier offers, each with its need: tier 1 one, into 2
-// at 5; tier 3 into 4 and into 2, each at 5; tier 4 into 5 at 10 and into 3
-// at 5; a candidate at tier 1 into 2 alone. 5 results meet a move of 5 and 4
-// do not; 10 meet the move into 5 and 9 do not.
-func TestTheMovesATierOffersAndWhenEachIsMet(t *testing.T) {
-	for _, tc := range []struct {
-		tier, results int
-		candidate     bool
-		want          []Move
-	}{
-		{1, 4, false, []Move{{Into: 2, Need: 5, Met: false}}},
-		{1, 5, false, []Move{{Into: 2, Need: 5, Met: true}}},
-		{3, 4, false, []Move{{Into: 4, Need: 5, Met: false}, {Into: 2, Need: 5, Met: false}}},
-		{3, 5, false, []Move{{Into: 4, Need: 5, Met: true}, {Into: 2, Need: 5, Met: true}}},
-		{4, 9, false, []Move{{Into: 5, Need: 10, Met: false}, {Into: 3, Need: 5, Met: true}}},
-		{4, 10, false, []Move{{Into: 5, Need: 10, Met: true}, {Into: 3, Need: 5, Met: true}}},
-		{1, 5, true, []Move{{Into: 2, Need: 5, Met: true}}},
-		{4, 9, true, []Move{{Into: 5, Need: 10, Met: false}}},
-	} {
-		if got := moves(tc.tier, tc.results, tc.candidate); !slices.Equal(got, tc.want) {
-			t.Errorf("tier %d, %d results, candidate %v: %v; want %v", tc.tier, tc.results, tc.candidate, got, tc.want)
+// The tally prints no move: a Builder entry at tier 4 with 10 builds of new
+// work at level 3, and 10 shadow tries, prints its rows with no count toward
+// a move, no move, and no line saying one is met, in the text and in JSON.
+func TestTheTallyPrintsNoMoveNorAMetLine(t *testing.T) {
+	var runs []*ticket.RunRecord
+	for n := 1; n <= 10; n++ {
+		real := run(n, 10+n, n, "merged", nil)
+		runs = append(runs, real, shadowOf(100+n, real, nil))
+	}
+	entries := tallied(t, roster(t), &Tables{}, runs...)
+	b := entry(t, entries, opus).Builder
+	if newWork(t, entries, opus, 3).Builds != 10 || len(b.Tries) != 1 || b.Tries[0].Results != 10 {
+		t.Fatalf("Opus's builds and shadow tries: %+v", b)
+	}
+	text := printed(entries)
+	raw, err := json.Marshal(entries)
+	for _, word := range []string{"move", " met ", "met for", "results:", "into tier"} {
+		if strings.Contains(text, word) {
+			t.Errorf("the tally prints %q:\n%s", word, text)
+		}
+	}
+	for _, key := range []string{`"moves"`, `"met"`, `"need"`, `"into"`} {
+		if err != nil || strings.Contains(string(raw), key) {
+			t.Errorf("the JSON holds %s: %s, %v", key, raw, err)
 		}
 	}
 }
 
 // A merged pull request every run of which the retry table sends again, so
-// that it has no first try, is still a result of its entry, with no
-// first-try gate pass: the tally's own count, not the index's view.
+// that it has no first try, is still a build of its entry, its gate not passed
+// first try: the tally's own count, not the index's view.
 func TestAPullRequestWithNoFirstTryIsStillAResult(t *testing.T) {
 	interrupted := func(r *ticket.RunRecord) {
 		failedAt(r, saasyrun.StageSession, ticket.SessionInterrupt, ticket.CauseInterrupt)
@@ -274,13 +302,12 @@ func TestAPullRequestWithNoFirstTryIsStillAResult(t *testing.T) {
 		}
 	}
 	entries := tallied(t, roster(t), &Tables{}, first, merged)
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || p.Merged != 1 || p.FirstTries != 0 || len(p.LeftOut) != 0 {
-		t.Errorf("Opus's pull requests: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 1 || r.Merged != 1 || r.Percentages[GateFirstTry].Count != 0 || r.Percentages[GateFirstTry].Of != 1 || r.FixRounds != 0 || r.FixRoundsOver != 1 ||
+		len(entry(t, entries, opus).Builder.LeftOut) != 0 {
+		t.Errorf("Opus's builds: %+v", r)
 	}
-	if text := printed(entries); !strings.Contains(text, "pull requests  1 (1 merged, 0 closed): 0 fix rounds over 1 of 1 pull requests, 0 first-try gate passes") {
-		t.Errorf("Opus's pull requests, printed:\n%s", text)
-	}
-	if fmt.Sprint(entry(t, entries, opus).Pulls.Moves) != "[{5 10 false} {3 5 false}]" {
-		t.Errorf("Opus's moves: %v", entry(t, entries, opus).Pulls.Moves)
+	if text := printed(entries); !strings.Contains(text, "builds         1 build (1 merged, 0 closed)\n") || !strings.Contains(text, "gate-first-try 0 of 1 (0.0%); none left out, counted from 2026-10-20") ||
+		!holds(lineOf(text, "fix rounds"), "fix rounds 0 over 1 build", "none left out") {
+		t.Errorf("Opus's builds, printed:\n%s", text)
 	}
 }

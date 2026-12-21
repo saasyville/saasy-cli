@@ -167,7 +167,10 @@ func (ps pulls) unmatchedName(rel string, line int, repo string, pr int, so stri
 // pull requests of its number stays: it marks none and holds its finding for
 // none, and counts for its reader as a row of a number no pull request has
 // does, and a finding's earlier name no longer says it is held still. A
-// read's other earlier names stay, as none says what it marks.
+// read's other earlier names stay, as none says what it marks. A check and a
+// comparison that gives a pr are matched the same way: one that gives no repo
+// for a shared number is taken out, and one whose repo matches none stays, a
+// check of no build and a shadow of no lead, each named.
 func (t *Tables) match(ps pulls) {
 	for _, m := range t.marking {
 		switch {
@@ -208,22 +211,31 @@ func (t *Tables) match(ps pulls) {
 		findings = append(findings, f)
 	}
 	t.Findings = findings
+	t.matchBuilders(ps)
 }
 
-// marks are the outcomes marks of reads.csv's rows by the address of the
-// pull request each is matched to: yes where every row of it carries yes. A
-// row matched to none marks nothing.
-func (t *Tables) marks(ps pulls) map[string]bool {
-	marks := map[string]bool{}
-	for pr, yes := range t.Marked {
-		if at := ps.address("", pr); at != "" {
-			mark(marks, at, yes)
+// matchBuilders is match for the checks and the comparisons, after the reads
+// and the findings, in that order.
+func (t *Tables) matchBuilders(ps pulls) {
+	t.Checks = slices.DeleteFunc(t.Checks, func(c Check) bool {
+		switch {
+		case ps.shared(c.Repo, c.PR):
+			t.LeftOut = append(t.LeftOut, ps.sharedName(ChecksFile, c.Line, c.PR))
+			return true
+		case ps.unmatched(c.Repo, c.PR):
+			t.LeftOut = append(t.LeftOut, ps.unmatchedName(ChecksFile, c.Line, c.Repo, c.PR, "the check is of no build"))
 		}
-	}
-	for in, yes := range t.MarkedIn {
-		if at := ps.address(in.Repo, in.PR); at != "" {
-			mark(marks, at, yes)
+		return false
+	})
+	t.Comparisons = slices.DeleteFunc(t.Comparisons, func(c Comparison) bool {
+		switch {
+		case c.PR == 0:
+		case ps.shared(c.Repo, c.PR):
+			t.LeftOut = append(t.LeftOut, ps.sharedName(ComparisonsFile, c.Line, c.PR))
+			return true
+		case ps.unmatched(c.Repo, c.PR):
+			t.LeftOut = append(t.LeftOut, ps.unmatchedName(ComparisonsFile, c.Line, c.Repo, c.PR, "its shadow has no lead"))
 		}
-	}
-	return marks
+		return false
+	})
 }

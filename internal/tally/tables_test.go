@@ -165,7 +165,7 @@ func TestAFindingsTableMissingOrUnparsedIsRefused(t *testing.T) {
 // exist, a read whose held_h is -1 or whose held_mh is x, a finding of a
 // grade none of the five; a read of pull request 0 changes no pull request's
 // mark, and a read left out that lacks outcomes yes leaves its pull
-// request's medium-lows and lows not recorded.
+// request's build out of its held findings, as incomplete.
 func TestARowLeftOutIsNamedAndStillMarksItsPullRequest(t *testing.T) {
 	reads := readsHead +
 		"1,astra,max,2026-02-30,1,0,0,yes\n" +
@@ -174,7 +174,7 @@ func TestARowLeftOutIsNamedAndStillMarksItsPullRequest(t *testing.T) {
 		"0,astra,max,2026-10-14,1,0,0,\n" +
 		"5,astra,max,2026-10-15,1,0,0,yes\n"
 	leftOut := "5,astra,max,2026-10-31T25:00:00Z,0,0,0,\n"
-	findings := "pr,finding,grade\n1,a grade of its own,critical\n5,a low of 5,low\n"
+	findings := "pr,round,finding,grade\n1,1,a grade of its own,critical\n5,1,a low of 5,low\n"
 	tables := tablesOf(t, reads+leftOut, findings)
 	if want := []string{
 		ReadsFile + ` row 2: date "2026-02-30" is no day`,
@@ -190,13 +190,13 @@ func TestARowLeftOutIsNamedAndStillMarksItsPullRequest(t *testing.T) {
 		t.Errorf("the reads %+v, the marks %v", tables.Reads, tables.Marked)
 	}
 	merged := run(5, 10, 5, "merged", nil)
-	if p := entry(t, tallied(t, roster(t), tables, merged), opus).Pulls; p == nil || p.Held["low"] != 0 || p.Held[NotRecorded] != 1 {
-		t.Errorf("pull request 5 with a read left out that lacks outcomes yes: %+v", p)
+	if r := newWork(t, tallied(t, roster(t), tables, merged), opus, 3); heldSaid(r) != "0 0 0 0 0, 1 left out" {
+		t.Errorf("pull request 5 with a read left out that lacks outcomes yes: %+v", r)
 	}
 	// Without that row, pull request 5's every read carries outcomes yes.
 	tables = tablesOf(t, reads, findings)
-	if p := entry(t, tallied(t, roster(t), tables, merged), opus).Pulls; p == nil || p.Held["low"] != 1 || p.Held[NotRecorded] != 0 {
-		t.Errorf("pull request 5 with its one read marked: %+v", p)
+	if r := newWork(t, tallied(t, roster(t), tables, merged), opus, 3); heldSaid(r) != "0 0 0 0 1, 0 left out" {
+		t.Errorf("pull request 5 with its one read marked: %+v", r)
 	}
 }
 

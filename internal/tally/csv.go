@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -16,12 +17,16 @@ import (
 	"github.com/saasyville/saasy-cli/internal/safefs"
 )
 
-// The readers' rows, until the Inspector writes records of its own: the
-// studio's hand-kept tables, read from its folder as they stand, uncommitted
-// rows among them, at their paths in the studio's layout.
+// The readers' rows, and the Chief's checks and the shadows' comparisons,
+// until the records hold them: the studio's hand-kept tables, read from its
+// folder as they stand, uncommitted rows among them, at their paths in the
+// studio's layout. The first two are needed; the last two, missing, read as
+// empty.
 const (
-	ReadsFile    = config.StudioReadsFile
-	FindingsFile = config.StudioFindingsFile
+	ReadsFile       = config.StudioReadsFile
+	FindingsFile    = config.StudioFindingsFile
+	ChecksFile      = config.StudioChecksFile
+	ComparisonsFile = config.StudioComparisonsFile
 )
 
 // maxTable bounds one table read.
@@ -52,14 +57,49 @@ var unplaced = []string{"", "session"}
 // Severities are a finding's grades, highest first.
 var Severities = []string{"high", "medium-high", "medium", "medium-low", "low"}
 
-// Outcomes are how a finding was answered: fixed, backlog, and dropped are
-// held, and so is an empty outcome, every row written before outcomes were
-// (heldOutcomes); wrong and intentional are not, and are left out of every
-// held count.
+// Outcomes are how a finding was answered: fixed, backlog, dropped, and held,
+// a shadow's finding the check bears out, are held, and so is an empty
+// outcome, every row written before outcomes were (heldOutcomes); wrong and
+// intentional are not, and are left out of every held count.
 var (
-	Outcomes     = []string{"fixed", "backlog", "dropped", "wrong", "intentional"}
-	heldOutcomes = []string{"", "fixed", "backlog", "dropped"}
+	Outcomes     = []string{"fixed", "backlog", "dropped", "held", "wrong", "intentional"}
+	heldOutcomes = []string{"", "fixed", "backlog", "dropped", "held"}
 )
+
+// CheckResult is a run of the Chief's check's result, read once from
+// chief-checks.csv's result cell (checkResults): CheckNone where the ticket
+// holds no check. Its zero value is no result, a build with no round 1 row or
+// with rows that disagree, whose check is unknown.
+type CheckResult int
+
+const (
+	CheckPassed CheckResult = iota + 1
+	CheckFailed
+	CheckSkipped
+	CheckNone
+)
+
+// CheckResults are the results' words as chief-checks.csv writes them, in the
+// order a row left out names them; checkResults the results by them.
+var (
+	CheckResults = []string{"passed", "failed", "skipped", "none"}
+	checkResults = map[string]CheckResult{"passed": CheckPassed, "failed": CheckFailed, "skipped": CheckSkipped, "none": CheckNone}
+)
+
+// String is the result's word, "" for none.
+func (r CheckResult) String() string {
+	if r < CheckPassed || int(r) > len(CheckResults) {
+		return ""
+	}
+	return CheckResults[r-1]
+}
+
+// clean reports whether the result lets a build be a clean first build:
+// passed, or none where the ticket holds no check.
+func (r CheckResult) clean() bool { return r == CheckPassed || r == CheckNone }
+
+// noBuilder is the word missed_by writes where no build is at fault.
+const noBuilder = "none"
 
 // The tables' columns the tally reads, by name, as the studio keeps them: a
 // read's day, pull request, reader and effort, and its held highs,
@@ -67,18 +107,26 @@ var (
 // request, text, and grade. A table without the others it reads reads as
 // before, each cell of them empty: either table's repo, the repository its
 // pull request is of, which a project of more than one repository needs, as
-// each numbers its pull requests from 1, and round, 1, 2, and on, or grade
-// for a finding a grade added; a read's outcomes, yes where its findings at
-// every grade were written with their outcomes, and risk_level, its pull
-// request's level; a finding's reader, effort, found, yes where that reader
-// found it, outcome, date, its read's day, cause, why it was there,
-// traced_to, the pull request an earlier-code finding is traced to, and
-// run_only, yes where it could only show when the code ran; and a read's
-// batch, the from of the reader batch it was read under, with its read_kind
-// and round, which that batch judges it by (BatchMark).
+// each numbers its pull requests from 1, and round, 1, 2, and on, or
+// comparison for a finding a shadow's comparison added; a read's outcomes, yes
+// where its findings at every grade were written with their outcomes, and
+// risk_level, its pull request's level; a finding's reader, effort, found, yes
+// where that reader found it, outcome, date, its read's day, cause, why it was
+// there, traced_to, the pull request an earlier-code finding is traced to,
+// run_only, yes where it could only show when the code ran, missed_by, the
+// Builders whose builds it counts against, and likelihood, read and counted
+// nowhere yet; and a read's batch, the from of the reader batch it was read
+// under, with its read_kind and round, which that batch judges it by
+// (BatchMark), read_kind also set against the records' fix. A check's pull
+// request, round, and result, its repo and date where they stand; a
+// comparison's ticket, lead pull request, level, the shadow's Builder, and the
+// Builder its comparer preferred, its others (comparisonColumns) where they
+// stand.
 var (
-	readColumns    = []string{"pr", "reader", "effort", "date", "held_h", "held_mh", "held_m"}
-	findingColumns = []string{"pr", "finding", "grade"}
+	readColumns       = []string{"pr", "reader", "effort", "date", "held_h", "held_mh", "held_m"}
+	findingColumns    = []string{"pr", "finding", "grade"}
+	checkColumns      = []string{"pr", "round", "result"}
+	comparisonColumns = []string{"ticket", "pr", "level", "builder", "preferred"}
 )
 
 // byOutcomeAlone ends the words of a finding left out of its reader's
@@ -125,33 +173,77 @@ type BatchMark struct {
 // reader's findings by outcome and grade: found by it, with an outcome, a
 // day, and a reader's name and an effort that place it in an entry (Key).
 // Day is its date's day, the studio's own (studioDay), "" where it is no day.
-// Repo is as a Read's, and Round and TracedTo are as written; RunOnly is
-// whether its run_only is yes. cause is its cause cell's (causeOf), and
-// graded whether its round is grade, a finding a grade added, which counts in
-// no reader's summary. uncounted is why a row found with an outcome is not
-// Counted, "" for none, and unmatched whether Tally found its repo the
-// repository of none of the project's pull requests of its number.
+// Repo is as a Read's, and Round, TracedTo, and Likelihood are as written;
+// RunOnly is whether its run_only is yes. MissedBy are the Builders its
+// missed_by names, by their names in the charter, none where it is none or
+// empty, and missedWritten whether it writes one, none among them: a row
+// written before the column writes none. cause is its cause cell's (causeOf),
+// and compared whether its round is comparison, a finding a shadow's
+// comparison added or wrote again, which counts in no reader's summary and is
+// named for none of a reader's reasons. uncounted is why a row found with an
+// outcome is not Counted, "" for none, and unmatched whether Tally found its
+// repo the repository of none of the project's pull requests of its number.
 type Finding struct {
+	Line          int
+	PR            int
+	Repo          string
+	Round         string
+	Finding       string
+	Grade         string
+	Outcome       string
+	Held          bool
+	Reader        string
+	Effort        string
+	Found         bool
+	TracedTo      string
+	RunOnly       bool
+	MissedBy      []string
+	Likelihood    string
+	Counted       bool
+	Key           config.Key
+	Day           string
+	cause         cause
+	compared      bool
+	missedWritten bool
+	uncounted     string
+	unmatched     bool
+}
+
+// Check is one row of chief-checks.csv: a run of the Chief's check of a pull
+// request's round, Result its result, Day its date's day as the studio writes
+// one, "" where it is none.
+type Check struct {
+	Line   int
+	PR     int
+	Repo   string
+	Round  string
+	Result CheckResult
+	Day    string
+}
+
+// Comparison is one row of comparisons.csv: one comparer's call, in one
+// order, on the shadow of Ticket by Builder beside its lead, the pull request
+// PR and Repo name, PR 0 where the row gives none, at Level, the lead's run's
+// at its claim; or, with no Comparer, a shadow not compared. Shadow is its
+// last run's ID's first eight characters, "" for one owed and never started;
+// Preferred the Builder the comparer prefers, or both; Day its date's day as
+// the studio writes one, "" where it is none. The rest are as written.
+type Comparison struct {
 	Line      int
+	Ticket    string
 	PR        int
 	Repo      string
-	Round     string
-	Finding   string
-	Grade     string
-	Outcome   string
-	Held      bool
-	Reader    string
+	Level     int
+	Builder   string
+	Preferred string
+	Shadow    string
+	Batch     string
+	Comparer  string
 	Effort    string
-	Found     bool
-	TracedTo  string
-	RunOnly   bool
-	Counted   bool
-	Key       config.Key
+	Provider  string
+	First     string
 	Day       string
-	cause     cause
-	graded    bool
-	uncounted string
-	unmatched bool
+	Notes     string
 }
 
 // byOutcome ends the finding's words where it is left out of its reader's
@@ -170,39 +262,48 @@ func (f Finding) uncountedName() string {
 	return fmt.Sprintf("%s row %d: %s, %s", FindingsFile, f.Line, f.uncounted, f.byOutcome())
 }
 
-// Tables are the two tables read: the rows loaded, and each row that does not
-// count whole, by its file and line and why (Report.LeftOut). Marked holds
-// each pull request's number a row of reads.csv that gives no repo reads, a
-// row left out of the counts among them, and whether every one of those rows
-// carries outcomes yes, and MarkedIn the same of the rows that give one, by
-// their repo and number.
+// Tables are the four tables read: the rows loaded, and each row that does
+// not count whole, by its file and line and why (Report.LeftOut); Missing says
+// each of the two that may be missing that is, which reads as empty
+// (Report.Missing). Marked holds each pull request's number a row of
+// reads.csv that gives no repo reads, a row left out of the counts among them,
+// and whether every one of those rows carries outcomes yes, and MarkedIn the
+// same of the rows that give one, by their repo and number: the tests read the
+// marks there, and no count does, each count reading a pull request's mark
+// from readers, by the pull request each is matched to (readingOf).
 // marking are the rows Marked and MarkedIn are of, each by its line, its
 // repo, and its number: Tally names each that gives no repo where its number
 // is more than one repository's, taking the number out of Marked, and each
 // whose repo matches none (Tables.match). readers are the same rows, kept
 // apart from Reads, which the reader batches count: each the other reader of
 // its pull request's reads of its round, whatever leaves it out of its own
-// counts. Summary is what Tally's readers' summary says beside its entries.
+// counts, and each giving its pull request's outcomes mark and level, and a
+// build's round 1 read_kind. Summary is what Tally's readers' summary says
+// beside its entries, and Builders what its Builders' summary says.
 type Tables struct {
-	Reads    []Read
-	Findings []Finding
-	Marked   map[int]bool
-	MarkedIn map[RepoPR]bool
-	LeftOut  []string
-	Summary  ReadersReport
-	marking  []marker
-	readers  []readRow
+	Reads       []Read
+	Findings    []Finding
+	Checks      []Check
+	Comparisons []Comparison
+	Marked      map[int]bool
+	MarkedIn    map[RepoPR]bool
+	LeftOut     []string
+	Missing     []string
+	Summary     ReadersReport
+	Builders    BuildersReport
+	marking     []marker
+	readers     []readRow
 }
 
 // readRow is a row of reads.csv whose pr is a positive number, counted for
 // its reader or left out of its own counts: its line, pull request, round,
-// reader's name, and effort as written, its risk_level as a level, 0 for
-// none, and whether it carries outcomes yes.
+// reader's name, effort, and read_kind as written, its risk_level as a level,
+// 0 for none, and whether it carries outcomes yes.
 type readRow struct {
-	line, pr                    int
-	repo, round, reader, effort string
-	level                       int
-	outcomes                    bool
+	line, pr                          int
+	repo, round, reader, effort, kind string
+	level                             int
+	outcomes                          bool
 }
 
 // RepoPR is a pull request as a row names it with its repo: the repository's
@@ -240,6 +341,36 @@ func table(root *os.Root, rel string, need []string) ([]map[string]string, error
 	if err != nil {
 		return nil, fmt.Errorf("the studio's %s: %w", rel, err)
 	}
+	return parseTable(raw, rel, need)
+}
+
+// optionalTable is table for one of the tables that may be missing: missing
+// is true, and no row read, where it is not in the studio; any other refusal
+// of its guards refuses it as table does.
+func optionalTable(root *os.Root, rel string, need []string) (rows []map[string]string, missing bool, err error) {
+	raw, err := safefs.ReadIn(root, rel, maxTable)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, true, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("the studio's %s: %w", rel, err)
+	}
+	rows, err = parseTable(raw, rel, need)
+	return rows, false, err
+}
+
+// missingSaid says what a missing table of rel holds: nothing, and what
+// follows from it.
+func missingSaid(rel string) string {
+	so := "so no build has a check row, and each clean first build is counted as check unknown"
+	if rel == ComparisonsFile {
+		so = "so no shadow is compared"
+	}
+	return fmt.Sprintf("%s is not in the studio, and reads as empty: %s", rel, so)
+}
+
+// parseTable reads the text of the table rel as table does.
+func parseTable(raw []byte, rel string, need []string) ([]map[string]string, error) {
 	cr := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))))
 	cr.FieldsPerRecord = -1
 	header, err := cr.Read()
@@ -289,7 +420,12 @@ func table(root *os.Root, rel string, need []string) ([]map[string]string, error
 // the row's repo matches none, which holds the finding for none
 // (Tables.match). A read not left out whose batch is set keeps what its reader
 // batch judges it by (BatchMark); a row left out keeps its own name, and no
-// batch counts it.
+// batch counts it. A finding of round comparison is named for none of these:
+// it is no reader's. chief-checks.csv and comparisons.csv are read beside
+// them, each missing read as empty and said in Missing: a check whose pr is no
+// positive number or whose result is none of CheckResults, and a comparison
+// whose pr is given and no positive number or whose level is none of 1 to 5,
+// is left out and named.
 func readTables(studio string) (*Tables, error) {
 	root, err := os.OpenRoot(studio)
 	if err != nil {
@@ -304,7 +440,7 @@ func readTables(studio string) (*Tables, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tables{Marked: map[int]bool{}, MarkedIn: map[RepoPR]bool{}}
+	t := &Tables{Marked: map[int]bool{}, MarkedIn: map[RepoPR]bool{}, Missing: []string{}}
 	leave := func(rel string, line int, format string, args ...any) {
 		t.LeftOut = append(t.LeftOut, fmt.Sprintf("%s row %d: %s", rel, line, fmt.Sprintf(format, args...)))
 	}
@@ -322,7 +458,7 @@ func readTables(studio string) (*Tables, error) {
 			// The name of a reader Readers lacks takes the next place in
 			// LeftOut, below, whatever else the row lacks.
 			t.marking = append(t.marking, marker{line: line, pr: pr, repo: repo, reader: row["reader"], unknown: !known, named: len(t.LeftOut)})
-			t.readers = append(t.readers, readRow{line: line, pr: pr, repo: repo, round: row["round"], reader: row["reader"], effort: row["effort"], level: levelOf(row["risk_level"]), outcomes: marked})
+			t.readers = append(t.readers, readRow{line: line, pr: pr, repo: repo, round: row["round"], reader: row["reader"], effort: row["effort"], kind: row["read_kind"], level: levelOf(row["risk_level"]), outcomes: marked})
 		}
 		dated := isDay(row["date"])
 		bad := ""
@@ -366,12 +502,13 @@ func readTables(studio string) (*Tables, error) {
 		default:
 			f := Finding{Line: line, PR: pr, Repo: row["repo"], Round: row["round"], Finding: row["finding"], Grade: grade, Outcome: outcome, Held: contains(heldOutcomes, outcome),
 				Reader: row["reader"], Effort: row["effort"], Found: row["found"] == "yes", TracedTo: row["traced_to"], RunOnly: row["run_only"] == "yes",
-				cause: causeOf(row["cause"]), graded: row["round"] == gradeRound}
+				MissedBy: missedBy(row["missed_by"]), Likelihood: row["likelihood"],
+				cause: causeOf(row["cause"]), compared: row["round"] == comparisonRound, missedWritten: row["missed_by"] != ""}
 			dated := isDay(row["date"])
 			if dated {
 				f.Day = studioDay(row["date"]).String()
 			}
-			if outcome != "" && f.Found {
+			if outcome != "" && f.Found && !f.compared {
 				switch effort := row["effort"]; {
 				case !known:
 					f.uncounted = unknownReader(row["reader"])
@@ -390,7 +527,68 @@ func readTables(studio string) (*Tables, error) {
 			t.Findings = append(t.Findings, f)
 		}
 	}
+	checks, missing, err := optionalTable(root, ChecksFile, checkColumns)
+	if err != nil {
+		return nil, err
+	}
+	if missing {
+		t.Missing = append(t.Missing, missingSaid(ChecksFile))
+	}
+	for i, row := range checks {
+		line := i + 2
+		pr, perr := strconv.Atoi(row["pr"])
+		result, known := checkResults[row["result"]]
+		switch {
+		case perr != nil || pr <= 0:
+			leave(ChecksFile, line, "pr %q is no pull request's number", printable(row["pr"]))
+		case !known:
+			leave(ChecksFile, line, "result %q is none of %s", printable(row["result"]), strings.Join(CheckResults, ", "))
+		default:
+			t.Checks = append(t.Checks, Check{Line: line, PR: pr, Repo: row["repo"], Round: row["round"], Result: result, Day: dayOf(row["date"])})
+		}
+	}
+	comparisons, missing, err := optionalTable(root, ComparisonsFile, comparisonColumns)
+	if err != nil {
+		return nil, err
+	}
+	if missing {
+		t.Missing = append(t.Missing, missingSaid(ComparisonsFile))
+	}
+	for i, row := range comparisons {
+		line := i + 2
+		pr, perr := strconv.Atoi(row["pr"])
+		level := levelOf(row["level"])
+		switch {
+		case row["pr"] != "" && (perr != nil || pr <= 0):
+			leave(ComparisonsFile, line, "pr %q is no pull request's number", printable(row["pr"]))
+		case level == 0:
+			leave(ComparisonsFile, line, "level %q is none of %d to %d", printable(row["level"]), charter.MinThreatLevel, charter.MaxThreatLevel)
+		default:
+			t.Comparisons = append(t.Comparisons, Comparison{Line: line, Ticket: row["ticket"], PR: pr, Repo: row["repo"], Level: level, Builder: row["builder"], Preferred: row["preferred"],
+				Shadow: row["shadow"], Batch: row["batch"], Comparer: row["comparer"], Effort: row["effort"], Provider: row["provider"], First: row["first"], Day: dayOf(row["date"]), Notes: row["notes"]})
+		}
+	}
 	return t, nil
+}
+
+// missedBy are the Builders a missed_by cell names, its names joined by ;
+// each trimmed, none for none or an empty cell.
+func missedBy(cell string) []string {
+	var names []string
+	for _, name := range strings.Split(cell, ";") {
+		if name = strings.TrimSpace(name); name != "" && name != noBuilder {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// dayOf is a table's date as the studio's day, "" where it is none.
+func dayOf(date string) string {
+	if !isDay(date) {
+		return ""
+	}
+	return studioDay(date).String()
 }
 
 // unknownReader says that a row's reader's name is none Readers holds, naming

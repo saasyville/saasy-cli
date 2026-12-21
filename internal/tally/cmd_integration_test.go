@@ -68,10 +68,11 @@ func committed(t *testing.T, dir string, files map[string]string) (vcs.Repo, str
 
 // `saasy tally --studio` brings the records current, and its first lines name
 // the project's records commit and the studio's commit its tables came from,
-// saying which of them hold rows that commit lacks; --json says the same; the
-// reads and the findings with an outcome of an entry the roster lacks are
-// named; it changes no file of the records or the studio; and it refuses a
-// folder that is no repository. The counts are
+// saying which of them hold rows that commit lacks, comparisons.csv among
+// them, and then each table missing from the studio, on a line of its own;
+// --json says the same; the reads and the findings with an outcome of an
+// entry the roster lacks are named; it changes no file of the records or the
+// studio; and it refuses a folder that is no repository. The counts are
 // TestTheTallyCountsEachEntrysReadsAndResults and
 // TestEachFindingsOutcomeIsCountedForItsReader.
 func TestTheTallyNamesTheCommitsItRead(t *testing.T) {
@@ -105,8 +106,9 @@ func TestTheTallyNamesTheCommitsItRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(out, "\n")
-	if len(lines) < 2 || !strings.HasPrefix(lines[0], "records") || !strings.Contains(lines[0], "p at "+records) ||
-		!strings.HasPrefix(lines[1], "studio") || !strings.Contains(lines[1], p.Studio("p")+" at "+studio) || !strings.Contains(lines[1], "rows not in that commit: "+ReadsFile) || strings.Contains(lines[1], FindingsFile) {
+	if len(lines) < 4 || !strings.HasPrefix(lines[0], "records") || !strings.Contains(lines[0], "p at "+records) ||
+		!strings.HasPrefix(lines[1], "studio") || !strings.Contains(lines[1], p.Studio("p")+" at "+studio) || !strings.Contains(lines[1], "rows not in that commit: "+ReadsFile) || strings.Contains(lines[1], FindingsFile) ||
+		lines[2] != "missing        "+missingSaid(ChecksFile) || lines[3] != "missing        "+missingSaid(ComparisonsFile) {
 		t.Errorf("the first lines:\n%s", out)
 	}
 	if !strings.Contains(out, "builder;code;claudecode;claude-fable-5-1;high  tier 5, since 2026-10-29") {
@@ -114,7 +116,8 @@ func TestTheTallyNamesTheCommitsItRead(t *testing.T) {
 	}
 	raw, err := command(true, "tally", "--studio", p.Studio("p"))
 	var rep Report
-	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil || rep.RecordsCommit != records || rep.StudioCommit != studio || strings.Join(rep.Uncommitted, " ") != ReadsFile || len(rep.Entries) == 0 {
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil || rep.RecordsCommit != records || rep.StudioCommit != studio || strings.Join(rep.Uncommitted, " ") != ReadsFile || len(rep.Entries) == 0 ||
+		!slices.Equal(rep.Missing, []string{missingSaid(ChecksFile), missingSaid(ComparisonsFile)}) {
 		t.Errorf("--json: %+v, %v\n%s", rep, err, raw)
 	}
 	// The reads of an entry the roster lacks, Astra's reader here, are named,
@@ -136,6 +139,29 @@ func TestTheTallyNamesTheCommitsItRead(t *testing.T) {
 	}
 	if _, err := command(false, "tally", "--studio", t.TempDir()); err == nil || !strings.Contains(err.Error(), "is no git repository") {
 		t.Errorf("a studio that is no repository: %v", err)
+	}
+	// A comparisons.csv the studio's commit lacks is named on its line, and
+	// is no longer missing.
+	path := filepath.Join(p.Studio("p"), filepath.FromSlash(ComparisonsFile))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("ticket,pr,level,builder,preferred\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = command(false, "tally", "--studio", p.Studio("p"))
+	if lines := strings.Split(out, "\n"); err != nil || len(lines) < 4 || !holds(lines[1], "rows not in that commit: ", ReadsFile, ComparisonsFile) ||
+		lines[2] != "missing        "+missingSaid(ChecksFile) || strings.HasPrefix(lines[3], "missing") {
+		t.Errorf("with comparisons.csv uncommitted, %v:\n%s", err, out)
+	}
+	// So is a chief-checks.csv the studio's commit lacks, which is then no
+	// longer missing either.
+	if err := os.WriteFile(filepath.Join(p.Studio("p"), filepath.FromSlash(ChecksFile)), []byte("pr,round,result\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = command(false, "tally", "--studio", p.Studio("p"))
+	if lines := strings.Split(out, "\n"); err != nil || len(lines) < 3 || !holds(lines[1], "rows not in that commit: ", ReadsFile, ChecksFile, ComparisonsFile) || strings.HasPrefix(lines[2], "missing") {
+		t.Errorf("with chief-checks.csv uncommitted, %v:\n%s", err, out)
 	}
 }
 
@@ -217,7 +243,7 @@ func TestTheTallyCountsTheRecordsAsTheyStandWhereOriginIsOutOfReach(t *testing.T
 	if first, _, _ := strings.Cut(out, "\n"); first != "records        p at "+local {
 		t.Errorf("the records line %q; want the local HEAD %s", first, local)
 	}
-	if !strings.Contains(out, "builder;code;claudecode;claude-fable-5-1;high  tier 5, since 2026-10-29\n  pull requests  0 (0 merged, 0 closed)") {
+	if !strings.Contains(out, "builder;code;claudecode;claude-fable-5-1;high  tier 5, since 2026-10-29\n  no build or shadow at any level") {
 		t.Errorf("the entries were not counted:\n%s", out)
 	}
 	raw, _, err := tally(t, true, "--studio", p.Studio("p"))
@@ -228,9 +254,10 @@ func TestTheTallyCountsTheRecordsAsTheyStandWhereOriginIsOutOfReach(t *testing.T
 }
 
 // `saasy tally` takes no argument, and --studio is a required flag; --assess
-// takes each of the seven readers' percentages by name, given more than once,
-// and refuses any other, naming the seven; with two projects it is refused
-// without --project, and goes on with --project naming one of them.
+// takes each of the seven readers' percentages and the Builders' five by
+// name, given more than once, and refuses any other, naming the seven and the
+// five; with two projects it is refused without --project, and goes on with
+// --project naming one of them.
 func TestTheTallyTakesNoArgumentItsStudioAndOneProject(t *testing.T) {
 	p, cfg, _ := tallyWorld(t, worldReads, worldFindings)
 	if _, _, err := tally(t, false, "extra", "--studio", p.Studio("p")); err == nil || !strings.Contains(err.Error(), `"extra"`) {
@@ -239,13 +266,14 @@ func TestTheTallyTakesNoArgumentItsStudioAndOneProject(t *testing.T) {
 	if _, _, err := tally(t, false); err == nil || !strings.Contains(err.Error(), `required flag(s) "studio" not set`) {
 		t.Errorf("no --studio: %v", err)
 	}
-	raw, warned, err := tally(t, true, "--studio", p.Studio("p"), "--assess", "recall-high", "--assess", "recall-low", "--assess", "false-findings")
+	raw, warned, err := tally(t, true, "--studio", p.Studio("p"), "--assess", "recall-high", "--assess", "recall-low", "--assess", "false-findings", "--assess", GateFirstTry)
 	var rep Report
-	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil || !slices.Equal(rep.Readers.Assessed, []string{RecallHighToMedium, FalseFindings, "recall-high", "recall-low"}) {
-		t.Errorf("--assess given three times: %+v, %v\n%s%s", rep.Readers, err, raw, warned)
+	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil || !slices.Equal(rep.Readers.Assessed, []string{RecallHighToMedium, FalseFindings, "recall-high", "recall-low"}) ||
+		!slices.Equal(rep.Builders.Assessed, append(slices.Clone(BuilderCorePercentages), GateFirstTry)) {
+		t.Errorf("--assess given four times: %+v, %+v, %v\n%s%s", rep.Readers, rep.Builders, err, raw, warned)
 	}
 	if _, _, err := tally(t, false, "--studio", p.Studio("p"), "--assess", "unique-high"); err == nil ||
-		!holds(err.Error(), append([]string{`--assess "unique-high"`, "none of the readers' percentages"}, Percentages...)...) {
+		!holds(err.Error(), append(append([]string{`--assess "unique-high"`, "none of the percentages the summary assesses"}, Percentages...), BuilderPercentages...)...) {
 		t.Errorf("--assess of a name it does not take: %v", err)
 	}
 	cfg.Projects["q"] = config.Project{}

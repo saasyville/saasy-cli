@@ -96,11 +96,19 @@ const (
 	StudioResultsDir = "results"
 
 	// StudioReviewersDir holds the readers' rows: StudioReadsFile, each
-	// reader's read of a pull request, and StudioFindingsFile, the findings on
-	// it, which the tally reads.
+	// reader's read of a pull request, StudioFindingsFile, the findings on
+	// it, and StudioChecksFile, each run of the Chief's check of a pull
+	// request's round, which the tally reads.
 	StudioReviewersDir = StudioResultsDir + "/reviewers"
 	StudioReadsFile    = StudioReviewersDir + "/reads.csv"
 	StudioFindingsFile = StudioReviewersDir + "/findings.csv"
+	StudioChecksFile   = StudioReviewersDir + "/chief-checks.csv"
+
+	// StudioBuildersDir holds the Builders' rows: StudioComparisonsFile, each
+	// comparer's call on a shadow beside its lead, which the tally reads, and
+	// StudioRunsFile.
+	StudioBuildersDir     = StudioResultsDir + "/builders"
+	StudioComparisonsFile = StudioBuildersDir + "/comparisons.csv"
 
 	// StudioMarksFile holds the marks, which the tally leaves to it: the tier
 	// criteria, among the values work is judged by.
@@ -116,5 +124,5 @@ const (
 
 	// StudioRunsFile is the Builders' runs' hand-kept rows, which `saasy
 	// records import-rows` writes into the run records.
-	StudioRunsFile = StudioResultsDir + "/builders/runs.csv"
+	StudioRunsFile = StudioBuildersDir + "/runs.csv"
 )

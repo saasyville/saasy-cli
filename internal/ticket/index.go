@@ -127,11 +127,9 @@ func init() {
 //
 // The views are the scores, over the runs' JSON alone, made with the tables
 // and dropped with them (version 5): pull_requests, one row per pull request
-// of a Builder's real runs, and shadows, one per shadow run. What the tally
-// loads for its own run, the readers' rows and the roster's windows, is
-// temporary, on the tally's own connection, and so are the views over it
-// (tally.Views), beside the tables they read: nothing of them is in the
-// index's file.
+// of a Builder's real runs, and shadows, one per shadow run. The tally reads
+// their rows and sums them up in Go beside the studio's rows, which it reads
+// for its own run alone: nothing of them is in the index's file.
 //
 // A pull request's runs are the real runs of its ticket that name it, and
 // those before them that name none, a first run whose gate failed before the
@@ -444,10 +442,10 @@ func upgrade(db *sql.DB) error {
 // Close releases the database.
 func (ix *Index) Close() error { return ix.db.Close() }
 
-// Conn is the index's one connection, for a reader that keeps temporary
-// tables of its own beside the index's for one command (the tally): the
-// caller drops them and closes it, and no other call of the index runs until
-// it does.
+// Conn is the index's one connection, for a reader that runs its own queries
+// over the index's tables and views for one command (the tally, which reads
+// rows and makes nothing): the caller closes it, and no other call of the
+// index runs until it does.
 func (ix *Index) Conn(ctx context.Context) (*sql.Conn, error) { return ix.db.Conn(ctx) }
 
 // Head returns the records HEAD the project was last indexed at: "" where

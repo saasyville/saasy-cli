@@ -35,7 +35,7 @@ func in(repo string, pr int, key string) func(r *ticket.RunRecord) {
 // of one repository, is matched from a row that gives no repo, an empty cell,
 // for its finding and its mark, and marked by the rows that give its repo
 // too. One entry holding both pull requests 1 counts each finding once, and
-// each pull request's lows by its own mark.
+// each pull request's held findings by its own mark.
 func TestARowsRepoMatchesItToThatRepositorysPullRequestAlone(t *testing.T) {
 	reads := "repo,pr,reader,effort,date,held_h,held_mh,held_m,outcomes\n" +
 		"example/api,1,astra,max,2026-10-11,1,0,0,yes\n" +
@@ -43,14 +43,14 @@ func TestARowsRepoMatchesItToThatRepositorysPullRequestAlone(t *testing.T) {
 		"example/app,1,astra,max,2026-10-12,0,1,0,\n" +
 		"example/api,2,astra,max,2026-10-13,0,0,1,yes\n" +
 		",2,fable-5.1,high,2026-10-13,0,0,0,\n"
-	findings := "pr,finding,grade,repo\n" +
-		"1,the lock is dropped,high,example/api\n" +
-		"1,the lock is dropped,high,example/api\n" +
-		"1,a typo,low,example/api\n" +
-		"1,a race,medium-high,example/app\n" +
-		"1,a typo,low,example/app\n" +
-		"2,a slow scan,medium,\n" +
-		"2,a typo,low,example/api\n"
+	findings := "pr,round,finding,grade,repo\n" +
+		"1,1,the lock is dropped,high,example/api\n" +
+		"1,1,the lock is dropped,high,example/api\n" +
+		"1,1,a typo,low,example/api\n" +
+		"1,1,a race,medium-high,example/app\n" +
+		"1,1,a typo,low,example/app\n" +
+		"2,1,a slow scan,medium,\n" +
+		"2,1,a typo,low,example/api\n"
 	tables := tablesOf(t, reads, findings)
 	if want := map[RepoPR]bool{{"example/api", 1}: true, {"example/app", 1}: false, {"example/api", 2}: true}; !reflect.DeepEqual(tables.MarkedIn, want) || !reflect.DeepEqual(tables.Marked, map[int]bool{2: false}) {
 		t.Errorf("the marks %v by repo and %v by number alone", tables.MarkedIn, tables.Marked)
@@ -60,22 +60,37 @@ func TestARowsRepoMatchesItToThatRepositorysPullRequestAlone(t *testing.T) {
 		run(1, 10, 1, "merged", in("example/api", 1, opus)),
 		run(2, 11, 1, "merged", in("example/app", 1, codex)),
 		run(3, 12, 2, "merged", in("example/api", 2, opus)))
-	// example/api's 1: the high once and its low, every row marked; its 2:
-	// the medium of the row that gives no repo, its low not recorded, as the
-	// row that gives no repo carries no outcomes yes.
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 2 || fmt.Sprint(p.Held) != "map[high:1 low:1 medium:1 medium-high:0 medium-low:0 not-recorded:1]" {
-		t.Errorf("Opus's pull requests, example/api's 1 and 2: %+v", p)
+	// example/api's 1: the high once and its low, every row marked; its 2,
+	// whose row that gives no repo carries no outcomes yes, left out of the
+	// held findings as incomplete, its medium with it.
+	if r := newWork(t, entries, opus, 3); r.Builds != 2 || heldSaid(r) != "1 0 0 0 1, 1 left out" {
+		t.Errorf("Opus's builds, example/api's 1 and 2: %+v", r)
 	}
-	if p := entry(t, entries, codex).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:0 medium:0 medium-high:1 medium-low:0 not-recorded:1]" {
-		t.Errorf("Codex's pull request, example/app's 1: %+v", p)
+	if r := newWork(t, entries, codex, 3); r.Builds != 1 || heldSaid(r) != "0 0 0 0 0, 1 left out" {
+		t.Errorf("Codex's build, example/app's 1: %+v", r)
 	}
 
 	marked := strings.Replace(reads, "example/app,1,astra,max,2026-10-12,0,1,0,\n", "example/app,1,astra,max,2026-10-12,0,1,0,yes\n", 1)
 	entries = tallied(t, r, tablesOf(t, marked, findings),
 		run(1, 10, 1, "merged", in("example/api", 1, opus)),
 		run(2, 11, 1, "merged", in("example/app", 1, opus)))
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 2 || fmt.Sprint(p.Held) != "map[high:1 low:2 medium:0 medium-high:1 medium-low:0 not-recorded:0]" {
-		t.Errorf("Opus's pull requests, both repositories' 1: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 2 || heldSaid(r) != "1 1 0 0 2, 0 left out" {
+		t.Errorf("Opus's builds, both repositories' 1: %+v", r)
+	}
+
+	// Every read marked: example/api's 2 holds the medium of the row that
+	// gives no repo and its low, and example/app's 1, Codex's, its medium-high
+	// and its low.
+	all := strings.Replace(marked, ",2,fable-5.1,high,2026-10-13,0,0,0,\n", ",2,fable-5.1,high,2026-10-13,0,0,0,yes\n", 1)
+	entries = tallied(t, r, tablesOf(t, all, findings),
+		run(1, 10, 1, "merged", in("example/api", 1, opus)),
+		run(2, 11, 1, "merged", in("example/app", 1, codex)),
+		run(3, 12, 2, "merged", in("example/api", 2, opus)))
+	if r := newWork(t, entries, opus, 3); r.Builds != 2 || heldSaid(r) != "1 0 1 0 2, 0 left out" {
+		t.Errorf("Opus's builds, example/api's 1 and 2, every read marked: %+v", r)
+	}
+	if r := newWork(t, entries, codex, 3); r.Builds != 1 || heldSaid(r) != "0 1 0 0 1, 0 left out" {
+		t.Errorf("Codex's build, example/app's 1, every read marked: %+v", r)
 	}
 }
 
@@ -89,16 +104,16 @@ func TestARowsRepoMatchesItToThatRepositorysPullRequestAlone(t *testing.T) {
 // effort too. A read of pr 2, a number no pull request of the project shares,
 // still counts for its reader.
 func TestARowWithNoRepoOfANumberTwoRepositoriesShareIsLeftOutAndNamed(t *testing.T) {
-	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes,repo,risk_level\n" +
-		"1,astra,max,2026-10-11,0,0,0,yes,example/api,3\n" +
-		"1,astra,max,2026-10-11,0,0,0,yes,example/app,3\n" +
-		"1,astra,max,2026-10-12,2,0,0,,,3\n" + // row 4
-		"1,opus-5.5,session,2026-10-12,0,0,0\n" +
-		"2,astra,max,2026-10-13,0,1,0,yes,,3\n"
-	findings := "pr,finding,grade,reader,effort,found,outcome,date,repo\n" +
-		"1,a low of example/api,low,astra,max,yes,fixed,2026-10-11,example/api\n" +
-		"1,a high of either,high,astra,max,yes,fixed,2026-10-12\n" + // row 3
-		"1,a high of either,high,fable-5.1,high,no,fixed,2026-10-12,\n"
+	reads := "pr,round,reader,effort,date,held_h,held_mh,held_m,outcomes,repo,risk_level\n" +
+		"1,1,astra,max,2026-10-11,0,0,0,yes,example/api,3\n" +
+		"1,1,astra,max,2026-10-11,0,0,0,yes,example/app,3\n" +
+		"1,1,astra,max,2026-10-12,2,0,0,,,3\n" + // row 4
+		"1,1,opus-5.5,session,2026-10-12,0,0,0\n" +
+		"2,1,astra,max,2026-10-13,0,1,0,yes,,3\n"
+	findings := "pr,round,finding,grade,reader,effort,found,outcome,date,repo\n" +
+		"1,1,a low of example/api,low,astra,max,yes,fixed,2026-10-11,example/api\n" +
+		"1,1,a high of either,high,astra,max,yes,fixed,2026-10-12\n" + // row 3
+		"1,1,a high of either,high,fable-5.1,high,no,fixed,2026-10-12,\n"
 	tables := tablesOf(t, reads, findings)
 	entries := tallied(t, rosterOf(t, map[string]int{opus: 4, codex: 4, astra: 4, fable: 5}), tables,
 		run(1, 10, 1, "merged", in("example/api", 1, opus)),
@@ -107,11 +122,11 @@ func TestARowWithNoRepoOfANumberTwoRepositoriesShareIsLeftOutAndNamed(t *testing
 		found(r.Levels[0].Findings) != "fixed low 1" {
 		t.Errorf("Astra's summary: %+v", r)
 	}
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:1 medium:0 medium-high:0 medium-low:0 not-recorded:0]" {
-		t.Errorf("Opus's pull request, example/api's 1: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 1 || heldSaid(r) != "0 0 0 0 1, 0 left out" {
+		t.Errorf("Opus's build, example/api's 1: %+v", r)
 	}
-	if p := entry(t, entries, codex).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:0 medium:0 medium-high:0 medium-low:0 not-recorded:0]" {
-		t.Errorf("Codex's pull request, example/app's 1: %+v", p)
+	if r := newWork(t, entries, codex, 3); r.Builds != 1 || heldSaid(r) != "0 0 0 0 0, 0 left out" {
+		t.Errorf("Codex's build, example/app's 1: %+v", r)
 	}
 	shared := func(rel string, line int) string {
 		return fmt.Sprintf("%s row %d: pr 1 is a pull request's number in more than one repository (example/api, example/app), so the row is matched to none of them and counts nowhere: give its repo, the path of the repository whose pull request it is", rel, line)
@@ -129,36 +144,43 @@ func TestARowWithNoRepoOfANumberTwoRepositoriesShareIsLeftOutAndNamed(t *testing
 
 // A row's repo matches its pull request's repository in any letter case, in
 // both tables: example/api's pull request 1 holds the high and the low written
-// under Example/API and example/API, its lows recorded by its one read,
-// written EXAMPLE/API, carrying outcomes yes; example/app's holds the medium
-// written under Example/App, its lows not recorded by its read's want of yes.
-// No row is named. A read of example/api written in its own letters, lacking
-// yes, then leaves example/api's lows not recorded: the spellings are one pull
-// request's reads.
+// under Example/API and example/API, its held findings counted by its one
+// read, written EXAMPLE/API, carrying outcomes yes; example/app's, whose
+// medium is written under Example/App, is left out of the held findings by
+// its read's want of yes. No row is named. A read of example/api written in
+// its own letters, lacking yes, then leaves example/api's held findings out:
+// the spellings are one pull request's reads.
 func TestARowsRepoMatchesItsPullRequestInAnyLetterCase(t *testing.T) {
 	reads := "repo,pr,reader,effort,date,held_h,held_mh,held_m,outcomes\n" +
 		"EXAMPLE/API,1,astra,max,2026-10-11,1,0,0,yes\n" +
 		"example/App,1,astra,max,2026-10-12,0,0,1,\n"
-	findings := "pr,finding,grade,repo\n" +
-		"1,the lock is dropped,high,Example/API\n" +
-		"1,a typo,low,example/API\n" +
-		"1,a slow scan,medium,Example/App\n"
+	findings := "pr,round,finding,grade,repo\n" +
+		"1,1,the lock is dropped,high,Example/API\n" +
+		"1,1,a typo,low,example/API\n" +
+		"1,1,a slow scan,medium,Example/App\n"
 	r := rosterOf(t, map[string]int{opus: 4, codex: 4, astra: 4})
 	runs := []*ticket.RunRecord{run(1, 10, 1, "merged", in("example/api", 1, opus)), run(2, 11, 1, "merged", in("example/app", 1, codex))}
 	tables := tablesOf(t, reads, findings)
 	entries := tallied(t, r, tables, runs...)
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:1 low:1 medium:0 medium-high:0 medium-low:0 not-recorded:0]" {
-		t.Errorf("Opus's pull request, example/api's 1: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 1 || heldSaid(r) != "1 0 0 0 1, 0 left out" {
+		t.Errorf("Opus's build, example/api's 1: %+v", r)
 	}
-	if p := entry(t, entries, codex).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:0 medium:1 medium-high:0 medium-low:0 not-recorded:1]" {
-		t.Errorf("Codex's pull request, example/app's 1: %+v", p)
+	if r := newWork(t, entries, codex, 3); r.Builds != 1 || heldSaid(r) != "0 0 0 0 0, 1 left out" {
+		t.Errorf("Codex's build, example/app's 1: %+v", r)
 	}
 	if len(tables.LeftOut) != 0 {
 		t.Errorf("left out: %q", tables.LeftOut)
 	}
 	entries = tallied(t, r, tablesOf(t, reads+"example/api,1,astra,max,2026-10-13,0,0,0,\n", findings), runs...)
-	if p := entry(t, entries, opus).Pulls; p == nil || fmt.Sprint(p.Held) != "map[high:1 low:0 medium:0 medium-high:0 medium-low:0 not-recorded:1]" {
-		t.Errorf("Opus's pull request, with a read in its own letters lacking yes: %+v", p)
+	if r := newWork(t, entries, opus, 3); heldSaid(r) != "0 0 0 0 0, 1 left out" {
+		t.Errorf("Opus's build, with a read in its own letters lacking yes: %+v", r)
+	}
+	// example/app's read marked, its medium, written under Example/App, is
+	// held for it.
+	marked := strings.Replace(reads, "example/App,1,astra,max,2026-10-12,0,0,1,\n", "example/App,1,astra,max,2026-10-12,0,0,1,yes\n", 1)
+	entries = tallied(t, r, tablesOf(t, marked, findings), runs...)
+	if r := newWork(t, entries, codex, 3); r.Builds != 1 || heldSaid(r) != "0 0 1 0 0, 0 left out" {
+		t.Errorf("Codex's build, example/app's 1, its read marked: %+v", r)
 	}
 }
 
@@ -168,34 +190,46 @@ func TestARowsRepoMatchesItsPullRequestInAnyLetterCase(t *testing.T) {
 // makes no second repository: the rows of pr 1 that give no repo are matched,
 // to the address that sorts first, Example/API's, and none is named as
 // shared, their medium-high and low held there and their read's outcomes yes
-// recording its lows. A row whose repo spells example/api as an address does
-// is matched to that address before the other: its high is held for Codex's
-// pull request alone, and its read, lacking yes, leaves that one's lows not
-// recorded and Opus's recorded. Astra counts both reads, each of its own pull
+// counting them. A row whose repo spells example/api as an address does is
+// matched to that address before the other: its high is of Codex's pull
+// request alone, and its read, lacking yes, leaves that one's held findings
+// out and Opus's counted. Astra counts both reads, each of its own pull
 // request: Opus's build, another family's, and Codex's, its own family's.
 func TestARowsRepoSpelledAsAnAddressDoesIsMatchedToItBeforeOneInOtherLetters(t *testing.T) {
 	reads := "repo,pr,reader,effort,date,held_h,held_mh,held_m,outcomes,risk_level\n" +
 		",1,astra,max,2026-10-11,0,1,0,yes,3\n" +
 		"example/api,1,astra,max,2026-10-12,1,0,0,,3\n"
-	findings := "pr,finding,grade,repo\n" +
-		"1,a race,medium-high,\n" +
-		"1,a typo,low,\n" +
-		"1,the lock is dropped,high,example/api\n"
+	findings := "pr,round,finding,grade,repo\n" +
+		"1,1,a race,medium-high,\n" +
+		"1,1,a typo,low,\n" +
+		"1,1,the lock is dropped,high,example/api\n"
 	tables := tablesOf(t, reads, findings)
 	entries := tallied(t, rosterOf(t, map[string]int{opus: 4, codex: 4, astra: 4}), tables,
 		run(1, 10, 1, "merged", in("Example/API", 1, opus)),
 		run(2, 11, 1, "merged", in("example/api", 1, codex)))
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:1 medium:0 medium-high:1 medium-low:0 not-recorded:0]" {
-		t.Errorf("Opus's pull request, Example/API's 1: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 1 || heldSaid(r) != "0 1 0 0 1, 0 left out" {
+		t.Errorf("Opus's build, Example/API's 1: %+v", r)
 	}
-	if p := entry(t, entries, codex).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:1 low:0 medium:0 medium-high:0 medium-low:0 not-recorded:1]" {
-		t.Errorf("Codex's pull request, example/api's 1: %+v", p)
+	if r := newWork(t, entries, codex, 3); r.Builds != 1 || heldSaid(r) != "0 0 0 0 0, 1 left out" {
+		t.Errorf("Codex's build, example/api's 1: %+v", r)
 	}
 	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != 2 || r.Levels[0].Own.Reads != 1 || r.Levels[0].Other.Reads != 1 {
 		t.Errorf("Astra's summary: %+v", r)
 	}
 	if len(tables.LeftOut) != 0 {
 		t.Errorf("left out: %q", tables.LeftOut)
+	}
+	// example/api's read marked, its high is held for Codex's pull request
+	// alone, and Opus's held findings stay as they were.
+	marked := strings.Replace(reads, "example/api,1,astra,max,2026-10-12,1,0,0,,3\n", "example/api,1,astra,max,2026-10-12,1,0,0,yes,3\n", 1)
+	entries = tallied(t, rosterOf(t, map[string]int{opus: 4, codex: 4, astra: 4}), tablesOf(t, marked, findings),
+		run(1, 10, 1, "merged", in("Example/API", 1, opus)),
+		run(2, 11, 1, "merged", in("example/api", 1, codex)))
+	if r := newWork(t, entries, codex, 3); r.Builds != 1 || heldSaid(r) != "1 0 0 0 0, 0 left out" {
+		t.Errorf("Codex's build, example/api's 1, its read marked: %+v", r)
+	}
+	if r := newWork(t, entries, opus, 3); r.Builds != 1 || heldSaid(r) != "0 1 0 0 1, 0 left out" {
+		t.Errorf("Opus's build, Example/API's 1, with example/api's read marked: %+v", r)
 	}
 }
 
@@ -215,34 +249,34 @@ func unmatchedOf(rel string, line int, repo string, pr int, in string) string {
 // or that the project has none of it: a repo written as an address, with .git
 // after it, or mistyped, of pull request 1, which example/api and example/app
 // have, and example/api's of 9, which none has. Each read marks no pull
-// request, the address's lacking outcomes yes leaving example/api's lows
-// recorded by its one matched read; each finding is held for none,
+// request, the address's lacking outcomes yes leaving example/api's held
+// findings counted by its one matched read; each finding is held for none,
 // example/api's 1 holding the low of the row that matches it alone; and each
 // counts for its reader, Astra's five reads and its findings by outcome among
 // them, as a row of a number no pull request has does, each read of a pull
 // request it names alone, of no build, and lacking outcomes yes.
 func TestARowsRepoOfNoneOfItsNumbersPullRequestsIsNamedAndCountsForItsReader(t *testing.T) {
-	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes,repo,risk_level\n" +
-		"1,astra,max,2026-10-11,1,0,0,yes,example/api,3\n" +
-		"1,astra,max,2026-10-11,0,1,0,,https://github.com/example/api,3\n" +
-		"1,astra,max,2026-10-12,0,0,1,,example/api.git,3\n" +
-		"1,astra,max,2026-10-12,0,0,0,,exmaple/api,3\n" +
-		"9,astra,max,2026-10-13,0,0,0,,example/api,3\n"
-	findings := "pr,finding,grade,reader,effort,found,outcome,date,repo\n" +
-		"1,a typo,low,astra,max,yes,fixed,2026-10-11,example/api\n" +
-		"1,the lock is dropped,high,astra,max,yes,fixed,2026-10-11,https://github.com/example/api\n" +
-		"1,a slow scan,medium,astra,max,yes,fixed,2026-10-12,example/api.git\n" +
-		"1,a race,medium-high,astra,max,yes,fixed,2026-10-12,exmaple/api\n" +
-		"9,a leak,high,astra,max,yes,backlog,2026-10-13,example/api\n"
+	reads := "pr,round,reader,effort,date,held_h,held_mh,held_m,outcomes,repo,risk_level\n" +
+		"1,1,astra,max,2026-10-11,1,0,0,yes,example/api,3\n" +
+		"1,1,astra,max,2026-10-11,0,1,0,,https://github.com/example/api,3\n" +
+		"1,1,astra,max,2026-10-12,0,0,1,,example/api.git,3\n" +
+		"1,1,astra,max,2026-10-12,0,0,0,,exmaple/api,3\n" +
+		"9,1,astra,max,2026-10-13,0,0,0,,example/api,3\n"
+	findings := "pr,round,finding,grade,reader,effort,found,outcome,date,repo\n" +
+		"1,1,a typo,low,astra,max,yes,fixed,2026-10-11,example/api\n" +
+		"1,1,the lock is dropped,high,astra,max,yes,fixed,2026-10-11,https://github.com/example/api\n" +
+		"1,1,a slow scan,medium,astra,max,yes,fixed,2026-10-12,example/api.git\n" +
+		"1,1,a race,medium-high,astra,max,yes,fixed,2026-10-12,exmaple/api\n" +
+		"9,1,a leak,high,astra,max,yes,backlog,2026-10-13,example/api\n"
 	tables := tablesOf(t, reads, findings)
 	entries := tallied(t, rosterOf(t, map[string]int{opus: 4, codex: 4, astra: 4}), tables,
 		run(1, 10, 1, "merged", in("example/api", 1, opus)),
 		run(2, 11, 1, "merged", in("example/app", 1, codex)))
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:1 medium:0 medium-high:0 medium-low:0 not-recorded:0]" {
-		t.Errorf("Opus's pull request, example/api's 1: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 1 || heldSaid(r) != "0 0 0 0 1, 0 left out" {
+		t.Errorf("Opus's build, example/api's 1: %+v", r)
 	}
-	if p := entry(t, entries, codex).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:0 medium:0 medium-high:0 medium-low:0 not-recorded:1]" {
-		t.Errorf("Codex's pull request, example/app's 1: %+v", p)
+	if r := newWork(t, entries, codex, 3); r.Builds != 1 || heldSaid(r) != "0 0 0 0 0, 1 left out" {
+		t.Errorf("Codex's build, example/app's 1: %+v", r)
 	}
 	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 1 || r.Levels[0].Every.Reads != 5 || r.Levels[0].Other.Reads != 1 || r.Levels[0].NoBuild != 4 ||
 		r.Levels[0].Every.Percentages[RecallHighToMedium].LeftOut != 4 || found(r.Levels[0].Findings) != "fixed high 1, fixed medium-high 1, fixed medium 1, fixed low 1, backlog high 1" {
@@ -268,23 +302,25 @@ func TestARowsRepoOfNoneOfItsNumbersPullRequestsIsNamedAndCountsForItsReader(t *
 // out of its reader's findings by outcome and grade alone, which would say it
 // is held still; one whose repo matches none, its effort session, is named
 // left out of them, not alone, as it is held for none; one whose repo
-// matches, its date no day, is named as before, held for example/api's 1. A
-// read's names, its effort's and its match's, agree, and both stay.
+// matches, its date no day, is named as before, held for example/api's 1,
+// whose one matched read carries outcomes yes. A read's names, its effort's
+// and its match's, agree, and both stay.
 func TestARowNamedForItsMatchKeepsNoNameThatSaysItIsHeldStill(t *testing.T) {
 	reads := "repo,pr,reader,effort,date,held_h,held_mh,held_m,outcomes\n" +
 		",1,astra,session,2026-10-11,0,0,0,yes\n" +
-		"https://github.com/example/api,1,astra,,2026-10-11,0,0,0,yes\n"
-	findings := "pr,finding,grade,reader,effort,found,outcome,date,repo\n" +
-		"1,the lock is dropped,high,astra,session,yes,fixed,2026-10-11,\n" +
-		"1,a race,medium-high,astra,max,yes,fixed,10/11/2026,\n" +
-		"1,a typo,low,astra,session,yes,fixed,2026-10-11,https://github.com/example/api\n" +
-		"1,a slow scan,medium,astra,max,yes,fixed,2026-13-01,example/api\n"
+		"https://github.com/example/api,1,astra,,2026-10-11,0,0,0,yes\n" +
+		"example/api,1,astra,max,2026-10-11,0,0,0,yes\n"
+	findings := "pr,round,finding,grade,reader,effort,found,outcome,date,repo\n" +
+		"1,1,the lock is dropped,high,astra,session,yes,fixed,2026-10-11,\n" +
+		"1,1,a race,medium-high,astra,max,yes,fixed,10/11/2026,\n" +
+		"1,1,a typo,low,astra,session,yes,fixed,2026-10-11,https://github.com/example/api\n" +
+		"1,1,a slow scan,medium,astra,max,yes,fixed,2026-13-01,example/api\n"
 	tables := tablesOf(t, reads, findings)
 	entries := tallied(t, rosterOf(t, map[string]int{opus: 4, codex: 4, astra: 4}), tables,
 		run(1, 10, 1, "merged", in("example/api", 1, opus)),
 		run(2, 11, 1, "merged", in("example/app", 1, codex)))
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:0 low:0 medium:1 medium-high:0 medium-low:0 not-recorded:1]" {
-		t.Errorf("Opus's pull request, example/api's 1: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 1 || heldSaid(r) != "0 0 1 0 0, 0 left out" {
+		t.Errorf("Opus's build, example/api's 1: %+v", r)
 	}
 	if r := entry(t, entries, astra).Reader; r == nil || len(r.Levels) != 0 {
 		t.Errorf("Astra's summary: %+v", r)
@@ -308,16 +344,16 @@ func TestARowNamedForItsMatchKeepsNoNameThatSaysItIsHeldStill(t *testing.T) {
 // The match reads the project's own pull requests alone: another project's
 // pull request 1, example/web's, in the machine's one index beside p's
 // example/api's 1, leaves p's rows of pr 1 that give no repo matched to p's,
-// its high held and its lows recorded, and none of them named.
+// its high and its low held, and none of them named.
 func TestARowIsMatchedAmongItsOwnProjectsPullRequestsAlone(t *testing.T) {
-	tables := tablesOf(t, readsHead+"1,astra,max,2026-10-11,1,0,0,yes\n", "pr,finding,grade\n1,the lock is dropped,high\n1,a typo,low\n")
+	tables := tablesOf(t, readsHead+"1,astra,max,2026-10-11,1,0,0,yes\n", "pr,round,finding,grade\n1,1,the lock is dropped,high\n1,1,a typo,low\n")
 	other := run(2, 11, 1, "merged", func(r *ticket.RunRecord) {
 		in("example/web", 1, opus)(r)
 		r.Project = "q"
 	})
 	entries := tallied(t, rosterOf(t, map[string]int{opus: 4, astra: 4}), tables, run(1, 10, 1, "merged", in("example/api", 1, opus)), other)
-	if p := entry(t, entries, opus).Pulls; p == nil || p.Results != 1 || fmt.Sprint(p.Held) != "map[high:1 low:1 medium:0 medium-high:0 medium-low:0 not-recorded:0]" {
-		t.Errorf("Opus's pull request, p's example/api's 1: %+v", p)
+	if r := newWork(t, entries, opus, 3); r.Builds != 1 || heldSaid(r) != "1 0 0 0 1, 0 left out" {
+		t.Errorf("Opus's build, p's example/api's 1: %+v", r)
 	}
 	if len(tables.LeftOut) != 0 {
 		t.Errorf("left out: %q", tables.LeftOut)

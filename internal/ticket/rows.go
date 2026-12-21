@@ -54,16 +54,23 @@ func jsonNames(typ reflect.Type) []string {
 var runKinds = map[string]string{"first": AttemptFirst, "rerun": AttemptAgain, "again": AttemptAgain, "round": AttemptRound, "fix": AttemptFirst, "shadow": AttemptShadow}
 
 // kindOf is a run's run_kind as the rows say it: rerun for again, and fix for
-// a first try whose ticket answers another's pull request or which the import
-// marked a fix (ImportedFix).
+// a run IsFix holds.
 func kindOf(r *RunRecord, fixes string) string {
 	switch {
 	case r.Attempt == AttemptAgain:
 		return "rerun"
-	case r.Attempt == AttemptFirst && (fixes != "" || slices.Contains(r.Imported, ImportedFix)):
+	case IsFix(r, fixes):
 		return "fix"
 	}
 	return r.Attempt
+}
+
+// IsFix reports whether the records call run r a fix, fixes being its
+// ticket's: a first try whose ticket answers another's pull request, or which
+// the import marked a fix (ImportedFix). The export's run_kind and the tally's
+// builds of fixes are told by it alone.
+func IsFix(r *RunRecord, fixes string) bool {
+	return r.Attempt == AttemptFirst && (fixes != "" || slices.Contains(r.Imported, ImportedFix))
 }
 
 // prNumber is the pull request's number in url, 0 for none.
@@ -76,11 +83,12 @@ func prNumber(url string) int {
 	return v
 }
 
-// pullsOf gives each real run the pull request it is of, as the
-// pull_requests view does: the one it names, else the one the earliest later
-// real run of its ticket names; "" for a run of none. A shadow is of no pull
-// request and lends none: its row shows its own measures.
-func pullsOf(runs []*RunRecord) map[string]string {
+// PullsOf gives each real run of runs, by its ID, the pull request it is of,
+// as the pull_requests view does: the one it names, else the one the earliest
+// later real run of its ticket names; "" for a run of none. A shadow is of no
+// pull request and lends none: its row shows its own measures. The export and
+// the tally's builds read a run's pull request by it.
+func PullsOf(runs []*RunRecord) map[string]string {
 	pulls := map[string]string{}
 	for _, r := range runs {
 		switch {
@@ -134,7 +142,7 @@ func (s *Service) ExportRows(w io.Writer, jsonl bool) error {
 	for _, e := range entries {
 		fixes[e.Ticket.ID] = e.Ticket.Fixes
 	}
-	pulls := pullsOf(runs)
+	pulls := PullsOf(runs)
 	merged := map[string]*RunRecord{}
 	agains := map[string][]*RunRecord{}
 	for _, r := range runs {
@@ -193,7 +201,7 @@ func (s *Service) ExportRows(w io.Writer, jsonl bool) error {
 
 // exportRow is a run's row: the columns of RowColumns and rowsAfter, and its
 // record's fields one column each. pull is the pull request it is of
-// (pullsOf), agains the gates judged again of it, oldest first, the last that
+// (PullsOf), agains the gates judged again of it, oldest first, the last that
 // judged its verdict the row's and each one's minutes beside its own, m the
 // merged run of the pull request, nil for none, and none whether the retry
 // table says its end is not the work's. gate_passed, merged, and no_result
