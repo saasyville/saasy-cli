@@ -567,7 +567,7 @@ func TestEachFindingsOutcomeIsCountedForItsReader(t *testing.T) {
 	pulls, _ := json.Marshal(p)
 	reader, _ := json.Marshal(entry(t, entries, astra).Reader)
 	if !strings.Contains(string(pulls), `"held":{"by_grade":{"high":1,"low":1,"medium":2,"medium-high":1,"medium-low":1},`) || !strings.Contains(string(pulls), `"comparison":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},"left_out":3,"from":"2026-10-10"}`) ||
-		!strings.Contains(string(reader), `"own_past":[{"metric":"recall-high-to-medium","standing":"","no_evaluation":true,"undated":0},{"metric":"false-findings","standing":"","no_evaluation":true,"undated":0}],"findings":{"backlog":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},`) {
+		!strings.Contains(string(reader), `"own_past":[{"metric":"recall-high-to-medium","standing":"","early":false,"no_evaluation":true,"undated":0},{"metric":"false-findings","standing":"","early":false,"no_evaluation":true,"undated":0}],"findings":{"backlog":{"high":0,"low":0,"medium":0,"medium-high":0,"medium-low":0},`) {
 		t.Errorf("the JSON: %s\n%s", pulls, reader)
 	}
 

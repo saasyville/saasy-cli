@@ -7,7 +7,8 @@ import "slices"
 // the earlier; and the flag, which finds where a row of an entry that takes
 // work is behind its own past, its leader, or half, or ahead of the worst of
 // the tier above, once from today's counts and once from the units up to the
-// evaluation's day, and prints what only today's count finds. Neither is
+// evaluation's day, and prints what only today's count finds, or finds on
+// enough counts where the evaluation's found it on too few alone. Neither is
 // stored: each tally works both out again.
 
 // unit is one unit a percentage counted: n toward its total, 1 for a read's
@@ -73,13 +74,15 @@ func halves(us []unit, at, upTo string) (after, before Percentage, undated int) 
 // Past is a percentage of a row set against its own past: Assessment, its
 // units dated after the last evaluation's day, After, against those dated on
 // or before it, Before, as one percentage is against another (assessAgainst),
-// early where either half is; and Undated, how many units it counted have no
-// day, in neither half. NoEvaluation marks one with no evaluation to split at,
-// which has no halves and no assessment. Its JSON says the assessment as its
-// standing, apart from the row's assessments against a leader.
+// and Early, marked where either half rests on too few, its standing given
+// all the same; and Undated, how many units it counted have no day, in
+// neither half. NoEvaluation marks one with no evaluation to split at, which
+// has no halves, no assessment, and no mark. Its JSON says the assessment as
+// its standing, apart from the row's assessments against a leader.
 type Past struct {
 	Metric       string      `json:"metric"`
 	Assessment   Standing    `json:"standing"`
+	Early        bool        `json:"early"`
 	NoEvaluation bool        `json:"no_evaluation,omitempty"`
 	After        *Percentage `json:"after,omitempty"`
 	Before       *Percentage `json:"before,omitempty"`
@@ -93,7 +96,9 @@ func pastOf(metric string, us []unit, ev Evaluation) Past {
 		return Past{Metric: metric, NoEvaluation: true}
 	}
 	after, before, undated := halves(us, ev.Day, "")
-	return Past{Metric: metric, Assessment: assessAgainst(directions[metric], after, before), After: &after, Before: &before, Undated: undated}
+	p := Past{Metric: metric, After: &after, Before: &before, Undated: undated}
+	p.Assessment, p.Early = assessAgainst(directions[metric], after, before)
+	return p
 }
 
 // ownPasts sets the own past of each row of rows on each percentage of
@@ -144,9 +149,10 @@ func (v Versus) MarshalText() ([]byte, error) { return []byte(v.String()), nil }
 
 // Case is a case of the flag that fires: an entry, by its key and its tier,
 // that takes work; a level; a kind, reader, assigned, or shadow; a core
-// percentage; and the comparison it holds, Versus, with its assessment, and
-// Other, the key of the leader or of the worst of the tier above it is set
-// against, "" for its own past and half.
+// percentage; and the comparison it holds, Versus, with its assessment,
+// Early, marked where the comparison is marked early, and Other, the key of
+// the leader or of the worst of the tier above it is set against, "" for its
+// own past and half.
 type Case struct {
 	Key        string   `json:"key"`
 	Tier       int      `json:"tier"`
@@ -155,11 +161,12 @@ type Case struct {
 	Metric     string   `json:"metric"`
 	Versus     Versus   `json:"versus"`
 	Assessment Standing `json:"assessment"`
+	Early      bool     `json:"early"`
 	Other      string   `json:"other,omitempty"`
 }
 
-// caseKey names a case whatever its assessment and the entry it is set
-// against: its entry, level, kind, percentage, and comparison.
+// caseKey names a case whatever its assessment, its mark, and the entry it
+// is set against: its entry, level, kind, percentage, and comparison.
 type caseKey struct {
 	key, kind, metric string
 	level             int
@@ -186,9 +193,11 @@ func flagRows(entries []Entry) []rated {
 // evaluation. It works the cases out twice through holding: now, from the
 // percentages the rows print, and then, from their units dated on or before
 // ev's day alone, whose own past splits at ev.Before and is none where ev has
-// no evaluation before it. It keeps the cases of now that then lacks, or
-// every case of now where there is no evaluation, in the order of rows, then
-// of the core percentages, then of the comparisons.
+// no evaluation before it. It keeps the cases of now that then lacks, and
+// those of now not early that then holds only early, so that a case first
+// seen on too few counts is seen again once its counts are enough; or every
+// case of now where there is no evaluation; in the order of rows, then of the
+// core percentages, then of the comparisons.
 func flagOf(rows []rated, ev Evaluation) []Case {
 	now := holding(rows, func(r rated, metric string) Percentage { return r.percentages[metric] }, func(r rated, metric string) (Percentage, Percentage, bool) {
 		if ev.Day == "" {
@@ -210,12 +219,14 @@ func flagOf(rows []rated, ev Evaluation) []Case {
 		after, before, _ := halves(r.units[metric], ev.Before, ev.Day)
 		return after, before, true
 	})
-	held := map[caseKey]bool{}
+	// sure is each case that held then, by its name: true where it held not
+	// early, false where it held only early.
+	sure := map[caseKey]bool{}
 	for _, c := range then {
-		held[c.name()] = true
+		sure[c.name()] = sure[c.name()] || !c.Early
 	}
 	for _, c := range now {
-		if !held[c.name()] {
+		if was, held := sure[c.name()]; !held || !was && !c.Early {
 			fired = append(fired, c)
 		}
 	}
@@ -232,8 +243,8 @@ var flagged = slices.Concat(CorePercentages, BuilderCorePercentages)
 // percentages it holds: behind its own past on any of them; behind half on a
 // shadow's part; and on the others, behind the leader of its tier, level, and
 // kind (lead), or ahead of the worst of the tier above at that level and kind
-// (worstOf), each picked from the rows of entries that take work. An early
-// comparison is no case.
+// (worstOf), each picked from the rows of entries that take work. A case
+// holds whether or not its comparison is marked early, and carries the mark.
 func holding(rows []rated, pct func(r rated, metric string) Percentage, past func(r rated, metric string) (after, before Percentage, ok bool)) []Case {
 	type place struct {
 		tier, level  int
@@ -265,43 +276,50 @@ func holding(rows []rated, pct func(r rated, metric string) Percentage, past fun
 				continue
 			}
 			d, p := directions[metric], pct(r, metric)
-			holds := func(v Versus, s Standing, other string) {
-				out = append(out, Case{Key: r.e.Key, Tier: r.e.Tier, Level: r.level, Kind: kind, Metric: metric, Versus: v, Assessment: s, Other: other})
+			// holds adds the case of comparison v where it came out as want,
+			// marked early as its comparison is.
+			holds := func(v Versus, want, s Standing, marked bool, other string) {
+				if s == want {
+					out = append(out, Case{Key: r.e.Key, Tier: r.e.Tier, Level: r.level, Kind: kind, Metric: metric, Versus: v, Assessment: s, Early: marked, Other: other})
+				}
 			}
-			if after, before, ok := past(r, metric); ok && assessAgainst(d, after, before) == Behind {
-				holds(VersusOwnPast, Behind, "")
+			if after, before, ok := past(r, metric); ok {
+				s, marked := assessAgainst(d, after, before)
+				holds(VersusOwnPast, Behind, s, marked, "")
 			}
 			if metric == ShadowPart {
-				if againstHalf(p) == Behind {
-					holds(VersusHalf, Behind, "")
-				}
+				s, marked := againstHalf(p)
+				holds(VersusHalf, Behind, s, marked, "")
 				continue
 			}
 			if cands := pool[place{r.e.Tier, r.level, r.kind, metric}]; len(cands) > 0 {
-				if leader, _ := lead(d, cands); leader.key != r.e.Key && assessAgainst(d, p, leader.p) == Behind {
-					holds(VersusLeader, Behind, leader.key)
+				if leader, _ := lead(d, cands); leader.key != r.e.Key {
+					s, marked := assessAgainst(d, p, leader.p)
+					holds(VersusLeader, Behind, s, marked, leader.key)
 				}
 			}
-			if worst, ok := worstOf(d, pool[place{r.e.Tier + 1, r.level, r.kind, metric}]); ok && assessAgainst(d, p, worst.p) == Ahead {
-				holds(VersusWorstAbove, Ahead, worst.key)
+			if worst, ok := worstOf(d, pool[place{r.e.Tier + 1, r.level, r.kind, metric}]); ok {
+				s, marked := assessAgainst(d, p, worst.p)
+				holds(VersusWorstAbove, Ahead, s, marked, worst.key)
 			}
 		}
 	}
 	return out
 }
 
-// worstOf is the worst of cands by direction d among those not early: lead's
-// pick under the opposite direction, so a tie is broken as lead breaks one;
-// false where every one is early.
+// worstOf is the worst of cands by direction d: lead's pick under the
+// opposite direction, among those not early where any is and the worst of
+// them all where every one is early, so a tie is broken as lead breaks one;
+// false where cands holds none. An assessment against an early worst is
+// marked early, as one against an early leader is.
 func worstOf(d Direction, cands []candidate) (candidate, bool) {
-	ready := slices.DeleteFunc(slices.Clone(cands), func(c candidate) bool { return early(c.p) })
-	if len(ready) == 0 {
+	if len(cands) == 0 {
 		return candidate{}, false
 	}
 	other := Higher
 	if d == Higher {
 		other = Lower
 	}
-	worst, _ := lead(other, ready)
+	worst, _ := lead(other, cands)
 	return worst, true
 }

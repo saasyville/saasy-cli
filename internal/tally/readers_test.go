@@ -773,10 +773,13 @@ func pct(k float64, n, pulls int) Percentage { return Percentage{Count: k, Of: n
 
 // A percentage is early under 10 counted or under 5 pull requests, the bounds
 // as written: 10 counted over 5 pull requests is not, 9 counted is, 4 pull
-// requests are, and 0 counted is. An assessment is early where either side is;
-// otherwise behind or ahead, by the percentage's direction, where the two
-// ranges do not overlap, and close where they do.
-func TestAnAssessmentIsBehindAheadCloseOrEarly(t *testing.T) {
+// requests are, and 0 counted is. An assessment is behind or ahead, by the
+// percentage's direction, where the two ranges do not overlap, and close where
+// they do, whatever the counts: where either side is early it keeps its
+// standing and is marked early, under 10 counted, under 5 pull requests, or
+// the leader's side so; and where either side counts nothing it has no range,
+// so no standing, and is marked early.
+func TestAnAssessmentHasItsStandingWhateverItsCountsAndIsMarkedEarlyOnTooFew(t *testing.T) {
 	if EarlyCounted != 10 || EarlyPulls != 5 {
 		t.Errorf("early under %d counted and %d pull requests", EarlyCounted, EarlyPulls)
 	}
@@ -795,20 +798,25 @@ func TestAnAssessmentIsBehindAheadCloseOrEarly(t *testing.T) {
 		better      Direction
 		own, leader Percentage
 		want        Standing
+		early       bool
 	}{
-		{"behind", Higher, pct(2, 20, 5), pct(18, 20, 5), Behind},
-		{"ahead", Higher, pct(18, 20, 5), pct(2, 20, 5), Ahead},
-		{"close", Higher, pct(10, 20, 5), pct(12, 20, 5), Close},
-		{"its ranges a little apart", Higher, pct(15, 20, 5), pct(20, 20, 5), Behind},
-		{"early, under 10 counted", Higher, pct(0, 9, 5), pct(18, 20, 5), Early},
-		{"early, under 5 pull requests", Higher, pct(0, 20, 4), pct(18, 20, 5), Early},
-		{"early, its leader's", Higher, pct(0, 20, 5), pct(9, 9, 5), Early},
-		{"early, 0 counted", Higher, pct(0, 0, 0), pct(18, 20, 5), Early},
-		{"false findings, lower better, behind", Lower, pct(18, 20, 5), pct(2, 20, 5), Behind},
-		{"false findings, lower better, ahead", Lower, pct(2, 20, 5), pct(18, 20, 5), Ahead},
+		{"behind", Higher, pct(2, 20, 5), pct(18, 20, 5), Behind, false},
+		{"ahead", Higher, pct(18, 20, 5), pct(2, 20, 5), Ahead, false},
+		{"close", Higher, pct(10, 20, 5), pct(12, 20, 5), Close, false},
+		{"its ranges a little apart", Higher, pct(15, 20, 5), pct(20, 20, 5), Behind, false},
+		{"behind, under 10 counted", Higher, pct(0, 9, 5), pct(18, 20, 5), Behind, true},
+		{"behind, under 5 pull requests", Higher, pct(0, 20, 4), pct(18, 20, 5), Behind, true},
+		{"behind, its leader's side under 10 counted", Higher, pct(0, 20, 5), pct(9, 9, 5), Behind, true},
+		{"ahead, under 10 counted", Higher, pct(9, 9, 5), pct(0, 20, 5), Ahead, true},
+		{"close, under 10 counted on both sides", Higher, pct(2, 9, 5), pct(3, 9, 5), Close, true},
+		{"no standing, 0 counted", Higher, pct(0, 0, 0), pct(18, 20, 5), Unassessed, true},
+		{"no standing, its leader's side 0 counted", Higher, pct(18, 20, 5), pct(0, 0, 0), Unassessed, true},
+		{"false findings, lower better, behind", Lower, pct(18, 20, 5), pct(2, 20, 5), Behind, false},
+		{"false findings, lower better, ahead", Lower, pct(2, 20, 5), pct(18, 20, 5), Ahead, false},
+		{"false findings, lower better, behind under 10 counted", Lower, pct(9, 9, 5), pct(0, 20, 5), Behind, true},
 	} {
-		if got := assessAgainst(c.better, c.own, c.leader); got != c.want {
-			t.Errorf("%s: %v; want %v", c.name, got, c.want)
+		if got, marked := assessAgainst(c.better, c.own, c.leader); got != c.want || marked != c.early {
+			t.Errorf("%s: %v, marked early %v; want %v, %v", c.name, got, marked, c.want, c.early)
 		}
 	}
 }
@@ -825,14 +833,16 @@ func at(key string, tier int, active bool, level int, percentages map[string]Per
 // level 3, on co-reader recall on highs to mediums, the one at 15 of 20
 // leads, an early one at 19 of 20 and an inactive one at 20 of 20 left out of
 // the pick, the inactive one ahead of it and assessed still, the early one
-// early, and the one at 12 of 20 close; on false findings, lower better, the
-// one at 2 of 20 leads. At tier 3, level 2, a tie of percentages goes to the
-// larger count, 10 of 20 before 5 of 10, and a tie of counts to the key's
-// order, in either order of the entries. At tier 2, level 1, where every
-// entry is early, the best is named and every assessment against it is early.
-// A retired entry, at tier 0, leads none and is assessed against no leader
-// for being retired; an inactive one alone at its tier and level has no
-// leader, as none of its tier that takes work reads there.
+// close to it and marked early, and the one at 12 of 20 close; on false
+// findings, lower better, the one at 2 of 20 leads. At tier 3, level 2, a tie
+// of percentages goes to the larger count, 10 of 20 before 5 of 10, and a tie
+// of counts to the key's order, in either order of the entries. At tier 2,
+// level 1, where every entry is early, the best is named and marked early, its
+// own row marked early, and every assessment against it keeps its standing,
+// marked early. A retired entry, at tier 0, leads none and is assessed against
+// no leader for being retired; an inactive one alone at its tier and level has
+// no leader, as none of its tier that takes work reads there; neither is
+// marked early.
 func TestTheLeaderIsTheBestEntryThatTakesWorkAndIsNotEarly(t *testing.T) {
 	const (
 		a = "inspector;review;claudecode;claude-fable-5-1;high"
@@ -903,6 +913,9 @@ func TestTheLeaderIsTheBestEntryThatTakesWorkAndIsNotEarly(t *testing.T) {
 			case as.NoLeader != HasLeader:
 				w = "no leader, " + as.NoLeader.String()
 			}
+			if as.Early {
+				w += " early"
+			}
 			words = append(words, as.Metric+" "+w)
 		}
 		return strings.Join(words, ", ")
@@ -910,13 +923,13 @@ func TestTheLeaderIsTheBestEntryThatTakesWorkAndIsNotEarly(t *testing.T) {
 	for n, want := range []string{
 		"recall-high-to-medium leads, false-findings close",
 		"recall-high-to-medium close, false-findings leads",
-		"recall-high-to-medium early, false-findings early",
+		"recall-high-to-medium close early, false-findings close early",
 		"recall-high-to-medium ahead, false-findings close",
 		"recall-high-to-medium close, false-findings leads",
 		"recall-high-to-medium leads, false-findings close",
 		"recall-high-to-medium close, false-findings close",
-		"recall-high-to-medium leads early, false-findings early",
-		"recall-high-to-medium early, false-findings leads early",
+		"recall-high-to-medium leads early, false-findings close early",
+		"recall-high-to-medium close early, false-findings leads early",
 		"recall-high-to-medium no leader, retired, false-findings no leader, retired",
 		"recall-high-to-medium no leader, none-at-its-level, false-findings no leader, none-at-its-level",
 	} {
@@ -928,8 +941,14 @@ func TestTheLeaderIsTheBestEntryThatTakesWorkAndIsNotEarly(t *testing.T) {
 		t.Errorf("the inactive entry's leader %q", l.Leader)
 	}
 	for _, n := range []int{9, 10} {
-		if l := entries[n].Reader.Levels[0].Assessments[0]; l.Leader != "" || l.Assessment != Unassessed {
+		if l := entries[n].Reader.Levels[0].Assessments[0]; l.Leader != "" || l.Assessment != Unassessed || l.Early {
 			t.Errorf("entry %d, of no leader: %+v", n, l)
+		}
+	}
+	// The leader's own row has no standing, marked or not.
+	for _, n := range []int{0, 7} {
+		if l := entries[n].Reader.Levels[0].Assessments[0]; !l.Leads || l.Assessment != Unassessed {
+			t.Errorf("entry %d, the leader: %+v", n, l)
 		}
 	}
 }
@@ -1136,28 +1155,48 @@ func TestEachDirectionSaysItsWord(t *testing.T) {
 }
 
 // Each standing says its word as JSON, none for one not assessed, and its
-// facts to a person: the standing and that it is against the leader.
+// facts to a person: the standing and that it is against the leader, and for
+// one not assessed that a side counts nothing, so has no range. No standing
+// is early: past close there is no word.
 func TestEachStandingSaysItsWordAndItsFacts(t *testing.T) {
 	type said struct {
 		word  string
 		facts []string
 	}
 	words := map[Standing]said{
-		Unassessed: {"", []string{"not assessed", "leader"}},
+		Unassessed: {"", []string{"not assessed", "leader", "counts nothing", "no range"}},
 		Behind:     {"behind", []string{"behind", "the leader"}},
 		Ahead:      {"ahead", []string{"ahead", "the leader"}},
 		Close:      {"close", []string{"close", "the leader"}},
-		Early:      {"early", []string{"early", "the leader"}},
 	}
-	for s := Unassessed; s <= Early; s++ {
+	for s := Unassessed; s <= Close; s++ {
 		want, ok := words[s]
 		raw, err := json.Marshal(s)
 		if !ok || s.String() != want.word || err != nil || string(raw) != `"`+want.word+`"` {
 			t.Errorf("standing %d: %q, %s, %v", s, s.String(), raw, err)
 		}
-		if got := standingSaid(cli.Palette{}, s); !holds(got, want.facts...) {
+		if got := standingSaid(cli.Palette{}, s); !holds(got, want.facts...) || strings.Contains(got, "early") {
 			t.Errorf("standing %d says %q, lacking one of %q", s, got, want.facts)
 		}
+	}
+	if past := Close + 1; past.String() != "" {
+		t.Errorf("a standing past close says %q", past.String())
+	}
+}
+
+// The early mark says that it is early and why, a caution on too few counts,
+// set apart from what it marks; and nothing where it is not marked. On a
+// terminal its word keeps its color, never written out as text.
+func TestTheEarlyMarkSaysItsFactsAndNothingWhereUnmarked(t *testing.T) {
+	if said := markSaid(cli.Palette{}, true); !holds(said, "early", "too few counts") || !strings.HasPrefix(said, "; ") {
+		t.Errorf("the early mark says %q", said)
+	}
+	if said := markSaid(cli.Palette{}, false); said != "" {
+		t.Errorf("no early mark says %q", said)
+	}
+	on := cli.Palette{On: true}
+	if said := markSaid(on, true); !strings.Contains(said, on.Yellow("early")) {
+		t.Errorf("the early mark, colored: %q", said)
 	}
 }
 
@@ -1276,12 +1315,13 @@ func TestTheReadsLeftOutOfTheirOwnCountsAreKeptApartFromTheBatchesReads(t *testi
 
 // --json carries the readers' summary as the text prints it: each reader
 // entry's rows by level, its family rows, its assessments and their leaders,
-// its own past on each, with no evaluation to split it at, and its findings
-// by outcome; and beside them
+// each assessment's early mark, true or false, beside a standing that is
+// never early, its own past on each, with no evaluation to split it at and
+// its mark false, and its findings by outcome; and beside them
 // the percentages assessed, the days causes and traced findings start, the
 // leaders, and the summary's own list of what it left out. The text prints
-// each assessment against its leader, the own past, and the readers' lines
-// after the entries and before the batches.
+// each assessment against its leader with its early mark, the own past, and
+// the readers' lines after the entries and before the batches.
 func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 	reads, findings, runs := perLevel()
 	reads += "9,1,astra,max,2026-10-20,0,0,0,yes,\n"
@@ -1338,17 +1378,32 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 		fmt.Sprint(l.Every.Percentages["recall-medium-high"]) != "map[count:0 from: left_out:0 of:0 pull_requests:0]" ||
 		fmt.Sprint(l.Every.UniqueFinds) != "map[by_grade:map[high:0 low:0 medium:1 medium-high:0 medium-low:0] from:2026-09-20 left_out:0]" ||
 		fmt.Sprint(l.Every.LateMisses) != "map[count:0 from: left_out:0]" || l.Other["reads"] != float64(1) || l.Own["reads"] != float64(0) ||
-		fmt.Sprint(l.OwnPast) != "[map[metric:recall-high-to-medium no_evaluation:true standing: undated:0] map[metric:false-findings no_evaluation:true standing: undated:0]]" ||
+		fmt.Sprint(l.OwnPast) != "[map[early:false metric:recall-high-to-medium no_evaluation:true standing: undated:0] map[early:false metric:false-findings no_evaluation:true standing: undated:0]]" ||
 		l.Findings["fixed"]["high"] != 1 {
 		t.Errorf("Astra's level 2 in JSON: %+v", l)
 	}
 	// Astra and Fable, both at tier 4, are each early: Astra leads co-reader
-	// recall at both levels, 1 of 1 and 0 of 1, and Fable false findings, 0
-	// of 2 at each, against Astra's 1 of 3 and 0 of 1.
-	want := "[map[assessment:early leader:" + astra + " leads:true metric:recall-high-to-medium] map[assessment:early leader:" + fable + " leads:false metric:false-findings]]"
+	// recall at both levels, 1 of 1 and 0 of 1, its own row marked early and
+	// not assessed, and Fable false findings, 0 of 2 at each, against Astra's
+	// 1 of 3 and 0 of 1, close and marked early.
+	want := "[map[assessment: early:true leader:" + astra + " leads:true metric:recall-high-to-medium] map[assessment:close early:true leader:" + fable + " leads:false metric:false-findings]]"
 	for _, level := range got.Entries[astraJSON].Reader.Levels {
 		if as := fmt.Sprint(level.Assessments); as != want {
 			t.Errorf("Astra's assessments at %d in JSON: %s", level.Level, as)
+		}
+	}
+	// Fable, the leader of false findings, is marked early, and so is its
+	// own row; no standing in the JSON reads early.
+	for _, level := range entry(t, entries, fable).Reader.Levels {
+		for _, a := range level.Assessments {
+			if a.Metric == FalseFindings && (!a.Leads || !a.Early || a.Assessment != Unassessed) {
+				t.Errorf("Fable's own row of false findings at %d: %+v", level.Level, a)
+			}
+		}
+	}
+	for _, standing := range []string{`"assessment":"early"`, `"standing":"early"`} {
+		if strings.Contains(string(raw), standing) {
+			t.Errorf("a standing in JSON reads early: %s", raw)
 		}
 	}
 	r := got.Readers
@@ -1366,7 +1421,7 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 	for _, want := range []string{
 		"\n" + astra + "  tier 4, since 2026-10-01\n  level 2\n",
 		"assessed       recall-high-to-medium: the leader, ",
-		"false-findings: " + standingSaid(cli.Palette{}, Early) + ", " + fable + "\n",
+		"false-findings: " + standingSaid(cli.Palette{}, Close) + ", " + fable + markSaid(cli.Palette{}, true) + "\n",
 		"own past       none",
 		"\n  level 4\n",
 		"assessed       recall-high-to-medium: the leader, ",
@@ -1391,12 +1446,13 @@ func TestTheJSONCarriesTheReadersSummaryAsTheTextPrintsIt(t *testing.T) {
 	if line := lineOf(text, "own past"); !holds(line, "none", "no evaluation") {
 		t.Errorf("Astra's own past with no evaluation, printed %q", line)
 	}
-	// On a terminal, an assessment and a leader keep their colors, never
-	// written out as text.
+	// On a terminal, an assessment, its early mark, and a leader keep their
+	// colors, never written out as text.
 	var colored strings.Builder
 	on := cli.Palette{On: true}
 	printReport(&colored, on, rep)
-	for _, want := range []string{"recall-high-to-medium: " + on.Green("the leader") + ", ", "recall-high-to-medium: " + on.Bold(astra) + ", "} {
+	for _, want := range []string{"recall-high-to-medium: " + on.Green("the leader") + ", ", "recall-high-to-medium: " + on.Bold(astra) + ", ",
+		"false-findings: " + standingSaid(on, Close) + ", " + on.Bold(fable) + markSaid(on, true) + "\n"} {
 		if !strings.Contains(colored.String(), want) || strings.Contains(colored.String(), `\u{001b}`) {
 			t.Errorf("the colored text lacks %q, or writes its colors out:\n%s", want, colored.String())
 		}
@@ -1419,16 +1475,21 @@ func sentenceHolding(text string, facts ...string) string {
 // maker of the model of each build's first run, its metrics and their
 // directions, the complete rows, false findings needing both outcomes yes on
 // every read of the pull request and a cause on every finding of the read,
-// the core percentages, the assessments and the leader, a tie going to the
-// larger count before the key's order, every assessment against an early
-// leader early, no leader for a percentage where no entry of a tier that takes
-// work has it in a row at a level, two ranges that meet at an end close,
-// --assess and
+// the core percentages, the assessments and the leader, picked among the
+// entries not early where any is, a tie going to the larger count before the
+// key's order, an early leader marked early and every assessment against it
+// keeping its standing, marked early, the leader's own row marked early where
+// its leader is, every assessment given whatever its counts, one on too few
+// marked early as a caution and the counts that make it so, a side that
+// counts nothing having no standing, no leader for a percentage where no
+// entry of a tier that takes work has it in a row at a level, two ranges that
+// meet at an end close, --assess and
 // the seven names, where the rows' own past is said, and that a reader's name
 // saasy's table lacks
 // is named, never refused; and no longer a reader's window, its count from
-// five held, its moves, that its own past is not yet counted, or that the
-// tally leaves the marks alone. Each group
+// five held, its moves, that its own past is not yet counted, that the
+// tally leaves the marks alone, or that an early count's answer is early in
+// place of its standing. Each group
 // of facts is found in any one sentence that holds the whole of it.
 func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 	root := &cobra.Command{Use: "saasy"}
@@ -1461,12 +1522,14 @@ func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 		{"round is comparison", "no reader's metric"},
 		{"false findings need", "outcomes yes on every read of the pull request", "a cause on every finding of the read"},
 		{"core percentages", RecallHighToMedium, FalseFindings, "--assess <metric>", "for this run"},
-		{"take work", "active", "tier 1 to 5", "not early"},
+		{"take work", "active", "tier 1 to 5", "not early where any is"},
 		{"a tie", "more counted", "key's order"},
-		{"all of them are early", "best one", "the leader", "every assessment set against it", "comes out early"},
+		{"all of them are early", "best one", "the leader", "marked early", "every assessment set against it", "keeps its standing", "marked early too"},
+		{"the leader's own row is not assessed", "marked early where its leader is"},
 		{"no entry", "takes work", "has the percentage in a row", "at the level", "no leader for it"},
-		{"the row and its leader", "10 counted", "5 pull requests", "fewer", "early"},
-		{"90% wilson range (z = 1.645)", "side by side"},
+		{"every assessment is given", "the row or its leader", "fewer than 10 counted", "fewer than 5 pull requests", "marked early", "caution", "never withheld"},
+		{"a side that counts nothing", "no range", "no standing", "marked early"},
+		{"90% wilson range (z = 1.645)", "whatever the counts", "side by side"},
 		{"overlap", "meet at an end", "close", "gap between them", "ahead or behind"},
 		{"inactive entries and retired ones", "keep their rows in the print", "assessed", "neither ever leads"},
 		{"a retired one", "not set against a leader", "there is none"},
@@ -1482,7 +1545,8 @@ func TestTheTallysHelpSaysTheReadersSummaryAndItsAssessments(t *testing.T) {
 	if tie := sentenceHolding(help, "a tie", "more counted", "key's order"); strings.Index(tie, "more counted") > strings.Index(tie, "key's order") {
 		t.Errorf("the help's tie names the key's order before the larger count: %q", tie)
 	}
-	for _, gone := range []string{"counted once they held 5", "in its window by outcome", "is refused, naming its row", "and a reader's row whose effort", "never the marks", "not the marks", "not yet counted"} {
+	for _, gone := range []string{"counted once they held 5", "in its window by outcome", "is refused, naming its row", "and a reader's row whose effort", "never the marks", "not the marks", "not yet counted",
+		"the answer is early", "comes out early"} {
 		if strings.Contains(help, gone) || strings.Contains(cmd.Short, gone) {
 			t.Errorf("the help still says %q:\n%s", gone, cmd.Long)
 		}

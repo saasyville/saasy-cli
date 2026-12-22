@@ -849,11 +849,13 @@ func builderAt(key string, tier int, active bool, newWork map[int]map[string]Per
 // first builds against the leader of its tier and level among the rows of new
 // work, an inactive entry ahead of it and leading none; a shadow's part of its
 // paired findings against half, ahead where its range lies wholly below it,
-// behind wholly above, close where it holds it, and early under 10 counted or
-// under 5 paired tickets, each apart; and its matched or beaten against its
-// leader, a tie going to the larger number of shadows, early under 10 of them.
-// An entry at a tier and level where none takes work has no leader there, and
-// a retired one none at all.
+// behind wholly above, close where it holds it, whatever its counts, marked
+// early under 10 counted or under 5 paired tickets, each apart, and with no
+// standing, marked early, where it counts nothing; and its matched or beaten
+// against its leader, a tie going to the larger number of shadows, marked
+// early under 10 of them, its standing given all the same. An entry at a tier
+// and level where none takes work has no leader there, and a retired one none
+// at all.
 func TestTheBuildersCorePercentagesAreAssessedAgainstHalfAndTheirLeader(t *testing.T) {
 	const (
 		a = "builder;code;claudecode;claude-opus-5-5;xhigh"
@@ -904,6 +906,9 @@ func TestTheBuildersCorePercentagesAreAssessedAgainstHalfAndTheirLeader(t *testi
 			case x.NoLeader != HasLeader:
 				w = "no leader, " + x.NoLeader.String()
 			}
+			if x.Early {
+				w += " early"
+			}
 			words = append(words, x.Metric+" "+w)
 		}
 		return strings.Join(words, ", ")
@@ -911,12 +916,12 @@ func TestTheBuildersCorePercentagesAreAssessedAgainstHalfAndTheirLeader(t *testi
 	for n, want := range []string{
 		"clean-first-builds leads; shadow-part-high-to-medium half ahead, matched-or-beaten close",
 		"clean-first-builds close; shadow-part-high-to-medium half close, matched-or-beaten leads",
-		"; shadow-part-high-to-medium half behind, matched-or-beaten early",
+		"; shadow-part-high-to-medium half behind, matched-or-beaten close early",
 		"clean-first-builds ahead; ",
 		"clean-first-builds no leader, none-at-its-level; ",
-		"; shadow-part-high-to-medium half early, matched-or-beaten early",
+		"; shadow-part-high-to-medium half close early, matched-or-beaten close early",
 		"clean-first-builds no leader, retired; ",
-		"; shadow-part-high-to-medium half early",
+		"; shadow-part-high-to-medium half ahead early",
 	} {
 		var work, shadows []Assessment
 		for _, r := range entries[n].Builder.NewWork {
@@ -932,23 +937,43 @@ func TestTheBuildersCorePercentagesAreAssessedAgainstHalfAndTheirLeader(t *testi
 	if h := entries[1].Builder.Shadows[0].Assessments[0]; h.Leader != "" || !h.AgainstHalf || h.NoLeader != HasLeader {
 		t.Errorf("a shadow's part assessed with a leader: %+v", h)
 	}
-	if againstHalf(pct(2, 20, 5)) != Ahead || againstHalf(pct(2, 9, 9)) != Early {
-		t.Errorf("a shadow's part of 20 counted over 5 tickets, or of 9 counted: %v, %v", againstHalf(pct(2, 20, 5)), againstHalf(pct(2, 9, 9)))
+	for _, c := range []struct {
+		name  string
+		p     Percentage
+		want  Standing
+		early bool
+	}{
+		{"20 counted over 5 tickets", pct(2, 20, 5), Ahead, false},
+		{"20 counted over 4 tickets", pct(2, 20, 4), Ahead, true},
+		{"9 counted", pct(2, 9, 9), Ahead, true},
+		{"9 counted, wholly above half", pct(9, 9, 9), Behind, true},
+		{"nothing counted", pct(0, 0, 0), Unassessed, true},
+	} {
+		if got, marked := againstHalf(c.p); got != c.want || marked != c.early {
+			t.Errorf("a shadow's part of %s: %v, marked early %v; want %v, %v", c.name, got, marked, c.want, c.early)
+		}
 	}
 	var text strings.Builder
 	printBuilder(&text, cli.Palette{}, func(s string) string { return fmt.Sprintf("%-14s", s) }, entries[2].Builder)
-	if !strings.Contains(text.String(), ShadowPart+": "+halfSaid(cli.Palette{}, Behind)) {
-		t.Errorf("a shadow's part behind half, printed:\n%s", text.String())
+	if !strings.Contains(text.String(), ShadowPart+": "+halfSaid(cli.Palette{}, Behind)+"\n") ||
+		!strings.Contains(text.String(), MatchedOrBeaten+": "+standingSaid(cli.Palette{}, Close)+", "+b+markSaid(cli.Palette{}, true)+"\n") {
+		t.Errorf("a shadow's part behind half, and its matched or beaten close and early, printed:\n%s", text.String())
+	}
+	text.Reset()
+	printBuilder(&text, cli.Palette{}, func(s string) string { return fmt.Sprintf("%-14s", s) }, entries[7].Builder)
+	if !strings.Contains(text.String(), ShadowPart+": "+halfSaid(cli.Palette{}, Ahead)+markSaid(cli.Palette{}, true)+"\n") {
+		t.Errorf("a shadow's part ahead of half on 4 tickets, printed:\n%s", text.String())
 	}
 }
 
 // Each standing says its facts against half: behind and ahead, by where the
-// range lies, close holding half, and early.
+// range lies, close holding half, and none where it counts nothing, so has no
+// range; none says early, which is a mark beside it.
 func TestEachStandingAgainstHalfSaysItsFacts(t *testing.T) {
 	for s, facts := range map[Standing][]string{
-		Behind: {"behind", "half", "wholly above"}, Ahead: {"ahead", "half", "wholly below"}, Close: {"close", "half", "holding"}, Early: {"early", "half"}, Unassessed: {"not assessed", "half"},
+		Behind: {"behind", "half", "wholly above"}, Ahead: {"ahead", "half", "wholly below"}, Close: {"close", "half", "holding"}, Unassessed: {"not assessed", "half", "counts nothing", "no range"},
 	} {
-		if got := halfSaid(cli.Palette{}, s); !holds(got, facts...) {
+		if got := halfSaid(cli.Palette{}, s); !holds(got, facts...) || strings.Contains(got, "early") {
 			t.Errorf("standing %d against half says %q, lacking one of %q", s, got, facts)
 		}
 	}
@@ -1145,8 +1170,10 @@ func TestMissedByAndLikelihoodAreReadWhereTheyStand(t *testing.T) {
 // out, the paired findings, matched or beaten and its fraction, the calls and
 // the split over the compared shadows with a call, the shadow tries and their
 // gate returns, the complete rows and each metric's span, and the Builders'
-// core percentages, assessed against half and against a leader, with the
-// names --assess takes; and no longer a window, a count toward a move, a
+// core percentages, assessed against half and against a leader whatever
+// their counts, marked early on too few, matched or beaten's counted its
+// shadows, with the names --assess takes; and no longer a window, a count
+// toward a move, a
 // "met" line, who wrote a comparison's row, the daemon's next step as part
 // of a gate return, or a lost lease among what follows one, which the daemon
 // waits out before it lets the lease go. Each group of facts is found in any
@@ -1229,8 +1256,9 @@ func TestTheTallysHelpSaysTheBuildersSummaryAndItsAssessments(t *testing.T) {
 		{"each kind", "assigned and shadow", "leaders of its own"},
 		{"new work", "clean-first-builds", "shadows", "matched-or-beaten", "higher better"},
 		{"matched-or-beaten", "tie", "more shadows"},
-		{"under 10 counted", "under 5 builds or paired tickets"},
-		{"shadow-part-high-to-medium", "lower better", "no leader", "range reaches 50% is close", "ahead below it", "behind above it", "early as above"},
+		{"under 10 counted", "under 5 builds or paired tickets", "matched-or-beaten's counted being its shadows"},
+		{"shadow-part-high-to-medium", "lower better", "no leader", "range reaches 50% is close", "ahead below it", "behind above it", "whatever its counts", "marked early as above",
+			"no standing where it counts nothing"},
 		{"--assess also takes", GateFirstTry, ShadowGatePasses, "higher better except the shadow's part"},
 		{"fixes are never assessed", "shadow tries only on shadow-gate-passes"},
 	} {

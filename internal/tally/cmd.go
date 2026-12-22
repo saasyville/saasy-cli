@@ -255,32 +255,39 @@ percentages, recall-high-to-medium and false-findings, and also on any other
 of the seven above that --assess <metric> names for this run; --assess may
 be given as often as needed. A row is set against a leader, picked apart for
 each tier, level, and percentage, and only from entries that take work,
-meaning active and at tier 1 to 5, whose row there is not early: the best
-value wins. On a tie the entry with more counted wins, and after that the one
-first in the key's order. When all of them are early, the tally still makes
-the best one the leader, and every assessment set against it comes out
-early. When no entry of the tier that takes work has the percentage in a row
-at the level, there is no one to pick: rows there have no leader for it, and
-print that.
+meaning active and at tier 1 to 5, among those whose row there is not early
+where any is: the best value wins. On a tie the entry with more counted
+wins, and after that the one first in the key's order. When all of them are
+early, the tally still makes the best one the leader, marked early, and
+every assessment set against it keeps its standing, marked early too; the
+leader's own row is not assessed, and is marked early where its leader is.
+When no entry of the tier that takes work has the percentage in a row at the
+level, there is no one to pick: rows there have no leader for it, and print
+that.
 
-To assess a row the tally checks the counts first. The row and its leader
-each need 10 counted and 5 pull requests; if either has fewer, the answer is
-early. Otherwise it draws each side's 90% Wilson range (z = 1.645) and lays
-the two side by side. Ranges that overlap, or that just meet at an end, give
-close; ranges with a gap between them give ahead or behind, by the
-percentage's direction. Inactive entries and retired ones keep their rows in
-the print and are assessed, but neither ever leads; a retired one is not set
-against a leader at all, and its rows say there is none. Which rows are also
-set against their own past, and how, is under Own past, below.
+To assess a row the tally draws each side's 90% Wilson range (z = 1.645),
+whatever the counts, and lays the two side by side. Ranges that overlap, or
+that just meet at an end, give close; ranges with a gap between them give
+ahead or behind, by the percentage's direction. Every assessment is given:
+where the row or its leader has fewer than 10 counted or fewer than 5 pull
+requests, its standing is marked early beside it, a caution that the ranges
+rest on few counts and are wide, and never withheld. A side that counts
+nothing has no range, so its assessment has no standing, and is marked
+early. Inactive entries and retired ones keep their rows in the print and are
+assessed, but neither ever leads; a retired one is not set against a leader
+at all, and its rows say there is none. Which rows are also set against
+their own past, and how, is under Own past, below.
 
 Builders' rows are assessed the same way, and each kind, assigned and
 shadow, has leaders of its own. A row of new work is set against its leader
 on clean-first-builds, and a row of shadows on matched-or-beaten, both higher
 better. For matched-or-beaten the counted behind a tie are its shadows: the
 entry with more shadows wins it. Early, for these, is under 10 counted or
-under 5 builds or paired tickets. shadow-part-high-to-medium is lower better
-and has no leader: a row whose range reaches 50% is close, and one that does
-not is ahead below it and behind above it, early as above. --assess also takes
+under 5 builds or paired tickets, matched-or-beaten's counted being its
+shadows. shadow-part-high-to-medium is lower better and has no leader: a row
+whose range reaches 50% is close, and one that does not is ahead below it and
+behind above it, whatever its counts, marked early as above, and with no
+standing where it counts nothing. --assess also takes
 gate-first-try, clean-first-builds, shadow-part-high-to-medium,
 matched-or-beaten, and shadow-gate-passes; each is higher better except the
 shadow's part. Rows of fixes are never assessed, and rows of shadow tries
@@ -304,8 +311,9 @@ Own past. Every assessed row prints an own past on each percentage it is
 assessed on, whatever its leader: an inactive or retired entry's row and a
 row with no leader have one too. It splits what the percentage counted, its
 units, at the last evaluation's day, and sets those after it against those
-on or before it as a row is set against its leader, early where either side
-has fewer than an assessment needs: behind means the row has done worse
+on or before it as a row is set against its leader, whatever the counts:
+marked early where either side has fewer than the counts above, and with no
+standing where either counts nothing. Behind means the row has done worse
 since the evaluation than before it. Each percentage prints a line with both
 sides and, where any unit has no day, how many. Until the studio holds a
 record, the own past is one line saying there is none yet. A row of fixes,
@@ -327,9 +335,9 @@ line saying no case fires. A case is a row behind or ahead on one core
 percentage, and its line names the entry, the level, the kind of row
 (reader, assigned Builder, or Builder shadow), the percentage, and what the
 row is behind or ahead of, with the entry it is set against where there is
-one. A case that held at the last evaluation too prints nothing, and so does
-one that no longer holds; with no evaluation recorded, every case that holds
-now fires.
+one. A case that held at the last evaluation too prints nothing unless it
+held then only early, as below, and one that no longer holds prints nothing
+either; with no evaluation recorded, every case that holds now fires.
 
 Only an entry that takes work has cases, never an inactive or retired one.
 On recall-high-to-medium, false-findings, clean-first-builds, and
@@ -337,17 +345,22 @@ matched-or-beaten, a case holds when the row is behind its own past, behind
 its tier's leader, or ahead of the worst entry of the tier above at its
 level and of its kind. That worst entry is the lowest where higher is
 better and the highest on false-findings, among the entries of the tier
-above that take work and are not early, a tie going to the one with more
-counted and then to the first in the key's order. On
+above that take work and are not early where any is, a tie going to the one
+with more counted and then to the first in the key's order; where every one
+of them is early, it is the worst of them all, marked early. On
 shadow-part-high-to-medium a case holds when the row is behind its own past
-or behind half. A comparison that comes out early never holds.
+or behind half. A case is marked early where its comparison is, and a case
+marked early is shown and fires as any other, its line and its JSON marking
+it.
 
 To tell what held at the last evaluation, the tally works the cases out
 again over the units on or before its day, with the roster as it stands now
 and each own past split at the evaluation before; where there was none
-before, no row was behind its own past then. A case that was early then and
-holds now fires. Nothing of the flag is kept: each tally works it out
-afresh.
+before, no row was behind its own past then. A case that held then only
+early fires again when it holds now not early, so a case first seen on few
+counts is seen again once its counts are enough; one that held then not
+early does not, early or not now. Nothing of the flag is kept: each tally
+works it out afresh.
 
 Under its rows, a reader prints at each level what it found by outcome and
 grade: the rows it found (found yes) with an outcome, a reader's name and an
@@ -807,19 +820,31 @@ func counted(n int, thing string) string {
 	return fmt.Sprintf("%d %ss", n, thing)
 }
 
-// assessmentSaid says an assessment against its leader, or against half.
+// assessmentSaid says an assessment against its leader, or against half,
+// with its early mark where it has one.
 func assessmentSaid(c cli.Palette, a Assessment) string {
 	switch {
 	case a.AgainstHalf:
-		return a.Metric + ": " + halfSaid(c, a.Assessment)
+		return a.Metric + ": " + halfSaid(c, a.Assessment) + markSaid(c, a.Early)
 	case a.NoLeader != HasLeader:
 		return a.Metric + ": " + c.Dim(noLeaderSaid(a.NoLeader))
-	case a.Leads && a.Assessment == Early:
+	case a.Leads && a.Early:
 		return a.Metric + ": " + c.Green("the leader") + ", " + c.Yellow("early, as every entry of its tier there is")
 	case a.Leads:
 		return a.Metric + ": " + c.Green("the leader")
 	}
-	return a.Metric + ": " + standingSaid(c, a.Assessment) + ", " + c.Bold(a.Leader)
+	return a.Metric + ": " + standingSaid(c, a.Assessment) + ", " + c.Bold(a.Leader) + markSaid(c, a.Early)
+}
+
+// markSaid is the early mark set after an assessment, an own past, or a case
+// of the flag that is marked early, the one place a person's words for it are
+// built: that it is early, and why, resting on too few counts to be sure; ""
+// where it is not marked.
+func markSaid(c cli.Palette, early bool) string {
+	if !early {
+		return ""
+	}
+	return "; " + c.Yellow("early") + ", resting on too few counts to be sure"
 }
 
 // standingSaid is a standing's words against the leader, the one place a
@@ -832,10 +857,8 @@ func standingSaid(c cli.Palette, s Standing) string {
 		return c.Green("ahead") + " of the leader"
 	case Close:
 		return "close to the leader"
-	case Early:
-		return c.Dim("early") + " against the leader"
 	}
-	return "not assessed against the leader"
+	return "not assessed against the leader, as a side counts nothing and has no range"
 }
 
 // halfSaid is a standing's words against half, lower better, the one place a
@@ -848,10 +871,8 @@ func halfSaid(c cli.Palette, s Standing) string {
 		return c.Green("ahead") + " of half, its range wholly below it"
 	case Close:
 		return "close to half, its range holding it"
-	case Early:
-		return c.Dim("early") + " against half"
 	}
-	return "not assessed against half"
+	return "not assessed against half, as it counts nothing and has no range"
 }
 
 // noLeaderSaid is why an assessment has no leader, the one place a person's
@@ -1069,17 +1090,18 @@ func pastsSaid(c cli.Palette, pasts []Past) []string {
 
 // pastSaid is a percentage set against its own past: its standing, then its
 // units after the last evaluation's day against those on or before it, and
-// those it counted with no day, in neither.
+// those it counted with no day, in neither; then its early mark where it has
+// one.
 func pastSaid(c cli.Palette, p Past) string {
 	said := pastStandingSaid(c, p.Assessment)
 	if p.After == nil || p.Before == nil {
-		return said
+		return said + markSaid(c, p.Early)
 	}
 	said += fmt.Sprintf(", %s after the last evaluation against %s on or before it", percentSaid(*p.After), percentSaid(*p.Before))
 	if p.Undated > 0 {
 		said += fmt.Sprintf("; %d with no day in neither", p.Undated)
 	}
-	return said
+	return said + markSaid(c, p.Early)
 }
 
 // pastStandingSaid is a standing's words against its own past, the one place
@@ -1092,10 +1114,8 @@ func pastStandingSaid(c cli.Palette, s Standing) string {
 		return c.Green("ahead") + " of its own past"
 	case Close:
 		return "close to its own past"
-	case Early:
-		return c.Dim("early") + " against its own past"
 	}
-	return "not set against its own past"
+	return "not set against its own past, as a side counts nothing and has no range"
 }
 
 // evaluationSaid is the last evaluation: its day, the names of its records,
@@ -1121,9 +1141,10 @@ func evaluationSaid(c cli.Palette, ev Evaluation) string {
 }
 
 // caseSaid is a case of the flag that fires: its entry, level, kind, and
-// percentage, and the comparison it holds with its assessment.
+// percentage, the comparison it holds with its assessment, and its early mark
+// where it has one.
 func caseSaid(c cli.Palette, k Case) string {
-	return fmt.Sprintf("%s, level %d, %s, %s: %s", c.Bold(k.Key), k.Level, kindSaid(k.Kind), k.Metric, versusSaid(c, k))
+	return fmt.Sprintf("%s, level %d, %s, %s: %s", c.Bold(k.Key), k.Level, kindSaid(k.Kind), k.Metric, versusSaid(c, k)) + markSaid(c, k.Early)
 }
 
 // kindSaid is a kind of row's name for a person.

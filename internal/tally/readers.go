@@ -80,10 +80,12 @@ func (d Direction) String() string {
 // MarshalText writes the direction as its word.
 func (d Direction) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
 
-// An assessment is early where either side rests on fewer than EarlyCounted
-// counted, its percentage's total, or on fewer than EarlyPulls pull requests,
-// builds, or paired tickets; otherwise two percentages' 90% ranges by Wilson's
-// formula, at wilsonZ, are set against each other, or one's against half.
+// Two percentages' 90% ranges by Wilson's formula, at wilsonZ, are set
+// against each other, or one's against half, whatever their counts. An
+// assessment is marked early where either side rests on fewer than
+// EarlyCounted counted, its percentage's total, or on fewer than EarlyPulls
+// pull requests, builds, or paired tickets: a caution that its ranges are
+// wide, set beside its standing and never in its place.
 const (
 	EarlyCounted = 10
 	EarlyPulls   = 5
@@ -91,12 +93,13 @@ const (
 	half         = 0.5
 )
 
-// Standing is a row's percentage assessed against its leader's, or against
-// half: Behind or Ahead, by the percentage's direction, where their two
-// ranges do not overlap, or its range does not hold half; Close where they do,
-// or it does; Early where either side rests on too few; and Unassessed for
-// the leader's own row, unless every entry it leads is early, and for a row
-// with no leader.
+// Standing is a row's percentage assessed against its leader's, against
+// half, or against its own past: Behind or Ahead, by the percentage's
+// direction, where their two ranges do not overlap, or its range does not
+// hold half; Close where they do, or it does; and Unassessed for the leader's
+// own row, for a row with no leader, and where either side counts nothing,
+// which has no range. Whether a side rests on too few is a mark beside the
+// standing, never a standing of its own.
 type Standing int
 
 const (
@@ -104,7 +107,6 @@ const (
 	Behind
 	Ahead
 	Close
-	Early
 )
 
 // String is the standing's word, as the JSON prints it, "" for Unassessed.
@@ -116,8 +118,6 @@ func (s Standing) String() string {
 		return "ahead"
 	case Close:
 		return "close"
-	case Early:
-		return "early"
 	}
 	return ""
 }
@@ -296,15 +296,18 @@ type LateMisses struct {
 }
 
 // Assessment is a percentage of a row assessed against its leader: Leader,
-// the leader's key, "" where there is none, and NoLeader why; and Assessment,
-// its standing against the leader. Leads marks the leader's own row, assessed
-// early where every entry it led is, and Unassessed otherwise. AgainstHalf
-// marks a percentage assessed against half and no leader, a shadow's part of
-// its paired findings.
+// the leader's key, "" where there is none, and NoLeader why; Assessment, its
+// standing against the leader; and Early, marked where either side rests on
+// too few, a standing given all the same. Leads marks the leader's own row,
+// Unassessed, and marked early where every entry it was picked among is.
+// AgainstHalf marks a percentage assessed against half and no leader, a
+// shadow's part of its paired findings, marked early where it rests on too
+// few.
 type Assessment struct {
 	Metric      string   `json:"metric"`
 	Leader      string   `json:"leader"`
 	Assessment  Standing `json:"assessment"`
+	Early       bool     `json:"early"`
 	Leads       bool     `json:"leads"`
 	NoLeader    NoLeader `json:"no_leader,omitempty"`
 	AgainstHalf bool     `json:"against_half,omitempty"`
@@ -327,7 +330,8 @@ type ReadersReport struct {
 
 // Leader is the leader of a tier and level on a percentage: Kind, a
 // Builder's row's kind, "" for a reader's; its direction, its entry's key, and
-// Early where every entry it was picked among is early.
+// Early where every entry it was picked among is early, every assessment
+// against it then marked early too.
 type Leader struct {
 	Tier   int       `json:"tier"`
 	Level  int       `json:"level"`
@@ -1013,9 +1017,11 @@ func assessAll(entries []Entry, assessed []string) ([]Leader, error) {
 // its level and kind, an entry inactive leading none and assessed still, one
 // retired assessed against none, and one at a tier, level, and kind where no
 // entry takes work against none; a shadow's part of its paired findings is
-// assessed against half and leads none. It returns the leaders by tier, level,
-// kind, and the order of assessed, and refuses a percentage of assessed that
-// has no direction.
+// assessed against half and leads none. Each assessment has its standing
+// whatever its counts, marked early where a side rests on too few; the
+// leader's own row has none, marked early where its leader is. It returns the
+// leaders by tier, level, kind, and the order of assessed, and refuses a
+// percentage of assessed that has no direction.
 func assessRows(rows []rated, assessed []string) ([]Leader, error) {
 	better := map[string]Direction{}
 	for _, metric := range assessed {
@@ -1074,18 +1080,17 @@ func assessRows(rows []rated, assessed []string) ([]Leader, error) {
 			leader, found := leaders[place{r.e.Tier, r.level, r.kind, metric}]
 			switch {
 			case metric == ShadowPart:
-				a.AgainstHalf, a.Assessment = true, againstHalf(p)
+				a.AgainstHalf = true
+				a.Assessment, a.Early = againstHalf(p)
 			case retired(*r.e):
 				a.NoLeader = NoLeaderRetired
 			case !found:
 				a.NoLeader = NoLeaderAtLevel
 			case leader.key == r.e.Key:
-				a.Leader, a.Leads = leader.key, true
-				if leader.early {
-					a.Assessment = Early
-				}
+				a.Leader, a.Leads, a.Early = leader.key, true, leader.early
 			default:
-				a.Leader, a.Assessment = leader.key, assessAgainst(better[metric], p, leader.p)
+				a.Leader = leader.key
+				a.Assessment, a.Early = assessAgainst(better[metric], p, leader.p)
 			}
 			*r.assessments = append(*r.assessments, a)
 		}
@@ -1135,51 +1140,56 @@ func better(d Direction, a, b Percentage) int {
 	return 0
 }
 
-// early reports whether a percentage is too few to assess: fewer than
-// EarlyCounted counted, or than EarlyPulls pull requests, builds, or paired
-// tickets.
+// early reports whether a percentage rests on too few for its assessment to
+// be leaned on, so that the assessment is marked: fewer than EarlyCounted
+// counted, or than EarlyPulls pull requests, builds, or paired tickets.
 func early(p Percentage) bool {
 	return p.Of < EarlyCounted || p.PullRequests < EarlyPulls
 }
 
-// againstHalf assesses p, lower better, against half: early where it is;
+// againstHalf assesses p, lower better, against half, whatever its counts:
 // ahead where its 90% range by Wilson's formula lies wholly below half,
 // behind where wholly above, and close where it holds half, a range whose end
-// is within touching of half holding it.
-func againstHalf(p Percentage) Standing {
-	if early(p) {
-		return Early
-	}
-	low, high, _ := wilson(p.Count, p.Of)
+// is within touching of half holding it; and Unassessed where it counts
+// nothing, which has no range. It reports too whether p is early, which marks
+// the standing and never takes its place.
+func againstHalf(p Percentage) (Standing, bool) {
+	marked := early(p)
+	low, high, ok := wilson(p.Count, p.Of)
 	switch {
+	case !ok:
+		return Unassessed, marked
 	case high < half-touching:
-		return Ahead
+		return Ahead, marked
 	case low > half+touching:
-		return Behind
+		return Behind, marked
 	}
-	return Close
+	return Close, marked
 }
 
-// assessAgainst assesses own against its leader by direction d: early where
-// either is; behind or ahead where their 90% ranges by Wilson's formula do not
-// overlap; and close where they do.
-func assessAgainst(d Direction, own, leader Percentage) Standing {
-	if early(own) || early(leader) {
-		return Early
+// assessAgainst assesses own against its leader by direction d, whatever
+// their counts: behind or ahead where their 90% ranges by Wilson's formula do
+// not overlap, close where they do, and Unassessed where either counts
+// nothing, which has no range. It reports too whether either is early, which
+// marks the standing and never takes its place.
+func assessAgainst(d Direction, own, leader Percentage) (Standing, bool) {
+	marked := early(own) || early(leader)
+	ownLow, ownHigh, ownOK := wilson(own.Count, own.Of)
+	leadLow, leadHigh, leadOK := wilson(leader.Count, leader.Of)
+	if !ownOK || !leadOK {
+		return Unassessed, marked
 	}
-	ownLow, ownHigh, _ := wilson(own.Count, own.Of)
-	leadLow, leadHigh, _ := wilson(leader.Count, leader.Of)
 	if overlap(ownLow, ownHigh, leadLow, leadHigh) {
-		return Close
+		return Close, marked
 	}
 	above := ownLow > leadHigh
 	switch {
 	case d == Higher && above, d == Lower && !above:
-		return Ahead
+		return Ahead, marked
 	case d == Higher, d == Lower:
-		return Behind
+		return Behind, marked
 	}
-	return Unassessed
+	return Unassessed, marked
 }
 
 // touching is how near two ranges' ends are to be taken as one point. Wilson's
