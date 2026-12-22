@@ -37,6 +37,7 @@ func TestTheBackstopKillsARunPastItsBoundAndRecordsItsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.mode(tb.ID, "hang")
+	sessionSeenGone := killSessionAtEnd(t, filepath.Join(d.record, "session-"+tb.ID))
 	d.start()
 	d.await("the run to start", func() bool { return d.server.children.Count() == 1 })
 	c := d.server.children.all()[0]
@@ -49,7 +50,6 @@ func TestTheBackstopKillsARunPastItsBoundAndRecordsItsFailure(t *testing.T) {
 		session, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
 		return err == nil && session > 0 && c.RunID() == fakeRunID
 	})
-	t.Cleanup(func() { _ = syscall.Kill(-session, syscall.SIGKILL) })
 
 	// What the run wrote in this machine's records before it hung, as the
 	// child would have: its claim, its move to in_progress, and its own copy
@@ -102,6 +102,7 @@ func TestTheBackstopKillsARunPastItsBoundAndRecordsItsFailure(t *testing.T) {
 	d.tick()
 	d.await("the run to end", func() bool { return d.server.children.Count() == 0 })
 	d.await("the session to be gone", func() bool { return errors.Is(syscall.Kill(session, 0), syscall.ESRCH) })
+	sessionSeenGone()
 	d.await("the failure to be recorded", func() bool {
 		return strings.Contains(d.logged.String(), "run killed past its bound; its ticket is failed")
 	})

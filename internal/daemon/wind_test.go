@@ -142,7 +142,10 @@ type midSession struct {
 // comes, the test writes what the run's interrupt path writes: the failure at
 // session, stopped, with cause, in the records and in this machine's copy of
 // the record (run.attempt.fail). With hold, another writer takes the records
-// lock before the stand-in ends, and the func returned lets it go.
+// lock before the stand-in ends, and the func returned lets it go. The
+// stand-in sets its trap before it says its run ID, since the stop follows
+// the ID, and a signal sent before the trap ends the stand-in with nothing
+// noted.
 func stopMidSession(t *testing.T, cause string, hold bool) (*midSession, func()) {
 	t.Helper()
 	p, svc := recordsWithoutGit(t)
@@ -164,8 +167,8 @@ func stopMidSession(t *testing.T, cause string, hold bool) (*midSession, func())
 		t.Fatal(err)
 	}
 	script := `#!/bin/sh
-echo "run ` + backstopRun + `"
 trap 'echo term > "` + record + `/term"; while [ ! -f "` + record + `/go" ]; do sleep 0.05; done; cat "` + record + `/result"; exit 1' TERM
+echo "run ` + backstopRun + `"
 while true; do sleep 0.05; done
 `
 	program := filepath.Join(t.TempDir(), "saasy")
@@ -609,8 +612,11 @@ func TestARunThatEndedItselfAsItWasKilledRecordedItsOwnEnd(t *testing.T) {
 // reaped gets the signal.
 func TestNoSignalGoesToAReapedChild(t *testing.T) {
 	s, clk, logged := daemonOver(t, config.Paths{Root: t.TempDir()}, nil)
-	term := filepath.Join(t.TempDir(), "term")
-	other := exec.Command("/bin/sh", "-c", `trap 'echo term >> "$0"' TERM; while true; do sleep 0.1; done`, term)
+	dir := t.TempDir()
+	term, ready := filepath.Join(dir, "term"), filepath.Join(dir, "ready")
+	// The shell says it is ready once its trap is set: the control's signal
+	// sent before the trap would end it with nothing noted.
+	other := exec.Command("/bin/sh", "-c", `trap 'echo term >> "$0"' TERM; : > "$1"; while true; do sleep 0.1; done`, term, ready)
 	other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
@@ -628,6 +634,10 @@ func TestNoSignalGoesToAReapedChild(t *testing.T) {
 		raw, _ := os.ReadFile(term)
 		return len(raw) > 0
 	}
+	await(t, logged, "the shell's trap", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
 
 	c := &child{Ticket: "sv-1", Builder: "b", PID: other.Process.Pid, Started: clk.Now(), Bound: time.Minute, ended: make(chan struct{})}
 	s.children.add(c)

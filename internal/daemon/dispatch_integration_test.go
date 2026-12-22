@@ -43,8 +43,13 @@ const (
 // there once the rest is), and does what record/mode-<ticket> says: "refuse" ends with
 // an error before any run ID; "claim" says its run ID, waits for
 // record/end-<ticket>, prints a result, and ends; a stop signal makes a
-// claiming run write record/term-<ticket> and end; "hang" says its run ID
-// and ignores the stop signal; "fail" says its run ID, waits for
+// claiming run write record/term-<ticket> and end; "hang" says its run ID,
+// starts a session that writes its process to record/session-<ticket>
+// (sessionPerl), and ignores the stop signal. The mode is read first, and
+// "claim" and "hang" set their trap, or their trap to ignore, before the
+// arguments, the first file a test waits on, since a test may signal them
+// once it has those, and a signal before the trap would end them as no run
+// ends; "fail" says its run ID, waits for
 // record/end-<ticket>, takes it away, and ends failed; "script" says the run
 // ID in record/run-<ticket>, waits for record/end-<ticket>, takes it away,
 // prints record/result-<ticket>, and ends, failed when the result says so;
@@ -57,13 +62,17 @@ func fakeProgram(t *testing.T) (program, record string) {
 rec='` + record + `'
 ticket="$2"
 case " $* " in *" --shadow "*) ticket="$2-shadow" ;; esac
+mode=refuse
+[ -f "$rec/mode-$ticket" ] && mode=$(cat "$rec/mode-$ticket")
+case "$mode" in
+claim) trap 'echo terminated > "$rec/term-$ticket"; echo "error: run failed at session: the run was interrupted" >&2; exit 1' TERM ;;
+hang) trap '' TERM ;;
+esac
 printf '%s\n' "$@" > "$rec/args-$ticket.part"
 mv "$rec/args-$ticket.part" "$rec/args-$ticket"
 cat 2>/dev/null <&3 > "$rec/pipe-$ticket"
 env | grep -E '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|SAASY_GITHUB_APP_KEY|SAASY_GITHUB_APP_KEY_FILE|GITLAB_TOKEN|SAASY_SESSION)=' | sed 's/=.*/=set/' | sort > "$rec/env-$ticket.part"
 mv "$rec/env-$ticket.part" "$rec/env-$ticket"
-mode=refuse
-[ -f "$rec/mode-$ticket" ] && mode=$(cat "$rec/mode-$ticket")
 case "$mode" in
 refuse)
   echo "run $ticket: fetching main" >&2
@@ -77,7 +86,6 @@ busy)
 claim)
   echo "run ` + fakeRunID + `"
   echo "run ` + fakeRunID + `: ticket $ticket claimed" >&2
-  trap 'echo terminated > "$rec/term-$ticket"; echo "error: run failed at session: the run was interrupted" >&2; exit 1' TERM
   while [ ! -f "$rec/end-$ticket" ]; do sleep 0.05; done
   printf '{\n  "run_id": "` + fakeRunID + `",\n  "ticket": "%s",\n  "status": "in_review",\n  "pr_url": "https://example.invalid/pr/7"\n}\n' "$ticket"
   exit 0
@@ -85,12 +93,10 @@ claim)
 hang)
   echo "run ` + fakeRunID + `"
   # A session in a process group of its own, as the launcher starts one,
-  # with its group written where the launcher writes it.
+  # with its group written where the launcher writes it, and its number in
+  # the record folder, by the session itself (sessionPerl).
   mkdir -p "$7/runs/` + fakeRunID + `"
-  perl -e 'setpgrp(0, 0); sleep 300' &
-  echo "$!" > "$7/runs/` + fakeRunID + `/session.pgid"
-  echo "$!" > "$rec/session-$ticket"
-  trap '' TERM
+  perl -e '` + sessionPerl + `' -- "$7/runs/` + fakeRunID + `/` + runner.GroupFile + `" "$rec/session-$ticket" &
   while true; do sleep 0.2; done
   ;;
 fail)
@@ -125,6 +131,27 @@ esac
 		t.Fatal(err)
 	}
 	return program, record
+}
+
+// killSessionAtEnd kills, at the test's end, the group of the session whose
+// number a stand-in writes to file, read when the test ends, so that a test
+// that fails at any step after the session's start leaves it to no one; a
+// file with no number above 1 has nothing signalled. The func it returns is
+// called once the test has seen the session gone, after which nothing is
+// signalled, since the number may by then be another process's.
+func killSessionAtEnd(t *testing.T, file string) (seenGone func()) {
+	t.Helper()
+	gone := false
+	t.Cleanup(func() {
+		if gone {
+			return
+		}
+		raw, _ := os.ReadFile(file)
+		if n, _ := strconv.Atoi(strings.TrimSpace(string(raw))); n > 1 {
+			_ = syscall.Kill(-n, syscall.SIGKILL)
+		}
+	})
+	return func() { gone = true }
 }
 
 // childSecrets is what the fake program of the ticket id recorded of its
@@ -265,7 +292,20 @@ func (d *dispatcher) file(builder, title string, urgent bool, priority int) *tic
 
 func (d *dispatcher) mode(id, mode string) {
 	d.t.Helper()
-	if err := os.WriteFile(filepath.Join(d.record, "mode-"+id), []byte(mode), 0o644); err != nil {
+	d.writeWhole("mode-"+id, mode)
+}
+
+// writeWhole writes a file of the record folder that the fake reads at a
+// start, which may be going as the test writes it: written beside its place
+// and moved there, so that the fake reads the old file or the new one, never
+// one that is empty or half written.
+func (d *dispatcher) writeWhole(name, content string) {
+	d.t.Helper()
+	part := filepath.Join(d.record, name+".part")
+	if err := os.WriteFile(part, []byte(content), 0o644); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := os.Rename(part, filepath.Join(d.record, name)); err != nil {
 		d.t.Fatal(err)
 	}
 }
@@ -621,6 +661,7 @@ func TestAStopKillsWhatIgnoresTheSignal(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "hangs", false, ticket.PriorityNormal)
 	d.mode(tb.ID, "hang")
+	sessionSeenGone := killSessionAtEnd(t, filepath.Join(d.record, "session-"+tb.ID))
 	d.start()
 	d.await("the hanging run to start", func() bool { return d.server.children.Count() == 1 })
 	c := d.server.children.all()[0]
@@ -645,6 +686,7 @@ func TestAStopKillsWhatIgnoresTheSignal(t *testing.T) {
 	d.await("the session to be gone", func() bool {
 		return errors.Is(syscall.Kill(session, 0), syscall.ESRCH)
 	})
+	sessionSeenGone()
 	if took := time.Since(began); took < childStopBound || took > childStopBound+20*time.Second {
 		t.Errorf("the stop took %s; want the bound of %s and a little", took, childStopBound)
 	}

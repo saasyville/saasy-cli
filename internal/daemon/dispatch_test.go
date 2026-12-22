@@ -72,9 +72,10 @@ func TestAChangesRequestedTaskTakesItsBuildersTurn(t *testing.T) {
 
 // standIn makes the daemon's program a stand-in for `saasy run` that writes,
 // under record, the folder it works in (dir-<ticket>) and what its standard
-// input held (stdin-<ticket>), then its arguments (args-<ticket>), and waits
-// for record/end-<ticket>; the children it is started as are ended as the
-// test ends.
+// input held (stdin-<ticket>), then its arguments (args-<ticket>), moved
+// there whole, since a test takes that file as the sign the child started
+// and reads it then; and waits for record/end-<ticket>; the children it is
+// started as are ended as the test ends.
 func standIn(t *testing.T, s *server) (record string) {
 	t.Helper()
 	record = t.TempDir()
@@ -82,7 +83,8 @@ func standIn(t *testing.T, s *server) (record string) {
 rec='` + record + `'
 pwd -P > "$rec/dir-$2"
 cat > "$rec/stdin-$2"
-printf '%s\n' "$@" > "$rec/args-$2"
+printf '%s\n' "$@" > "$rec/args-$2.part"
+mv "$rec/args-$2.part" "$rec/args-$2"
 while [ ! -f "$rec/end-$2" ]; do sleep 0.05; done
 `
 	dir, err := filepath.EvalSymlinks(t.TempDir())

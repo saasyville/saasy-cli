@@ -29,8 +29,9 @@ const leftRun = "33333333-4444-4555-8666-777777777777"
 // hands it to the stand-in as its descriptor 3, and lets go of its own, so
 // that the stand-in's end frees it as a run's does; what the stand-in starts
 // does not get it, as a run's close-on-exec keeps it from a run's. It starts
-// a session in a group of its own, written where the launcher writes it,
-// carrying --session-id and the run as the sandbox runtime's process does,
+// a session in a group of its own, which writes its group where the launcher
+// writes it and its number to record/session (sessionPerl), carrying
+// --session-id and the run as the sandbox runtime's process does,
 // notes each stop signal in record/term and ends on it (with hang, goes on),
 // and ends by itself once record/end is there.
 type liveRun struct {
@@ -51,9 +52,7 @@ func startLiveRun(t *testing.T, p config.Paths, builder, runID string, hang bool
 		onTerm = `echo term >> "$1/term"`
 	}
 	script := `trap '` + onTerm + `' TERM
-perl -e 'setpgrp(0, 0); sleep 300' -- --session-id "$3" 3>&- &
-echo "$!" > "$2/` + runner.GroupFile + `"
-echo "$!" > "$1/session"
+perl -e '` + sessionPerl + `' -- "$2/` + runner.GroupFile + `" "$1/session" -- --session-id "$3" 3>&- &
 while [ ! -f "$1/end" ]; do sleep 0.05 3>&-; done
 `
 	l := &liveRun{record: t.TempDir(), done: make(chan struct{})}

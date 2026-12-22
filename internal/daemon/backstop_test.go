@@ -40,19 +40,28 @@ func (l *lockedLog) String() string {
 	return l.b.String()
 }
 
+// sessionPerl is the perl a stand-in's session runs, for five minutes: it
+// takes a process group of its own, then the stop signal's default action,
+// which a shell that ignores the signal would otherwise hand it, and only
+// then writes its number to each file its arguments name, up to a "--" among
+// them, each to a part file moved into place. A test that reads the number
+// and then stops the child thus never stops the session with it: only a kill
+// of the session's own group ends it, which is what such a test checks.
+const sessionPerl = `setpgrp(0, 0); $SIG{TERM} = "DEFAULT"; for my $f (@ARGV) { last if $f eq "--"; open(my $h, ">", "$f.part") or die; print $h $$; close $h; rename("$f.part", $f) or die } sleep 300`
+
 // lingering is a stand-in for a run that will not end: it says its run ID,
-// starts a session in a process group of its own and writes the group where
-// the launcher writes it, notes each stop signal in record/term and goes on.
-// It sets its trap before it says its run ID, since a test sends the stop
-// signal once it has the ID, and one sent before the trap ends the stand-in.
+// starts a session in a process group of its own (sessionPerl), which writes
+// the group where the launcher writes it and its number to record/session,
+// notes each stop signal in record/term and goes on. It sets its trap before
+// it says its run ID or its session writes anything, since a test sends the
+// stop signal once it has the run ID and the session's number, and one sent
+// before the trap ends the stand-in.
 func lingering(t *testing.T, runDir, record string) string {
 	t.Helper()
 	script := `#!/bin/sh
 trap 'echo term >> "` + filepath.Join(record, "term") + `"' TERM
 echo "run ` + backstopRun + `"
-perl -e 'setpgrp(0, 0); sleep 300' &
-echo "$!" > '` + filepath.Join(runDir, runner.GroupFile) + `'
-echo "$!" > '` + filepath.Join(record, "session") + `'
+perl -e '` + sessionPerl + `' -- '` + filepath.Join(runDir, runner.GroupFile) + `' '` + filepath.Join(record, "session") + `' &
 while true; do sleep 0.1; done
 `
 	program := filepath.Join(t.TempDir(), "saasy")
@@ -151,19 +160,57 @@ func await(t *testing.T, logged *lockedLog, what string, cond func() bool) {
 // process.
 func launchHung(t *testing.T, s *server, logged *lockedLog, tk *ticket.Ticket, bound time.Duration) (c *child, record string, session int) {
 	t.Helper()
-	record = t.TempDir()
 	c = &child{Ticket: tk.ID, Builder: tk.To, Version: tk.Version, Started: s.now(), Bound: bound}
+	record, session = launchLingering(t, s, logged, c)
+	return c, record, session
+}
+
+// launchLingering starts the lingering stand-in as c and waits until it has
+// said its run ID and started its session, whose process it returns with the
+// folder where it notes each stop signal. The run folder the stand-in writes
+// its session's group to is made first, so that the daemon's kill finds the
+// group. At the test's end, on a failing path too, the child's group and the
+// session's are killed, the session's number read from record/session then,
+// and the child's end awaited, so that neither the session, which holds the
+// child's output, nor the daemon's readers and its handling of the end
+// outlive the test's folders. Neither group is signalled once the child's
+// end is seen: the daemon sees it only after the session has let go of the
+// child's output and the child is reaped, so both numbers may by then be
+// other processes'.
+func launchLingering(t *testing.T, s *server, logged *lockedLog, c *child) (record string, session int) {
+	t.Helper()
+	if err := os.MkdirAll(s.o.Paths.Run(backstopRun), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record = t.TempDir()
 	if err := s.children.launch(lingering(t, s.o.Paths.Run(backstopRun), record), c, nil, nil, nil, t.TempDir(), s.log, s.ended); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(-c.PID, syscall.SIGKILL) })
+	t.Cleanup(func() {
+		select {
+		case <-c.ended:
+		case <-time.After(20 * time.Second):
+			t.Errorf("the child did not end once its session and group were killed\n%s", logged.String())
+		}
+	})
+	t.Cleanup(func() {
+		select {
+		case <-c.ended:
+			return
+		default:
+		}
+		_ = syscall.Kill(-c.PID, syscall.SIGKILL)
+		raw, _ := os.ReadFile(filepath.Join(record, "session"))
+		if n, _ := strconv.Atoi(strings.TrimSpace(string(raw))); n > 1 {
+			_ = syscall.Kill(-n, syscall.SIGKILL)
+		}
+	})
 	await(t, logged, "the child's run ID and session", func() bool {
 		raw, err := os.ReadFile(filepath.Join(record, "session"))
 		session, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
-		return err == nil && session > 0 && c.RunID() == backstopRun
+		return err == nil && session > 1 && c.RunID() == backstopRun
 	})
-	t.Cleanup(func() { _ = syscall.Kill(-session, syscall.SIGKILL) })
-	return c, record, session
+	return record, session
 }
 
 // The daemon's backstop: a child still going five minutes past its bound gets

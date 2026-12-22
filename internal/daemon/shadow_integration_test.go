@@ -323,8 +323,23 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !d.server.isHeld(keyOf(tk.ID, true), now.Version) || d.server.isHeld(tk.ID, now.Version) {
-		t.Errorf("the shadow's refusal held the ticket, or not its shadow")
+	// The refusal is said before its hold is set (shadows.go), so the hold is
+	// waited for.
+	d.await("the shadow's refusal to hold its shadow", func() bool { return d.server.isHeld(keyOf(tk.ID, true), now.Version) })
+	if d.server.isHeld(tk.ID, now.Version) {
+		t.Errorf("the shadow's refusal held the ticket")
+	}
+	// A try of the shadow rewrites the stand-in's script only once the try
+	// going has said its run ID, so that the try going reads its own.
+	saidRun := func(runID string) func() bool {
+		return func() bool {
+			for _, c := range d.server.children.all() {
+				if c.Shadow && c.Ticket == tk.ID && c.RunID() == runID {
+					return true
+				}
+			}
+			return false
+		}
 	}
 
 	// Started again, the daemon owes it still.
@@ -350,6 +365,7 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 
 	// A vendor's failure, tried again once the holds it weighs on lift, after
 	// the real runs: with one place under the cap, e's real ticket takes it.
+	d.await("the shadow's first try's run ID", saidRun(shadowTries[0]))
 	d.script(key, shadowTries[1])
 	d.shadowEnds(tk, shadowTries[0], ticket.StatusFailed, true)
 	d.finish(tf.ID)
@@ -366,6 +382,7 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	d.finish(te.ID)
 	d.tick()
 	d.await("the shadow's second try", func() bool { return d.started(key) })
+	d.await("the shadow's second try's run ID", saidRun(shadowTries[1]))
 	d.script(key, shadowTries[2])
 	d.shadowEnds(tk, shadowTries[1], ticket.StatusDone, false)
 	d.await("the shadow's second try to end", func() bool { return !d.server.children.RunningShadow(tk.ID) })

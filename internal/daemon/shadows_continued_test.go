@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -333,12 +332,7 @@ func TestAShadowsChildIsHeldToTheLimitsItsRunTakes(t *testing.T) {
 		if c.Bound != row.bound {
 			t.Errorf("%s: the child's bound %s, want the ticket's %s", row.name, c.Bound, row.bound)
 		}
-		record := t.TempDir()
-		if err := w.s.children.launch(lingering(t, w.s.o.Paths.Run(backstopRun), record), c, nil, nil, nil, t.TempDir(), w.s.log, w.s.ended); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = syscall.Kill(-c.PID, syscall.SIGKILL) })
-		await(t, w.logged, "the child's run ID", func() bool { return c.RunID() == backstopRun })
+		record, _ := launchLingering(t, w.s, w.logged, c)
 		w.clk.Advance(min(old, row.bound) + backstopGrace)
 		w.s.backstop()
 		termed := func() bool {

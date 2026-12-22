@@ -30,9 +30,7 @@ var vendorRuns = []string{
 func (d *dispatcher) script(id, runID string) {
 	d.t.Helper()
 	d.mode(id, "script")
-	if err := os.WriteFile(filepath.Join(d.record, "run-"+id), []byte(runID), 0o644); err != nil {
-		d.t.Fatal(err)
-	}
+	d.writeWhole("run-"+id, runID)
 	if err := os.Remove(filepath.Join(d.record, "args-"+id)); err != nil && !os.IsNotExist(err) {
 		d.t.Fatal(err)
 	}
