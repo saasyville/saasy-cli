@@ -352,9 +352,9 @@ func StartingEntry(k config.Key, day Day) (Entry, bool) {
 	return Entry{Key: k, Tier: tier, Since: day, Reason: saasysReason(tier, reason), Active: true, By: BySaasy}, true
 }
 
-// StartingRoster is the roster a new project's first commit writes: the
-// entries saasyville uses, turned on, and the entries of keys, each turned
-// on at saasy's starting tier where the list holds it.
+// StartingRoster is the roster a new project's first commit writes: saasy's
+// starting entries (config.SaasyvilleEntries), turned on, and the entries of
+// keys, each turned on at saasy's starting tier where the list holds it.
 func StartingRoster(day Day, keys ...config.Key) *Roster {
 	var all []config.Key
 	for _, s := range config.SaasyvilleEntries {
@@ -387,11 +387,12 @@ const rosterHeader = `# The roster of a saasy project: the entries its Builders,
 #   kind = "code"                # contracts), architect (design), or
 #                                # inspector (review)
 #   harness = "claudecode"       # claudecode or codex
-#   model = "claude-opus-5-5"    # the exact model ID, never an alias
+#   model = "claude-opus-5-6"    # the exact model ID, never an alias
 #   effort = "xhigh"             # one the model takes
 #   tier = 5                     # 0 to 5, 0 retired
-#   since = 2026-10-29           # a date: when the tier was set
-#   reason = "our results"       # why, never empty
+#   since = 2026-12-21           # a date: when the tier was set
+#   reason = "our starting tier for its earlier version, claude-opus-5-5 (saasy's starting tier 5)"
+#                                # why, never empty
 #   active = true                # false: not used now, its tier kept
 #   by = "saasy"                 # saasy: a key of saasy's list; project: a
 #                                # model too new for it, warned at every load

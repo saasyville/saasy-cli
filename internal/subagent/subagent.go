@@ -70,7 +70,7 @@ var refusedKeys = map[string]string{
 	"isolation":         "it writes a git worktree",
 	"skills":            "whether a preloaded skill's own hooks are registered is not documented",
 	"initialPrompt":     "a subagent has no use for it",
-	"autoCompactWindow": "the pinned harness is older than the key",
+	"autoCompactWindow": "saasy does not know what the harness does with it in a subagent's session",
 	"experimental":      "what it turns on is the harness's to change",
 }
 

@@ -45,6 +45,7 @@ type Reader struct {
 // such a read of a pull request is still another reader of its read.
 var Readers = map[string]Reader{
 	"opus-5.5":   {config.VendorClaudeCode, "claude-opus-5-5"},
+	"opus-5.6":   {config.VendorClaudeCode, "claude-opus-5-6"},
 	"astra":      {config.VendorCodex, "gpt-6-astra"},
 	"astra-6.3":  {config.VendorCodex, "gpt-6.3-astra"},
 	"fable-5.1":  {config.VendorClaudeCode, "claude-fable-5-1"},

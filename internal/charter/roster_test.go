@@ -195,6 +195,58 @@ func TestTheRosterEditedInPlace(t *testing.T) {
 	}
 }
 
+// The roster file's header shows an entry as saasy writes it: its example,
+// read as a roster, is one entry at saasy's starting tier and reason for its
+// key, with saasy's mark.
+func TestTheRostersHeaderShowsAnEntryAsSaasyWritesIt(t *testing.T) {
+	_, block, _ := strings.Cut(rosterHeader, "# [[entry]]\n")
+	block, _, _ = strings.Cut(block, "#\n")
+	text := "[[entry]]\n"
+	for l := range strings.Lines(block) {
+		text += strings.TrimPrefix(l, "#")
+	}
+	r, _, err := ParseRoster([]byte(text), time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))
+	if err != nil || r == nil || len(r.Entries) != 1 {
+		t.Fatalf("the header's example: %v\n%s", err, text)
+	}
+	e := r.Entries[0]
+	tier, why, ok := config.StartingTier(e.Key)
+	if !ok || e.Tier != tier || e.Reason != saasysReason(tier, why) || e.By != BySaasy || !e.saasys() {
+		t.Errorf("the header's example: %+v; saasy's tier %d (%s), %v", e, tier, why, ok)
+	}
+}
+
+// `saasy roster` gives saasy's tier only to a key saasy gives a starting
+// tier: a key of a model that takes its tiers from one the list does not
+// hold is left out of saasy's half, never printed at tier 0, and the roster's
+// entry on it is listed once, as a key saasy gives none.
+func TestTheRosterListingGivesNoTierWhereSaasyGivesNone(t *testing.T) {
+	was := config.Models[config.VendorClaudeCode]
+	t.Cleanup(func() { config.Models[config.VendorClaudeCode] = was })
+	// claude-opus-5-6 alone, so the model it takes its tiers from is not
+	// listed.
+	taking, _ := config.ListedModel(config.VendorClaudeCode, "claude-opus-5-6")
+	config.Models[config.VendorClaudeCode] = []config.Model{taking}
+	k := config.Key{Role: config.RoleBuilder, Kind: config.KindCode, Harness: config.VendorClaudeCode, Model: "claude-opus-5-6", Effort: "xhigh"}
+	if tier, reason, ok := config.StartingTier(k); ok {
+		t.Fatalf("%s has a starting tier, %d (%s)", k, tier, reason)
+	}
+	ch := &Charter{Roster: &Roster{Entries: []Entry{{Key: k, Tier: 5, Reason: "a test's fixture", Active: true, By: BySaasy}}}}
+	var on []RosterLine
+	for _, l := range ch.RosterListing() {
+		if l.Key.Harness != config.VendorClaudeCode {
+			continue
+		}
+		if l.SaasyTier != nil {
+			t.Errorf("%s is listed at saasy's tier %d (%s)", l.Key, *l.SaasyTier, l.SaasyReason)
+		}
+		on = append(on, l)
+	}
+	if len(on) != 1 || on[0].Key != k || on[0].Project == nil || on[0].Project.Tier != 5 {
+		t.Errorf("the roster's entry on %s: %+v", k, on)
+	}
+}
+
 // A Builder's table and the [architect] table are refused for an entry not
 // in the roster, inactive, or at tier 0, naming the nearest listed key;
 // [architect] without model or effort is refused; a charter without
@@ -229,7 +281,7 @@ func TestTablesAndOverridesNameEntries(t *testing.T) {
 		"the Builder's entry not there":   {rosterWith(nil, architectKey, near), `builder "api": its entry ` + builderKey + " is not in roster.toml; the nearest listed in the roster is " + near + ". `saasy roster add '" + builderKey + "'` turns it on"},
 		"the Builder's entry inactive":    {builder("active = true", "active = false"), `builder "api": its entry ` + builderKey + " is inactive in roster.toml, and an inactive entry takes no work; the nearest listed in the roster is " + near + ". `saasy roster add '" + builderKey + "'` turns it on"},
 		"the Builder's entry retired":     {builder("tier = 5", "tier = 0"), `builder "api": its entry ` + builderKey + " is retired in roster.toml (tier 0), and a retired entry takes no work; the nearest listed in the roster is " + near},
-		"the Architect's entry not there": {rosterWith(nil, builderKey), `[architect]: its entry ` + architectKey + " is not in roster.toml; the nearest listed in saasy's list is architect;design;claudecode;claude-opus-5-5;high"},
+		"the Architect's entry not there": {rosterWith(nil, builderKey), `[architect]: its entry ` + architectKey + " is not in roster.toml; the nearest listed in saasy's list is architect;design;claudecode;claude-opus-5-6;xhigh"},
 		"the Architect's entry inactive":  {strings.Replace(both, "active = true", "active = false", 1), `[architect]: its entry ` + architectKey + " is inactive in roster.toml"},
 		"the Architect's entry retired":   {strings.Replace(both, "tier = 5", "tier = 0", 1), `[architect]: its entry ` + architectKey + " is retired in roster.toml (tier 0)"},
 	} {

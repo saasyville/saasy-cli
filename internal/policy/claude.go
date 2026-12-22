@@ -330,6 +330,13 @@ type claudeSettings struct {
 	// (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC); the settings say it too.
 	DisableRemoteControl   bool `json:"disableRemoteControl"`
 	RemoteControlAtStartup bool `json:"remoteControlAtStartup"`
+	// SwitchModelsOnFlag, false, keeps a session on the model it was started
+	// on when the vendor's safeguards flag a request: the turn ends with a
+	// refusal rather than the session moving to another model. Any other
+	// model the vendor puts in its place is still flagged by the runner's
+	// check of the model the session reports. A boolean, as the vendor
+	// documents it.
+	SwitchModelsOnFlag bool `json:"switchModelsOnFlag"`
 }
 
 // claudeAttribution holds the vendor's two attribution texts. Each is a
@@ -390,6 +397,8 @@ func rulePath(abs string) string { return "/" + filepath.ToSlash(abs) }
 //     Remote Control: a builder has no network, and what it knows lives in
 //     files.
 //   - No vendor attribution on commits: the ticket trailer is the only one.
+//   - No switch to another model on a flagged request: the turn ends with a
+//     refusal instead.
 func ClaudeSettings(p Policy) ([]byte, error) {
 	for name, dir := range map[string]string{"home": p.Home, "config root": p.Root, "clone": p.Clone, "run directory": p.RunDir, "run temp directory": p.Tmp, "saasy binary": p.Saasy, "settings marker": p.Marker} {
 		if !filepath.IsAbs(dir) {
@@ -490,6 +499,7 @@ func ClaudeSettings(p Policy) ([]byte, error) {
 	s.DisableRemoteControl, s.RemoteControlAtStartup = true, false
 	s.AutoMemoryEnabled = false
 	s.CrossSessionInbound = "refuse"
+	s.SwitchModelsOnFlag = false
 	return marshal(s)
 }
 

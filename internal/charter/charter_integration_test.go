@@ -831,8 +831,8 @@ func readFile(t *testing.T, path string) string {
 	return string(raw)
 }
 
-// `charter init` moves the Builders, and a second run of it changes
-// nothing.
+// `charter init` moves the Builders, gives the charter its [architect] and
+// saasy's starting entries, and a second run of it changes nothing.
 func TestInitMovesTheBuildersAndCanRunAgain(t *testing.T) {
 	remote := testutil.BareRemote(t)
 	p := before(t, "")
@@ -871,6 +871,18 @@ func TestInitMovesTheBuildersAndCanRunAgain(t *testing.T) {
 	}
 	if ch.Builders["api"].Limits.MaxTurns != 40 || ch.Builders["web"].Kind != config.KindIntegration {
 		t.Errorf("builders as moved = %+v", ch.Builders)
+	}
+	// What saasy gives a charter it writes: [architect] on claude-opus-5-6 at
+	// xhigh, and saasy's starting entries, which a new project's first commit
+	// turns on, at saasy's tiers.
+	if ch.Architect.Model != "claude-opus-5-6" || ch.Architect.Effort != "xhigh" {
+		t.Errorf("the charter's [architect] = %+v", ch.Architect)
+	}
+	for _, s := range config.SaasyvilleEntries {
+		tier, _, _ := config.StartingTier(mustKey(t, s))
+		if e, ok := ch.Roster.Find(mustKey(t, s)); !ok || !e.Active || e.Tier != tier || !e.saasys() {
+			t.Errorf("the charter's %s: %+v, %v", s, e, ok)
+		}
 	}
 	if got := testutil.GitOut(t, remote, "rev-parse", "main"); got != ch.Commit {
 		t.Errorf("origin is at %s, the clone at %s", got, ch.Commit)

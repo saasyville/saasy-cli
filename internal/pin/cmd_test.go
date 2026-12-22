@@ -14,25 +14,26 @@ import (
 	"github.com/saasyville/saasy-cli/internal/config"
 )
 
-// The versions saasy is tested on are Claude Code's 2.1.292 and Codex's
-// 0.177.4: the two pin with no flag, and 2.1.293 beside the one, and 0.177.5
-// beside the other, are each refused without --untested, nothing pinned, and
-// Codex 0.177.5 is pinned with it, untested by saasy. A Codex older than
-// 0.177.4 is left out instead, the rest pinned
-// (TestACodexOlderThanTheTestedOneIsLeftOut).
+// The versions saasy is tested on are Claude Code's 2.1.354 and Codex's
+// 0.177.4: the two pin with no flag, and 2.1.292, the version tested before
+// it, and 2.1.355 beside the one, and 0.177.5 beside the other, are each
+// refused without --untested, nothing pinned, and Codex 0.177.5 is pinned
+// with it, untested by saasy. A Codex older than 0.177.4 is left out instead,
+// the rest pinned (TestACodexOlderThanTheTestedOneIsLeftOut).
 func TestOnlyTheTestedVersionsPinWithNoFlag(t *testing.T) {
 	m := newMachine(t)
-	m.claudeAt(t, "2.1.292")
+	m.claudeAt(t, "2.1.354")
 	m.withCodex(t, "0.177.4")
 	if said, err := pinCommand(t, m, "set"); err != nil {
 		t.Fatalf("pin set of the tested versions: %v\n%s", err, said)
 	}
-	if cfg, err := config.Read(m.paths); err != nil || cfg.Pin == nil || cfg.Pin.Claude.Version != "2.1.292" || cfg.Pin.Codex == nil || cfg.Pin.Codex.Version != "0.177.4" {
+	if cfg, err := config.Read(m.paths); err != nil || cfg.Pin == nil || cfg.Pin.Claude.Version != "2.1.354" || cfg.Pin.Codex == nil || cfg.Pin.Codex.Version != "0.177.4" {
 		t.Errorf("the pin of the tested versions: %+v, %v", cfg.Pin, err)
 	}
 	for name, c := range map[string]struct{ claude, codex, says string }{
-		"Claude Code 2.1.293": {"2.1.293", "0.177.4", "the vendor CLI installed is version 2.1.293, and this saasy was tested with 2.1.292"},
-		"Codex 0.177.5":       {"2.1.292", "0.177.5", "Codex installed is version 0.177.5, and this saasy was tested with 0.177.4"},
+		"Claude Code 2.1.292": {"2.1.292", "0.177.4", "the vendor CLI installed is version 2.1.292, and this saasy was tested with 2.1.354"},
+		"Claude Code 2.1.355": {"2.1.355", "0.177.4", "the vendor CLI installed is version 2.1.355, and this saasy was tested with 2.1.354"},
+		"Codex 0.177.5":       {"2.1.354", "0.177.5", "Codex installed is version 0.177.5, and this saasy was tested with 0.177.4"},
 	} {
 		m := newMachine(t)
 		m.claudeAt(t, c.claude)
@@ -47,23 +48,23 @@ func TestOnlyTheTestedVersionsPinWithNoFlag(t *testing.T) {
 	}
 	// --untested makes no proof for Codex alone, so this needs no charter.
 	m = newMachine(t)
-	m.claudeAt(t, "2.1.292")
+	m.claudeAt(t, "2.1.354")
 	m.withCodex(t, "0.177.5")
 	if said, err := pinCommand(t, m, "set", "--untested"); err != nil || !strings.Contains(said, "untested by saasy: Codex is pinned at version 0.177.5, and this saasy was tested with 0.177.4") {
 		t.Errorf("pin set --untested of Codex 0.177.5: %v\n%s", err, said)
 	}
-	if cfg, err := config.Read(m.paths); err != nil || cfg.Pin == nil || cfg.Pin.Claude.Version != "2.1.292" || cfg.Pin.Codex == nil || cfg.Pin.Codex.Version != "0.177.5" {
+	if cfg, err := config.Read(m.paths); err != nil || cfg.Pin == nil || cfg.Pin.Claude.Version != "2.1.354" || cfg.Pin.Codex == nil || cfg.Pin.Codex.Version != "0.177.5" {
 		t.Errorf("the pin of Codex 0.177.5 under --untested: %+v, %v", cfg.Pin, err)
 	}
 }
 
 // Each notice of an untested pin ends saying that `saasy pin set` with the
-// tested version installed pins it, which is true on a machine that never
-// pinned that version too.
+// tested version installed pins it, 2.1.354 for the vendor CLI, which is true
+// on a machine that never pinned that version too.
 func TestTheUntestedNoticesSayPinSetPinsTheTestedVersion(t *testing.T) {
 	p := config.Pin{Claude: config.PinnedTool{Version: "2.1.293"}, Codex: &config.PinnedTool{Version: "0.177.5"}}
 	for notice, want := range map[string]string{
-		UntestedNotice(p):      "; `saasy pin set` with " + TestedClaude + " installed pins it",
+		UntestedNotice(p):      "; `saasy pin set` with 2.1.354 installed pins it",
 		UntestedCodexNotice(p): "; `saasy pin set` with " + TestedCodex + " installed pins it",
 	} {
 		if !strings.HasSuffix(notice, want) {

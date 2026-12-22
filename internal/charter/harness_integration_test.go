@@ -95,7 +95,7 @@ func TestTheHarnessIsNamedHarness(t *testing.T) {
 		t.Errorf("charter.toml's header does not name harness: %v\n%s", err, encoded)
 	}
 	_, architect, _ := strings.Cut(string(encoded), "# [architect]")
-	for _, says := range []string{`harness = "claudecode"       # the session's harness, claudecode when`, "codex has no floor yet", `model = "claude-opus-5-5"`, `effort = "xhigh"`, "name the Architect's roster entry", `mode = "auto"                # the mode it starts in, auto when left`, "bypassPermissions is refused", "`saasy architect` starts the session"} {
+	for _, says := range []string{`harness = "claudecode"       # the session's harness, claudecode when`, "codex has no floor yet", `model = "claude-opus-5-6"`, `effort = "xhigh"`, "name the Architect's roster entry", `mode = "auto"                # the mode it starts in, auto when left`, "bypassPermissions is refused", "`saasy architect` starts the session"} {
 		if !strings.Contains(architect, says) {
 			t.Errorf("charter.toml's header does not say %q of [architect]:\n%s", says, architect)
 		}

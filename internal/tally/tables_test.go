@@ -69,6 +69,41 @@ func TestAstra63IsReadAsGPT63AstraAndAstraStillAsGPT6Astra(t *testing.T) {
 	}
 }
 
+// opus-5.6's read and finding are taken as Claude Code's claude-opus-5-6, and
+// opus-5.5's still as claude-opus-5-5, each at its row's effort; and the read
+// of opus-5.6 counts as its entry's, the roster's reader on claude-opus-5-6,
+// and in no count of claude-opus-5-5's.
+func TestOpus56IsReadAsClaudeOpus56AndOpus55StillAsClaudeOpus55(t *testing.T) {
+	reads := "pr,reader,effort,date,held_h,held_mh,held_m,outcomes,risk_level\n" +
+		"1,opus-5.5,xhigh,2026-10-11,1,0,0,yes,3\n" +
+		"2,opus-5.6,xhigh,2026-10-12,0,1,0,yes,3\n"
+	findings := "pr,finding,grade,reader,effort,found,outcome,date\n" +
+		"2,a race,medium-high,opus-5.6,xhigh,yes,fixed,2026-10-12\n"
+	tables := tablesOf(t, reads, findings)
+	opus55 := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: config.VendorClaudeCode, Model: "claude-opus-5-5", Effort: "xhigh"}
+	opus56 := config.Key{Role: config.RoleInspector, Kind: config.KindReview, Harness: config.VendorClaudeCode, Model: "claude-opus-5-6", Effort: "xhigh"}
+	want := []Read{
+		{Line: 2, Day: "2026-10-11", PR: 1, Reader: "opus-5.5", Key: opus55},
+		{Line: 3, Day: "2026-10-12", PR: 2, Reader: "opus-5.6", Key: opus56},
+	}
+	if !slices.Equal(tables.Reads, want) || len(tables.LeftOut) != 0 || !tables.Marked[1] || !tables.Marked[2] {
+		t.Errorf("the reads %+v, the marks %v, left out %q; want %+v", tables.Reads, tables.Marked, tables.LeftOut, want)
+	}
+	if len(tables.Findings) != 1 || !tables.Findings[0].Counted || tables.Findings[0].Key != opus56 {
+		t.Errorf("opus-5.6's finding: %+v", tables.Findings)
+	}
+	if r := Readers["opus-5.6"]; r.Harness != config.VendorClaudeCode || r.Model != "claude-opus-5-6" {
+		t.Errorf("opus-5.6 stands for %+v", r)
+	}
+	r := rosterOf(t, map[string]int{opus: 4, opus55.String(): 5, opus56.String(): 5})
+	entries := tallied(t, r, tables, run(1, 10, 1, "merged", nil), run(2, 11, 2, "merged", nil))
+	for _, key := range []string{opus55.String(), opus56.String()} {
+		if l := levelAt(t, entries, key, 3); l.Every.Reads != 1 || l.Own.Reads != 1 {
+			t.Errorf("%s's reads at level 3, its one read alone: %+v", key, l)
+		}
+	}
+}
+
 // The readers' tables are each read as a regular file of one name, within
 // 16 MiB: a reads.csv with a second name and a folder at reads.csv are
 // refused, naming the table; a table of 16,777,216 bytes of good rows is

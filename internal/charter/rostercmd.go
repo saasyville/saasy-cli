@@ -162,12 +162,16 @@ type RosterLine struct {
 	Project     *Entry     `json:"project,omitempty"`
 }
 
-// RosterListing is saasy's list beside the roster: every key of the list,
-// and then the roster's own lines the list does not hold.
+// RosterListing is saasy's list beside the roster: every key of the list
+// saasy gives a starting tier, and then the roster's own lines of the keys it
+// gives none.
 func (ch *Charter) RosterListing() []RosterLine {
 	var lines []RosterLine
 	for _, k := range config.ListedKeys() {
-		tier, reason, _ := config.StartingTier(k)
+		tier, reason, ok := config.StartingTier(k)
+		if !ok {
+			continue
+		}
 		line := RosterLine{Key: k, SaasyTier: &tier, SaasyReason: reason}
 		if e, ok := ch.Roster.Find(k); ok {
 			line.Project = &e

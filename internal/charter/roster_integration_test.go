@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -299,8 +300,9 @@ func TestTheRosterInTheCharterThroughItsCommands(t *testing.T) {
 		}
 	}
 
-	// A new project's first commit: the seven entries saasyville uses, its
-	// [architect] pointing to the Architect's entry, and threat level 5.
+	// A new project's first commit: saasy's seven starting entries, which it
+	// turns on, its [architect] on claude-opus-5-6 at xhigh pointing to the
+	// Architect's entry, and threat level 5.
 	config.SetCharterSetup(Setup)
 	t.Cleanup(func() { config.SetCharterSetup(nil) })
 	root := filepath.Join(t.TempDir(), "saasy")
@@ -320,7 +322,7 @@ func TestTheRosterInTheCharterThroughItsCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the new project's charter: %v", err)
 	}
-	if first.ThreatLevel != 5 || first.Architect.Model != "claude-opus-5-5" || first.Architect.Effort != "xhigh" || len(first.Roster.Entries) != 7 {
+	if first.ThreatLevel != 5 || first.Architect.Model != "claude-opus-5-6" || first.Architect.Effort != "xhigh" || len(first.Roster.Entries) != 7 {
 		t.Errorf("the first commit: threat level %d, [architect] %+v, %d entries", first.ThreatLevel, first.Architect, len(first.Roster.Entries))
 	}
 	for _, s := range config.SaasyvilleEntries {
@@ -331,6 +333,83 @@ func TestTheRosterInTheCharterThroughItsCommands(t *testing.T) {
 	}
 	if e, ok := first.ArchitectEntry(); !ok || e.Tier != 5 {
 		t.Errorf("the Architect's entry: %+v, %v", e, ok)
+	}
+}
+
+// `saasy roster add` of a key of claude-opus-5-6 and one of claude-fable-5-2
+// writes each at the tier and reason saasy gives it, the model it comes from
+// named, as an entry still at saasy's starting tier; and `saasy roster
+// update` takes such an entry as one: an older release's tier on a key of
+// claude-opus-5-6 moved to saasy's, the two added passed over.
+func TestANewVersionsEntriesAreAddedAndUpdatedAtTheirStartingTiers(t *testing.T) {
+	m, _ := seeded(t, base+api)
+	day := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	rosterToday = func() time.Time { return day }
+	t.Cleanup(func() { rosterToday = time.Now })
+	const (
+		opus  = "builder;code;claudecode;claude-opus-5-6;xhigh"
+		fable = "inspector;review;claudecode;claude-fable-5-2;high"
+		older = "inspector;review;claudecode;claude-opus-5-6;high"
+	)
+	add := func(c Clone, o RosterOptions) (RosterResult, error) {
+		return c.RosterAdd(t.Context(), []string{opus, fable}, o)
+	}
+	res, err, shown := m.change(add, "yes\n", true)
+	if err != nil || len(res.Changes) != 2 || !res.Pushed {
+		t.Fatalf("roster add: %+v, %v\n%s", res, err, shown)
+	}
+	// Each entry's reason is saasy's for its key with saasy's mark, naming the
+	// model the tier comes from, and roster add's line of it says the key,
+	// added, the tier, that model, and the mark.
+	ch := m.open()
+	for key, want := range map[string]struct {
+		tier int
+		says []string
+	}{
+		opus:  {5, []string{"claude-opus-5-5"}},
+		fable: {4, []string{"claude-opus-5-6", "educated guess"}},
+	} {
+		tier, why, _ := config.StartingTier(mustKey(t, key))
+		mark := "(saasy's starting tier " + strconv.Itoa(want.tier) + ")"
+		says := append([]string{key, " added ", "tier " + strconv.Itoa(want.tier), mark}, want.says...)
+		var line string
+		for l := range strings.Lines(shown) {
+			if strings.Contains(l, key+" added ") {
+				line = l
+			}
+		}
+		for _, s := range says {
+			if !strings.Contains(line, s) {
+				t.Errorf("roster add's line of %s does not say %q:\n%s", key, s, shown)
+			}
+		}
+		e, ok := ch.Roster.Find(mustKey(t, key))
+		if !ok || e.Tier != want.tier || tier != want.tier || e.Reason != saasysReason(tier, why) || !e.Active || e.By != BySaasy || !e.saasys() {
+			t.Errorf("the entry added: %+v, %v; saasy's tier %d (%s)", e, ok, tier, why)
+		}
+		for _, s := range append(want.says, mark) {
+			if !strings.Contains(e.Reason, s) {
+				t.Errorf("the entry added's reason does not say %q: %+v", s, e)
+			}
+		}
+	}
+	stale := strings.NewReplacer("tier = 5", "tier = 3", `reason = "a test's fixture"`, `reason = "an older estimate (saasy's starting tier 3)"`).Replace(testutil.RosterEntry(older))
+	m.write(RosterFile, readFile(t, filepath.Join(m.c.Dir, RosterFile))+stale)
+	m.commit("an older release's entry")
+	m.git("push", "-q", "origin", "HEAD:main")
+	update := func(c Clone, o RosterOptions) (RosterResult, error) {
+		return c.RosterUpdate(t.Context(), nil, o)
+	}
+	res, err, shown = m.change(update, "yes\n", true)
+	if err != nil || len(res.Changes) != 1 || !strings.HasPrefix(res.Changes[0], older+": tier 3 to 4") || !res.Pushed {
+		t.Fatalf("roster update: %+v, %v\n%s", res, err, shown)
+	}
+	tier, why, _ := config.StartingTier(mustKey(t, older))
+	if e, _ := m.open().Roster.Find(mustKey(t, older)); e.Tier != 4 || tier != 4 || e.Reason != saasysReason(tier, why) || !strings.Contains(e.Reason, "claude-opus-5-5") || e.Since.String() != "2026-12-22" || !e.saasys() {
+		t.Errorf("the older release's entry: %+v; saasy's tier %d (%s)", e, tier, why)
+	}
+	if _, err, _ := m.change(update, "yes\n", true); err == nil || !strings.Contains(err.Error(), "there is nothing to update") {
+		t.Errorf("roster update with every entry at saasy's tier: %v", err)
 	}
 }
 

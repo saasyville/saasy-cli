@@ -111,13 +111,14 @@ CLI is copied into saasy's own tools folder and pinned there, because the
 vendor's updater deletes old versions from its own folder; the other two are
 pinned where they are. The pin is written to the config.
 
-The vendor CLI must be the version this saasy was tested with, the one its
-release passed the real-CLI set on (` + TestedClaude + `), and is refused
-otherwise. With --untested another version is pinned, once the Architect's
-settings, as the project's charter renders them on this machine (--project
-where more than one is registered), are proven to load whole under it: from
-then ` + "`saasy pin`" + ` says "untested by saasy", and ` + "`saasy architect`" + ` warns it at
-each start, until the tested version is pinned again.
+The vendor CLI must be the version this saasy's release is tested on
+(` + TestedClaude + `), the one the real-CLI set is run on before the pin moves
+to it, and is refused otherwise. With --untested another version is
+pinned, once the Architect's settings, as the project's charter renders them
+on this machine (--project where more than one is registered), are proven
+to load whole under it: from then ` + "`saasy pin`" + ` says "untested by saasy", and
+` + "`saasy architect`" + ` warns it at each start, until the tested version is
+pinned again.
 
 Where ` + "`codex`" + ` is on the PATH, Codex is pinned too: resolved to its real file,
 the bin/codex of the cask's package, and its whole package (the folder above
@@ -150,10 +151,11 @@ pins the rest.
 The launcher rests on vendor behaviour that a release can change, and the
 real-CLI tests (SAASY_RUNNER_TEST=1 make test-integration, in saasy's source)
 are what find out before a Builder does: a release of saasy names the version
-they passed on. --untested skips them, and checks only that the Architect's
-settings load; run them on what is installed before moving the pin with it.
-Run them once more with SAASY_RUNNER_PINNED=1 after setting the pin, which
-runs them on the pinned files themselves.`,
+it is tested on, and they are run on it before the pin moves. --untested
+skips them, and checks only that the Architect's settings load; run them on
+what is installed before moving the pin with it. Run them once more with
+SAASY_RUNNER_PINNED=1 after setting the pin, which runs them on the pinned
+files themselves.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paths, cfg, err := load()
@@ -192,7 +194,7 @@ runs them on the pinned files themselves.`,
 				whole.Codex = kept
 			}
 			if Untested(installed) && !untested {
-				return fmt.Errorf("the vendor CLI installed is version %s, and this saasy was tested with %s, the version its release passed the real-CLI set on: install %s and pin it, or pin %s with `saasy pin set --untested`, which first proves the Architect's settings load under it. Nothing was pinned", installed.Claude.Version, TestedClaude, TestedClaude, installed.Claude.Version)
+				return fmt.Errorf("the vendor CLI installed is version %s, and this saasy was tested with %s, the version its real-CLI set is run on before a pin moves to it: install %s and pin it, or pin %s with `saasy pin set --untested`, which first proves the Architect's settings load under it. Nothing was pinned", installed.Claude.Version, TestedClaude, TestedClaude, installed.Claude.Version)
 			}
 			// --untested is needed for any pin written with a newer Codex,
 			// however it was found.

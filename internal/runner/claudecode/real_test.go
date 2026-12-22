@@ -46,10 +46,34 @@ const (
 // subscription account's folder SAASY_RUNNER_LOGIN_DIR names, signed in by
 // `saasy login claude`, or where none is named an Anthropic API key in
 // ANTHROPIC_API_KEY; with neither they skip. Set SAASY_RUNNER_KEEP to a
-// directory to keep each run's files.
+// directory to keep each run's files, and SAASY_RUNNER_MODEL and
+// SAASY_RUNNER_EFFORT to run each session on another model (realModel).
 func realFixture(t *testing.T) (*Launcher, runner.RunSpec) {
 	t.Helper()
 	return realFixtureOn(t, os.Getenv("SAASY_RUNNER_LOGIN_DIR"))
+}
+
+// realModel is the model and effort a real test's session runs on:
+// claude-sonnet-5-5 at medium, or the model SAASY_RUNNER_MODEL names at the
+// effort SAASY_RUNNER_EFFORT names, the two set together, so that a model new
+// to saasy's list is tried before a Builder runs on it. The model must be one
+// of saasy's list for Claude Code by its exact ID, and the effort one it
+// takes; anything else is refused before any session starts.
+func realModel(getenv func(string) string) (model, effort string, err error) {
+	model, effort = getenv("SAASY_RUNNER_MODEL"), getenv("SAASY_RUNNER_EFFORT")
+	switch {
+	case model == "" && effort == "":
+		return "claude-sonnet-5-5", "medium", nil
+	case model == "" || effort == "":
+		return "", "", errors.New("SAASY_RUNNER_MODEL and SAASY_RUNNER_EFFORT are set together, or neither for claude-sonnet-5-5 at medium")
+	}
+	if m, listed := config.ListedModel(config.VendorClaudeCode, model); !listed || m.ID != model {
+		return "", "", fmt.Errorf("SAASY_RUNNER_MODEL %q is not a model of saasy's list for claudecode by its exact ID; `saasy roster` prints the list", model)
+	}
+	if err := config.CheckEffort(config.VendorClaudeCode, model, effort); err != nil {
+		return "", "", fmt.Errorf("SAASY_RUNNER_EFFORT: %w", err)
+	}
+	return model, effort, nil
 }
 
 // realFixtureOn is realFixture on the subscription account's folder login,
@@ -65,6 +89,10 @@ func realFixtureOn(t *testing.T, login string) (*Launcher, runner.RunSpec) {
 	t.Helper()
 	if os.Getenv("SAASY_RUNNER_TEST") != "1" {
 		t.Skip("set SAASY_RUNNER_TEST=1 to run the real-CLI runner tests (spends tokens)")
+	}
+	model, effort, err := realModel(os.Getenv)
+	if err != nil {
+		t.Fatal(shown("%v", err))
 	}
 	testutil.RequireGit(t)
 	if _, err := exec.LookPath("claude"); err != nil {
@@ -140,6 +168,7 @@ func realFixtureOn(t *testing.T, login string) (*Launcher, runner.RunSpec) {
 		t.Fatal(shown("%v", err))
 	}
 	root := resolve(scratch)
+	t.Log(shown("the session runs %s at %s", model, effort))
 	if login == "" {
 		t.Log("on an API key in ANTHROPIC_API_KEY")
 	} else {
@@ -171,7 +200,7 @@ func realFixtureOn(t *testing.T, login string) (*Launcher, runner.RunSpec) {
 			"Your final message must contain the word " + protocolCanary + ".\n",
 		RepoFiles: repoFiles,
 		Preset:    preset, Hooks: hooks,
-		Model: "claude-sonnet-5-5", Effort: "medium",
+		Model: model, Effort: effort,
 		AuthorName: "saasy runner test", AuthorEmail: "runner-test@example.invalid",
 		LoginToken: runner.Secret(key), LoginVar: loginVar,
 		Limits: runner.Limits{MaxTurns: 30, MaxBudgetUSD: 2, Timeout: 5 * time.Minute},
@@ -362,6 +391,48 @@ func TestARealTestsDiagnosticsCarryNoToken(t *testing.T) {
 	}
 	if strings.Contains(all, "sk-ant-") || strings.Contains(strings.Join(strings.Fields(all), ""), token) {
 		t.Error(shown("a print carries the token:\n%s", all))
+	}
+}
+
+// A real test's session runs on claude-sonnet-5-5 at medium with neither
+// variable set, and on the model and effort SAASY_RUNNER_MODEL and
+// SAASY_RUNNER_EFFORT name, claude-opus-5-6 at xhigh among them; one of the
+// two alone, a model saasy's list does not hold, an alias, and an effort the
+// model lacks are refused, each refusal naming what it refuses. Runs with no
+// real CLI.
+func TestARealTestsSessionRunsOnAModelOfSaasysList(t *testing.T) {
+	for name, c := range map[string]struct {
+		model, effort string
+		runs          [2]string
+		says          []string
+	}{
+		"neither":                   {"", "", [2]string{"claude-sonnet-5-5", "medium"}, nil},
+		"Opus 5.6 at xhigh":         {"claude-opus-5-6", "xhigh", [2]string{"claude-opus-5-6", "xhigh"}, nil},
+		"Fable 5.2 at max":          {"claude-fable-5-2", "max", [2]string{"claude-fable-5-2", "max"}, nil},
+		"the model alone":           {"claude-opus-5-6", "", [2]string{}, []string{"SAASY_RUNNER_MODEL", "SAASY_RUNNER_EFFORT", "together"}},
+		"the effort alone":          {"", "xhigh", [2]string{}, []string{"SAASY_RUNNER_MODEL", "SAASY_RUNNER_EFFORT", "together"}},
+		"a model the list lacks":    {"claude-sonnet-5-6", "high", [2]string{}, []string{`"claude-sonnet-5-6"`, "saasy's list"}},
+		"an alias":                  {"opus", "xhigh", [2]string{}, []string{`"opus"`, "saasy's list"}},
+		"a model and its variant":   {"claude-opus-5-6[1m]", "xhigh", [2]string{}, []string{`"claude-opus-5-6[1m]"`, "exact ID"}},
+		"an effort the model lacks": {"claude-opus-4-6", "xhigh", [2]string{}, []string{"SAASY_RUNNER_EFFORT", `"xhigh"`, "claude-opus-4-6"}},
+	} {
+		env := map[string]string{"SAASY_RUNNER_MODEL": c.model, "SAASY_RUNNER_EFFORT": c.effort}
+		model, effort, err := realModel(func(name string) string { return env[name] })
+		if c.says == nil {
+			if err != nil || [2]string{model, effort} != c.runs {
+				t.Error(shown("%s: %s at %s, %v; want %s at %s", name, model, effort, err, c.runs[0], c.runs[1]))
+			}
+			continue
+		}
+		if err == nil || model != "" || effort != "" {
+			t.Error(shown("%s: %s at %s, not refused", name, model, effort))
+			continue
+		}
+		for _, s := range c.says {
+			if !strings.Contains(err.Error(), s) {
+				t.Error(shown("%s: the refusal does not name %s: %v", name, s, err))
+			}
+		}
 	}
 }
 

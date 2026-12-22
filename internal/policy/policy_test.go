@@ -199,6 +199,9 @@ func TestClaudeSettingsHoldThePosture(t *testing.T) {
 		"disableClaudeAiConnectors": true,
 		"disableRemoteControl":      true,
 		"remoteControlAtStartup":    false,
+		// A flagged request ends the turn rather than moving the session to
+		// another model: a JSON boolean, never the string.
+		"switchModelsOnFlag": false,
 	} {
 		if got := doc.at(t, strings.Split(key, ".")...); got != want {
 			t.Errorf("%s = %v, want %v", key, got, want)

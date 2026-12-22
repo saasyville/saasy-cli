@@ -40,12 +40,12 @@ import (
 // runtimePackage is the name the sandbox runtime's package gives itself.
 const runtimePackage = "@anthropic-ai/sandbox-runtime"
 
-// TestedClaude is the vendor CLI version this saasy's release passed the
-// real-CLI set on, the one the floor was checked against: `saasy pin set`
-// pins that version, and `saasy pin set --untested` another only once the
-// Architect's settings are proven to load under it. It changes only when the
-// set passes on a newer version; it last passed on this one.
-const TestedClaude = "2.1.292"
+// TestedClaude is the vendor CLI version this saasy's release is tested on,
+// the one the floor is checked against, and the real-CLI set is run on it
+// before a pin moves to it: `saasy pin set` pins that version, and `saasy pin
+// set --untested` another only once the Architect's settings are proven to
+// load under it. It changes in a release that is tested on a newer version.
+const TestedClaude = "2.1.354"
 
 // Untested reports whether a pin names a vendor CLI other than the version
 // this saasy was tested with: "untested by saasy", until that version is

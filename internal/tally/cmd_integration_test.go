@@ -408,7 +408,7 @@ func TestTheTallyNamesAReaderTheTableLacksAndGoesOn(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(raw), &rep) != nil {
 		t.Fatalf("--json: %v\n%s%s", err, raw, warned)
 	}
-	unknown := []string{`reader "gemini-3"`, "not a name the tally knows", "astra, astra-6.3, fable-5.1, opus-5.5, sonnet-5.5"}
+	unknown := []string{`reader "gemini-3"`, "not a name the tally knows", "astra, astra-6.3, fable-5.1, opus-5.5, opus-5.6, sonnet-5.5"}
 	if len(rep.LeftOut) != 2 || !names(rep.LeftOut, ReadsFile, 2, append(unknown, "still another reader")...) ||
 		!names(rep.LeftOut, FindingsFile, 2, append(unknown, "left out of its reader's findings by outcome and grade alone")...) {
 		t.Errorf("left out %q", rep.LeftOut)

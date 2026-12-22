@@ -47,9 +47,40 @@ type Model struct {
 	// whose window saasy sets nothing of.
 	ContextWindow int `json:"context_window,omitempty"`
 	// tier is its starting tier at high and above, one lower at low and
-	// medium and never below 1, with the reason for it.
+	// medium and never below 1, with the reason for it; none for a model
+	// whose keys take their tiers from another's (from).
 	tier   int
 	reason string
+	// from is the listed model of the same harness whose key at the same
+	// role, kind, and effort gives each key of this one its starting tier,
+	// and taken says how this model stands to it.
+	from  string
+	taken taking
+}
+
+// taking is how a model's keys take their starting tiers from another
+// model's keys.
+type taking int
+
+const (
+	// laterVersion: the model is a later version of the one it takes from,
+	// and starts where its earlier version does.
+	laterVersion taking = iota + 1
+	// counterpart: the model is of another family, and starts where its
+	// counterpart does, by our educated guess.
+	counterpart
+)
+
+// reason is the reason of a key whose starting tier is taken from the key of
+// model, the words `saasy roster` prints beside it.
+func (t taking) reason(model string) string {
+	switch t {
+	case laterVersion:
+		return "our starting tier for its earlier version, " + model
+	case counterpart:
+		return "our educated guess, its counterpart's starting tier, " + model
+	}
+	return ""
 }
 
 var (
@@ -57,10 +88,14 @@ var (
 	noXhigh = []string{"low", "medium", "high", "max"}
 )
 
-// Models are saasy's list, by harness, in the order `saasy roster` prints.
+// Models are saasy's list, by harness, in the order `saasy roster` prints:
+// claude-fable-5-2 just before claude-fable-5-1, and claude-opus-5-6 just
+// before claude-opus-5-5.
 var Models = map[string][]Model{
 	VendorClaudeCode: {
+		{ID: "claude-fable-5-2", Maker: "anthropic", Efforts: allFive, Retires: "2027-11-09", from: "claude-opus-5-6", taken: counterpart},
 		{ID: "claude-fable-5-1", Maker: "anthropic", Efforts: allFive, Retires: "2027-09-01", tier: 3, reason: ReasonBoard},
+		{ID: "claude-opus-5-6", Maker: "anthropic", Efforts: allFive, Retires: "2027-12-21", from: "claude-opus-5-5", taken: laterVersion},
 		{ID: "claude-opus-5-5", Maker: "anthropic", Efforts: allFive, Retires: "2027-09-22", tier: 3, reason: ReasonBoard},
 		{ID: "claude-sonnet-5-5", Maker: "anthropic", Efforts: allFive, Retires: "2027-09-28", tier: 3, reason: ReasonBoard},
 		{ID: "claude-haiku-5-5", Maker: "anthropic", Efforts: allFive, Retires: "2027-10-07", tier: 2, reason: ReasonEstimate},
@@ -103,18 +138,21 @@ const (
 // alias moves to the vendor's next model by itself, so a row keyed by one
 // pools two models. Claude Code's own, its default the account's own choice,
 // and the API's names for its models before 4.6, which the list leaves out
-// (no effort in Claude Code, and near retirement); Codex documents none.
+// (no effort in Claude Code, and near retirement); Codex documents none. An
+// alias means every listed model it can resolve to, by the vendor's pages, on
+// every Claude Code version saasy has been tested on: fable's claude-fable-5
+// among them, the model it gives in a Claude apps gateway session.
 var Aliases = map[string][]Alias{
 	VendorClaudeCode: {
 		{Name: "default", Why: aliasAccounts},
-		{Name: "best", Means: []string{"claude-fable-5-1", "claude-opus-5-5"}},
-		{Name: "fable", Means: []string{"claude-fable-5-1"}},
-		{Name: "opus", Means: []string{"claude-opus-5-5"}},
+		{Name: "best", Means: []string{"claude-fable-5-1", "claude-opus-5-5", "claude-opus-5-6"}},
+		{Name: "fable", Means: []string{"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2"}},
+		{Name: "opus", Means: []string{"claude-opus-5-5", "claude-opus-5-6"}},
 		{Name: "sonnet", Means: []string{"claude-sonnet-5-5"}},
 		{Name: "haiku", Means: []string{"claude-haiku-5-5"}},
-		{Name: "opusplan", Means: []string{"claude-opus-5-5", "claude-sonnet-5-5"}},
+		{Name: "opusplan", Means: []string{"claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-5"}},
 		{Name: "sonnet[1m]", Means: []string{"claude-sonnet-5-5"}},
-		{Name: "opus[1m]", Means: []string{"claude-opus-5-5"}},
+		{Name: "opus[1m]", Means: []string{"claude-opus-5-5", "claude-opus-5-6"}},
 		{Name: "claude-opus-4-5", Why: aliasOlder},
 		{Name: "claude-haiku-4-5", Why: aliasOlder},
 		{Name: "claude-sonnet-4-5", Why: aliasOlder},
@@ -123,7 +161,8 @@ var Aliases = map[string][]Alias{
 }
 
 // startingResults are the starting tiers from our results and our own
-// estimate, by key; every other key's is the model's estimate.
+// estimate, by key; every other key's is its model's estimate, or, for a
+// model that takes its tiers from another (Model.from), that model's key's.
 var startingResults = map[string]struct {
 	tier   int
 	reason string
@@ -139,15 +178,15 @@ var startingResults = map[string]struct {
 }
 
 // SaasyvilleEntries are the keys a new project's first commit turns on, the
-// seven saasy's own results cover.
+// seven saasy's own results cover, Opus's through its earlier version's.
 var SaasyvilleEntries = []string{
-	"builder;code;claudecode;claude-opus-5-5;xhigh",
-	"inspector;review;claudecode;claude-opus-5-5;max",
-	"inspector;review;claudecode;claude-opus-5-5;xhigh",
-	"inspector;review;claudecode;claude-opus-5-5;high",
+	"builder;code;claudecode;claude-opus-5-6;xhigh",
+	"inspector;review;claudecode;claude-opus-5-6;max",
+	"inspector;review;claudecode;claude-opus-5-6;xhigh",
+	"inspector;review;claudecode;claude-opus-5-6;high",
 	"inspector;review;claudecode;claude-fable-5-1;high",
 	"inspector;review;codex;gpt-6-astra;max",
-	"architect;design;claudecode;claude-opus-5-5;xhigh",
+	"architect;design;claudecode;claude-opus-5-6;xhigh",
 }
 
 // The kinds the roles other than the Builder's take (the Builder's are
@@ -192,7 +231,7 @@ func (k Key) String() string {
 func ParseKey(s string) (Key, error) {
 	f := strings.Split(s, ";")
 	if len(f) != 5 || slices.Contains(f, "") {
-		return Key{}, fmt.Errorf("%q is not an entry's key: role;kind;harness;model;effort, such as builder;code;claudecode;claude-opus-5-5;xhigh (quoted, since a shell reads ; itself)", s)
+		return Key{}, fmt.Errorf("%q is not an entry's key: role;kind;harness;model;effort, such as builder;code;claudecode;claude-opus-5-6;xhigh (quoted, since a shell reads ; itself)", s)
 	}
 	return Key{Role: f[0], Kind: f[1], Harness: f[2], Model: f[3], Effort: f[4]}, nil
 }
@@ -283,14 +322,37 @@ func CheckKey(k Key) error {
 }
 
 // StartingTier is saasy's starting tier for a key of its list, with its
-// reason; ok is false for a key the list does not hold.
+// reason; ok is false, with no tier and no reason, for a key the list does
+// not hold. A key of a model that takes its tiers from another takes the tier
+// of that model's key at the same role, kind, and effort, with a reason
+// naming that model; where that key has no starting tier, or the models taken
+// from run on past the list's length, as a chain that comes back on itself
+// does, the key has none either.
 func StartingTier(k Key) (tier int, reason string, ok bool) {
+	return startingTier(k, len(Models[k.Harness]))
+}
+
+// startingTier is StartingTier with at most takes more models to take a tier
+// from, so that no chain of them is followed for ever.
+func startingTier(k Key, takes int) (tier int, reason string, ok bool) {
 	m, listed := ListedModel(k.Harness, k.Model)
 	if !listed || m.ID != k.Model || CheckKey(k) != nil {
 		return 0, "", false
 	}
 	if r, ok := startingResults[k.String()]; ok {
 		return r.tier, r.reason, true
+	}
+	if m.from != "" {
+		if takes == 0 {
+			return 0, "", false
+		}
+		from := k
+		from.Model = m.from
+		tier, _, ok = startingTier(from, takes-1)
+		if reason = m.taken.reason(m.from); !ok || reason == "" {
+			return 0, "", false
+		}
+		return tier, reason, true
 	}
 	tier = m.tier
 	if k.Effort == "low" || k.Effort == "medium" {

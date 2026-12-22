@@ -642,7 +642,7 @@ func TestAnUnknownReadersReadIsAnotherReaderOnlyWhereItsPullRequestCanBeTold(t *
 func TestAnUnknownReadersReadSaysItsFacts(t *testing.T) {
 	for _, another := range []bool{true, false} {
 		said := unknownRead(7, "gemini-3", another)
-		if !strings.HasPrefix(said, ReadsFile+" row 7: ") || !holds(said, `"gemini-3"`, "not a name the tally knows", "astra, astra-6.3, fable-5.1, opus-5.5, sonnet-5.5", "added to", "no entry counts the read") {
+		if !strings.HasPrefix(said, ReadsFile+" row 7: ") || !holds(said, `"gemini-3"`, "not a name the tally knows", "astra, astra-6.3, fable-5.1, opus-5.5, opus-5.6, sonnet-5.5", "added to", "no entry counts the read") {
 			t.Errorf("%v: %q", another, said)
 		}
 		if strings.Contains(said, "still another reader") != another {

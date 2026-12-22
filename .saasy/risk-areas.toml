@@ -100,4 +100,5 @@ core = [
   "internal/charter/",
   "cmd/saasy/main.go",
   "internal/cli/output.go",
+  "internal/config/models.go",
 ]

@@ -15,14 +15,14 @@ import (
 
 // starting fills what a charter saasy writes must hold and the caller left
 // out: threat_level 5, the [architect] pointing to the Architect's entry,
-// and the roster turning on the entries saasyville uses and the entry of
-// each Builder's table.
+// and the roster turning on saasy's starting entries
+// (config.SaasyvilleEntries) and the entry of each Builder's table.
 func starting(want *Contents) *Roster {
 	if want.ThreatLevel == 0 {
 		want.ThreatLevel = MaxThreatLevel
 	}
 	if want.Architect.Model == "" && want.Architect.Effort == "" {
-		want.Architect.Model, want.Architect.Effort = "claude-opus-5-5", "xhigh"
+		want.Architect.Model, want.Architect.Effort = "claude-opus-5-6", "xhigh"
 	}
 	keys := []config.Key{want.Architect.Key()}
 	for _, name := range want.Builders.Names() {

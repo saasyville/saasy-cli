@@ -548,10 +548,11 @@ func (p parsed) fill(res *runner.RunResult, spec runner.RunSpec) {
 	if res.Model != "" && strings.HasPrefix(spec.Model, "claude-") && !sameModel(spec.Model, res.Model) {
 		res.ModelSubstituted = true
 	}
-	// Answered partway by another model: the vendor re-runs a request its
-	// safety classifier flags on another, which the result's per-model totals
-	// name, Claude Code's own helper models aside unless the run asked for
-	// one.
+	// Answered partway by another model: the vendor may put another in the
+	// asked one's place, as it re-runs a request its safety classifier flags
+	// on another unless the settings set switchModelsOnFlag to false, as a
+	// Builder's do; the result's per-model totals name it, Claude Code's own
+	// helper models aside unless the run asked for one.
 	asked := spec.Model
 	for name := range p.result.ModelUsage {
 		helper := strings.HasPrefix(name, helperPrefix) && !strings.HasPrefix(asked, helperPrefix)

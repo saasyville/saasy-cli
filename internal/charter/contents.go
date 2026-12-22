@@ -473,7 +473,7 @@ func (a Architect) check() error {
 		return fmt.Errorf("[architect] harness %q is not one saasy knows; it is %q or %q", harness, config.VendorClaudeCode, config.VendorCodex)
 	}
 	if a.Model == "" || a.Effort == "" {
-		return fmt.Errorf("[architect] needs model and effort, the exact model ID and its effort, such as model = %q and effort = %q: with the kind design they name the Architect's roster entry", "claude-opus-5-5", "xhigh")
+		return fmt.Errorf("[architect] needs model and effort, the exact model ID and its effort, such as model = %q and effort = %q: with the kind design they name the Architect's roster entry", "claude-opus-5-6", "xhigh")
 	}
 	if err := config.CheckModel(a.SessionHarness(), a.Model); err != nil {
 		return fmt.Errorf("[architect] %w", err)
@@ -868,7 +868,7 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 # [architect]                    # its model and effort required
 #   harness = "claudecode"       # the session's harness, claudecode when
 #                                # left out; codex has no floor yet
-#   model = "claude-opus-5-5"    # the session's model and effort, held to a
+#   model = "claude-opus-5-6"    # the session's model and effort, held to a
 #   effort = "xhigh"             # Builder's rules: with the kind design they
 #                                # name the Architect's roster entry
 #   mode = "auto"                # the mode it starts in, auto when left
