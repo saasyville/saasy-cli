@@ -41,8 +41,8 @@ func LimitsFrom(l config.Limits) Limits {
 	return Limits{MaxTurns: l.MaxTurns, MaxBudgetUSD: l.MaxBudgetUSD, Timeout: l.Timeout.Std()}
 }
 
-// DefaultLimits are the conservative caps a builder gets when its config
-// sets none.
+// DefaultLimits takes the session ceilings from config to guard against
+// runaway runs. A session has no target for turns, spending or duration.
 var DefaultLimits = LimitsFrom(config.Limits{})
 
 // EnvAnthropicKey is the variable Claude Code reads an API key from: the one

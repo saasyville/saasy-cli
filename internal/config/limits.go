@@ -176,10 +176,10 @@ func (l Limits) Describe() string {
 	return strings.Join(parts, ", ")
 }
 
-// DefaultLimits are the conservative caps a Builder gets for every key its
-// config leaves out.
+// DefaultLimits sets a ceiling for each key the Builder and ticket both
+// omit. These caps guard against runaway runs. None is a target.
 var DefaultLimits = Limits{
-	MaxTurns: 150, MaxBudgetUSD: 10, Timeout: Duration(60 * time.Minute),
+	MaxTurns: 300, MaxBudgetUSD: 20, Timeout: Duration(60 * time.Minute),
 	MaxDiffLines: 2000,
 	TasksPerRun:  5, NotesPerRun: 10, CallsPerRun: 500,
 	CheckTimeout: Duration(15 * time.Minute),

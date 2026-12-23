@@ -202,18 +202,18 @@ func TestTheLimitsAreHeldToTheirCaps(t *testing.T) {
 	}
 
 	builder := Limits{MaxDiffLines: 3000, RunTimeout: Duration(3 * time.Hour)}
-	caps := Limits{MaxDiffLines: 4000, RunTimeout: Duration(4 * time.Hour), MaxBudgetUSD: 12.5}
+	caps := Limits{MaxDiffLines: 4000, RunTimeout: Duration(4 * time.Hour), MaxBudgetUSD: 22.5}
 	for name, c := range map[string]struct {
 		ticket Limits
 		want   string
 	}{
 		"no limits of the ticket's":          {Limits{}, ""},
-		"the ticket's at the cap":            {Limits{MaxDiffLines: 4000, RunTimeout: Duration(4 * time.Hour), MaxBudgetUSD: 12.5}, ""},
+		"the ticket's at the cap":            {Limits{MaxDiffLines: 4000, RunTimeout: Duration(4 * time.Hour), MaxBudgetUSD: 22.5}, ""},
 		"a key the caps leave out":           {Limits{MaxTurns: 5000, Timeout: Duration(5 * time.Hour), RunTimeout: Duration(4 * time.Hour)}, ""},
 		"the ticket's past the cap":          {Limits{MaxDiffLines: 6000}, "limits.max_diff_lines is 6000, past its cap of 4000"},
 		"a bound past the cap":               {Limits{RunTimeout: Duration(4*time.Hour + time.Second)}, "limits.run_timeout is 4h0m1s, past its cap of 4h0m0s"},
-		"a budget past the cap":              {Limits{MaxBudgetUSD: 12.51}, "limits.max_budget_usd is 12.51, past its cap of 12.5"},
-		"the first key past, in table order": {Limits{MaxDiffLines: 6000, MaxBudgetUSD: 20}, "limits.max_budget_usd is 20,"},
+		"a budget past the cap":              {Limits{MaxBudgetUSD: 22.51}, "limits.max_budget_usd is 22.51, past its cap of 22.5"},
+		"the first key past, in table order": {Limits{MaxDiffLines: 6000, MaxBudgetUSD: 30}, "limits.max_budget_usd is 30,"},
 	} {
 		err := c.ticket.Over(builder).WithDefaults().CheckCaps(caps)
 		switch {
@@ -226,7 +226,7 @@ func TestTheLimitsAreHeldToTheirCaps(t *testing.T) {
 
 	// A table that leaves the key out takes the default, which is said.
 	err := (Limits{}).CheckCaps(Limits{MaxTurns: 100})
-	if err == nil || err.Error() != "limits.max_turns is 150 (saasy's default, the table leaving the key out), past its cap of 100" {
+	if err == nil || err.Error() != "limits.max_turns is 300 (saasy's default, the table leaving the key out), past its cap of 100" {
 		t.Errorf("a default past the cap: %v", err)
 	}
 	if err := (Limits{MaxTurns: 100}).CheckCaps(Limits{MaxTurns: 100}); err != nil {

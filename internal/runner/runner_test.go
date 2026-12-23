@@ -577,11 +577,11 @@ func TestDefaultLimitsAreAllSet(t *testing.T) {
 // A session's limits come from the Builder's limits table, with the default
 // for each key it leaves out.
 func TestSessionLimitsComeFromTheConfig(t *testing.T) {
-	if got := LimitsFrom(config.Limits{}); got != DefaultLimits || got != (Limits{MaxTurns: 150, MaxBudgetUSD: 10, Timeout: 60 * time.Minute}) {
+	if got := LimitsFrom(config.Limits{}); got != DefaultLimits || got != (Limits{MaxTurns: 300, MaxBudgetUSD: 20, Timeout: 60 * time.Minute}) {
 		t.Errorf("limits with no table = %+v, defaults %+v", got, DefaultLimits)
 	}
 	got := LimitsFrom(config.Limits{MaxTurns: 40, Timeout: config.Duration(25 * time.Minute)})
-	if got != (Limits{MaxTurns: 40, MaxBudgetUSD: 10, Timeout: 25 * time.Minute}) {
+	if got != (Limits{MaxTurns: 40, MaxBudgetUSD: 20, Timeout: 25 * time.Minute}) {
 		t.Errorf("limits = %+v", got)
 	}
 }

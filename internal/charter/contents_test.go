@@ -336,7 +336,7 @@ func TestABuildersEntryTakesCaps(t *testing.T) {
 		"a time cap with no unit":          {"[builders.api.caps]\ntimeout = 60\n", "not a duration"},
 		"a key the caps table lacks":       {"[builders.api.caps]\nmax_tokens = 5\n", "builders.api.caps.max_tokens"},
 		"a key written with a capital":     {"[builders.api.caps]\nMax_Turns = 9\n", "written with a capital letter"},
-		"a default past its cap":           {"[builders.api.caps]\nmax_turns = 100\n", `builder "api": limits.max_turns is 150 (saasy's default, the table leaving the key out), past its cap of 100`},
+		"a default past its cap":           {"[builders.api.caps]\nmax_turns = 100\n", `builder "api": limits.max_turns is 300 (saasy's default, the table leaving the key out), past its cap of 100`},
 		"a limit of the Builder's past it": {"[builders.api.limits]\nmax_diff_lines = 900\n[builders.api.caps]\nmax_diff_lines = 800\n", `builder "api": limits.max_diff_lines is 900, past its cap of 800`},
 		"a bound past its cap":             {"[builders.api.caps]\nrun_timeout = \"1h\"\n", "limits.run_timeout is 2h0m0s (saasy's default"},
 		"the runs of a round past its cap": {"[builders.api.limits]\nruns_per_round = 5\n[builders.api.caps]\nruns_per_round = 4\n", `builder "api": limits.runs_per_round is 5, past its cap of 4`},
@@ -348,9 +348,8 @@ func TestABuildersEntryTakesCaps(t *testing.T) {
 			}
 		})
 	}
-	// The control: a limit at its cap, and a key of the defaults capped
-	// above them.
-	parse(t, builderHead+"[builders.api.limits]\nmax_diff_lines = 900\n[builders.api.caps]\nmax_diff_lines = 900\nmax_turns = 150\nrun_timeout = \"2h\"\n")
+	// Both written and default limits may equal their caps.
+	parse(t, builderHead+"[builders.api.limits]\nmax_diff_lines = 900\n[builders.api.caps]\nmax_diff_lines = 900\nmax_turns = 300\nrun_timeout = \"2h\"\n")
 }
 
 const twoBuilders = builderHead +

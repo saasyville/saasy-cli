@@ -58,8 +58,8 @@ func TestABuildersNameIsAtMostThirtyTwoCharacters(t *testing.T) {
 // and a cap one below it is refused, naming the default.
 func TestACapBelowALimitsDefaultIsRefusedNamingIt(t *testing.T) {
 	for _, c := range []struct{ key, at, below, said string }{
-		{"max_turns", "150", "149", "150"},
-		{"max_budget_usd", "10.0", "9.0", "10"},
+		{"max_turns", "300", "299", "300"},
+		{"max_budget_usd", "20.0", "19.0", "20"},
 		{"timeout", `"60m"`, `"59m"`, "1h0m0s"},
 		{"max_diff_lines", "2000", "1999", "2000"},
 		{"tasks_per_run", "5", "4", "5"},
