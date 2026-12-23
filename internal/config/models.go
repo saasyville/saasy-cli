@@ -26,6 +26,7 @@ var harnessEfforts = map[string][]string{
 // The reasons a starting tier is given for.
 const (
 	ReasonResults  = "our results"
+	ReasonEarly    = "our estimate, early results"
 	ReasonChief    = "our estimate, no results yet"
 	ReasonBoard    = "our estimate from Terminal-Bench 4.0, no results yet"
 	ReasonEstimate = "our estimate, no results yet"
@@ -160,9 +161,8 @@ var Aliases = map[string][]Alias{
 	VendorCodex: {},
 }
 
-// startingResults are the starting tiers from our results and our own
-// estimate, by key; every other key's is its model's estimate, or, for a
-// model that takes its tiers from another (Model.from), that model's key's.
+// startingResults holds results and estimates for individual keys. Other
+// keys use their model's estimate or inherit a tier through Model.from.
 var startingResults = map[string]struct {
 	tier   int
 	reason string
@@ -175,6 +175,9 @@ var startingResults = map[string]struct {
 	"inspector;review;codex;gpt-6-astra;max":            {3, ReasonResults},
 	"architect;design;claudecode;claude-opus-5-5;xhigh": {5, ReasonResults},
 	"builder;code;codex;gpt-6-astra;max":                {3, ReasonChief},
+	"builder;code;codex;gpt-6.3-astra;xhigh":            {4, ReasonEarly},
+	"inspector;review;codex;gpt-6.3-astra;xhigh":        {4, ReasonEarly},
+	"inspector;review;codex;gpt-6.3-astra;max":          {5, ReasonEarly},
 }
 
 // SaasyvilleEntries are the keys a new project's first commit turns on, the
