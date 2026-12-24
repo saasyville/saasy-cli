@@ -1,0 +1,108 @@
+# Which role is given which of saasy's own rules, and the IDs an older saasy
+# had. The rules' words are in the two texts beside this file, the safety
+# rules in safety.md.tmpl and the default rules in defaults.md.tmpl, and none
+# are here. Each rule of the two has one [[rule]] table:
+#
+#   id     the rule's ID, as its text gives it
+#   roles  the roles it is written for: builder, architect, inspector
+#   was    the IDs an older saasy had for words this rule holds now, left out
+#          where there are none
+#
+# saasy refuses a key not named here, a role it does not have, a rule with no
+# table, a table with no rule, and an ID given twice, an old one among them.
+
+# The IDs of an older saasy's default rules that are no rule any more. A
+# charter that still turns one off is taken, and told that it turns nothing
+# off; no project's rule takes one.
+retired = [
+  "saasy-tracks",
+  "saasy-plan",
+  "saasy-bugs-and-upkeep",
+  "saasy-by-kind",
+  "saasy-project-rules",
+  "saasy-names",
+  "saasy-ticket-body",
+  "saasy-size-limits",
+]
+
+# The safety rules, in their text's order.
+
+[[rule]]
+id = "saasy-within-the-boundary"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-no-credentials"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-no-record-writes"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-draft-the-charter"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-chiefs-fields"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-chiefs-acts"
+roles = ["architect"]
+
+# The default rules, in their text's order.
+
+[[rule]]
+id = "saasy-steps"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-decisions"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-one-home"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-current-text"
+roles = ["architect"]
+was = ["saasy-gotchas"]
+
+[[rule]]
+id = "saasy-self-contained"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-model-and-effort"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-research-first"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-one-handoff"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-check-the-studio"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-no-internal-reference"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-indexes"
+roles = ["architect"]
+was = ["saasy-contents-lists"]
+
+[[rule]]
+id = "saasy-blueprints-hold"
+roles = ["architect"]
+
+[[rule]]
+id = "saasy-lessons"
+roles = ["architect"]

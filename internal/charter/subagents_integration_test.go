@@ -31,17 +31,17 @@ func (m *machine) studioSubagent(file, text string) {
 	}
 }
 
-// The safety part after an installed definition's body is the one the
-// workspace's AGENTS.md carries on the same machine, with its paths, after
-// the built-in instructions and after the charter's own, and the notice of an
-// update that follows it there is not appended: the definition is its fields
-// with saasy's omitClaudeMd, its body as read, and that part.
+// The safety rules after an installed definition's body are the ones the
+// workspace's AGENTS.md carries on the same machine, with its paths, whether
+// the instructions there are the built-in ones or the charter's own. The
+// default rules that stand before them there are not appended, nor is the
+// notice of an update that follows them: the definition is its fields with
+// saasy's omitClaudeMd, its body as read, and the safety rules alone.
 func TestASubagentCarriesTheSafetyPartTheInstructionsCarry(t *testing.T) {
 	m, _ := seeded(t, base+api)
 	body := "Read each file the brief names.\nReport what it holds.\n"
 	m.studioSubagent("reader.md", subagentFile("reader", body))
 	installed := filepath.Join(m.p.WorkspaceAgents("town"), "reader.md")
-	const opens = "## This session's boundary\n"
 	for _, own := range []bool{false, true} {
 		if own {
 			m.write(ArchitectInstructions, "# Town\n\nThe project's own instructions.\n")
@@ -52,16 +52,20 @@ func TestASubagentCarriesTheSafetyPartTheInstructionsCarry(t *testing.T) {
 			t.Fatalf("own %v: %+v, %v", own, res, err)
 		}
 		agents := m.workspaceFile("AGENTS.md")
-		_, safety, found := strings.Cut(agents, opens)
-		if !found {
-			t.Fatalf("own %v: AGENTS.md holds no safety part:\n%s", own, agents)
+		before, safety, found := cutAt(agents, safetyHeading)
+		if !found || !slices.Contains(headings(before), defaultHeading) {
+			t.Fatalf("own %v: AGENTS.md holds no safety rules after its default rules:\n%s", own, agents)
 		}
-		safety, notice, noticed := strings.Cut(opens+safety, "\n## saasy's instructions have changed\n")
-		if noticed != own || own && notice == "" {
+		safety, _, noticed := cutAt(safety, noticeHeading)
+		if noticed != own {
 			t.Fatalf("own %v: the notice in AGENTS.md: %v", own, noticed)
 		}
+		if noticed {
+			// The blank line between the two is neither's.
+			safety = strings.TrimSuffix(safety, "\n")
+		}
 		if !strings.Contains(safety, m.p.Charter("town")) || !strings.Contains(safety, m.p.ArchitectRecords("town")) {
-			t.Errorf("own %v: the safety part names none of this machine's paths:\n%s", own, safety)
+			t.Errorf("own %v: the safety rules name none of this machine's paths:\n%s", own, safety)
 		}
 		want := "---\nname: \"reader\"\ndescription: \"Does what reader is for\"\ntools: [\"Read\", \"Grep\"]\nmodel: \"claude-opus-5-5\"\neffort: \"high\"\nomitClaudeMd: true\n---\n" + body + "\n" + safety
 		if got := readFile(t, installed); got != want {

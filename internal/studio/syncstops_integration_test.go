@@ -209,17 +209,23 @@ func TestThePullFastForwardsOrMergesOtherFilesWithNoCopy(t *testing.T) {
 }
 
 // A sync that cannot read saasy's own rules' IDs stops before it writes any
-// index, saying so, and commits nothing.
+// index, saying what it could not read, that it stopped, and why, and commits
+// nothing. It names no instructions, which hold no rule.
 func TestASyncThatCannotReadSaasysOwnRuleIDsStopsBeforeAnyIndex(t *testing.T) {
 	dir, _, remote := indexSyncStudio(t)
 	writeEntry(t, dir, syncIndexEntries[0])
 	was := readBuiltinRules
-	readBuiltinRules = func() ([]string, error) { return nil, errors.New("the built-in instructions are not there") }
+	cause := errors.New("the default rules are not there")
+	readBuiltinRules = func() ([]string, error) { return nil, cause }
 	t.Cleanup(func() { readBuiltinRules = was })
 	head := testutil.GitOut(t, dir, "rev-parse", "HEAD")
 	out, warned, err := trySync(t, false)
-	if err == nil || err.Error() != "saasy's own rules' IDs could not be read from its built-in instructions, so the sync stopped before writing any index: the built-in instructions are not there" {
+	if !errors.Is(err, cause) {
 		t.Fatalf("a sync whose own rules cannot be read: %v\n%s%s", err, out, warned)
+	}
+	testutil.SaysEach(t, "the error", err.Error(), "saasy's own rules' IDs could not be read", "the texts this saasy carries", "the sync stopped before writing any index", cause.Error())
+	if strings.Contains(err.Error(), "instructions") {
+		t.Errorf("the error sends a reader to the instructions, which hold no rule: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "blueprints/decisions/index.md")); !os.IsNotExist(err) {
 		t.Errorf("an index was written: %v", err)

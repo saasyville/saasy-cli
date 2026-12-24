@@ -526,7 +526,7 @@ func TestTheBuiltInTicketsPassTheirOwnSections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	filled := strings.NewReplacer("`specs/<name>.md` | the headings it touches", "`"+specFile+"` | "+aSpec+".1", "the section this touches", "Safeguards", "`<path>`", "`internal/thing/`").Replace(string(raw))
+	filled := strings.NewReplacer("`specs/<name>.md` | the headings it touches", "`"+specFile+"` | "+aSpec+".1", "`decisions/<name>.md`", "`"+decisionFile+"`", "`<path>`", "`internal/thing/`").Replace(string(raw))
 	if _, problems := s.CheckTicket(task("api", filled)); len(problems) != 0 {
 		t.Errorf("the ticket template filled in: %v\n%s", problems, filled)
 	}

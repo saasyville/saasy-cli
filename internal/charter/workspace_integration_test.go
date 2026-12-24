@@ -149,9 +149,9 @@ func TestTheWorkspaceIsWrittenFromTheCommit(t *testing.T) {
 		t.Errorf("the Architect's skills were not installed: %+v", res.Skills)
 	}
 	// The charter's own AGENTS.md wins, whole and first in place of the
-	// built-in; saasy's safety part follows it, with this machine's paths,
-	// and the notice of an update after that, the file following version 0;
-	// and the record says the file is the charter's.
+	// built-in; saasy's default rules follow it, then its safety rules, with
+	// this machine's paths, and the notice of an update after those, the file
+	// following version 0; and the record says the file is the charter's.
 	own := "# Town\n\nThe project's own instructions.\n"
 	m.write(ArchitectInstructions, own)
 	m.commit("architect")
@@ -164,12 +164,14 @@ func TestTheWorkspaceIsWrittenFromTheCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := m.workspaceFile("AGENTS.md")
-	safety, notice, cut := strings.Cut(strings.TrimPrefix(got, own+"\n"), "\n## saasy's instructions have changed\n")
-	if !strings.HasPrefix(got, own+"\n## This session's boundary\n") || !cut || strings.Contains(got, "You are the Architect") ||
-		!strings.Contains(safety, "(`saasy-within-the-boundary`)") || !strings.Contains(safety, m.p.Charter("town")) || !strings.Contains(safety, m.p.ArchitectRecords("town")) ||
-		!strings.Contains(notice, fmt.Sprintf("are at version %d, and this project's own", version)) || !strings.HasSuffix(notice, fmt.Sprintf("This notice stands until the key reaches %d.\n", version)) {
-		t.Errorf("AGENTS.md = %q", got)
+	first, rest, _ := cutAt(got, defaultHeading)
+	_, rest, _ = cutAt(rest, safetyHeading)
+	safety, notice, cut := cutAt(rest, noticeHeading)
+	if first != own+"\n" || !cut || strings.Contains(got, "You are the Architect") || !strings.HasSuffix(notice, fmt.Sprintf("reaches %d.\n", version)) {
+		t.Errorf("AGENTS.md is not the charter's file, the default rules, the safety rules, and the notice: %q", got)
 	}
+	testutil.SaysEach(t, "the safety rules", safety, "saasy-within-the-boundary", m.p.Charter("town"), m.p.ArchitectRecords("town"))
+	testutil.SaysEach(t, "the notice", notice, fmt.Sprintf("are at version %d", version), "follow version 0", fmt.Sprintf("until the key reaches %d", version))
 	if strings.Join(res.FromCharter, ",") != ArchitectInstructions {
 		t.Errorf("from the charter: %v", res.FromCharter)
 	}
@@ -281,11 +283,16 @@ func TestSettingsBelowTheFloorAreRefused(t *testing.T) {
 		t.Errorf("the good settings were not written: %q", got)
 	}
 
-	// The Architect's instructions are held to the always-loaded budget and
-	// to being text; a vendor folder saasy has no runner for is refused.
+	// The Architect's instructions are held to being text, and to no budget;
+	// a vendor folder saasy has no runner for is refused.
 	m.write(ArchitectInstructions, strings.Repeat("a line\n", 101))
 	m.commit("long")
-	wantErr(t, must(m.c.Open(t.Context())), ArchitectInstructions+" cannot be used", "101 lines", "always-loaded")
+	if err := must(m.c.Open(t.Context())); err != nil {
+		t.Errorf("instructions of 101 lines are refused: %v", err)
+	}
+	m.write(ArchitectInstructions, " \n")
+	m.commit("empty")
+	wantErr(t, must(m.c.Open(t.Context())), ArchitectInstructions+" cannot be used", "it is empty")
 	m.write(ArchitectInstructions, "\xff\xfe")
 	m.commit("binary")
 	wantErr(t, must(m.c.Open(t.Context())), ArchitectInstructions+" cannot be used", "UTF-8")
@@ -907,7 +914,9 @@ func TestApplyAsksAndPutsBack(t *testing.T) {
 	if got := m.git("status", "--porcelain"); got != "" {
 		t.Errorf("the clone is not clean after apply: %q", got)
 	}
-	if got := m.workspaceFile("AGENTS.md"); !strings.HasPrefix(got, agents+"\n## This session's boundary\n") {
+	got := m.workspaceFile("AGENTS.md")
+	first, rest, _ := cutAt(got, defaultHeading)
+	if _, _, ok := cutAt(rest, safetyHeading); first != agents+"\n" || !ok {
 		t.Errorf("the workspace holds %q", got)
 	}
 	if _, err := os.Lstat(filepath.Join(draftDir, filepath.FromSlash(ArchitectInstructions))); !os.IsNotExist(err) {

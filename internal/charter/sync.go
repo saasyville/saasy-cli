@@ -99,6 +99,12 @@ type Status struct {
 	// update and a charter ahead of this saasy are said, and neither is a
 	// problem.
 	ArchitectInstructions *InstructionsStanding `json:"architect_instructions,omitempty"`
+	// DefaultRules is which of saasy's default rules the commit's AGENTS.md
+	// for the workspace is written without, and why, when the commit checks,
+	// and SizeWarning what is said of that file where it is longer than Codex
+	// reads: neither is a problem.
+	DefaultRules *DefaultRules `json:"default_rules,omitempty"`
+	SizeWarning  string        `json:"size_warning,omitempty"`
 	// Instructions is the user's instructions file when it is a link that
 	// leads outside the session's folders, and InstructionsTarget where it
 	// leads (InstructionsOutside): a warning.
@@ -219,7 +225,7 @@ func (c Clone) Status(ctx context.Context) Status {
 			}
 			st.ArchitectInstructions = &standing
 			// The workspace against the commit, as a sync would write it.
-			ch := &Charter{Project: c.Project, Dir: c.Dir, Commit: st.Commit, TicketPrefix: held.contents.TicketPrefix, Architect: held.contents.Architect, Templates: held.templates, repo: c.repo, entries: held.entries, where: c.here()}
+			ch := &Charter{Project: c.Project, Dir: c.Dir, Commit: st.Commit, TicketPrefix: held.contents.TicketPrefix, Architect: held.contents.Architect, Rules: held.contents.Rules, Templates: held.templates, repo: c.repo, entries: held.entries, where: c.here()}
 			ws, err := ch.WorkspaceDiffers(ctx)
 			if err != nil {
 				return problem(err)
@@ -228,6 +234,7 @@ func (c Clone) Status(ctx context.Context) Status {
 			st.Unreadable = append(st.Unreadable, ws.Unreadable...)
 			st.Unexamined = append(st.Unexamined, ws.Unexamined...)
 			st.DefaultsLeftOut = append(st.DefaultsLeftOut, ws.DefaultsLeftOut...)
+			st.DefaultRules, st.SizeWarning = &ws.DefaultRules, ws.SizeWarning
 			st.VendorLocal = ws.VendorLocal
 			st.SubagentsRefused = ws.SubagentsRefused
 			st.SubagentsUnlisted = append(st.SubagentsUnlisted, ws.SubagentsUnlisted...)

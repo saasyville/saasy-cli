@@ -15,6 +15,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/markdown"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
 func sample() Data {
@@ -316,7 +317,8 @@ func TestASetReadsTheChartersOverridesOverTheEmbeddedOnes(t *testing.T) {
 		"presets/go.toml": true, "presets/my-stack_2.toml": true,
 		"presets/Go.toml": false, "presets/a.b.toml": false, "presets/go.yaml": false, "presets/.toml": false,
 		"ticket-bootstrap.md.tmpl": false, "repo/README.md.tmpl": false, "skills/shared/saasy-ticket/SKILL.md": false,
-		"workspace/AGENTS.md.tmpl": false, "workspace/claudecode/settings.json.tmpl": false, "charter.toml": false, "": false,
+		"instructions/architect.md.tmpl": false, "rules/safety.md.tmpl": false, "rules/defaults.md.tmpl": false, "rules/roles.toml": false,
+		"workspace/claudecode/settings.json.tmpl": false, "charter.toml": false, "": false,
 	} {
 		if Overridable(name) != want {
 			t.Errorf("Overridable(%q) = %v", name, !want)
@@ -968,15 +970,35 @@ func TestTheRiskLevelsPointARepositorysAreasToItsRiskAreasFile(t *testing.T) {
 	}
 }
 
+// studiosFolders is the Architect's instructions' table of the studio's
+// folders, the one table of the section whose first paragraph says whose they
+// are; false where a text holds none.
+func studiosFolders(raw []byte) (markdown.Table, bool) {
+	for _, s := range markdown.Parse(raw).Sections() {
+		lead, tables := s.Lead(), s.Tables()
+		if len(lead) == 0 || !strings.Contains(lead[0].Text, "leads to the project's studio") || !strings.Contains(lead[0].Text, "Each folder holds one kind of text") {
+			continue
+		}
+		if len(tables) == 1 && len(tables[0].Rows) > 0 && slices.Equal(tables[0].Header, []string{"Folder", "What it holds"}) {
+			return tables[0], true
+		}
+	}
+	return markdown.Table{}, false
+}
+
 // No template sends a reader to a blueprints folder at a code repo's root:
 // a repo's are under .saasy/, and the only top-level one is the studio's.
 // The files of .saasy/ itself name their neighbours relative to the folder
-// they are in, and are left out.
+// they are in, and are left out. So does the row of the Architect's
+// instructions' one table of the studio's folders, under the sentence that
+// says whose they are: that row alone, once, in the instructions and in each
+// text kept of them.
 func TestNoTemplateNamesABlueprintsPathAtARepoRoot(t *testing.T) {
 	names, err := Names()
 	if err != nil {
 		t.Fatal(err)
 	}
+	table := false
 	for _, name := range names {
 		if strings.HasPrefix(name, repoTree) {
 			continue
@@ -986,12 +1008,24 @@ func TestNoTemplateNamesABlueprintsPathAtARepoRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 		rest := string(body)
+		if name == InstructionsFile || strings.HasPrefix(name, KeptInstructionsDir) {
+			if studios, ok := studiosFolders(body); ok && studios.Rows[0].Cells[0] == "blueprints/" {
+				lines := strings.Split(rest, "\n")
+				row := &lines[studios.Rows[0].Line-1]
+				*row = strings.Replace(*row, "`blueprints/`", "", 1)
+				rest = strings.Join(lines, "\n")
+				table = table || name == InstructionsFile
+			}
+		}
 		for _, fine := range []string{"`.saasy/blueprints/", "the studio's `blueprints/", "`studio/blueprints/"} {
 			rest = strings.ReplaceAll(rest, fine, "")
 		}
 		if strings.Contains(rest, "`blueprints/") {
 			t.Errorf("%s names a blueprints path at a repo's root:\n%s", name, body)
 		}
+	}
+	if !table {
+		t.Errorf("%s holds no table of the studio's folders that opens with its blueprints, and the row let through is none", InstructionsFile)
 	}
 	body, err := Render(Set{}, "ticket-bootstrap.md.tmpl", sample())
 	if err != nil {
@@ -1184,23 +1218,29 @@ func TestScaffoldIsNotLedOutOfItsFolder(t *testing.T) {
 // one into JSON that carries the floor whatever characters a path holds, sets
 // in the session's environment its marker and the Architect as its actor and
 // nothing else, and names no folder, the grants among them: a session's
-// folders come from its launch. The machine's paths are the safety part's to
+// folders come from its launch. The machine's paths are the safety rules' to
 // name. Writing them is the charter's (charter.WriteWorkspace).
 func TestTheWorkspaceTemplatesRenderTheFloorAsJSON(t *testing.T) {
-	// The workspace's files are its instructions, their version and their
-	// kept text, their safety part, and Claude Code's settings, each rendered
-	// or read: none is kept that nothing reads.
-	names, err := Names()
+	// The workspace's files are the Architect's instructions, their version
+	// and their kept texts, saasy's own rules and which role is given which,
+	// and Claude Code's settings, each rendered or read: none is kept that
+	// nothing reads, and `saasy templates list` names each.
+	list, err := List(Set{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var workspace []string
-	for _, name := range names {
-		if strings.HasPrefix(name, "workspace/") {
-			workspace = append(workspace, name)
+	for _, e := range list {
+		for _, dir := range []string{"instructions/", "rules/", "workspace/"} {
+			if strings.HasPrefix(e.Name, dir) {
+				workspace = append(workspace, e.Name)
+				if shown, err := Show(Set{}, e.Name); err != nil || shown.Text == "" || shown.Source != string(SourceEmbedded) {
+					t.Errorf("show of %s: %+v, %v", e.Name, shown, err)
+				}
+			}
 		}
 	}
-	if got := strings.Join(workspace, " "); got != "workspace/AGENTS.md.tmpl workspace/claudecode/settings.json.tmpl workspace/instructions.toml workspace/instructions/1.md workspace/safety.md.tmpl" {
+	if got := strings.Join(workspace, " "); got != "instructions/architect.md.tmpl rules/defaults.md.tmpl rules/roles.toml rules/safety.md.tmpl workspace/claudecode/settings.json.tmpl workspace/instructions.toml workspace/instructions/1.md workspace/instructions/2.md" {
 		t.Errorf("the workspace's templates are %s", got)
 	}
 	data := sample()
@@ -1285,82 +1325,142 @@ func TestTheWorkspaceTemplatesRenderTheFloorAsJSON(t *testing.T) {
 	if err != nil || !json.Valid(out) {
 		t.Errorf("without grants: %v\n%s", err, out)
 	}
-	agents, err := Render(Set{}, "workspace/AGENTS.md.tmpl", data)
+	agents, err := Render(Set{}, "instructions/architect.md.tmpl", data)
 	if err != nil || !strings.Contains(string(agents), "You are the Architect") {
 		t.Errorf("AGENTS.md: %v\n%s", err, agents)
 	}
 	safety, err := Safety(data)
 	if err != nil || !strings.Contains(string(safety), data.Charter) || !strings.Contains(string(safety), data.Records) || !strings.Contains(string(safety), data.DaemonRecords) {
-		t.Errorf("the safety part: %v\n%s", err, safety)
+		t.Errorf("the safety rules: %v\n%s", err, safety)
 	}
 }
 
-// The built-in instructions hold saasy's own rules and no person's
-// preferences: the flow's, the default rules, and the layout's, each a list
-// item in the rule's form with an ID opening with saasy-, in that order; the
-// layout they describe from the workspace's link to the studio; no rule of
-// the safety part's, and no harness's tool or file. They and the settings
-// template's comment say the settings' three parts as they now are, the
-// defaults dropped in charter.toml; the template's comment says too the
-// defaults through .Defaults and the wrappers the vendor strips.
+// The built-in instructions and the default rules between them hold what
+// saasy tells every Architect, and no person's preferences. The instructions
+// say what the role does under their own headings and hold no rule, naming the
+// few they send a reader to; the default rules are each a list item in the
+// rule's form with an ID opening with saasy-, in their order. The layout both
+// describe is from the workspace's link to the studio, and neither names a
+// harness's tool or file. The instructions and the settings template's comment
+// say the settings' three parts as they now are, the defaults dropped in
+// charter.toml; the template's comment says too the defaults through
+// .Defaults and the wrappers the vendor strips.
 func TestTheBuiltInInstructionsHoldSaasysOwnRules(t *testing.T) {
 	agents, err := Instructions("town", sampleLayout())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ids []string
-	for _, item := range markdown.Parse(agents).TaggedItems() {
-		if !item.Exact {
-			t.Errorf("line %d opens a rule in a broken form", item.Line)
+	defaults, err := DefaultRules(sampleLayout(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := markdown.Parse(agents).TaggedItems(); len(items) != 0 {
+		t.Errorf("the instructions hold a rule: %+v", items)
+	}
+	var headings []string
+	sections := markdown.Parse(agents).Sections()
+	for i, s := range sections {
+		headings = append(headings, s.Text)
+		if (i == 0) != (s.Level == 1) {
+			t.Errorf("the instructions' heading %q is of level %d", s.Text, s.Level)
 		}
-		ids = append(ids, item.Code)
+	}
+	if want := []string{"town", "Roles", "Starting a session", "The studio", "The flow", "This workspace", "This session's settings"}; !slices.Equal(headings, want) {
+		t.Fatalf("the instructions' headings are %q, want %q", headings, want)
+	}
+	studios, ok := studiosFolders(agents)
+	if !ok {
+		t.Fatalf("the instructions hold no table of the studio's folders:\n%s", agents)
+	}
+	var folders []string
+	for _, row := range studios.Rows {
+		folders = append(folders, row.Cells[0])
+	}
+	if want := []string{"blueprints/", "tracks/", "skills/", "subagents/", "workflows/", "research/", "results/"}; !slices.Equal(folders, want) {
+		t.Errorf("the studio's folders are %q, want %q", folders, want)
+	}
+	testutil.SaysEach(t, "the row of the blueprints", studios.Rows[0].Cells[1], "index.md is its map", "domain/ what the project is about", "specs/ the living specs",
+		"decisions/ the decisions", "criteria/ the values", "gotchas.md the verified facts")
+	parts := sections[len(sections)-1].ListItems()
+	settingsParts := []struct {
+		title string
+		says  []string
+	}{
+		{"saasy's floor", []string{"what a saasy promise rests on", "no charter lifts it"}},
+		{"saasy's defaults", []string{"come in groups", "[architect] drop_defaults", "charter.toml", "deny_commands"}},
+		{"The person's own part", []string{"refuses nothing"}},
+	}
+	if len(parts) != len(settingsParts) {
+		t.Fatalf("the settings have %d parts, want %d: %+v", len(parts), len(settingsParts), parts)
+	}
+	for i, part := range settingsParts {
+		if parts[i].Bold != part.title {
+			t.Errorf("part %d of the settings is %q, want %q", i+1, parts[i].Bold, part.title)
+		}
+		testutil.SaysEach(t, part.title, parts[i].Text, part.says...)
+	}
+	var ids []string
+	for _, rule := range writtenRules(t, defaults) {
+		ids = append(ids, rule.id)
 	}
 	want := []string{
-		"saasy-steps", "saasy-tracks", "saasy-plan", "saasy-bugs-and-upkeep",
-		"saasy-decisions", "saasy-gotchas", "saasy-one-home", "saasy-current-text", "saasy-self-contained", "saasy-ticket-body",
-		"saasy-model-and-effort", "saasy-research-first", "saasy-one-handoff", "saasy-check-the-studio", "saasy-no-internal-reference",
-		"saasy-by-kind", "saasy-names", "saasy-indexes", "saasy-contents-lists", "saasy-size-limits", "saasy-blueprints-hold", "saasy-lessons", "saasy-project-rules",
+		"saasy-steps", "saasy-decisions", "saasy-one-home", "saasy-current-text", "saasy-self-contained", "saasy-model-and-effort",
+		"saasy-research-first", "saasy-one-handoff", "saasy-check-the-studio", "saasy-no-internal-reference",
+		"saasy-indexes", "saasy-blueprints-hold", "saasy-lessons",
 	}
 	if !slices.Equal(ids, want) {
-		t.Errorf("the built-in's rules are %q, want %q", ids, want)
+		t.Errorf("the default rules are %q, want %q", ids, want)
 	}
-	text := strings.Join(strings.Fields(string(agents)), " ")
-	for _, says := range []string{"# town\n", "`studio/blueprints/index.md`", "`studio/blueprints/domain/layers/handbook.md`", "`studio/blueprints/specs/`", "`studio/blueprints/decisions/`",
-		"`studio/blueprints/criteria/`", "`studio/blueprints/gotchas.md`", "`studio/tracks/plan.toml`", "the board, `studio/tracks/plan.md`", "`studio/tracks/ended.toml`",
-		"holding `track.md`", "`handoff.md` in its folder", "`studio/research/`", "`studio/skills/`", "A folder's `index.md`", "`saasy studio status`", "`saasy spec check`", "## Rules"} {
-		if !strings.Contains(string(agents), says) {
-			t.Errorf("the built-in does not say %q:\n%s", says, agents)
+	ticket, _, err := Read(Set{}, "skills/shared/"+TicketSkill+"/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []struct {
+		name string
+		raw  []byte
+		says []string
+	}{
+		{"the instructions", agents, []string{"`studio/blueprints/index.md`", "`studio/blueprints/domain/layers/handbook.md`", "`studio/blueprints/domain/glossary.md`",
+			"`studio/tracks/plan.toml`", "the board, `studio/tracks/plan.md`", "`studio/tracks/ended.toml`", "Its `track.md` holds its fields",
+			"File a ticket only on an opened track.", "only a track's `depends-on` binds", "one for bugs and one for upkeep", "Never edit the board",
+			"never by the folder you put it in", "in lowercase with hyphens", "`## Rules` heading of its handbook",
+			"recommend its model and effort to the Chief", "(`saasy-check-the-studio`)", "(`saasy-draft-the-charter`)", "`saasy-lessons`", "`saasy-ticket` skill", "`saasy-risk-levels`",
+			"`saasy charter status --instructions`", "`scratch/`"}},
+		{"the default rules", defaults, []string{"`studio/blueprints/decisions/`", "`studio/blueprints/gotchas.md`", "`studio/blueprints/`", "`studio/research/`", "`studio/results/`",
+			"its own `.saasy/blueprints/`", "`handoff.md` in its folder", "has an `index.md`", "`saasy studio status`", "`saasy studio sync`", "with a table of contents"}},
+		{"the ticket skill", ticket, []string{"`saasy spec check <spec>`", "`saasy spec check --ticket <id>`", "The Inputs table names what the Builder reads first"}},
+	} {
+		for _, says := range text.says {
+			if !strings.Contains(string(text.raw), says) {
+				t.Errorf("%s: it does not say %q:\n%s", text.name, says, text.raw)
+			}
 		}
 	}
-	for _, gone := range []string{"refused command", "credentials", "Claude", "CLAUDE.md", "Codex", ".claude", "claudecode", "settings.json", "knowledge/", "plans/"} {
-		if strings.Contains(text, gone) {
-			t.Errorf("the built-in says %q:\n%s", gone, agents)
+	for name, raw := range map[string][]byte{"the instructions": agents, "the default rules": defaults} {
+		text := strings.Join(strings.Fields(string(raw)), " ")
+		for _, gone := range []string{"refused command", "credentials", "Claude", "CLAUDE.md", "Codex", ".claude", "claudecode", "settings.json", "knowledge/", "plans/"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("%s: it says %q:\n%s", name, gone, raw)
+			}
 		}
 	}
 	settings, _, err := Read(Set{}, "workspace/claudecode/settings.json.tmpl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, says := range map[string][]string{
-		"AGENTS.md":             {"what a saasy promise rests on", "drop_defaults", "deny_commands", "hold no deny", "`[architect] mode`"},
-		"the settings template": {"what a saasy promise rests on", ".Defaults", "drop_defaults", "the interpreters", "timeout", "nohup", "hold no deny", "`[architect] mode`, auto where it names none, which `saasy architect` passes as a launch flag"},
-	} {
-		text := map[string]string{"AGENTS.md": string(agents), "the settings template": string(settings)}[name]
-		for _, words := range says {
-			if !strings.Contains(strings.Join(strings.Fields(text), " "), words) {
-				t.Errorf("%s does not say %q", name, words)
-			}
-		}
-	}
+	testutil.SaysEach(t, "the settings template", strings.Join(strings.Fields(string(settings)), " "),
+		"what a saasy promise rests on", ".Defaults", "drop_defaults", "the interpreters", "timeout", "nohup", "hold no deny", "`[architect] mode`, auto where it names none, which `saasy architect` passes as a launch flag")
 }
 
 // sampleLayout is the studio's layout as config names it, which the
 // templates' tests render the Architect's instructions with.
 func sampleLayout() Layout {
 	return Layout{
-		Blueprints: "blueprints", Index: "blueprints/index.md", Domain: "blueprints/domain", Specs: "blueprints/specs",
-		Decisions: "blueprints/decisions", Criteria: "blueprints/criteria", Gotchas: "blueprints/gotchas.md", Handbook: "blueprints/domain/layers/handbook.md",
-		Tracks: "tracks", Plan: "tracks/plan.toml", Board: "tracks/plan.md", Ended: "tracks/ended.toml",
-		Track: "track.md", Handoff: "handoff.md", Research: "research", Skills: "skills", FolderIndex: "index.md",
+		Blueprints: "blueprints", Index: "blueprints/index.md", Decisions: "blueprints/decisions", Gotchas: "blueprints/gotchas.md",
+		Handbook: "blueprints/domain/layers/handbook.md", Glossary: "blueprints/domain/glossary.md",
+		InBlueprints: InBlueprints{Domain: "domain", Specs: "specs", Decisions: "decisions", Criteria: "criteria", Gotchas: "gotchas.md"},
+		Tracks:       "tracks", Plan: "tracks/plan.toml", Board: "tracks/plan.md", Ended: "tracks/ended.toml",
+		Track: "track.md", Handoff: "handoff.md", Research: "research", Results: "results", Skills: "skills",
+		Subagents: "subagents", Workflows: "workflows", FolderIndex: "index.md", RepoBlueprints: ".saasy/blueprints",
 	}
 }

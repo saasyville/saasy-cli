@@ -83,26 +83,37 @@ func TestACapBelowALimitsDefaultIsRefusedNamingIt(t *testing.T) {
 	}
 }
 
-// The Architect's own instructions are refused when empty, and when the
-// budgets they are held to do not parse or hold no always-loaded tier.
+// The Architect's own instructions are refused when empty and when they are
+// not UTF-8, and no budget bounds them: a file past the always-loaded tier's
+// lines is taken, and budgets with no such tier, or that do not parse, refuse
+// nothing of it.
 func TestTheArchitectsInstructionsNeedTextAndTheirBudget(t *testing.T) {
 	budgets := TemplatesDir + templates.BudgetsFile
 	for name, c := range map[string]struct {
 		files map[string][]byte
 		want  string
 	}{
-		"empty":                     {map[string][]byte{ArchitectInstructions: nil}, "it is empty"},
-		"white space alone":         {map[string][]byte{ArchitectInstructions: []byte(" \n\t\n")}, "it is empty"},
-		"budgets that are not TOML": {map[string][]byte{ArchitectInstructions: []byte("# Town\n"), budgets: []byte("[[tier]\n")}, "the budgets it is held to do not parse"},
-		"no always-loaded tier":     {map[string][]byte{ArchitectInstructions: []byte("# Town\n"), budgets: []byte("[[tier]]\nname = \"on-demand\"\nlines = 300\npaths = [\"docs/**\"]\n")}, "the budgets have no always-loaded tier"},
+		"empty":             {map[string][]byte{ArchitectInstructions: nil}, "it is empty"},
+		"white space alone": {map[string][]byte{ArchitectInstructions: []byte(" \n\t\n")}, "it is empty"},
+		"not UTF-8":         {map[string][]byte{ArchitectInstructions: []byte("# Town\xff\n")}, "it is not UTF-8 text"},
 	} {
 		problems := checkLaid(t, head, c.files)
 		if !strings.Contains(strings.Join(problems, "\n"), ArchitectInstructions+" cannot be used: "+c.want) {
 			t.Errorf("%s: problems %q", name, problems)
 		}
 	}
-	if problems := checkLaid(t, head, map[string][]byte{ArchitectInstructions: []byte("# Town\n")}); len(problems) != 0 {
-		t.Errorf("the control, one line under the built-in budgets: %q", problems)
+	noTier := []byte("[[tier]]\nname = \"on-demand\"\nlines = 300\npaths = [\"docs/**\"]\n")
+	for name, files := range map[string]map[string][]byte{
+		"one line":                           {ArchitectInstructions: []byte("# Town\n")},
+		"101 lines":                          {ArchitectInstructions: []byte(strings.Repeat("a line\n", 101))},
+		"budgets with no always-loaded tier": {ArchitectInstructions: []byte("# Town\n"), budgets: noTier},
+	} {
+		if problems := checkLaid(t, head, files); len(problems) != 0 {
+			t.Errorf("%s: %q", name, problems)
+		}
+	}
+	if problems := checkLaid(t, head, map[string][]byte{ArchitectInstructions: []byte("# Town\n"), budgets: []byte("[[tier]\n")}); len(problems) != 1 || !strings.HasPrefix(problems[0], budgets+" cannot be used: ") {
+		t.Errorf("budgets that are not TOML are their own problem alone: %q", problems)
 	}
 }
 

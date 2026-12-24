@@ -16,10 +16,9 @@
 # the tier by the same path.
 #
 # The studio's sync counts both lines and characters, of each file its commit
-# adds or changes. The Builder's size hook, preflight, and the charter's
-# check of the Architect's instructions count lines alone. The sync, the
-# hook, and preflight name the mend for a file's kind, which is saasy's and
-# set nowhere here.
+# adds or changes. The Builder's size hook and preflight count lines alone.
+# The sync, the hook, and preflight name the mend for a file's kind, which is
+# saasy's and set nowhere here.
 
 [[tier]]
 name = "always-loaded"

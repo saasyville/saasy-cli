@@ -49,7 +49,7 @@ Nothing runs it automatically. Its report names each track whose place in
 %s moved since origin's last commit. It then installs the Architect's
 skills, the tool's and the studio's, into the project's workspace, and the
 studio's subagents, the definitions in %s/, into its .claude/agents/, each
-with saasy's safety part after it. A definition saasy refuses (a field it
+with saasy's safety rules after it. A definition saasy refuses (a field it
 does not take, or the name of saasy's own, of a built-in agent, or of a
 role) is a warning: none is installed then, and every one saasy installed
 before is taken out.
@@ -282,10 +282,11 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 				return limits.budgets, limits.err
 			}
 			// saasy's own rules' IDs, which no rule of the handbook takes, as
-			// this binary's instructions and safety part hold them.
+			// this binary holds them: its safety rules', its default rules',
+			// and the ones an older saasy had.
 			builtinRules, err := readBuiltinRules()
 			if err != nil {
-				return fmt.Errorf("saasy's own rules' IDs could not be read from its built-in instructions, so the sync stopped before writing any index: %w", err)
+				return fmt.Errorf("saasy's own rules' IDs could not be read from the texts this saasy carries, so the sync stopped before writing any index: %w", err)
 			}
 			// The checked folders' results first, then the size and name
 			// limits': a check's problem refuses the sync, the research's
@@ -375,8 +376,8 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 				skills = &skill.InstallResult{Installed: []string{}, Removed: []string{}}
 			}
 			// The studio's subagents, by the same word, each with the safety
-			// part: a refused one takes out every definition saasy installed,
-			// so that none stays with an older safety part.
+			// rules: a refused one takes out every definition saasy installed,
+			// so that none stays with older safety rules.
 			subagents, err := charter.At(p, name, proj).InstallSubagents()
 			warning := charter.SubagentsWarning(subagents, err)
 			if warning != "" {

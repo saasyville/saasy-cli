@@ -50,6 +50,9 @@ type Contents struct {
 	// Architect is the Architect's table: its model and effort required,
 	// which name its roster entry.
 	Architect Architect `toml:"architect,omitempty"`
+	// Rules is the [rules] table: which of saasy's default rules the project
+	// turns off.
+	Rules Rules `toml:"rules,omitempty"`
 	// ShadowUsageMax is the share of each of an account's usage windows, in
 	// percent, past which no shadow starts on it: DefaultShadowUsage left out.
 	// ShadowsPerWindow limits nothing: a charter that still writes it, from
@@ -627,6 +630,9 @@ func (c *Contents) check() error {
 	if err := c.Architect.check(); err != nil {
 		return fmt.Errorf("%s: %w", File, err)
 	}
+	if err := c.Rules.check(); err != nil {
+		return fmt.Errorf("%s: %w", File, err)
+	}
 	if err := c.Mirror.check(c.Builders); err != nil {
 		return fmt.Errorf("%s: %w", File, err)
 	}
@@ -883,12 +889,20 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 # ` + "`saasy architect`" + ` starts the session in the project's workspace with
 # these, and with the folders it works in, which come from its launch alone.
 #
+# [rules]                        # optional: saasy's default rules, which it
+#                                # writes into the Architect's AGENTS.md
+#   off = ["saasy-steps"]        # the default rules turned off, each by its
+#                                # ID and each once; a safety rule is never
+#                                # turned off
+#
 # Beside this file, architect/AGENTS.md and
 # architect/claudecode/settings.json.tmpl, each optional, are the Architect's
 # instructions and settings; the built-ins are used where they are absent.
-# The instructions file replaces saasy's built-in instructions whole, and
-# saasy renders its safety part after it whatever it says, with a notice
-# where the built-in's version is above instructions_version:
+# The instructions file replaces saasy's built-in instructions whole. After
+# the charter's own instructions saasy writes its default rules, but those
+# that off above names and those the file itself holds by their IDs; then
+# its safety rules, whatever the charter says; then a notice where the
+# built-in's version is above instructions_version:
 # ` + "`saasy charter status --instructions`" + ` prints saasy's change since.
 # The settings are in three parts. The floor is saasy's and every template
 # carries it: what a saasy promise rests on, what the session may never

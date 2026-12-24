@@ -81,8 +81,10 @@ type Charter struct {
 	TicketPrefix string
 	Builders     config.Builders
 	// Architect is charter.toml's [architect], which the Architect's files
-	// render with.
+	// render with, and Rules its [rules], the default rules of saasy's that
+	// the project turns off.
 	Architect Architect
+	Rules     Rules
 	// ThreatLevel is charter.toml's threat_level, and Tags its project's own
 	// tag words.
 	ThreatLevel int
@@ -254,7 +256,7 @@ func (c Clone) read(ctx context.Context) (*Charter, error) {
 	return &Charter{
 		ShadowUsageMax: got.contents.ShadowUsage(), ShadowBatches: got.contents.ShadowBatches, PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror, Reviewer: got.contents.Reviewer,
 		Project: c.Project, Dir: c.Dir, Commit: head,
-		TicketPrefix: got.contents.TicketPrefix, Builders: got.contents.Builders, Architect: got.contents.Architect,
+		TicketPrefix: got.contents.TicketPrefix, Builders: got.contents.Builders, Architect: got.contents.Architect, Rules: got.contents.Rules,
 		ThreatLevel: got.contents.ThreatLevel, Tags: got.contents.Tags, Roster: got.roster, Warnings: warnings,
 		Templates:   got.templates,
 		Uncommitted: uncommitted, repo: c.repo, entries: got.entries, where: c.here(),

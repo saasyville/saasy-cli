@@ -34,12 +34,12 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-10-25-the-codes-interfaces.md` | Which interface types the code has, and which it does not | 2026-10-25 | intact |
 | `2026-10-27-the-run-index-and-its-migrations.md` | How the records are migrated, and how the index is versioned, built, and given its views | 2026-10-27 | revised |
 | `2026-10-30-shadow-runs-in-the-code.md` | How a shadow run is kept apart from its real run, judged, fingerprinted, and held to the account's usage | 2026-10-30 | intact |
-| `2026-11-07-markdown-and-front-matter-in-the-code.md` | How Markdown and front matter are read: one package over goldmark, and a strict parser of saasy's own | 2026-11-07 | intact |
+| `2026-11-07-markdown-and-front-matter-in-the-code.md` | How Markdown and front matter are read: one package over goldmark, and a strict parser of saasy's own | 2026-11-07 | revised |
 | `2026-11-07-one-fingerprint-function.md` | One function computes a living spec statement's fingerprint | 2026-11-07 | intact |
 | `2026-11-07-the-public-lines-one-check.md` | The public line's rule is held in one check, which the records' schema mirrors | 2026-11-07 | intact |
 | `2026-11-10-the-mirrors-push-in-the-code.md` | How the mirror's push holds its tokens, its host, and its commit | 2026-11-10 | intact |
 | `2026-11-13-the-accounts-folders-mechanics.md` | How the accounts' folders are made, held to their kinds, locked, and signed out of | 2026-11-13 | intact |
-| `2026-11-23-instructions-and-subagents-in-the-code.md` | How the built-in instructions and a project's subagents are carried and installed | 2026-11-23 | intact |
+| `2026-11-23-instructions-and-subagents-in-the-code.md` | How the built-in instructions and a project's subagents are carried and installed | 2026-11-23 | revised |
 | `2026-11-23-the-json-schema-checks-code.md` | How the gate's JSON Schema check is built: saasy's own code, its library, and its read bounds | 2026-11-23 | intact |
 | `2026-11-24-a-sync-job-is-a-function-of-its-own.md` | A studio sync job is a function of its own, and the layout's home keeps the gotchas' two names | 2026-11-24 | intact |
 | `2026-12-02-the-launch-checks-socks-route-and-credentials-in-the-code.md` | How a launch's boundary check asks each SOCKS route for a host off the list and lists the credentials folder, and what each of its probes holds on | 2026-12-02 | intact |
@@ -47,3 +47,4 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-12-19-the-readers-summary-counted-in-go.md` | The readers' summary is counted in Go over the studio's rows, and a reader's name the table lacks is named | 2026-12-19 | revised |
 | `2026-12-20-the-builders-summary-counted-in-go.md` | The Builders' summary is counted in Go over the index's views' rows and the studio's tables, and the tally loads nothing into the index's connection | 2026-12-20 | intact |
 | `2026-12-21-gate-returns-in-the-views-the-tiers-in-go.md` | A build's gate returns are carried by the index's views as lists of failed checks, and the tally judges the further tiers in Go | 2026-12-21 | intact |
+| `2026-12-24-saasys-rules-in-the-code.md` | How saasy's own rules are carried: two texts, a table of who gets which, and a rule cut from its text before the render | 2026-12-24 | intact |

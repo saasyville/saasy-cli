@@ -34,12 +34,14 @@ import (
 // (policy.CheckArchitectSettings) before anything is written. The charter
 // holds the project's own version of the first and the third under
 // architect/; the binary's is used where it has none. After the
-// instructions, whichever they are, AGENTS.md carries saasy's safety part,
-// rendered from the binary with this machine's paths, and, where the
-// charter's own instructions follow an older version of the built-in ones,
-// a notice of the update (instructions.go). Beside them saasy installs the
+// instructions, whichever they are, AGENTS.md carries saasy's default rules,
+// but those the charter turns off or its own instructions hold
+// (defaultrules.go); then its safety rules, rendered with this machine's
+// paths; then, where the charter's own instructions follow an older version
+// of the built-in ones, a notice of the update (instructions.go). The rules
+// come from the binary alone. Beside the three files saasy installs the
 // Architect's skills and the studio's subagents, each subagent with the same
-// safety part after its body.
+// safety rules after its body.
 //
 // Rendered files are output: the session cannot write them (the floor), and
 // a change is made in the charter, by the Chief. They are written by the
@@ -48,10 +50,6 @@ import (
 
 // importLine is the whole of the workspace's CLAUDE.md.
 const importLine = "@" + policy.WorkspaceInstructions + "\n"
-
-// alwaysLoadedTier is the budgets tier the Architect's instructions are
-// held to: they are in every session's context from its first message.
-const alwaysLoadedTier = "always-loaded"
 
 // architectData is the Data the Architect's files render with on this
 // machine: the paths, the actor of the process that renders (machineData),
@@ -113,11 +111,11 @@ func grantedFolders(grants []config.Grant, readOnly bool) []string {
 	return folders
 }
 
-// safetyPart is saasy's safety part as this machine renders it for the
+// safetyRules are saasy's safety rules as this machine renders them for the
 // project, from the binary alone and with this machine's paths: the one
 // render the workspace's AGENTS.md and every subagent saasy installs carry,
 // so that the texts are the same.
-func safetyPart(where place) ([]byte, error) {
+func safetyRules(where place) ([]byte, error) {
 	return templates.Safety(machineData(where))
 }
 
@@ -127,8 +125,13 @@ func safetyPart(where place) ([]byte, error) {
 // folder's).
 type workspaceFiles struct {
 	instructions, settings []byte
-	// safety is the safety part AGENTS.md carries after the instructions,
-	// which each subagent saasy installs carries after its body.
+	// defaultRules is which of saasy's default rules AGENTS.md is written
+	// without, and why, and sizeWarning what is said of it past
+	// instructionsLimit, "" within it.
+	defaultRules DefaultRules
+	sizeWarning  string
+	// safety are the safety rules AGENTS.md carries near its end, which each
+	// subagent saasy installs carries after its body.
 	safety []byte
 	// fromCharter says for each whether the charter supplied it.
 	instructionsFromCharter, settingsFromCharter bool
@@ -141,12 +144,13 @@ type workspaceFiles struct {
 }
 
 // renderWorkspace renders and checks the Architect's files, with the
-// defaults arch carries. Each problem names the charter file it is with, as
-// checkOverrides does, and is written out here, where they are collected
-// (writtenOut): WriteWorkspace and WorkspaceDiffers print them as they are,
-// and the template engine's error and the budgets' parse error quote the
-// file's text raw.
-func renderWorkspace(where place, prefix string, arch Architect, set templates.Set, files map[string][]byte) (out workspaceFiles, problems []string) {
+// settings' defaults arch carries and saasy's default rules but those rules
+// turns off or the charter's own instructions hold. Each problem names the
+// charter file it is with, as checkOverrides does, and is written out here,
+// where they are collected (writtenOut): WriteWorkspace and WorkspaceDiffers
+// print them as they are, and the template engine's error quotes the file's
+// text raw.
+func renderWorkspace(where place, prefix string, arch Architect, rules Rules, files map[string][]byte) (out workspaceFiles, problems []string) {
 	defer func() { problems = writtenOut(problems) }()
 	data, err := architectData(where, prefix, arch)
 	if err != nil {
@@ -155,25 +159,34 @@ func renderWorkspace(where place, prefix string, arch Architect, set templates.S
 	raw, own := files[ArchitectInstructions]
 	if own {
 		out.instructions, out.instructionsFromCharter = raw, true
-		if err := checkInstructions(raw, set); err != nil {
+		if err := checkInstructions(raw); err != nil {
 			problems = append(problems, fmt.Sprintf("%s cannot be used: %v", ArchitectInstructions, err))
 		}
 	} else if out.instructions, err = BuiltinInstructions(where.project); err != nil {
 		problems = append(problems, fmt.Sprintf("the built-in %s does not render: %v", policy.WorkspaceInstructions, err))
 	}
-	// After the instructions, whichever they are, the safety part and the
-	// notice of an update that waits: both from the binary, whatever the
-	// charter holds, and neither held to the tier the charter's file is.
-	safety, err := safetyPart(where)
+	// After the instructions, whichever they are, come the default rules, the
+	// safety rules, and the notice of an update that waits, all from the
+	// binary. The charter's own file and its [rules] may leave out a default
+	// rule, and nothing leaves out a safety rule.
+	if out.defaultRules, err = defaultRulesOf(rules, raw); err != nil {
+		problems = append(problems, fmt.Sprintf("saasy's own rules cannot be read: %v", err))
+	}
+	defaults, err := templates.DefaultRules(studioLayout(), out.defaultRules.leftOut())
 	if err != nil {
-		problems = append(problems, fmt.Sprintf("the safety part of %s does not render: %v", policy.WorkspaceInstructions, err))
+		problems = append(problems, fmt.Sprintf("the default rules of %s do not render: %v", policy.WorkspaceInstructions, err))
+	}
+	safety, err := safetyRules(where)
+	if err != nil {
+		problems = append(problems, fmt.Sprintf("the safety rules of %s do not render: %v", policy.WorkspaceInstructions, err))
 	}
 	out.safety = safety
 	standing, err := standingOf(own, arch)
 	if err != nil {
 		problems = append(problems, fmt.Sprintf("the version of saasy's built-in instructions cannot be read: %v", err))
 	}
-	out.instructions = instructionsFile(out.instructions, safety, []byte(standing.notice()))
+	out.instructions = instructionsFile(out.instructions, defaults, safety, []byte(standing.notice()))
+	out.sizeWarning = sizeWarning(len(out.instructions), len(defaults) > 0, out.defaultRules.Held)
 	raw, own = files[ArchitectSettings]
 	if own {
 		out.settingsFromCharter = true
@@ -208,42 +221,17 @@ func renderSettings(raw []byte, data templates.Data) ([]byte, error) {
 }
 
 // checkInstructions holds the charter's AGENTS.md to what the session loads:
-// text, not empty, and within the always-loaded budget of the charter's
-// budgets, since it is in every session's context. The file alone is held to
-// the budget: the safety part and the notice saasy renders after it are not
-// counted.
-func checkInstructions(raw []byte, set templates.Set) error {
+// text, and not empty. No size refuses it, since a project's own way of
+// working is as long as it is: the finished file is warned of past
+// instructionsLimit.
+func checkInstructions(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("it is not UTF-8 text")
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return errors.New("it is empty, and the Architect's session would start with no instructions")
 	}
-	budgetsRaw, _, err := templates.Read(set, templates.BudgetsFile)
-	if err != nil {
-		return err
-	}
-	budgets, err := templates.ParseBudgets(budgetsRaw)
-	if err != nil {
-		return fmt.Errorf("the budgets it is held to do not parse: %w", err)
-	}
-	for _, tier := range budgets.Tiers {
-		if tier.Name != alwaysLoadedTier {
-			continue
-		}
-		if lines := bytes.Count(raw, []byte("\n")) + boolToInt(!bytes.HasSuffix(raw, []byte("\n"))); lines > tier.Lines {
-			return fmt.Errorf("it is %d lines, and the %s tier of the budgets allows %d: it is in every session's context from the first message", lines, alwaysLoadedTier, tier.Lines)
-		}
-		return nil
-	}
-	return fmt.Errorf("the budgets have no %s tier to hold it to", alwaysLoadedTier)
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
+	return nil
 }
 
 // render reads the Architect's two files at the commit and renders the
@@ -259,7 +247,7 @@ func (ch *Charter) render(ctx context.Context) (workspaceFiles, []string, error)
 			files[path] = raw
 		}
 	}
-	rendered, problems := renderWorkspace(ch.where, ch.TicketPrefix, ch.Architect, ch.Templates, files)
+	rendered, problems := renderWorkspace(ch.where, ch.TicketPrefix, ch.Architect, ch.Rules, files)
 	return rendered, problems, nil
 }
 
@@ -285,6 +273,11 @@ type WorkspaceResult struct {
 	// FromCharter names the files the charter supplied its own version of,
 	// by their paths in the charter.
 	FromCharter []string `json:"from_charter"`
+	// DefaultRules is which of saasy's default rules AGENTS.md was written
+	// without, and why, and SizeWarning what is said of that file where it is
+	// longer than Codex reads.
+	DefaultRules DefaultRules `json:"default_rules"`
+	SizeWarning  string       `json:"size_warning,omitempty"`
 	// Skills is what installing the Architect's skills did; SkillsWarning
 	// says why they were not installed, when a skill in the studio was
 	// refused. The three files are written either way: a skill the session
@@ -331,7 +324,7 @@ func (ch *Charter) WriteWorkspace(ctx context.Context) (*WorkspaceResult, error)
 		return nil, err
 	}
 	defer root.Close()
-	res := &WorkspaceResult{Written: []string{}, FromCharter: []string{}}
+	res := &WorkspaceResult{Written: []string{}, FromCharter: []string{}, DefaultRules: rendered.defaultRules, SizeWarning: rendered.sizeWarning}
 	write := func(name string, content []byte, perm os.FileMode) error {
 		// Whatever is at the name goes: a file, a link, or a folder with
 		// anything in it; RemoveAll works inside the root and follows no link.
@@ -395,7 +388,7 @@ func (ch *Charter) WriteWorkspace(ctx context.Context) (*WorkspaceResult, error)
 	} else {
 		res.Skills = skills
 	}
-	// The studio's subagents beside them, each with the safety part AGENTS.md
+	// The studio's subagents beside them, each with the safety rules AGENTS.md
 	// was just written with. A definition the studio holds that the parser
 	// refuses is the Architect's own to mend, a warning as a skill's is; the
 	// definitions saasy installed before are taken out then.
@@ -411,12 +404,12 @@ func installSubagents(p config.Paths, project string, safety []byte) (*subagent.
 }
 
 // InstallSubagents installs the studio's subagents into the workspace, each
-// with the safety part as this machine renders it: `studio sync`'s install,
+// with the safety rules as this machine renders them: `studio sync`'s install,
 // which reads nothing of the charter, as its skills' install does not.
 func (c Clone) InstallSubagents() (*subagent.InstallResult, error) {
-	safety, err := safetyPart(c.here())
+	safety, err := safetyRules(c.here())
 	if err != nil {
-		return nil, fmt.Errorf("the safety part does not render: %w", err)
+		return nil, fmt.Errorf("the safety rules do not render: %w", err)
 	}
 	return installSubagents(config.Paths{Root: c.root}, c.Project, safety)
 }
@@ -543,12 +536,15 @@ func ensureArchitectRecords(ctx context.Context, p config.Paths, project, record
 // when it runs in that session, each compared with the folders the settings
 // name as written alone. DefaultsLeftOut names each group of saasy's
 // defaults charter.toml keeps that the settings do not carry whole: a note,
-// since a charter's own template may leave a default out.
+// since a charter's own template may leave a default out. DefaultRules and
+// SizeWarning are of AGENTS.md as the commit gives it, whatever the
+// workspace holds: which default rules it is written without, and what is
+// said of its size.
 //
 // The subagents saasy installed are compared too (subagent.Compare): a
 // definition its manifest lists that is missing, not a plain file, or not
 // what the manifest's fields and body render to with this machine's safety
-// part, and a manifest that is a link, not a plain file, or does not parse,
+// rules, and a manifest that is a link, not a plain file, or does not parse,
 // are in Differs. SubagentsRefused is the refusal the last install
 // recorded, and SubagentsUnlisted the files in the agents folder saasy did
 // not write: each named, neither a difference.
@@ -558,6 +554,8 @@ type WorkspaceState struct {
 	VendorLocal       string
 	Unexamined        []string
 	DefaultsLeftOut   []string
+	DefaultRules      DefaultRules
+	SizeWarning       string
 	SubagentsRefused  string
 	SubagentsUnlisted []string
 }
@@ -575,6 +573,7 @@ func (ch *Charter) WorkspaceDiffers(ctx context.Context) (WorkspaceState, error)
 		return state, errors.New(strings.Join(problems, "; "))
 	}
 	state.Unexamined, state.DefaultsLeftOut = rendered.unexamined, rendered.leftOut
+	state.DefaultRules, state.SizeWarning = rendered.defaultRules, rendered.sizeWarning
 	workspace := config.Paths{Root: ch.where.root}.Workspace(ch.Project)
 	for name, want := range map[string][]byte{
 		policy.WorkspaceInstructions: rendered.instructions,

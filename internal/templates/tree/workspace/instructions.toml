@@ -1,6 +1,9 @@
-# The version of saasy's built-in Architect instructions, AGENTS.md.tmpl
-# beside this file. It is raised by one whenever their text changes, and the
-# new version's text, rendered for a project named example, is kept as
-# instructions/<version>.md, so that `saasy charter status --instructions`
-# can print the change from the version a charter's own file follows.
-version = 1
+# The version of saasy's built-in Architect instructions, which are
+# instructions/architect.md.tmpl. It is raised by one whenever their text
+# changes, and the new version's text, rendered for a project named example,
+# is kept in the folder instructions beside this file, as <version>.md, so
+# that `saasy charter status --instructions` can print the change from the
+# version a charter's own file follows. It is the instructions' alone: a
+# change to one of saasy's rules never raises it, since saasy writes its
+# rules after a charter's own file too.
+version = 2

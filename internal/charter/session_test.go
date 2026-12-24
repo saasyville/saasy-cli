@@ -285,11 +285,10 @@ func raw(problem string) bool {
 
 // Every problem the charter's check reports for a file of the charter, and
 // the draft walk's refusal of a draft's file, writes out what it quotes of
-// the file: the render error of each template, the budgets' parse error, a
-// preset's refusal at its launch, and the instructions held to those
-// budgets, each one line with no control character in it. They are written
-// out where the check collects them, once, so the rows check the problems as
-// `charter apply` and an open have them.
+// the file: the render error of each template, the budgets' parse error, and a
+// preset's refusal at its launch, each one line with no control character in
+// it. They are written out where the check collects them, once, so the rows
+// check the problems as `charter apply` and an open have them.
 func TestACharterFilesProblemsPrintNoRawText(t *testing.T) {
 	// The template's text prints, and what it renders does not.
 	forged := []byte(`{{range "\x1b[2J\nproblem: none"}}{{end}}`)
@@ -301,7 +300,6 @@ func TestACharterFilesProblemsPrintNoRawText(t *testing.T) {
 		"the hooks":    {TemplatesDir + templates.HooksFile: forged},
 		"the budgets":  {TemplatesDir + templates.BudgetsFile: budgets},
 		"a preset":     {TemplatesDir + "presets/go.toml": []byte("name = \"go\"\nwrite_paths = [\"{clone}/x\\u001b[2J\\nproblem: none\"]\n")},
-		"the Architect's instructions, held to the budgets": {TemplatesDir + templates.BudgetsFile: budgets, ArchitectInstructions: []byte("# Town\n")},
 	} {
 		problems := checkLaid(t, "schema_version = 1\nticket_prefix = \"tw\"\n", files)
 		said := map[string]bool{}
@@ -349,6 +347,9 @@ func TestACharterFilesProblemsPrintNoRawText(t *testing.T) {
 			nil, []string{`charter.toml: the key "ab\u{034f}\u{fe0f}\u{3164}cd" is written with a capital letter`}},
 		"a tier named with a character that shows as nothing": {"schema_version = 1\nticket_prefix = \"tw\"\n",
 			map[string][]byte{TemplatesDir + templates.BudgetsFile: []byte("[[tier]]\nname = \"a\\u3164\"\nlines = 9\npaths = [\"x\"]\n")}, []string{`tier 1 is named "a\u{3164}", which is not printable text`}},
+		// What [rules] off names, refused by name.
+		"a rule turned off by an ID with an escape and a newline": {"schema_version = 1\nticket_prefix = \"tw\"\n[rules]\noff = [\"a\\u001b[2J\\nproblem: none\"]\n",
+			nil, []string{`"a\u{001b}[2J\u{000a}problem: none"`}},
 	} {
 		problems := checkLaid(t, c.text, c.files)
 		for _, want := range c.said {
@@ -473,7 +474,7 @@ func TestASettingsTemplatesOwnErrorPrintsNoRawText(t *testing.T) {
 		"{{range `\x1b[2J\nproblem: none`}}{{end}}",
 		"{{(`\x1b[2J\nproblem: none`).Floor}}",
 	} {
-		_, problems := renderWorkspace(where, "tw", Architect{}, templates.Set{}, map[string][]byte{ArchitectSettings: []byte(text)})
+		_, problems := renderWorkspace(where, "tw", Architect{}, Rules{}, map[string][]byte{ArchitectSettings: []byte(text)})
 		if len(problems) != 1 || !strings.HasPrefix(problems[0], ArchitectSettings+" cannot be used: ") {
 			t.Fatalf("%q: problems %q", text, problems)
 		}

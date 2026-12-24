@@ -12,7 +12,6 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/policy"
-	"github.com/saasyville/saasy-cli/internal/templates"
 )
 
 // architect_reads is a machine's key, as architect_grants is: written in a
@@ -126,7 +125,7 @@ func TestTheSessionIsHandedTheReadsAfterTheGrants(t *testing.T) {
 func TestTheCharterChecksBesideAFolderARuleCannotCarry(t *testing.T) {
 	m := newReadsMachine(t)
 	where := place{project: "town", home: filepath.Dir(m.p.Root), root: m.p.Root, grants: m.grants()}
-	rendered, problems := renderWorkspace(where, "tw", Architect{}, templates.Set{}, nil)
+	rendered, problems := renderWorkspace(where, "tw", Architect{}, Rules{}, nil)
 	if len(problems) > 0 {
 		t.Fatalf("the check refuses: %q", problems)
 	}

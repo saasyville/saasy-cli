@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # How Markdown and front matter are read: one package over goldmark, and a strict parser of saasy's own
 
-*Status: intact.*
+*Status: revised: point 6's IDs are read from the two texts of saasy's rules, the instructions holding none, and the old IDs from the table beside them; by `2026-12-24-saasys-rules-in-the-code`.*
 
 **Decision:**
 

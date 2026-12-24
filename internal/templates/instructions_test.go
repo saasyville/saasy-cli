@@ -1,17 +1,19 @@
 package templates
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/saasyville/saasy-cli/internal/markdown"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
-// safetyLines bounds the safety part's lines, a placeholder until the
-// instructions' sizes are set: it is rendered after a charter's own
-// instructions, which are held to their tier alone, so it stays small.
+// safetyLines bounds the safety rules' lines: they are written after a
+// charter's own instructions, whatever those are, and after each subagent's
+// body, so they stay few.
 const safetyLines = 12
 
 // The built-in instructions' version is the one key of instructions.toml, a
@@ -67,6 +69,40 @@ func TestTheInstructionsVersionIsReadStrictlyAndEachVersionsTextIsKept(t *testin
 	}
 }
 
+// keptDigests are the SHA-256 digests of the texts kept of each version below
+// the newest, which charters were made from and whose words never change. The
+// newest is held to the current render instead, and joins these when the next
+// version is made.
+var keptDigests = map[int]string{
+	1: "054f91d0d40bf5950098161aefcd1558f8d9c07c99116313720267d3e73d88d3",
+}
+
+// The text kept of a version below the newest is the bytes it was when that
+// version was the newest: a change across the tree, such as a path's, that
+// reached it would show a project a change saasy never made.
+func TestAnOlderVersionsKeptTextNeverChanges(t *testing.T) {
+	version, err := InstructionsVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keptDigests) != version-1 {
+		t.Errorf("%d digests are held, and %d versions are below the newest, %d", len(keptDigests), version-1, version)
+	}
+	for v := 1; v < version; v++ {
+		raw, err := KeptInstructions(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, want := fmt.Sprintf("%x", sha256.Sum256(raw)), keptDigests[v]
+		switch {
+		case want == "":
+			t.Errorf("version %d is below the newest now, and no digest is held of its kept text, which has %s", v, got)
+		case got != want:
+			t.Errorf("version %d's kept text has the digest %s, want %s: put its words back as they were", v, got, want)
+		}
+	}
+}
+
 // The built-in instructions are rendered from the project's name and the
 // layout alone: every other field of Data set otherwise changes nothing of
 // them, so one project's are the same on every machine.
@@ -94,11 +130,14 @@ func TestTheBuiltInInstructionsTakeTheProjectsNameAndTheLayoutAlone(t *testing.T
 	if err != nil || string(other) == string(stated) || !strings.HasPrefix(string(other), "# village\n") {
 		t.Errorf("another project's name changes nothing: %v", err)
 	}
-	// A charter's text under the built-in's name, or the safety part's, is
-	// never taken: neither is a template a project may override.
-	for _, name := range []string{InstructionsFile, SafetyFile, InstructionsVersionFile, KeptInstructionsDir + "1.md"} {
+	// A charter's text under the built-in's name, or a rules file's, is never
+	// taken: none is a template a project may override.
+	for _, name := range []string{InstructionsFile, SafetyFile, DefaultRulesFile, RolesFile, InstructionsVersionFile, KeptInstructionsDir + "1.md", KeptInstructionsDir + "2.md"} {
 		if Overridable(name) {
 			t.Errorf("%s is overridable", name)
+		}
+		if _, _, err := Read(Set{}, name); err != nil {
+			t.Errorf("%s is no file of the binary's: %v", name, err)
 		}
 	}
 	own := With(map[string][]byte{SafetyFile: []byte("## Nothing\n"), InstructionsFile: []byte("# Nothing\n")})
@@ -109,14 +148,15 @@ func TestTheBuiltInInstructionsTakeTheProjectsNameAndTheLayoutAlone(t *testing.T
 		t.Errorf("the instructions took a Set's text: %v", err)
 	}
 	if got, err := Safety(sample()); err != nil || !strings.Contains(string(got), "saasy-within-the-boundary") {
-		t.Errorf("the safety part: %q, %v", got, err)
+		t.Errorf("the safety rules: %q, %v", got, err)
 	}
 }
 
-// The safety part is within its bound of lines, with the machine's paths in
-// it; every rule of it is in the rule's form with an ID opening with saasy-,
-// its rules the boundary's, the credentials', the records', the charter's,
-// the Chief's fields', and the Chief's acts', each saying what it holds.
+// The safety rules stand under one heading and one sentence, within their
+// bound of lines, with the machine's paths in them; every one is in the
+// rule's form with an ID opening with saasy-, and they are the boundary's,
+// the credentials', the records', the charter's, the Chief's fields', and the
+// Chief's acts', each saying what it holds.
 func TestTheSafetyPartIsBoundedAndHoldsSaasysRules(t *testing.T) {
 	data := sample()
 	data.Charter, data.Records, data.DaemonRecords = "/r/projects/town/charter", "/r/projects/town/architect/records", "/r/projects/town/records"
@@ -125,34 +165,33 @@ func TestTheSafetyPartIsBoundedAndHoldsSaasysRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	if lines := strings.Count(string(safety), "\n"); lines > safetyLines || !strings.HasSuffix(string(safety), "\n") {
-		t.Errorf("the safety part is %d lines, and its bound is %d:\n%s", lines, safetyLines, safety)
+		t.Errorf("the safety rules are %d lines, and their bound is %d:\n%s", lines, safetyLines, safety)
 	}
+	testutil.SaysEach(t, "the safety rules' opening", rulesOpening(t, safety, "Safety rules"),
+		"saasy adds these in every project", "no charter turns one off", "saasy's promises to the Chief rest on them")
 	var ids []string
-	for _, item := range markdown.Parse(safety).TaggedItems() {
-		if !item.Exact || !strings.HasPrefix(item.Code, RulePrefix) {
-			t.Errorf("line %d's rule %q is not in the rule's form with saasy's prefix", item.Line, item.Code)
-		}
-		ids = append(ids, item.Code)
+	rules := writtenRules(t, safety)
+	for _, rule := range rules {
+		ids = append(ids, rule.id)
 	}
 	if want := []string{"saasy-within-the-boundary", "saasy-no-credentials", "saasy-no-record-writes", "saasy-draft-the-charter", "saasy-chiefs-fields", "saasy-chiefs-acts"}; !slices.Equal(ids, want) {
-		t.Errorf("the safety part's rules are %q, want %q", ids, want)
+		t.Errorf("the safety rules are %q, want %q", ids, want)
 	}
-	text := strings.Join(strings.Fields(string(safety)), " ")
-	for _, says := range []string{
-		data.Studio, data.Charter, data.Records, data.DaemonRecords, "`charter-draft/`", "`saasy charter apply`",
-		"A refused command or a closed path is a stop or a request to the Chief, never a way around, and no approval is taken around a rule.",
-		"Never read the credentials or the logins",
-		"Only saasy writes the records",
-		"`tests_for_existing_code`, `test_allowance`, `contract_allowance`, `allow_below_tier`, or `approved`, or a limit past the charter's caps",
-		"What merges and what may merge on its own, every act on a live outside service, every change to a repository's outside, and every git write and code host tool are the Chief's.",
-	} {
-		if !strings.Contains(text, says) {
-			t.Errorf("the safety part does not say %q:\n%s", says, safety)
-		}
-	}
+	eachRuleSays(t, rules, map[string][]string{
+		"saasy-within-the-boundary": {"Within the boundary", "Work inside this session's folders", "the studio at " + data.Studio, "that `saasy architect` opened",
+			"a command is refused", "a path is closed", "stop or ask the Chief", "never look for a way around", "Never use an approval to get around a rule"},
+		"saasy-no-credentials":   {"No credentials", "Never read the credentials", "or the logins", "any other tool's", "wherever they are kept"},
+		"saasy-no-record-writes": {"Records by saasy", "Only saasy writes the records", "only with `saasy ticket`", "your own clone of the records at " + data.Records, "read the machine's records at " + data.DaemonRecords, "Never edit a file of either by hand"},
+		"saasy-draft-the-charter": {"The charter by draft", "The charter at " + data.Charter, "is the Chief's", "never write it", "into `charter-draft/`", "with `saasy charter apply`",
+			"Never edit the workspace's `AGENTS.md`", "or its settings"},
+		"saasy-chiefs-fields": {"The Chief's fields", "Never set a ticket's", "`tests_for_existing_code`", "`test_allowance`", "`contract_allowance`", "`allow_below_tier`", "`approved`",
+			"a limit past the charter's caps", "Only the Chief does"},
+		"saasy-chiefs-acts": {"The Chief's acts", "Only the Chief decides", "what merges", "what may merge on its own", "every act on a live outside service", "every change to a repository's outside",
+			"Run no git write", "no code host's tool", "those are the Chief's too"},
+	})
 	for _, gone := range []string{"studio sync", "delet", "Claude", "Codex"} {
-		if strings.Contains(text, gone) {
-			t.Errorf("the safety part says %q:\n%s", gone, safety)
+		if strings.Contains(string(safety), gone) {
+			t.Errorf("the safety rules say %q:\n%s", gone, safety)
 		}
 	}
 }

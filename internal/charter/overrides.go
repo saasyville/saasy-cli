@@ -108,7 +108,7 @@ func checkOverrides(where place, c *Contents, files map[string][]byte) (template
 	// The Architect's files, rendered for this machine and held to the floor
 	// (workspace.go): a charter whose settings would leave the charter open
 	// to the session is not read.
-	rendered, wrong := renderWorkspace(where, c.TicketPrefix, c.Architect, set, files)
+	rendered, wrong := renderWorkspace(where, c.TicketPrefix, c.Architect, c.Rules, files)
 	problems = append(problems, wrong...)
 	return set, problems, rendered.unexamined
 }

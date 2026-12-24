@@ -37,10 +37,9 @@ func TestSizeBudgetTiers(t *testing.T) {
 		}
 	}
 	// The root's instruction files are the repo owners', and have no budget of
-	// saasy's. The Architect's instructions left the studio for the charter,
-	// where the charter's check holds them to the always-loaded tier by name.
-	// The old layout's folders match no tier, a repository's own
-	// knowledge/ among them.
+	// saasy's, and neither have the Architect's instructions, which left the
+	// studio for the charter. The old layout's folders match no tier, a
+	// repository's own knowledge/ among them.
 	for _, rel := range []string{"internal/config/config.go", "AGENTS.md", "CLAUDE.md", "docs/AGENTS.md", "workspace/CLAUDE.md",
 		"blueprints/knowledge/architecture.md", "blueprints/knowledge/decisions/example.md", "blueprints/plans/v1.md"} {
 		if b.TierFor(rel) != nil {

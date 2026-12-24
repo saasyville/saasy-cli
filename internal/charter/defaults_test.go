@@ -9,7 +9,6 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/policy"
-	"github.com/saasyville/saasy-cli/internal/templates"
 )
 
 // renderedLists are the three lists of rendered settings the defaults go in.
@@ -22,7 +21,7 @@ type renderedLists struct {
 func renderedSettings(t *testing.T, arch Architect) renderedLists {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), ".saasy")
-	rendered, problems := renderWorkspace(place{project: "town", home: filepath.Dir(root), root: root}, "tw", arch, templates.Set{}, nil)
+	rendered, problems := renderWorkspace(place{project: "town", home: filepath.Dir(root), root: root}, "tw", arch, Rules{}, nil)
 	if len(problems) > 0 {
 		t.Fatalf("the built-in does not render: %q", problems)
 	}

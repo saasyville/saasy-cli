@@ -169,6 +169,14 @@ records, 0 where it names none; and, for a charter's own, whether an update
 of saasy's waits, the built-in's version being above it, or the charter is
 ahead of this saasy, its version above the built-in's.
 
+After the instructions, whichever they are, saasy writes its own rules into
+the session's AGENTS.md, the default rules and then the safety rules. It
+names each default rule that charter.toml's [rules] off turns off, and each
+that the charter's own architect/AGENTS.md holds by its ID, which saasy does
+not write a second time. It warns of each ID in off that an older saasy had,
+which turns nothing off, and of a finished AGENTS.md longer than Codex reads,
+32,768 bytes. sync, init, and apply say the same.
+
 It compares the subagents saasy installed in the workspace's .claude/agents/
 with what it recorded writing them from, never with the studio: one that is
 missing, edited, or a link is a workspace file that differs, and so is the
@@ -183,7 +191,10 @@ waits, the change from that version's text to the current one, every line
 of both after its mark (two spaces for a line both have, - for one only the
 old has, + for one only the new has), each rendered for a project named
 ` + keptProject + `; where it follows version 0, or the charter has no file of its
-own, saasy's current text whole, as this project is given it.`,
+own, saasy's current text whole, as this project is given it. The current
+text holds none of saasy's rules. The change from a version whose text held
+rules shows them as gone, because saasy writes its rules itself now, after
+any instructions; a line above the change says so.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := clone(project)
@@ -221,7 +232,7 @@ func instructionsSaid(in InstructionsStanding) (string, bool) {
 	case !in.Own:
 		return fmt.Sprintf("with saasy's built-in instructions, version %d", in.Builtin), false
 	case in.Waiting:
-		return fmt.Sprintf("with the charter's own instructions, at version %d, and saasy's built-in are at version %d: an update waits, and the workspace's instructions say so. `saasy charter status --instructions` prints saasy's change", in.Version, in.Builtin), true
+		return fmt.Sprintf("with the charter's own instructions, at version %d, and saasy's built-in are at version %d: an update waits, and the workspace's instructions say so once `saasy charter sync` has written them. `saasy charter status --instructions` prints saasy's change", in.Version, in.Builtin), true
 	case in.Ahead:
 		return fmt.Sprintf("with the charter's own instructions, at version %d, ahead of this saasy's built-in, at version %d: a newer saasy brought them up, and this machine runs an older one", in.Version, in.Builtin), true
 	}
@@ -241,7 +252,11 @@ func printInstructionsChange(w io.Writer, c cli.Palette, ch InstructionsChange) 
 	case ch.Whole != "":
 		fmt.Fprintf(w, "  %s\n\n%s", c.Dim(fmt.Sprintf("saasy's built-in instructions at version %d, whole, as this project is given them:", ch.Builtin)), ch.Whole)
 	case len(ch.Change) > 0:
-		fmt.Fprintf(w, "  %s\n\n", c.Dim(fmt.Sprintf("the change from saasy's built-in instructions at version %d to version %d, rendered for a project named %s: two spaces for a line both have, - for one only version %d has, + for one only version %d has", ch.Version, ch.Builtin, keptProject, ch.Version, ch.Builtin)))
+		fmt.Fprintf(w, "  %s\n", c.Dim(fmt.Sprintf("the change from saasy's built-in instructions at version %d to version %d, rendered for a project named %s: two spaces for a line both have, - for one only version %d has, + for one only version %d has", ch.Version, ch.Builtin, keptProject, ch.Version, ch.Builtin)))
+		if n := len(ch.RulesGone); n > 0 {
+			fmt.Fprintf(w, "  %s version %d's text held %d of saasy's rules, which show as gone: saasy writes its rules itself now, after any instructions\n", c.Dim("note:"), ch.Version, n)
+		}
+		fmt.Fprintln(w)
 		for _, line := range ch.Change {
 			fmt.Fprintln(w, line)
 		}
@@ -358,6 +373,9 @@ func printStatus(w io.Writer, c cli.Palette, st Status) {
 	if len(st.DefaultsLeftOut) > 0 {
 		fmt.Fprintf(w, "  %s the charter's settings do not carry saasy's default group(s) %s whole, though charter.toml keeps them: a template renders them through .Defaults, and [architect] drop_defaults in charter.toml drops a group\n", c.Dim("note:"), strings.Join(st.DefaultsLeftOut, ", "))
 	}
+	if st.DefaultRules != nil {
+		printDefaultRules(w, c, *st.DefaultRules, st.SizeWarning)
+	}
 	if st.GitConfigUnchecked != "" {
 		fmt.Fprintf(w, "  %s %s could not be read from here, so whether it holds a file git reads is not checked; `saasy charter status` from a terminal checks it\n", c.Dim("note:"), printable(st.GitConfigUnchecked))
 	}
@@ -392,6 +410,7 @@ func printWorkspace(w io.Writer, col cli.Palette, res *WorkspaceResult) {
 		from = "the charter's " + strings.Join(res.FromCharter, " and ")
 	}
 	fmt.Fprintf(w, "  %s %d workspace file(s) from %s\n", col.Green("wrote"), len(res.Written), from)
+	printDefaultRules(w, col, res.DefaultRules, res.SizeWarning)
 	if res.Skills != nil && (len(res.Skills.Installed) > 0 || len(res.Skills.Removed) > 0) {
 		fmt.Fprintf(w, "  %s %d skill(s) into the workspace, %d removed\n", col.Green("installed"), len(res.Skills.Installed), len(res.Skills.Removed))
 	}

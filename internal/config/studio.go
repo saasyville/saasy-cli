@@ -67,6 +67,11 @@ const (
 	StudioGotchasFile = StudioBlueprintsDir + "/gotchas.md"
 	StudioGotchasDir  = StudioBlueprintsDir + "/gotchas"
 
+	// StudioGlossaryFile is the project's glossary, in the domain's folder,
+	// which the Architect's built-in instructions send a session to for a word
+	// it does not know.
+	StudioGlossaryFile = StudioDomainDir + "/glossary.md"
+
 	// StudioHandbookFile is the handbook, whose rules carry the IDs a finding
 	// cites; StudioHandbookDir holds its parts instead once it is split.
 	StudioHandbookFile = StudioDomainDir + "/layers/handbook.md"

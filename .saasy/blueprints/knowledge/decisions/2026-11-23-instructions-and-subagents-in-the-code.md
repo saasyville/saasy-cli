@@ -1,11 +1,11 @@
 ---
-status: intact
+status: revised
 layer: finishes
 ---
 
 # How the built-in instructions and a project's subagents are carried and installed
 
-*Status: intact.*
+*Status: revised: point 1's version file is no longer beside the text, which is `instructions/architect.md.tmpl` and holds no rule, so that a rule's change raises no version; by `2026-12-24-saasys-rules-in-the-code`.*
 
 **Decision:**
 

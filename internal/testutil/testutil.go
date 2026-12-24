@@ -39,6 +39,18 @@ func TempHome(t *testing.T) string {
 	return dir
 }
 
+// SaysEach holds text, which what names in a failure, to each of facts, one by
+// one, so that a failure tells which fact is gone and the words between two
+// facts stay free to change.
+func SaysEach(t *testing.T, what, text string, facts ...string) {
+	t.Helper()
+	for _, fact := range facts {
+		if !strings.Contains(text, fact) {
+			t.Errorf("%s does not say %q:\n%s", what, fact, text)
+		}
+	}
+}
+
 // RequireGit skips the test when git is not on PATH.
 func RequireGit(t *testing.T) {
 	t.Helper()

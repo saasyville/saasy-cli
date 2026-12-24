@@ -95,29 +95,43 @@ type Data struct {
 	Floor         Floor
 	Defaults      Defaults
 	// Layout is set when rendering the Architect's built-in instructions
-	// (Instructions), which take it and the project's name alone.
+	// (Instructions), which take it and the project's name alone, and the
+	// default rules (DefaultRules), which take it alone.
 	Layout Layout
 }
 
 // Layout is the studio's folders and files the Architect's built-in
-// instructions name, each by its path from the studio's top, joined with
-// slashes, from the layout's one home in the code (package config, which
-// this package does not import): the template spells none of them, so a
-// name changed there is changed in the instructions.
+// instructions and the default rules name, each by its path from the studio's
+// top, joined with slashes, from the layout's one home in the code (package
+// config, which this package does not import): neither template spells one of
+// them, so a name changed there is changed in both texts.
 type Layout struct {
-	// Blueprints is the current truth's folder; Index its map; Domain,
-	// Specs, Decisions, and Criteria its folders; Gotchas and Handbook its
-	// files.
-	Blueprints, Index, Domain, Specs, Decisions, Criteria, Gotchas, Handbook string
+	// Blueprints is the current truth's folder; Index its map; Decisions its
+	// folder of decisions; Gotchas, Handbook, and Glossary its files.
+	Blueprints, Index, Decisions, Gotchas, Handbook, Glossary string
+	// InBlueprints are the names the instructions' table of folders gives
+	// inside the row of Blueprints.
+	InBlueprints InBlueprints
 	// Tracks is the flow's folder; Plan its hand-kept order; Board what the
 	// sync writes from the plan; Ended the ended tracks' list.
 	Tracks, Plan, Board, Ended string
 	// Track and Handoff are files of each track's folder, by their names.
 	Track, Handoff string
-	// Research and Skills are folders at the studio's top.
-	Research, Skills string
+	// Research, Results, Skills, Subagents, and Workflows are folders at the
+	// studio's top.
+	Research, Results, Skills, Subagents, Workflows string
 	// FolderIndex is the name of a folder's index.
 	FolderIndex string
+	// RepoBlueprints is a code repo's own blueprints folder, by its path from
+	// the repo's top: no folder of the studio's, and named beside them so that
+	// a reader keeps the two apart.
+	RepoBlueprints string
+}
+
+// InBlueprints is folders and a file of the blueprints folder, each by its
+// path from that folder.
+type InBlueprints struct {
+	Domain, Specs, Decisions, Criteria, Gotchas string
 }
 
 // Defaults is the lists of saasy's built-in defaults a charter carries: every
@@ -268,22 +282,15 @@ func PresetName(name string) (string, bool) {
 }
 
 // The Architect's instructions in the tree, none of them a project may
-// override: InstructionsFile, saasy's built-in text; InstructionsVersionFile,
-// its version, a whole number raised whenever the text changes; under
-// KeptInstructionsDir, each version's text from 1 on as <version>.md, kept to
-// print a change from it; and SafetyFile, the safety part, rendered after
-// the instructions, the built-in ones or a charter's own, whatever the
-// charter says.
+// override: InstructionsFile, saasy's built-in text, which holds no rule of
+// saasy's (rules.go); InstructionsVersionFile, its version, a whole number
+// raised whenever the text changes; and under KeptInstructionsDir, each
+// version's text from 1 on as <version>.md, kept to print a change from it.
 const (
-	InstructionsFile        = "workspace/AGENTS.md.tmpl"
+	InstructionsFile        = "instructions/architect.md.tmpl"
 	InstructionsVersionFile = "workspace/instructions.toml"
 	KeptInstructionsDir     = "workspace/instructions/"
-	SafetyFile              = "workspace/safety.md.tmpl"
 )
-
-// RulePrefix opens the ID of each of saasy's own rules, the rules of the
-// built-in instructions and of the safety part, and no project's.
-const RulePrefix = "saasy-"
 
 // Instructions renders the built-in Architect instructions from the
 // project's name and the studio's layout alone, read from the binary: no
@@ -295,16 +302,6 @@ func Instructions(project string, layout Layout) ([]byte, error) {
 		return nil, err
 	}
 	return RenderText(InstructionsFile, raw, Data{Project: project, Layout: layout})
-}
-
-// Safety renders the safety part with data, read from the binary: a Set's
-// text under its name is never taken.
-func Safety(data Data) ([]byte, error) {
-	raw, _, err := Read(Set{}, SafetyFile)
-	if err != nil {
-		return nil, err
-	}
-	return RenderText(SafetyFile, raw, data)
 }
 
 // InstructionsVersion is the built-in instructions' version, as the binary's
@@ -349,8 +346,8 @@ func KeptInstructions(v int) ([]byte, error) {
 // spec templates, the risk levels, the hooks file, the budgets, and any
 // preset, one the binary carries or not. The files a Builder's repo is
 // scaffolded with, the bootstrap ticket, the workspace files, the
-// Architect's instructions and their safety part among them, and the skills
-// are not.
+// Architect's instructions, saasy's own rules and which role is given which,
+// and the skills are not.
 func Overridable(name string) bool {
 	if overridable[name] {
 		return true
@@ -731,10 +728,9 @@ func Show(s Set, name string) (*Shown, error) {
 	return &Shown{Name: name, Source: string(src), Text: string(raw)}, nil
 }
 
-// Budgets is the tier table the size-budget hook, preflight, the studio's
-// sync, and the charter's check of the Architect's instructions (its
-// always-loaded tier, by name) read: a file's lines, and for the sync its
-// characters, bounded by how often it is loaded.
+// Budgets is the tier table the size-budget hook, preflight, and the studio's
+// sync read: a file's lines, and for the sync its characters, bounded by how
+// often it is loaded.
 type Budgets struct {
 	Tiers []Tier `toml:"tier"`
 }

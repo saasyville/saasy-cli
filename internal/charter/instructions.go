@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/markdown"
@@ -15,9 +16,9 @@ import (
 // built-in text, rendered from the project's name and the studio's layout
 // alone; its version against the one charter.toml's [architect]
 // instructions_version records for the charter's own architect/AGENTS.md;
-// the safety part and the notice rendered after the instructions, whichever
-// they are (renderWorkspace); and the rule IDs saasy's two texts hold, which
-// no rule of a studio's handbook may take.
+// the notice written after saasy's rules where an update waits
+// (renderWorkspace); and the IDs saasy's own rules have or had, which no rule
+// of a studio's handbook may take.
 
 // keptProject is the project's name the built-in instructions' kept texts
 // are rendered for, and the one a change from one of them is shown at: a
@@ -25,56 +26,61 @@ import (
 const keptProject = "example"
 
 // studioLayout is the studio's folders and files the built-in instructions
-// name, from config, the layout's one home.
+// and the default rules name, from config, the layout's one home, and a code
+// repo's own blueprints folder, from the templates' names for it.
 func studioLayout() templates.Layout {
 	return templates.Layout{
-		Blueprints:  config.StudioBlueprintsDir,
-		Index:       path.Join(config.StudioBlueprintsDir, config.StudioIndexFile),
-		Domain:      config.StudioDomainDir,
-		Specs:       path.Join(config.StudioBlueprintsDir, config.StudioSpecsDir),
-		Decisions:   config.StudioDecisionsDir,
-		Criteria:    config.StudioCriteriaDir,
-		Gotchas:     config.StudioGotchasFile,
-		Handbook:    config.StudioHandbookFile,
-		Tracks:      config.StudioTracksDir,
-		Plan:        path.Join(config.StudioTracksDir, config.StudioPlanFile),
-		Board:       path.Join(config.StudioTracksDir, config.StudioBoardFile),
-		Ended:       path.Join(config.StudioTracksDir, config.StudioEndedFile),
-		Track:       config.StudioTrackFile,
-		Handoff:     config.StudioHandoffFile,
-		Research:    config.StudioResearchDir,
-		Skills:      config.StudioSkillsDir,
-		FolderIndex: config.StudioIndexFile,
+		Blueprints: config.StudioBlueprintsDir,
+		Index:      path.Join(config.StudioBlueprintsDir, config.StudioIndexFile),
+		Decisions:  config.StudioDecisionsDir,
+		Gotchas:    config.StudioGotchasFile,
+		Handbook:   config.StudioHandbookFile,
+		Glossary:   config.StudioGlossaryFile,
+		InBlueprints: templates.InBlueprints{
+			Domain:    inBlueprints(config.StudioDomainDir),
+			Specs:     config.StudioSpecsDir,
+			Decisions: inBlueprints(config.StudioDecisionsDir),
+			Criteria:  inBlueprints(config.StudioCriteriaDir),
+			Gotchas:   inBlueprints(config.StudioGotchasFile),
+		},
+		Tracks:         config.StudioTracksDir,
+		Plan:           path.Join(config.StudioTracksDir, config.StudioPlanFile),
+		Board:          path.Join(config.StudioTracksDir, config.StudioBoardFile),
+		Ended:          path.Join(config.StudioTracksDir, config.StudioEndedFile),
+		Track:          config.StudioTrackFile,
+		Handoff:        config.StudioHandoffFile,
+		Research:       config.StudioResearchDir,
+		Results:        config.StudioResultsDir,
+		Skills:         config.StudioSkillsDir,
+		Subagents:      config.StudioSubagentsDir,
+		Workflows:      config.StudioWorkflowsDir,
+		FolderIndex:    config.StudioIndexFile,
+		RepoBlueprints: path.Dir(templates.RepoDecisionsDir),
 	}
+}
+
+// inBlueprints is a path of the studio's as the blueprints folder holds it.
+func inBlueprints(name string) string {
+	return strings.TrimPrefix(name, config.StudioBlueprintsDir+"/")
 }
 
 // BuiltinInstructions are saasy's built-in instructions as a project's
 // workspace is given them where its charter holds no architect/AGENTS.md,
-// before the safety part.
+// before saasy's rules.
 func BuiltinInstructions(project string) ([]byte, error) {
 	return templates.Instructions(project, studioLayout())
 }
 
-// BuiltinRules are the IDs of saasy's own rules, in their order: each rule
-// of the built-in instructions, then each of the safety part, a list item
-// opening with its bold title and its ID in a code span in parentheses
-// (markdown.Document.TaggedItems). A studio's handbook takes none of them.
+// BuiltinRules are the IDs saasy's own rules have or had: the safety rules'
+// and the default rules', each in its text's order, then those an older saasy
+// had. A studio's handbook takes none of them, an old one among them, since a
+// charter or a finding may still name a rule of saasy's by it.
 func BuiltinRules() ([]string, error) {
-	instructions, err := BuiltinInstructions(keptProject)
+	rules, err := templates.ReadRules()
 	if err != nil {
 		return nil, err
 	}
-	safety, err := templates.Safety(templates.Data{})
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for _, text := range [][]byte{instructions, safety} {
-		for _, item := range markdown.Parse(text).TaggedItems() {
-			ids = append(ids, item.Code)
-		}
-	}
-	return ids, nil
+	return rules.IDs(), nil
 }
 
 // InstructionsStanding is how a charter's Architect instructions stand
@@ -90,8 +96,9 @@ type InstructionsStanding struct {
 	Version int  `json:"charter_version"`
 	// Waiting is whether an update waits: the charter's own file follows a
 	// version below the built-in's, and the workspace's instructions carry
-	// the notice. Ahead is whether its version is above the built-in's, as a
-	// newer saasy recorded it: said, and refused nothing.
+	// the notice once a command has written them from this saasy. Ahead is
+	// whether its version is above the built-in's, as a newer saasy recorded
+	// it: said, and refused nothing.
 	Waiting bool `json:"update_waiting"`
 	Ahead   bool `json:"ahead"`
 }
@@ -118,15 +125,18 @@ func standingOf(own bool, arch Architect) (InstructionsStanding, error) {
 	return st, nil
 }
 
-// notice is what the workspace's instructions carry after the safety part
-// where an update waits, "" where none does.
+// notice is what the workspace's instructions carry after the safety rules
+// where an update waits, "" where none does. Every machine is installed first
+// because an older saasy reads any version in the key and refuses none: a
+// project's file brought up to a version that lost a rule to saasy's own
+// texts would be written there with that rule nowhere.
 func (st InstructionsStanding) notice() string {
 	if !st.Waiting {
 		return ""
 	}
 	return fmt.Sprintf(`## saasy's instructions have changed
 
-saasy's built-in Architect instructions are at version %[1]d, and this project's own, the charter's %[3]s, follow version %[2]d (`+"`[architect] instructions_version`"+` in `+"`charter.toml`"+`, 0 where it names none). Every machine of the project runs this saasy before the key is raised, since an older one refuses it. To take the change: run `+"`saasy charter status --instructions`"+`, which prints it; draft into `+"`charter-draft/`"+` the project's file with that change merged in, keeping what the project changed, and `+"`charter.toml`"+` with the key raised to %[1]d; and hand the draft to the Chief. To decline it, the draft raises the key alone. This notice stands until the key reaches %[1]d.
+saasy's built-in Architect instructions are at version %[1]d, and this project's own, the charter's %[3]s, follow version %[2]d (`+"`[architect] instructions_version`"+` in `+"`charter.toml`"+`, 0 where it names none). Every machine of the project runs this saasy before the key is raised: an older one takes the raised key too, and does not write the rules that have left the instructions since, so a session there would go without them. To take the change: run `+"`saasy charter status --instructions`"+`, which prints it; draft into `+"`charter-draft/`"+` the project's file with that change merged in, keeping what the project changed, and `+"`charter.toml`"+` with the key raised to %[1]d; and hand the draft to the Chief. To decline it, the draft raises the key alone. This notice stands until the key reaches %[1]d.
 `, st.Builtin, st.Version, ArchitectInstructions)
 }
 
@@ -161,6 +171,10 @@ type InstructionsChange struct {
 	// keptProject, every line of both after its mark (marked): where an
 	// update waits from a version of 1 or more.
 	Change []string `json:"change,omitempty"`
+	// RulesGone are the IDs of the rules the older text of Change holds, in
+	// its order, which Change shows as lines that go: saasy writes its rules
+	// itself now, after any instructions, and the current text holds none.
+	RulesGone []string `json:"rules_gone,omitempty"`
 }
 
 // InstructionsChange reads the charter at its clone's commit, as Open does,
@@ -172,14 +186,20 @@ func (c Clone) InstructionsChange(ctx context.Context) (InstructionsChange, erro
 		return InstructionsChange{}, err
 	}
 	_, own := ch.entries[ArchitectInstructions]
-	st, err := standingOf(own, ch.Architect)
+	return changeOf(ch.Project, own, ch.Architect)
+}
+
+// changeOf is the InstructionsChange of a project whose charter's [architect]
+// is arch; own is whether the charter holds its own architect/AGENTS.md.
+func changeOf(project string, own bool, arch Architect) (InstructionsChange, error) {
+	st, err := standingOf(own, arch)
 	if err != nil {
 		return InstructionsChange{}, err
 	}
-	res := InstructionsChange{Project: ch.Project, InstructionsStanding: st}
+	res := InstructionsChange{Project: project, InstructionsStanding: st}
 	switch {
 	case !own || st.Version == 0:
-		whole, err := BuiltinInstructions(ch.Project)
+		whole, err := BuiltinInstructions(project)
 		if err != nil {
 			return res, err
 		}
@@ -194,6 +214,11 @@ func (c Clone) InstructionsChange(ctx context.Context) (InstructionsChange, erro
 			return res, err
 		}
 		res.Change = marked(was, now)
+		for _, item := range markdown.Parse(was).TaggedItems() {
+			if item.Exact {
+				res.RulesGone = append(res.RulesGone, item.Code)
+			}
+		}
 	}
 	return res, nil
 }

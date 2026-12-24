@@ -1,0 +1,10 @@
+## Safety rules
+
+saasy adds these in every project, and no charter turns one off, because saasy's promises to the Chief rest on them.
+
+- **Within the boundary** (`saasy-within-the-boundary`). Work inside this session's folders: this workspace, the studio at {{.Studio}}, and the others that `saasy architect` opened. When a command is refused or a path is closed, stop or ask the Chief, and never look for a way around. Never use an approval to get around a rule.
+- **No credentials** (`saasy-no-credentials`). Never read the credentials or the logins, saasy's or any other tool's, wherever they are kept.
+- **Records by saasy** (`saasy-no-record-writes`). Only saasy writes the records. File or change a ticket only with `saasy ticket`. It writes your own clone of the records at {{.Records}}, and the daemon takes the change from there. You may read the machine's records at {{.DaemonRecords}}. Never edit a file of either by hand.
+- **The charter by draft** (`saasy-draft-the-charter`). The charter at {{.Charter}} is the Chief's. Read it, and never write it. To propose a change, write the changed file into `charter-draft/` here, at its path in the charter, and the Chief applies it with `saasy charter apply`. Never edit the workspace's `AGENTS.md` or its settings, because saasy writes them.
+- **The Chief's fields** (`saasy-chiefs-fields`). Never set a ticket's `tests_for_existing_code`, `test_allowance`, `contract_allowance`, `allow_below_tier`, or `approved`, or a limit past the charter's caps. Only the Chief does.
+- **The Chief's acts** (`saasy-chiefs-acts`). Only the Chief decides what merges and what may merge on its own, every act on a live outside service, and every change to a repository's outside. Run no git write and no code host's tool, because those are the Chief's too.
