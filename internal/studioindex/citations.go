@@ -66,13 +66,13 @@ type Cited struct {
 // criteria's folder, the gotchas' file and its folder of parts, each
 // decision's title, its first heading, and a decision's whole text only
 // where change adds it (a path the last synced commit does not hold); the
-// tracks' folder but each track's handoff; and the skills', the workflows',
-// and the subagents' folders. It never reads the research or the results, a
-// file the sync writes, a path ending in remoteCopy, a link, or a file that
-// is not UTF-8. A Markdown file is read through the markdown package, its
-// text and its code spans and never a link's address; any other is read as
-// plain lines. A web address written out, from its scheme's :// to the next
-// blank, is an address in either, and is not read.
+// tracks' folder but each track's handoff; and the rules', the skills', the
+// workflows', and the subagents' folders. It never reads the research or the
+// results, a file the sync writes, a path ending in remoteCopy, a link, or a
+// file that is not UTF-8. A Markdown file is read through the markdown
+// package, its text and its code spans and never a link's address; any other
+// is read as plain lines. A web address written out, from its scheme's :// to
+// the next blank, is an address in either, and is not read.
 func Citations(studio string, change Change) Cited {
 	var c Cited
 	root, err := openStudio(studio)
@@ -115,7 +115,7 @@ func Citations(studio string, change Change) Cited {
 	walk(config.StudioTracksDir, false, func(p string) bool {
 		return path.Base(p) != config.StudioHandoffFile || path.Dir(path.Dir(p)) != config.StudioTracksDir
 	})
-	for _, dir := range []string{config.StudioSkillsDir, config.StudioWorkflowsDir, config.StudioSubagentsDir} {
+	for _, dir := range []string{config.StudioRulesDir, config.StudioSkillsDir, config.StudioWorkflowsDir, config.StudioSubagentsDir} {
 		walk(dir, false, all)
 	}
 	before := len(whole)

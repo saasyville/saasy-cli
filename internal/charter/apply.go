@@ -243,28 +243,33 @@ func (c Clone) Apply(ctx context.Context, opts ApplyOptions) (ApplyResult, error
 	res.Commit = commit
 	// The folder follows the commit: the draft's files written into it, as
 	// plain files, through the clone opened as a root.
+	done := landed{project: c.Project, commit: commit, made: true, remote: pull.HasRemote}
 	if err := c.writeInto(drafted); err != nil {
-		return res, fmt.Errorf("the charter of project %s is committed as %s, and its folder could not be brought in line: %w. `saasy charter status` says what differs", c.Project, short(commit), err)
+		return res, fmt.Errorf("%s; its folder could not be brought in line with it, and the draft was left as it is: %w. `saasy charter status` says what differs: put those files in %s back as the commit has them, then run %s", done, err, c.Dir, done.sync())
 	}
 	// The applied files leave the draft now, before the push and the
 	// workspace: what is in the commit is not a draft any more, whatever a
 	// later step does. Folders are left as they are.
 	if err := removeFromDraft(draftRoot, res.Applied); err != nil {
-		return res, fmt.Errorf("the charter of project %s is committed as %s; %w", c.Project, short(commit), err)
+		return res, fmt.Errorf("%s; %w. Every file of the draft that was applied is in the commit: remove by hand those still in %s, then run %s", done, err, draft, done.sync())
 	}
+	done.drafted = res.Applied
 	if pull.HasRemote {
 		var sync SyncResult
 		if err := c.push(ctx, &sync, pull.Origin, commit); err != nil {
-			return res, err
+			return res, done.pushStopped(err)
 		}
 		res.Pushed, res.PushWarning = sync.Pushed, sync.PushWarning
+		done.atOrigin = res.PushWarning == ""
 	}
 	ch, err := c.read(ctx)
 	if err != nil {
-		return res, err
+		return res, done.stopped(err)
 	}
-	res.Workspace, err = ch.WriteWorkspace(ctx)
-	return res, err
+	if res.Workspace, err = ch.WriteWorkspace(ctx); err != nil {
+		return res, done.stopped(err)
+	}
+	return res, nil
 }
 
 // removeFromDraft takes the applied files out of the draft, through the

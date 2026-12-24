@@ -54,6 +54,35 @@ does not take, or the name of saasy's own, of a built-in agent, or of a
 role) is a warning: none is installed then, and every one saasy installed
 before is taken out.
 
+A project can have rules of its own, given to its roles beside saasy's. Write
+them as lists in %s, an item a rule:
+
+  - **Merge small** (`+"`merge-small`"+`). What to do, and why.
+
+and say in %s who is given each, any of %s:
+
+  [[rule]]
+  id = "merge-small"
+  roles = ["architect"]
+
+What is indented under an item goes with it, and what you write between the
+lists, a heading or a note, is given to nobody. Of the roles, only the
+architect is given its rules so far. Editing or fetching a rule changes
+nothing for anyone: this machine goes by the rules as its latest sync past
+the checks committed them, even if origin did not take the push, or, before
+its first, as `+"`saasy project add`"+` cloned them. The report therefore lists what
+the sync changed: the rules that are new, gone, or in other words, and those
+now for other roles.
+
+The sync next puts the architect's rules into the workspace's AGENTS.md,
+between saasy's default rules and its safety rules. It touches no other file
+there but the skills and subagents above, and tells you what
+`+"`saasy charter sync`"+` would: which rules your charter leaves out, and that
+AGENTS.md is too long for Codex to read whole. If your charter does not open,
+or AGENTS.md cannot be put together from it, you are warned and keep the file
+you had. If writing it breaks off midway, the warning says that it may be
+missing or cut short, and the next sync writes it.
+
 Before its pull it refuses, changing nothing, a studio whose git folder shows
 a merge, a rebase, an am, a cherry-pick, a revert, a sequence of either, or a
 bisect under way, or whose index holds a path unmerged, whatever left it,
@@ -61,7 +90,7 @@ naming how to finish it and how to abort it. Where it cannot read the last
 synced commit it stops before writing any index, naming how to mend it.
 
 It refuses a studio whose decisions break their format, or whose tracks,
-handbook, or living specs break theirs. These are the kinds it refuses:
+handbook, rules, or living specs break theirs. These are the kinds it refuses:
   - a decision's file name, a field it lacks or does not know, a status or
     keeps-guarantee value it does not take, a short name another decision
     has, no first heading, or a revises whose two ends do not match, that
@@ -90,6 +119,19 @@ handbook, or living specs break theirs. These are the kinds it refuses:
     ID, every item of a list under a handbook file's ## Rules heading and
     its subheadings being a rule; or a handbook kept both as
     %s and as parts in %s;
+  - in %s, an item that does not open as the example above does;
+    a name in its parentheses that is not lower-case words joined by
+    hyphens, that runs past %d characters, that another rule has, here or in
+    the handbook, or that opens with saasy-, which is refused in an item
+    inside a rule or a quote as well; an item that would read otherwise once
+    the spaces before it are taken off, as one with a line indented less
+    than its text can; and an item %s has no table for;
+  - in %s, text that is not TOML; a table for something that is
+    no item of its own there, a second table for one item, or a table
+    without its id or its roles; a role written twice, or that saasy does
+    not know; any table or key but the example's, which are in small
+    letters; and a value that runs past %d lines. A studio
+    without the folder %s/ is refused nothing for want of it;
   - a living spec held to the project's spec template, as preflight holds
     it: a field it lacks or does not know, a code or a last-number it does
     not take, a level-two heading missing, twice, out of order, or none of
@@ -112,13 +154,14 @@ handbook, or living specs break theirs. These are the kinds it refuses:
   - in any of these, front matter that is not plain key: value lines, a
     name holding a character that draws nothing, a link where a plain file
     or folder belongs, a file that is not UTF-8 or holds a control
-    character, a file that cannot be read, or a folder that
+    character (%s is held to UTF-8 alone, and the handbook to
+    neither), a file that cannot be read, or a folder that
     cannot be opened as a plain folder, the studio's own among them.
 It then names each problem, its file, and how to mend it, writes no index,
 commits and pushes nothing, and exits 1; the pull has run. It refuses too,
 committing nothing, where the index of a folder it checks cannot be written,
-or the board; where a folder it reads back from the last synced commit, the
-studio's top, %s, %s, %s, or %s,
+or the board; where a folder it reads back from a commit, the studio's top,
+%s, %s, %s, %s, or %s,
 holds more than %d entries, the most it reads of a folder; and where a file
 it checked is staged otherwise than it was read: written after the check,
 or changed or left out by a rule of the studio's .gitattributes or an
@@ -137,7 +180,9 @@ past the lines or the characters of the tier its path matches in the
 project's %s (the charter's, or saasy's own), a character a Unicode
 code point, naming the file, its size, its tier, the tier's limits, and the
 mend for its kind of file: %s is kept a page of pointers, its
-detail moved into the files it points to; the plan, %s, is shrunk
+detail moved into the files it points to; %s keeps of each
+rule what to do and why, the steps of one kind of work going to the skill
+for it; the plan, %s, is shrunk
 by ending, dropping, or merging tracks; a living spec splits its area into
 two areas, each a living spec of its own name and code, a statement the last
 synced commit holds keeping its ID as it moves and one new since then
@@ -167,7 +212,7 @@ the studio's current text: %s, every file under %s/
 and %s/, each living spec, %s and its folder of
 parts, %s/, each decision's title at every sync and a decision's whole
 text only in the sync that adds it, every file under %s/ but a track's
-%s, and every file under %s/, %s/, and %s/; never %s/, %s/,
+%s, and every file under %s/, %s/, %s/, and %s/; never %s/, %s/,
 a file the sync writes, or any file whose name ends in .remote. It reads a
 Markdown file's text and code spans, never a link's or a web address, and
 any other file as plain lines. A file or a folder it cannot read is a
@@ -181,23 +226,28 @@ with its count of each.
 
 Its --json report, a refusal's and a success's alike, holds warned, each
 problem it warned of with its kind, file, problem, and mend; warnings, the
-words of every other warning (the pull's, the push's, and the skills' and
-the subagents' installs'); and citations, each commit hash and pull request
-number with its kind (hash or pull-request), file, line, and text. A
-refusal's report holds refused too, each problem with the same keys.`, path.Join(config.StudioDecisionsDir, config.StudioIndexFile),
+words of every other warning (the pull's, the push's, the skills' and the
+subagents' installs', and those of the rules and of AGENTS.md); and
+citations, each commit hash and pull request number with its kind (hash or
+pull-request), file, line, and text. A refusal's report holds refused too,
+each problem with the same keys. A success's holds rules_commit, the commit
+kept as the one last synced here, and rules_changed, each change of a rule
+with its id and its change: added, removed, reworded, or roles.`, path.Join(config.StudioDecisionsDir, config.StudioIndexFile),
 			path.Join(config.StudioTracksDir, config.StudioIndexFile), path.Join(config.StudioResearchDir, config.StudioIndexFile),
 			path.Join(config.StudioTracksDir, config.StudioBoardFile), path.Join(config.StudioTracksDir, config.StudioPlanFile),
 			path.Join(config.StudioBlueprintsDir, config.StudioSpecsIndexFile),
 			path.Join(config.StudioTracksDir, config.StudioPlanFile), config.StudioSubagentsDir,
+			config.StudioRulesFile, config.StudioRuleRolesFile, strings.Join(templates.Roles, ", "),
 			config.StudioHandbookFile, config.StudioHandbookDir+"/",
-			path.Join(config.StudioBlueprintsDir, config.StudioRetiredFile),
-			config.StudioBlueprintsDir+"/", config.StudioDecisionsDir+"/", specsDir+"/", config.StudioTracksDir+"/", vcs.MaxFolderEntries,
-			templates.BudgetsFile, path.Join(config.StudioBlueprintsDir, config.StudioIndexFile), path.Join(config.StudioTracksDir, config.StudioPlanFile),
+			config.StudioRulesFile, studioindex.MaxName, config.StudioRuleRolesFile, config.StudioRuleRolesFile, studioindex.MaxValueLines, config.StudioRulesDir,
+			path.Join(config.StudioBlueprintsDir, config.StudioRetiredFile), config.StudioRulesFile,
+			config.StudioRulesDir+"/", config.StudioBlueprintsDir+"/", config.StudioDecisionsDir+"/", specsDir+"/", config.StudioTracksDir+"/", vcs.MaxFolderEntries,
+			templates.BudgetsFile, path.Join(config.StudioBlueprintsDir, config.StudioIndexFile), config.StudioRulesFile, path.Join(config.StudioTracksDir, config.StudioPlanFile),
 			path.Join(config.StudioBlueprintsDir, config.StudioRetiredFile),
 			config.StudioGotchasFile, config.StudioCriteriaDir, config.StudioDomainDir, config.StudioIndexFile, path.Join(config.StudioTracksDir, config.StudioBoardFile),
 			path.Join(config.StudioTracksDir, config.StudioPlanFile), studioindex.MaxName, studioindex.MaxName,
 			path.Join(config.StudioBlueprintsDir, config.StudioIndexFile), config.StudioDomainDir, config.StudioCriteriaDir,
-			config.StudioGotchasFile, config.StudioGotchasDir, config.StudioTracksDir, config.StudioHandoffFile, config.StudioSkillsDir, config.StudioWorkflowsDir, config.StudioSubagentsDir,
+			config.StudioGotchasFile, config.StudioGotchasDir, config.StudioTracksDir, config.StudioHandoffFile, config.StudioRulesDir, config.StudioSkillsDir, config.StudioWorkflowsDir, config.StudioSubagentsDir,
 			config.StudioResearchDir, config.StudioResultsDir),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -283,7 +333,8 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 			}
 			// saasy's own rules' IDs, which no rule of the handbook takes, as
 			// this binary holds them: its safety rules', its default rules',
-			// and the ones an older saasy had.
+			// and the ones an older saasy had. The project's rules are held to
+			// saasy's prefix alone, which every one of those has.
 			builtinRules, err := readBuiltinRules()
 			if err != nil {
 				return fmt.Errorf("saasy's own rules' IDs could not be read from the texts this saasy carries, so the sync stopped before writing any index: %w", err)
@@ -292,12 +343,14 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 			// limits': a check's problem refuses the sync, the research's
 			// warns, and so does the list of commit hashes and pull request
 			// numbers, which refuses nothing.
-			built := []studioindex.Result{studioindex.Decisions(dir, syncedIDs), studioindex.Tracks(dir, tracksAt), studioindex.Handbook(dir, builtinRules),
+			handbook := studioindex.Handbook(dir, builtinRules)
+			checkedRules := studioindex.Rules(dir, handbook)
+			built := []studioindex.Result{studioindex.Decisions(dir, syncedIDs), studioindex.Tracks(dir, tracksAt), handbook, checkedRules,
 				studioindex.Specs(dir, form, specsAt), studioindex.Limits(dir, change, budgets), studioindex.Research(dir)}
-			checked, tracks := built[:5], built[1]
+			checked, tracks := built[:6], built[1]
 			cited := studioindex.Citations(dir, change)
 			warn.cited = cited.Hits
-			refused, warned := sortProblems(checked, built[5], studioindex.Result{Problems: cited.Problems})
+			refused, warned := sortProblems(checked, built[6], studioindex.Result{Problems: cited.Problems})
 			for _, p := range warned {
 				warn.problem(p)
 			}
@@ -331,9 +384,10 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 			}
 			// A folder the next sync reads from the last synced commit, past
 			// what that read takes, would stop every sync after this one before
-			// its checks. Counted once the indexes are in.
+			// its checks, and the rules' folder would stop this one after its
+			// commit. Counted once the indexes are in.
 			if crowded := studioindex.Crowded(dir, syncedFolders(), vcs.MaxFolderEntries); len(crowded) > 0 {
-				return refuse(out, warn, dir, res, crowded, "%d folder(s) the sync reads back from the last synced commit hold more entries than it reads, so nothing was committed or pushed, and the indexes it wrote stay in the folder uncommitted")
+				return refuse(out, warn, dir, res, crowded, "%d folder(s) the sync reads back from a commit of the studio hold more entries than it reads, so nothing was committed or pushed, and the indexes it wrote stay in the folder uncommitted")
 			}
 			if message == "" {
 				message = "studio sync from " + machine
@@ -353,16 +407,34 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 			if err != nil {
 				return err
 			}
-			pushed, err := pushPending(cmd.Context(), repo)
+			afterCommit()
+			commit := syncCommit{repo: repo, made: committed}
+			if commit.id, err = repo.Head(cmd.Context()); err != nil {
+				return fmt.Errorf("the sync could not read which commit it left the studio at, so it pushed nothing and put none of the project's rules in force: %w. Any commit it made stays: run `saasy studio sync` again once that is mended", err)
+			}
+			beforePush()
+			pushed, err := pushPending(cmd.Context(), commit)
 			var pe *vcs.PushError
 			if errors.As(err, &pe) {
 				warn.text(pe.Error())
 				err = nil
 			}
 			if err != nil {
+				return fmt.Errorf("%s. The push stopped, and none of the project's rules it holds were put in force: %w. Run `saasy studio sync` again once that is mended", commit.done(), err)
+			}
+			commit.atOrigin = pe == nil
+			// What the studio's branch holds that origin lacks, a commit made by
+			// hand since the sync's own among it.
+			unpushed, _ := repo.Unpushed(cmd.Context())
+			// From here the sync has gone through, a failed push included: the
+			// rules a person has just synced are in force on this machine.
+			rules, err := putInForce(cmd.Context(), commit, checkedRules, warn)
+			if err != nil {
 				return err
 			}
-			unpushed, _ := repo.Unpushed(cmd.Context())
+			if pe != nil {
+				rules.warnUnpushed(cmd.Context(), repo, warn)
+			}
 			// The Architect's skills reach its sessions from here: a sync is
 			// the Chief's word that the studio's local changes have been read,
 			// so this is when the workspace's copies are brought in line with
@@ -386,6 +458,7 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 			if subagents == nil {
 				subagents = &subagent.InstallResult{Installed: []string{}, Removed: []string{}}
 			}
+			instructions, notes := writeInstructions(cmd.Context(), p, name, proj, rules.any, warn)
 			moved := tracks.Moves
 			if moved == nil {
 				moved = []studioindex.Move{}
@@ -399,6 +472,8 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 				"unpushed":            unpushed,
 				"indexes_written":     indexes,
 				"moved":               moved,
+				"rules_commit":        rules.commit,
+				"rules_changed":       rules.changes,
 				"skills_installed":    skills.Installed,
 				"skills_removed":      skills.Removed,
 				"subagents_installed": subagents.Installed,
@@ -425,6 +500,13 @@ refusal's report holds refused too, each problem with the same keys.`, path.Join
 				}
 				if unpushed > 0 {
 					fmt.Fprintln(w, "  "+c.Yellow(fmt.Sprintf("%d commit(s) not yet pushed", unpushed)))
+				}
+				printRuleChanges(w, c, rules.changes)
+				if instructions != "" {
+					fmt.Fprintf(w, "  %s %s\n", c.Dim("instructions"), instructions)
+				}
+				for _, note := range notes {
+					fmt.Fprintf(w, "  %s %s\n", c.Dim("note:"), note)
 				}
 				if n := len(skills.Installed); n > 0 {
 					fmt.Fprintf(w, "  %s %d Architect skill(s) in %s\n", c.Dim("skills"), n, p.WorkspaceSkills(name))
@@ -608,12 +690,14 @@ func mendSynced(err error, s studioindex.Synced, dir string) string {
 }
 
 // syncedFolders are the folders on the path of each folder the sync reads
-// from the last synced commit (decisionIDs, trackIDs, syncedSpecs): the
+// from a commit: from the last synced one (decisionIDs, trackIDs,
+// syncedSpecs), and the rules' folder, which it reads from the commit it has
+// just made too, as every write of the workspace does later. They are the
 // studio's top, "" here, and each folder down to the decisions', to the
-// tracks', and to the specs'.
+// tracks', to the specs', and to the rules'.
 func syncedFolders() []string {
 	folders := []string{""}
-	for _, read := range []string{config.StudioDecisionsDir, config.StudioTracksDir, specsDir} {
+	for _, read := range []string{config.StudioDecisionsDir, config.StudioTracksDir, specsDir, config.StudioRulesDir} {
 		parts := strings.Split(read, "/")
 		for i := range parts {
 			if folder := strings.Join(parts[:i+1], "/"); !slices.Contains(folders, folder) {
@@ -779,6 +863,12 @@ func charterBudgets(ctx context.Context, p config.Paths, name string, proj confi
 // as a session could between the two.
 var afterCheck = func() {}
 
+// afterCommit is called once the sync has made its commit, or found nothing to
+// commit, before it reads the commit's ID, and beforePush once it has read it:
+// tests' seams, to commit in the studio as a person or another sync could at
+// either moment.
+var afterCommit, beforePush = func() {}, func() {}
+
 // readBuiltinRules reads saasy's own rules' IDs, which the sync holds the
 // handbook's rules to: charter.BuiltinRules, and a test's seam, to make the
 // read fail.
@@ -788,14 +878,15 @@ var readBuiltinRules = charter.BuiltinRules
 // checked: of each checked result, every file its check judges, staged,
 // read, or written by the sync (each decision and the decisions' index; each
 // track's track.md, the plan, the ended list, the board, and the tracks'
-// index; the handbook's one file or each of its parts; each living spec, the
-// retired codes' list, and the specs' index where the sync writes one; each
-// file the size limits judged, whose Folder is the studio's top, "."), its
-// staged copy compared with the bytes the check read or the sync wrote
-// (studioindex.Result.Compare), each file named once. A file written after
-// the check, or one git stages otherwise than it stands, would otherwise be
-// committed unchecked. git commits what is staged, which no session can
-// write, so a commit made after this holds what was checked.
+// index; the handbook's one file or each of its parts; the project's rules
+// and their roles; each living spec, the retired codes' list, and the specs'
+// index where the sync writes one; each file the size limits judged, whose
+// Folder is the studio's top, "."), its staged copy compared with the bytes
+// the check read or the sync wrote (studioindex.Result.Compare), each file
+// named once. A file written after the check, or one git stages otherwise
+// than it stands, would otherwise be committed unchecked. git commits what is
+// staged, which no session can write, so a commit made after this holds what
+// was checked.
 func stagedAsChecked(ctx context.Context, repo vcs.Repo, dir string, checked ...studioindex.Result) error {
 	var found []studioindex.Problem
 	for _, res := range checked {
@@ -843,15 +934,16 @@ func (u *unchecked) Error() string {
 	return "the studio changed while the sync ran, or git stages a file otherwise than it stands: " + strings.Join(names, ", ")
 }
 
-// pusher is what pushPending needs of the studio's repository, a vcs.Repo.
+// pusher is what pushPending needs of the studio's repository: the sync's one
+// commit in it, a syncCommit.
 type pusher interface {
 	Unpushed(ctx context.Context) (int, error)
 	Push(ctx context.Context) error
 }
 
-// pushPending pushes every commit of the studio that origin does not have, and
-// returns how many went: the one the sync just made, one an earlier sync kept
-// when its push failed, and a merge the pull made. A sync pushes them whether
+// pushPending pushes every commit up to the sync's own that origin does not
+// have, and returns how many went: the one the sync just made, one an earlier
+// sync kept when its push failed, and a merge the pull made. A sync pushes them whether
 // or not it had anything new to commit, which vcs.Repo.CommitAndPush does not:
 // it pushes only after a commit of its own. A failed push is a vcs.PushError,
 // and the commits stay for the next sync.

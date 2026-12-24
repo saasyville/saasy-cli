@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/studioindex"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
@@ -48,8 +49,10 @@ type Status struct {
 	Uncommitted []string `json:"uncommitted"`
 	// Problems is everything the check found: in the clone itself, in its
 	// commit, and in the files on disk where they differ from the commit;
-	// and one of saasy's own folders of the Architect's session that would
-	// refuse its start (SessionFolders).
+	// one of saasy's own folders of the Architect's session that would refuse
+	// its start (SessionFolders); and the project's rules in force where this
+	// machine does not know them (studioindex.UnknownRulesError), the
+	// workspace then compared with nothing.
 	Problems []string `json:"problems"`
 	// TicketPrefix and Builders are what the commit holds, when it checks.
 	TicketPrefix string   `json:"ticket_prefix,omitempty"`
@@ -101,9 +104,10 @@ type Status struct {
 	ArchitectInstructions *InstructionsStanding `json:"architect_instructions,omitempty"`
 	// DefaultRules is which of saasy's default rules the commit's AGENTS.md
 	// for the workspace is written without, and why, when the commit checks,
-	// and SizeWarning what is said of that file where it is longer than Codex
-	// reads: neither is a problem.
+	// ProjectRules which of the project's own, and SizeWarning what is said of
+	// that file where it is longer than Codex reads: none is a problem.
 	DefaultRules *DefaultRules `json:"default_rules,omitempty"`
+	ProjectRules *ProjectRules `json:"project_rules,omitempty"`
 	SizeWarning  string        `json:"size_warning,omitempty"`
 	// Instructions is the user's instructions file when it is a link that
 	// leads outside the session's folders, and InstructionsTarget where it
@@ -227,17 +231,24 @@ func (c Clone) Status(ctx context.Context) Status {
 			// The workspace against the commit, as a sync would write it.
 			ch := &Charter{Project: c.Project, Dir: c.Dir, Commit: st.Commit, TicketPrefix: held.contents.TicketPrefix, Architect: held.contents.Architect, Rules: held.contents.Rules, Templates: held.templates, repo: c.repo, entries: held.entries, where: c.here()}
 			ws, err := ch.WorkspaceDiffers(ctx)
-			if err != nil {
+			// Rules that are not known are the studio's to mend, and leave
+			// the charter's own files to be looked at all the same.
+			unknown := (*studioindex.UnknownRulesError)(nil)
+			switch {
+			case errors.As(err, &unknown):
+				st.Problems = append(st.Problems, err.Error())
+			case err != nil:
 				return problem(err)
+			default:
+				st.Workspace = append(st.Workspace, ws.Differs...)
+				st.Unreadable = append(st.Unreadable, ws.Unreadable...)
+				st.Unexamined = append(st.Unexamined, ws.Unexamined...)
+				st.DefaultsLeftOut = append(st.DefaultsLeftOut, ws.DefaultsLeftOut...)
+				st.DefaultRules, st.ProjectRules, st.SizeWarning = &ws.DefaultRules, &ws.ProjectRules, ws.SizeWarning
+				st.VendorLocal = ws.VendorLocal
+				st.SubagentsRefused = ws.SubagentsRefused
+				st.SubagentsUnlisted = append(st.SubagentsUnlisted, ws.SubagentsUnlisted...)
 			}
-			st.Workspace = append(st.Workspace, ws.Differs...)
-			st.Unreadable = append(st.Unreadable, ws.Unreadable...)
-			st.Unexamined = append(st.Unexamined, ws.Unexamined...)
-			st.DefaultsLeftOut = append(st.DefaultsLeftOut, ws.DefaultsLeftOut...)
-			st.DefaultRules, st.SizeWarning = &ws.DefaultRules, ws.SizeWarning
-			st.VendorLocal = ws.VendorLocal
-			st.SubagentsRefused = ws.SubagentsRefused
-			st.SubagentsUnlisted = append(st.SubagentsUnlisted, ws.SubagentsUnlisted...)
 		}
 	}
 	// The folder against the commit, as saasy reads both: nothing git's
@@ -393,24 +404,86 @@ func (c Clone) Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 			}
 		}
 	} else if err := c.push(ctx, &res, pull.Origin, commit); err != nil {
-		return res, err
+		return res, landed{project: c.Project, commit: commit, made: res.Committed, remote: true}.pushStopped(err)
 	}
 	// The workspace follows the commit the clone is on, after the push: it is
 	// this machine's, and the commit is what every command here reads; a
 	// workspace that cannot be written must not leave a commit unpushed.
+	done := landed{project: c.Project, commit: commit, made: res.Committed, remote: res.HasRemote, atOrigin: res.HasRemote && res.PushWarning == ""}
 	ch, err := c.read(ctx)
 	if err != nil {
-		return res, err
+		return res, done.stopped(err)
 	}
 	res.UnseenRequests = ch.Reviewer.Warning(c.Project)
 	if res.Workspace, err = ch.WriteWorkspace(ctx); err != nil {
-		state := "committed as " + short(commit)
-		if res.Pushed {
-			state += " and pushed"
-		}
-		return res, fmt.Errorf("the charter of project %s is %s, and the workspace could not be written from it: %w. Mend the workspace and run `saasy charter sync` again; `saasy charter status` names what differs", c.Project, state, err)
+		return res, done.stopped(err)
 	}
 	return res, nil
+}
+
+// landed is what `saasy charter` sync, init, or apply has done by the time a
+// later step of it fails: commit, the one the charter's clone is on, and made,
+// whether the command made it; remote, whether the charter has an origin, and
+// atOrigin, whether that has the commit; drafted, the draft's files that are
+// in the commit and out of the draft, apply's alone; and rewrote, whether the
+// machine's config was rewritten, init's alone. An error that says only what
+// stopped the command reads as if nothing had been done.
+type landed struct {
+	project, commit                 string
+	made, remote, atOrigin, rewrote bool
+	drafted                         []string
+}
+
+func (l landed) String() string {
+	said := fmt.Sprintf("the charter of project %s is committed as %s", l.project, short(l.commit))
+	if !l.made {
+		said = fmt.Sprintf("the charter of project %s is at %s", l.project, short(l.commit))
+	}
+	switch {
+	case !l.remote:
+	case !l.atOrigin:
+		said += ", which its origin is not known to have"
+	case l.made:
+		said += " and pushed"
+	default:
+		said += ", which its origin has"
+	}
+	if len(l.drafted) > 0 {
+		said += fmt.Sprintf("; the draft's files are in that commit, and out of the draft: %s", strings.Join(l.drafted, ", "))
+	}
+	if l.rewrote {
+		said += "; this machine's config is rewritten to follow it"
+	}
+	return said
+}
+
+// sync is the command that goes on from the commit, and what it does: a
+// commit its origin is not known to have is pushed only where it is named.
+func (l landed) sync() string {
+	if l.remote && !l.atOrigin {
+		return fmt.Sprintf("`saasy charter sync --earlier %s`, which pushes the commit and writes the workspace", l.commit)
+	}
+	return "`saasy charter sync`, which writes the workspace"
+}
+
+// stopped is the error of a command stopped by err before the workspace was
+// written from the commit: what is done, what stopped it, and the commands
+// left to run, in their order. The rules in force are put right first, since
+// no workspace is written without them.
+func (l landed) stopped(err error) error {
+	left := "Once that is mended, run " + l.sync() + "; `saasy charter status` names what differs"
+	if unknown := (*studioindex.UnknownRulesError)(nil); errors.As(err, &unknown) && unknown.SyncMends {
+		err = &studioindex.UnknownRulesError{Cause: unknown.Cause}
+		left = "Left to run, in this order: `saasy studio sync`, which puts the project's rules in force here, then " + l.sync()
+	}
+	return fmt.Errorf("%s; the workspace could not be written from it: %w. %s", l, err, left)
+}
+
+// pushStopped is the error of a command that err stopped at the push, where
+// it is not known what origin has. A push that origin refuses is a warning
+// instead, and the command goes on.
+func (l landed) pushStopped(err error) error {
+	return fmt.Errorf("%s; the push stopped, and the workspace was not written: %w. `saasy charter status` says where the two stand", l, err)
 }
 
 // commit checks the files in the clone's folder as a charter and commits

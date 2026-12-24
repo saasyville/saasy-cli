@@ -44,6 +44,10 @@ type AddProjectResult struct {
 	TicketPrefix string `json:"ticket_prefix"`
 	Workspace    string `json:"workspace"`
 	Config       string `json:"config"`
+	// Notes is what the workspace's instructions were written without, and
+	// why: each of saasy's rules and the project's that the charter leaves
+	// out.
+	Notes []string `json:"notes,omitempty"`
 	// Warning is what the workspace's rendering wanted the Chief to hear
 	// without stopping the registration.
 	Warning string `json:"warning,omitempty"`
@@ -135,15 +139,14 @@ func AddProject(ctx context.Context, root string, opts AddProjectOptions, git Gi
 	if err := os.Symlink(WorkspaceStudioTarget, link); err != nil {
 		return fail(fmt.Errorf("linking %s to the studio: %w", link, err))
 	}
+	proj := Project{RecordsRemote: opts.RecordsRemote, StudioRemote: opts.StudioRemote, CharterRemote: opts.CharterRemote}
 	if workspaceRenderer != nil {
-		warning, err := workspaceRenderer(ctx, root, opts.Name, opts.CharterRemote)
-		if err != nil {
+		if res.Notes, res.Warning, err = workspaceRenderer(ctx, root, opts.Name, proj); err != nil {
 			return fail(fmt.Errorf("rendering the workspace: %w", err))
 		}
-		res.Warning = warning
 	}
 
-	cfg.Projects[opts.Name] = Project{RecordsRemote: opts.RecordsRemote, StudioRemote: opts.StudioRemote, CharterRemote: opts.CharterRemote}
+	cfg.Projects[opts.Name] = proj
 	if err := cfg.Validate(); err != nil {
 		return fail(err)
 	}
@@ -154,11 +157,13 @@ func AddProject(ctx context.Context, root string, opts AddProjectOptions, git Gi
 }
 
 // WorkspaceRenderer writes the Architect session's files for a new project
-// from its charter's commit, and the Architect's skills. The charter package
-// registers itself here; remote is the charter's, which the config does not
-// yet hold when this is called. warning is what did not stop the registration
-// and the Chief should hear (a skill that was refused).
-type WorkspaceRenderer func(ctx context.Context, root, project, remote string) (warning string, err error)
+// from its charter's commit and its studio's rules, and the Architect's
+// skills. The charter package registers itself here; proj is the project's
+// entry, which the config does not yet hold when this is called: the clones
+// are held to its remotes. notes is which rules the instructions were written
+// without, and warning what did not stop the registration and the Chief
+// should hear (a skill that was refused).
+type WorkspaceRenderer func(ctx context.Context, root, project string, proj Project) (notes []string, warning string, err error)
 
 var workspaceRenderer WorkspaceRenderer
 

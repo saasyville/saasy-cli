@@ -69,7 +69,13 @@ projects/<name>/charter, workspace at projects/<name>/workspace with a
 The charter says who the project's Builders are and what they may do. A
 charter that comes with a commit is taken as it is, and --ticket-prefix must
 agree with it when given. Into an empty one saasy writes charter.toml with
-the ticket prefix and no Builders, commits it, and pushes it.`,
+the ticket prefix and no Builders, commits it, and pushes it.
+
+The commit the studio is cloned at is kept as the one last synced here, and
+the project's own rules, which the studio holds under ` + StudioRulesDir + `/, are written
+into the workspace's AGENTS.md from it. Rules in a broken form register
+nothing. It says which rules, saasy's and the project's, the charter leaves
+out of that file, and warns where the file is longer than Codex reads.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.Name = args[0]
@@ -91,6 +97,9 @@ the ticket prefix and no Builders, commits it, and pushes it.`,
 				fmt.Fprintf(w, "  %s %s %s\n", c.Dim("studio   "), res.Studio, c.Dim("("+clonedOrLocal(res.StudioCloned)+")"))
 				fmt.Fprintf(w, "  %s %s %s\n", c.Dim("charter  "), res.Charter, c.Dim("("+clonedOrLocal(res.CharterCloned)+", ticket prefix "+res.TicketPrefix+")"))
 				fmt.Fprintf(w, "  %s %s\n", c.Dim("workspace"), res.Workspace)
+				for _, note := range res.Notes {
+					fmt.Fprintf(w, "  %s %s\n", c.Dim("note:"), note)
+				}
 				fmt.Fprintf(w, "%s add builders as [builders.<builder>] in %s/charter.toml, then run `saasy charter sync`\n", c.Dim("next:"), res.Charter)
 			})
 		},

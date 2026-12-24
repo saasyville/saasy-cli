@@ -901,7 +901,8 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 # The instructions file replaces saasy's built-in instructions whole. After
 # the charter's own instructions saasy writes its default rules, but those
 # that off above names and those the file itself holds by their IDs; then
-# its safety rules, whatever the charter says; then a notice where the
+# the project's own rules, from the studio, but those the file holds too;
+# then its safety rules, whatever the charter says; then a notice where the
 # built-in's version is above instructions_version:
 # ` + "`saasy charter status --instructions`" + ` prints saasy's change since.
 # The settings are in three parts. The floor is saasy's and every template

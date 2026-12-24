@@ -326,10 +326,11 @@ func TestASetReadsTheChartersOverridesOverTheEmbeddedOnes(t *testing.T) {
 	}
 }
 
-// The built-in budgets hold six tiers, in the order they are matched, each
-// with its lines, its characters, and its paths, and no other: the living
-// specs in a tier of their own, before the working tier of the tracks' files.
-func TestTheBuiltInBudgetsHoldSixTiersInOrder(t *testing.T) {
+// The built-in budgets hold seven tiers, in the order they are matched, each
+// with its lines, its characters, and its paths, and no other: the project's
+// rules in a tier of their own, of as many characters as a skill's file, and
+// the living specs in one, before the working tier of the tracks' files.
+func TestTheBuiltInBudgetsHoldSevenTiersInOrder(t *testing.T) {
 	raw, _, err := Read(Set{}, BudgetsFile)
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +341,7 @@ func TestTheBuiltInBudgetsHoldSixTiersInOrder(t *testing.T) {
 	}
 	want := []Tier{
 		{"always-loaded", 100, 10000, []string{"blueprints/index.md"}},
+		{"rules", 100, 20000, []string{"rules/project.md"}},
 		{"board", 400, 40000, []string{"tracks/plan.toml", "tracks/plan.md"}},
 		{"living-specs", 400, 40000, []string{"blueprints/specs/*.md"}},
 		{"working", 200, 40000, []string{"tracks/*/*.md"}},
@@ -357,7 +359,8 @@ func TestTheBuiltInBudgetsHoldSixTiersInOrder(t *testing.T) {
 		"blueprints/index.md": "always-loaded", "tracks/plan.md": "board", "tracks/first/track.md": "working", "tracks/first/steps.md": "working",
 		"blueprints/specs/runner.md": "living-specs", "blueprints/domain/layers/handbook.md": "reference", "skills/architect/a/SKILL.md": "skills",
 		"blueprints/knowledge/architecture.md": "", "blueprints/plans/v1.md": "", "blueprints/specs/S-" + "001-old/index.md": "", "tracks/index.md": "",
-		"tracks/first/notes/a.md": "", "research/report.md": "", "tracks/ended.toml": "",
+		"tracks/first/notes/a.md": "", "research/report.md": "", "tracks/ended.toml": "", "rules/project.md": "rules", "rules/roles.toml": "",
+		"blueprints/specs/retired.toml": "", "workflows/release.md": "", "subagents/reader.md": "", "results/reviewers/reads.csv": "",
 		"blueprints/gotchas.md": "reference", "blueprints/gotchas/index.md": "reference", "blueprints/gotchas/git.md": "reference",
 		"blueprints/criteria/tiers.md": "reference", "blueprints/criteria/tiers/index.md": "reference", "blueprints/criteria/tiers/marks.md": "reference",
 	} {

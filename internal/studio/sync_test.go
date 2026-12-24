@@ -13,6 +13,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/studioindex"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
@@ -97,7 +98,7 @@ func TestTheSyncsHelpNamesTheListAndItsReportsKeys(t *testing.T) {
 		"a release's title and a stage's title not on one line",
 		"a file that is not UTF-8 or holds a control character",
 		"A plan or an ended list the last synced commit holds that does not read as its TOML is warned of, and nothing of it is compared in this sync, never as an empty file",
-		"It warns, and never refuses, of each commit hash and pull request number in the studio's current text: blueprints/index.md, every file under blueprints/domain/ and blueprints/criteria/, each living spec, blueprints/gotchas.md and its folder of parts, blueprints/gotchas/, each decision's title at every sync and a decision's whole text only in the sync that adds it, every file under tracks/ but a track's handoff.md, and every file under skills/, workflows/, and subagents/; never research/, results/, a file the sync writes, or any file whose name ends in .remote",
+		"It warns, and never refuses, of each commit hash and pull request number",
 		"A file or a folder it cannot read is a warning of its own, and a file that is not UTF-8 is skipped",
 		"never a link's or a web address",
 		"A hash is a word of 7 to 40 hexadecimal characters, or of 64, holding a letter and a digit, but one of 8, taken for a run's ID, one of 12, taken for a statement's fingerprint, and a ticket's ID",
@@ -110,6 +111,52 @@ func TestTheSyncsHelpNamesTheListAndItsReportsKeys(t *testing.T) {
 			t.Errorf("help omitted %q: %s", want, help.String())
 		}
 	}
+	// What the list reads stands before its "never", and what it skips after.
+	_, list, _ := strings.Cut(said, "commit hash and pull request number in")
+	list, _, _ = strings.Cut(list, "It reads")
+	read, skips, _ := strings.Cut(list, "never")
+	testutil.SaysEach(t, "what the list reads", read, "the studio's current text", "blueprints/index.md", "blueprints/domain/", "blueprints/criteria/", "each living spec",
+		"blueprints/gotchas.md", "blueprints/gotchas/", "each decision's title at every sync", "whole text only in the sync that adds it", "tracks/ but a track's handoff.md",
+		"rules/", "skills/", "workflows/", "subagents/")
+	testutil.SaysEach(t, "what the list skips", skips, "research/", "results/", "a file the sync writes", "name ends in .remote")
+	_, report, _ := strings.Cut(said, "A success's holds")
+	testutil.SaysEach(t, "the report of a success", report, "rules_commit", "the commit kept", "rules_changed", "its id", "its change")
+	for _, kind := range studioindex.RuleChangeKinds {
+		testutil.SaysEach(t, "the report's changes", report, string(kind))
+	}
+}
+
+// The sync's help shows a rule of the project's and its table, and says what
+// goes with a rule and what goes to nobody, each kind of refusal of the two
+// files, which commit a machine goes by and what puts no rule in force, and
+// what the sync writes of the workspace and leaves of it where it cannot.
+func TestTheSyncsHelpSaysWhatItChecksKeepsAndWritesOfTheRules(t *testing.T) {
+	var help bytes.Buffer
+	root := &cobra.Command{Use: "saasy"}
+	root.SetOut(&help)
+	RegisterCommands(root, &cli.Output{})
+	root.SetArgs([]string{"studio", "sync", "--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	said := strings.Join(strings.Fields(help.String()), " ")
+	testutil.SaysEach(t, "the help on the rules", said,
+		"rules/project.md", "an item a rule", "- **Merge small** (`merge-small`).", "rules/roles.toml", "[[rule]]", `id = "merge-small"`, `roles = ["architect"]`, "builder, architect, inspector",
+		"indented under an item goes with it", "given to nobody", "only the architect is given",
+		"Editing or fetching a rule changes nothing", "its latest sync past the checks", "origin did not take the push", "`saasy project add` cloned them",
+		"that are new", "gone", "in other words", "for other roles",
+		"into the workspace's AGENTS.md", "between saasy's default rules and its safety rules", "touches no other file", "`saasy charter sync`", "your charter leaves out", "too long for Codex",
+		"If your charter does not open", "cannot be put together", "keep the file you had", "missing or cut short", "the next sync writes it",
+		"handbook, rules, or living specs break theirs", "rules/project.md is held to UTF-8 alone", "the handbook to neither",
+		"rules/project.md keeps of each rule what to do and why", "going to the skill",
+		"reads back from a commit", "rules/, blueprints/")
+	_, refused, _ := strings.Cut(said, "in rules/project.md,")
+	refused, _, _ = strings.Cut(refused, "a living spec held")
+	words, rows, _ := strings.Cut(refused, "in rules/roles.toml,")
+	testutil.SaysEach(t, "what is refused of the rules", words, "does not open as the example", "not lower-case words joined by hyphens", "past 64 characters", "another rule has", "in the handbook",
+		"opens with saasy-", "inside a rule or a quote", "the spaces before it are taken off", "indented less than its text", "rules/roles.toml has no table for")
+	testutil.SaysEach(t, "what is refused of their roles", rows, "not TOML", "no item of its own", "a second table", "without its id or its roles", "a role written twice", "saasy does not know",
+		"any table or key but the example's", "small letters", "past 100 lines", "without the folder rules/", "refused nothing")
 }
 
 // What the list of commit hashes and pull request numbers finds is warned
@@ -226,11 +273,11 @@ func TestTheSyncNamesEachKindOfMoveInItsWords(t *testing.T) {
 	}
 }
 
-// The folders the sync reads back from the last synced commit are each on
-// the path of the decisions', the tracks', and the specs' folders, each once,
-// the studio's top first.
+// The folders the sync reads back from a commit are each on the path of the
+// decisions', the tracks', the specs', and the rules' folders, each once, the
+// studio's top first.
 func TestTheSyncedFoldersAreOnThePathOfEachFolderItReads(t *testing.T) {
-	if got := syncedFolders(); !slices.Equal(got, []string{"", "blueprints", "blueprints/decisions", "tracks", "blueprints/specs"}) {
+	if got := syncedFolders(); !slices.Equal(got, []string{"", "blueprints", "blueprints/decisions", "tracks", "blueprints/specs", "rules"}) {
 		t.Errorf("synced folders %q", got)
 	}
 }

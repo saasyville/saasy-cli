@@ -43,6 +43,9 @@ type Clone struct {
 	// render with (workspace.go) and its session is launched with
 	// (SessionFolders).
 	grants []config.Grant
+	// studio is the project's studio on this machine, which a workspace takes
+	// the project's own rules from (projectrules.go).
+	studio vcs.Repo
 	// quiet keeps the roster's warnings unsaid at a read (Quiet).
 	quiet bool
 }
@@ -61,6 +64,7 @@ func At(p config.Paths, project string, proj config.Project) Clone {
 	dir := p.Charter(project)
 	return Clone{
 		Project: project, Dir: dir, Remote: proj.CharterRemote, root: p.Root, grants: proj.Grants(),
+		studio: vcs.Repo{Dir: p.Studio(project), Name: actor, Email: actor + "@" + machine, Held: true, Origin: proj.StudioRemote},
 		repo: vcs.Repo{
 			Dir: dir, Name: actor, Email: actor + "@" + machine, Branch: Branch, Timeout: syncTimeout,
 			Held: true, Origin: proj.CharterRemote,

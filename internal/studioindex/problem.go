@@ -37,18 +37,21 @@ const (
 	NotPlain Kind = "not-plain"
 	// UnknownField is a field or a key the format does not have, a key of a
 	// TOML file in capitals among them, a living spec's field or a retired
-	// codes' list's key; or a sub-item of a spec change's item that is none
-	// of its labels, or one its word does not take.
+	// codes' list's key; a sub-item of a spec change's item that is none of
+	// its labels, or one its word does not take; or a table or a key of the
+	// project's rules' roles that is not of its form.
 	UnknownField Kind = "unknown-field"
 	// MissingField is a field the format requires, missing or empty: a
 	// living spec's field or level-two heading, a retired entry's part, or a
-	// spec change item's sub-item or the text after its label; or a rule's
-	// ID, under a handbook file's Rules heading.
+	// spec change item's sub-item or the text after its label; a rule's ID,
+	// under a handbook file's Rules heading or among the project's rules; or
+	// the ID or the roles of a rule's table.
 	MissingField Kind = "missing-field"
 	// UnknownValue is a value outside the ones its field takes: a status, an
 	// ending, yes or no, a date that is no real day or no date alone, a
-	// field the track's status does not take, or a living spec's last-number
-	// that is no whole number.
+	// field the track's status does not take, a living spec's last-number
+	// that is no whole number, or, in a rule's table, an ID that is no text,
+	// roles that are no list of one or more, or a role saasy does not have.
 	UnknownValue Kind = "unknown-value"
 	// NoHeading is a file with no first heading to take its title from, or a
 	// living spec whose first heading is no title, of level one.
@@ -59,9 +62,11 @@ const (
 	// spec's code another spec's, the examples', or a retired one.
 	NameTaken Kind = "name-taken"
 	// Twice is one thing given twice: a track placed twice in the plan, or
-	// an ID in two ended entries or on two rules; a living spec's heading or
-	// a statement's ID, in one spec or across the studio, or a code in the
-	// retired codes' list; or a spec change's ID or an item's sub-item.
+	// an ID in two ended entries or on two rules, the handbook's and the
+	// project's taken together; a rule's table, or a role in one; a living
+	// spec's heading or a statement's ID, in one spec or across the studio, or
+	// a code in the retired codes' list; or a spec change's ID or an item's
+	// sub-item.
 	Twice Kind = "twice"
 	// NamesItself is a decision whose revises, or a track whose depends-on,
 	// names its own ID.
@@ -92,7 +97,9 @@ const (
 	// one file and as parts at once; a living spec's level-two heading none
 	// of the template's or out of its order, a block out of place before
 	// it, a retired codes' list that does not read as its TOML, a folder of
-	// the specs' folder no S-number names; or a spec change that is no list.
+	// the specs' folder no S-number names; a spec change that is no list; a
+	// project's rule that no longer reads as its one item once it is apart
+	// from its file; or the rules' roles that do not read as their TOML.
 	Shape Kind = "shape"
 	// PlacesNothing is a placement in the plan naming no track's folder.
 	PlacesNothing Kind = "places-nothing"
@@ -161,6 +168,12 @@ const (
 	// heading, so that no list item of it is held to need an ID, which the
 	// sync warns of.
 	NoRulesSection Kind = "no-rules-section"
+	// NoRoles is a rule of the project's with no table in the roles' file, so
+	// that no role is given it.
+	NoRoles Kind = "no-roles"
+	// NoRule is a table of the roles' file whose ID no rule of the project's
+	// has.
+	NoRule Kind = "no-rule"
 	// PastLimit is a file a sync's commit adds or changes that is past its
 	// tier's lines or characters in the budgets, or the board the sync wrote
 	// past its tier, named by the plan it is made from.

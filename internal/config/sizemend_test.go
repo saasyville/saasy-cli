@@ -1,6 +1,26 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/saasyville/saasy-cli/internal/testutil"
+)
+
+// The project's rules past their size limit are cut to what each asks and why,
+// or lose the steps of one kind of work to its skill, with the table of a rule
+// that goes whole. They are read from one file, so no folder
+// is offered, as it is for a file of the same path in a code repository's
+// .saasy folder, which holds no rules.
+func TestTheSizeMendOfTheProjectsRulesIsNoFolder(t *testing.T) {
+	const file = "rules/project.md"
+	mend := SizeMend(file, false)
+	testutil.SaysEach(t, "the mend of the project's rules", mend, "what to do", "why", "skill", "table", "rules/roles.toml")
+	if strings.Contains(mend, "folder") {
+		t.Errorf("the mend of the project's rules offers a folder, which nothing reads rules from: %s", mend)
+	}
+	testutil.SaysEach(t, "the mend of the same path in a code repository", SizeMend(file, true), "split it", "folder", "project/", "index.md")
+}
 
 // A file past its size limit is mended by its kind: the studio's index kept
 // to pointers, the plan shrunk by its tracks, a living spec split into two

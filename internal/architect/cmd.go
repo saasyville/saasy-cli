@@ -55,8 +55,13 @@ that the daemon posts the Architect's requests for changes with no person's
 look at them.
 
 Nothing is started while the config is at its old place, while the charter
-does not check, while the workspace's files are not what the charter's commit
-gives (` + "`saasy charter sync`" + ` writes them), while the harness's own local
+does not check, while the studio's last commit holds the project's rules and
+this machine keeps no commit it last synced the studio at, or the rules there
+do not read (` + "`saasy studio sync`" + ` mends both), while saasy refuses the studio's
+git folder, for a project with no rules too (it is mended by hand, as the
+refusal says), while the workspace's files are
+not what the charter's commit gives, with the project's rules of the commit
+last synced (` + "`saasy charter sync`" + ` writes them), while the harness's own local
 settings file there, .claude/settings.local.json, sets a key the floor holds
 to a value the floor does not allow, or lists a command in
 sandbox.excludedCommands (a single value there outranks the shared file's,

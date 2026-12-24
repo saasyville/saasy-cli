@@ -44,6 +44,9 @@ type Result struct {
 	Moves    []Move
 	content  []byte
 	board    []byte
+	// ruleIDs is the handbook's check's alone: the ID of each rule it read in
+	// a rule's form, mapped to where the rule stands.
+	ruleIDs map[string]string
 	// judges reports whether a path from the studio's top is one of the
 	// files the builder judges, where the studio holds one: the ones it
 	// reads and the ones it writes.

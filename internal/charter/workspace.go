@@ -17,6 +17,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/safefs"
 	"github.com/saasyville/saasy-cli/internal/skill"
+	"github.com/saasyville/saasy-cli/internal/studioindex"
 	"github.com/saasyville/saasy-cli/internal/subagent"
 	"github.com/saasyville/saasy-cli/internal/templates"
 	"github.com/saasyville/saasy-cli/internal/vcs"
@@ -36,17 +37,20 @@ import (
 // architect/; the binary's is used where it has none. After the
 // instructions, whichever they are, AGENTS.md carries saasy's default rules,
 // but those the charter turns off or its own instructions hold
-// (defaultrules.go); then its safety rules, rendered with this machine's
-// paths; then, where the charter's own instructions follow an older version
-// of the built-in ones, a notice of the update (instructions.go). The rules
-// come from the binary alone. Beside the three files saasy installs the
-// Architect's skills and the studio's subagents, each subagent with the same
-// safety rules after its body.
+// (defaultrules.go); then the project's own rules for the Architect, from the
+// studio's commit this machine last synced, but those its own instructions
+// hold (projectrules.go); then saasy's safety rules, rendered with this
+// machine's paths; then, where the charter's own instructions follow an older
+// version of the built-in ones, a notice of the update (instructions.go).
+// saasy's rules come from the binary alone. Beside the three files saasy
+// installs the Architect's skills and the studio's subagents, each subagent
+// with the same safety rules after its body.
 //
 // Rendered files are output: the session cannot write them (the floor), and
-// a change is made in the charter, by the Chief. They are written by the
-// commands that change the charter (init, sync, apply) and by project add,
-// never by run.
+// a change is made in the charter, or in the studio's rules, and is the
+// Chief's to put in force. They are written by the commands that change the
+// charter (init, sync, apply) and by project add, and AGENTS.md alone by
+// studio sync, which puts the project's rules in force; never by run.
 
 // importLine is the whole of the workspace's CLAUDE.md.
 const importLine = "@" + policy.WorkspaceInstructions + "\n"
@@ -126,9 +130,10 @@ func safetyRules(where place) ([]byte, error) {
 type workspaceFiles struct {
 	instructions, settings []byte
 	// defaultRules is which of saasy's default rules AGENTS.md is written
-	// without, and why, and sizeWarning what is said of it past
-	// instructionsLimit, "" within it.
+	// without, and why, projectRules which of the project's, and sizeWarning
+	// what is said of the file past instructionsLimit, "" within it.
 	defaultRules DefaultRules
+	projectRules ProjectRules
 	sizeWarning  string
 	// safety are the safety rules AGENTS.md carries near its end, which each
 	// subagent saasy installs carries after its body.
@@ -143,14 +148,20 @@ type workspaceFiles struct {
 	leftOut []string
 }
 
-// renderWorkspace renders and checks the Architect's files, with the
-// settings' defaults arch carries and saasy's default rules but those rules
-// turns off or the charter's own instructions hold. Each problem names the
-// charter file it is with, as checkOverrides does, and is written out here,
-// where they are collected (writtenOut): WriteWorkspace and WorkspaceDiffers
-// print them as they are, and the template engine's error quotes the file's
-// text raw.
-func renderWorkspace(where place, prefix string, arch Architect, rules Rules, files map[string][]byte) (out workspaceFiles, problems []string) {
+// renderWorkspace is renderWithRules with none of the project's rules: what
+// the charter and this machine alone make of the workspace.
+func renderWorkspace(where place, prefix string, arch Architect, rules Rules, files map[string][]byte) (workspaceFiles, []string) {
+	return renderWithRules(where, prefix, arch, rules, nil, files)
+}
+
+// renderWithRules renders and checks the Architect's files, with the
+// settings' defaults arch carries, saasy's default rules but those rules
+// turns off, and project, the project's own rules, of either but those the
+// charter's own instructions hold. Each problem names the charter file it is
+// with, as checkOverrides does, and is written out here, where they are
+// collected (writtenOut): WriteWorkspace and WorkspaceDiffers print them as
+// they are, and the template engine's error quotes the file's text raw.
+func renderWithRules(where place, prefix string, arch Architect, rules Rules, project []studioindex.Rule, files map[string][]byte) (out workspaceFiles, problems []string) {
 	defer func() { problems = writtenOut(problems) }()
 	data, err := architectData(where, prefix, arch)
 	if err != nil {
@@ -166,9 +177,10 @@ func renderWorkspace(where place, prefix string, arch Architect, rules Rules, fi
 		problems = append(problems, fmt.Sprintf("the built-in %s does not render: %v", policy.WorkspaceInstructions, err))
 	}
 	// After the instructions, whichever they are, come the default rules, the
-	// safety rules, and the notice of an update that waits, all from the
-	// binary. The charter's own file and its [rules] may leave out a default
-	// rule, and nothing leaves out a safety rule.
+	// project's own, the safety rules, and the notice of an update that waits,
+	// all but the project's from the binary. The charter's own file may leave
+	// out a default rule and a rule of the project's, and its [rules] a
+	// default rule; nothing leaves out a safety rule.
 	if out.defaultRules, err = defaultRulesOf(rules, raw); err != nil {
 		problems = append(problems, fmt.Sprintf("saasy's own rules cannot be read: %v", err))
 	}
@@ -185,8 +197,10 @@ func renderWorkspace(where place, prefix string, arch Architect, rules Rules, fi
 	if err != nil {
 		problems = append(problems, fmt.Sprintf("the version of saasy's built-in instructions cannot be read: %v", err))
 	}
-	out.instructions = instructionsFile(out.instructions, defaults, safety, []byte(standing.notice()))
-	out.sizeWarning = sizeWarning(len(out.instructions), len(defaults) > 0, out.defaultRules.Held)
+	out.projectRules = projectRulesOf(project, heldRules(raw))
+	ours := projectRulesPart(project, out.projectRules.Held)
+	out.instructions = instructionsFile(out.instructions, defaults, ours, safety, []byte(standing.notice()))
+	out.sizeWarning = sizeWarning(len(out.instructions), shortens{own: own, project: len(ours) > 0, defaults: len(defaults) > 0}, out.defaultRules.Held)
 	raw, own = files[ArchitectSettings]
 	if own {
 		out.settingsFromCharter = true
@@ -234,9 +248,21 @@ func checkInstructions(raw []byte) error {
 	return nil
 }
 
-// render reads the Architect's two files at the commit and renders the
-// workspace from them on this machine (renderWorkspace).
+// render is the workspace whole as this machine writes it, and as it compares
+// one: from the charter's commit, with the project's rules in force here
+// (projectRules), without which there is none to write or to compare.
 func (ch *Charter) render(ctx context.Context) (workspaceFiles, []string, error) {
+	project, err := ch.where.projectRules(ctx)
+	if err != nil {
+		return workspaceFiles{}, nil, err
+	}
+	return ch.renderWith(ctx, project)
+}
+
+// renderWith reads the Architect's two files at the commit and renders the
+// workspace from them on this machine, with project, the project's rules
+// (renderWithRules).
+func (ch *Charter) renderWith(ctx context.Context, project []studioindex.Rule) (workspaceFiles, []string, error) {
 	files := map[string][]byte{}
 	for _, path := range []string{ArchitectInstructions, ArchitectSettings} {
 		raw, found, err := ch.ReadFile(ctx, path, maxFile)
@@ -247,16 +273,17 @@ func (ch *Charter) render(ctx context.Context) (workspaceFiles, []string, error)
 			files[path] = raw
 		}
 	}
-	rendered, problems := renderWorkspace(ch.where, ch.TicketPrefix, ch.Architect, ch.Rules, files)
+	rendered, problems := renderWithRules(ch.where, ch.TicketPrefix, ch.Architect, ch.Rules, project, files)
 	return rendered, problems, nil
 }
 
 // Settings are the workspace's settings file as the charter's commit renders
 // it on this machine, held to the floor: the bytes WriteWorkspace writes and
 // WorkspaceDiffers compares, which `saasy architect` and `saasy pin set
-// --untested` prove the harness loads whole.
+// --untested` prove the harness loads whole. No rule of the project's is in
+// them, so none is read.
 func (ch *Charter) Settings(ctx context.Context) ([]byte, error) {
-	rendered, problems, err := ch.render(ctx)
+	rendered, problems, err := ch.renderWith(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +293,8 @@ func (ch *Charter) Settings(ctx context.Context) ([]byte, error) {
 	return rendered.settings, nil
 }
 
-// WorkspaceResult says what WriteWorkspace wrote.
+// WorkspaceResult says what WriteWorkspace wrote, or WriteInstructions, whose
+// result says nothing of the skills, the subagents, or the records.
 type WorkspaceResult struct {
 	// Written are the files written, by their paths.
 	Written []string `json:"written"`
@@ -274,9 +302,11 @@ type WorkspaceResult struct {
 	// by their paths in the charter.
 	FromCharter []string `json:"from_charter"`
 	// DefaultRules is which of saasy's default rules AGENTS.md was written
-	// without, and why, and SizeWarning what is said of that file where it is
-	// longer than Codex reads.
+	// without, and why, ProjectRules which of the project's own, and
+	// SizeWarning what is said of that file where it is longer than Codex
+	// reads.
 	DefaultRules DefaultRules `json:"default_rules"`
+	ProjectRules ProjectRules `json:"project_rules"`
 	SizeWarning  string       `json:"size_warning,omitempty"`
 	// Skills is what installing the Architect's skills did; SkillsWarning
 	// says why they were not installed, when a skill in the studio was
@@ -307,40 +337,17 @@ type WorkspaceResult struct {
 // settings fall below the floor; the check at Open has already refused such
 // a charter, so this is the second look, on the same code.
 func (ch *Charter) WriteWorkspace(ctx context.Context) (*WorkspaceResult, error) {
-	rendered, problems, err := ch.render(ctx)
+	w, err := ch.openWorkspace(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if len(problems) > 0 {
-		return nil, &CheckError{Project: ch.Project, What: "its commit " + short(ch.Commit) + ", for the workspace", Problems: problems, Fix: "Nothing was written into the workspace."}
-	}
+	defer w.root.Close()
 	p := config.Paths{Root: ch.where.root}
-	workspace := p.Workspace(ch.Project)
-	if err := os.MkdirAll(workspace, 0o755); err != nil {
+	workspace, root, rendered, res := w.folder, w.root, w.rendered, w.res
+	if err := w.writeInstructions(); err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(workspace)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	res := &WorkspaceResult{Written: []string{}, FromCharter: []string{}, DefaultRules: rendered.defaultRules, SizeWarning: rendered.sizeWarning}
-	write := func(name string, content []byte, perm os.FileMode) error {
-		// Whatever is at the name goes: a file, a link, or a folder with
-		// anything in it; RemoveAll works inside the root and follows no link.
-		if err := root.RemoveAll(name); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s: %w", filepath.Join(workspace, name), err)
-		}
-		if err := safefs.Create(root, name, content, perm); err != nil {
-			return fmt.Errorf("%s: %w", filepath.Join(workspace, name), err)
-		}
-		res.Written = append(res.Written, filepath.Join(workspace, name))
-		return nil
-	}
-	if err := write(policy.WorkspaceInstructions, rendered.instructions, 0o644); err != nil {
-		return nil, err
-	}
-	if err := write(policy.WorkspaceImport, []byte(importLine), 0o644); err != nil {
+	if err := w.write(policy.WorkspaceImport, []byte(importLine)); err != nil {
 		return nil, err
 	}
 	// The vendor's folder must be a plain folder of the workspace: a link
@@ -358,9 +365,6 @@ func (ch *Charter) WriteWorkspace(ctx context.Context) (*WorkspaceResult, error)
 		return nil, fmt.Errorf("%s: %w", filepath.Join(workspace, policy.WorkspaceSettings), err)
 	}
 	res.Written = append(res.Written, filepath.Join(workspace, policy.WorkspaceSettings))
-	if rendered.instructionsFromCharter {
-		res.FromCharter = append(res.FromCharter, ArchitectInstructions)
-	}
 	if rendered.settingsFromCharter {
 		res.FromCharter = append(res.FromCharter, ArchitectSettings)
 	}
@@ -395,6 +399,94 @@ func (ch *Charter) WriteWorkspace(ctx context.Context) (*WorkspaceResult, error)
 	res.Subagents, err = installSubagents(p, ch.Project, rendered.safety)
 	res.SubagentsWarning = SubagentsWarning(res.Subagents, err)
 	return res, nil
+}
+
+// WriteInstructions writes the workspace's AGENTS.md alone, as WriteWorkspace
+// writes it, from the commit the clone is on and the project's rules in force
+// here: what `studio sync` does once it has put a commit's rules in force. The
+// other files, which no rule of the project's is in, are left as they are.
+// Nothing is written where the charter does not open or any of the three
+// files does not render: every error but a HalfWrittenError has left the file
+// as it was.
+func (c Clone) WriteInstructions(ctx context.Context) (*WorkspaceResult, error) {
+	ch, err := c.Quiet().Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w, err := ch.openWorkspace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer w.root.Close()
+	if err := w.writeInstructions(); err != nil {
+		return nil, &HalfWrittenError{Err: err}
+	}
+	return w.res, nil
+}
+
+// HalfWrittenError is a write of the workspace's AGENTS.md that stopped after
+// it had begun to take the old file away: the file may be missing or cut
+// short.
+type HalfWrittenError struct{ Err error }
+
+func (e *HalfWrittenError) Error() string { return e.Err.Error() }
+
+func (e *HalfWrittenError) Unwrap() error { return e.Err }
+
+// workspaceWriter is a write of a workspace under way: what is written, the
+// workspace's folder opened as a root, and the result so far.
+type workspaceWriter struct {
+	rendered workspaceFiles
+	folder   string
+	root     *os.Root
+	res      *WorkspaceResult
+}
+
+// openWorkspace renders the workspace and opens its folder to write it, the
+// caller closing the root. A render with a problem opens nothing.
+func (ch *Charter) openWorkspace(ctx context.Context) (*workspaceWriter, error) {
+	rendered, problems, err := ch.render(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) > 0 {
+		return nil, &CheckError{Project: ch.Project, What: "its commit " + short(ch.Commit) + ", for the workspace", Problems: problems, Fix: "Nothing was written into the workspace."}
+	}
+	folder := config.Paths{Root: ch.where.root}.Workspace(ch.Project)
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return nil, err
+	}
+	return &workspaceWriter{rendered: rendered, folder: folder, root: root, res: &WorkspaceResult{Written: []string{}, FromCharter: []string{},
+		DefaultRules: rendered.defaultRules, ProjectRules: rendered.projectRules, SizeWarning: rendered.sizeWarning}}, nil
+}
+
+// writeInstructions writes AGENTS.md.
+func (w *workspaceWriter) writeInstructions() error {
+	if err := w.write(policy.WorkspaceInstructions, w.rendered.instructions); err != nil {
+		return err
+	}
+	if w.rendered.instructionsFromCharter {
+		w.res.FromCharter = append(w.res.FromCharter, ArchitectInstructions)
+	}
+	return nil
+}
+
+// write writes a file at the workspace's top. Whatever is at the name goes: a
+// file, a link, or a folder with anything in it; RemoveAll works inside the
+// root and follows no link.
+func (w *workspaceWriter) write(name string, content []byte) error {
+	if err := w.root.RemoveAll(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s: %w", filepath.Join(w.folder, name), err)
+	}
+	if err := safefs.Create(w.root, name, content, 0o644); err != nil {
+		return fmt.Errorf("%s: %w", filepath.Join(w.folder, name), err)
+	}
+	w.res.Written = append(w.res.Written, filepath.Join(w.folder, name))
+	return nil
 }
 
 // installSubagents installs the project's studio's subagents into its
@@ -536,10 +628,11 @@ func ensureArchitectRecords(ctx context.Context, p config.Paths, project, record
 // when it runs in that session, each compared with the folders the settings
 // name as written alone. DefaultsLeftOut names each group of saasy's
 // defaults charter.toml keeps that the settings do not carry whole: a note,
-// since a charter's own template may leave a default out. DefaultRules and
-// SizeWarning are of AGENTS.md as the commit gives it, whatever the
-// workspace holds: which default rules it is written without, and what is
-// said of its size.
+// since a charter's own template may leave a default out. DefaultRules,
+// ProjectRules, and SizeWarning are of AGENTS.md as the commit and the
+// project's rules in force give it, whatever the workspace holds: which
+// default rules and which of the project's it is written without, and what
+// is said of its size.
 //
 // The subagents saasy installed are compared too (subagent.Compare): a
 // definition its manifest lists that is missing, not a plain file, or not
@@ -555,14 +648,16 @@ type WorkspaceState struct {
 	Unexamined        []string
 	DefaultsLeftOut   []string
 	DefaultRules      DefaultRules
+	ProjectRules      ProjectRules
 	SizeWarning       string
 	SubagentsRefused  string
 	SubagentsUnlisted []string
 }
 
-// WorkspaceDiffers compares the workspace with the charter's commit, as a
-// sync would write it. The files are read as plain files, since the
-// workspace is the session's folder.
+// WorkspaceDiffers compares the workspace with the charter's commit and the
+// project's rules in force here, as a sync would write it; where those are
+// not known the error is a studioindex.UnknownRulesError. The files are read
+// as plain files, since the workspace is the session's folder.
 func (ch *Charter) WorkspaceDiffers(ctx context.Context) (WorkspaceState, error) {
 	var state WorkspaceState
 	rendered, problems, err := ch.render(ctx)
@@ -573,7 +668,7 @@ func (ch *Charter) WorkspaceDiffers(ctx context.Context) (WorkspaceState, error)
 		return state, errors.New(strings.Join(problems, "; "))
 	}
 	state.Unexamined, state.DefaultsLeftOut = rendered.unexamined, rendered.leftOut
-	state.DefaultRules, state.SizeWarning = rendered.defaultRules, rendered.sizeWarning
+	state.DefaultRules, state.ProjectRules, state.SizeWarning = rendered.defaultRules, rendered.projectRules, rendered.sizeWarning
 	workspace := config.Paths{Root: ch.where.root}.Workspace(ch.Project)
 	for name, want := range map[string][]byte{
 		policy.WorkspaceInstructions: rendered.instructions,

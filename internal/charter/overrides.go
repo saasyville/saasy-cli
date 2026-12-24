@@ -107,7 +107,9 @@ func checkOverrides(where place, c *Contents, files map[string][]byte) (template
 	}
 	// The Architect's files, rendered for this machine and held to the floor
 	// (workspace.go): a charter whose settings would leave the charter open
-	// to the session is not read.
+	// to the session is not read. The project's own rules are no part of it:
+	// they are the studio's, and an open that asked for them would stop a run,
+	// or the sync that mends them.
 	rendered, wrong := renderWorkspace(where, c.TicketPrefix, c.Architect, c.Rules, files)
 	problems = append(problems, wrong...)
 	return set, problems, rendered.unexamined
@@ -123,6 +125,9 @@ type place struct {
 	// (config.toml's architect_grants, then its architect_reads), which its
 	// settings render with.
 	grants []config.Grant
+	// studio is the project's studio on this machine, whose rules in force a
+	// workspace is written with (projectRules).
+	studio vcs.Repo
 }
 
 // here is the place a clone's charter is checked at.
@@ -131,7 +136,7 @@ func (c Clone) here() place {
 	if err != nil || !filepath.IsAbs(home) {
 		home = filepath.Dir(c.root)
 	}
-	return place{project: c.Project, home: home, root: c.root, grants: c.grants}
+	return place{project: c.Project, home: home, root: c.root, grants: c.grants, studio: c.studio}
 }
 
 // sampleDiffLimit stands for a diff limit in the renders of the check.

@@ -35,6 +35,25 @@ func judgesHandbook(p string) bool {
 	return p == config.StudioHandbookFile || path.Dir(p) == config.StudioHandbookDir && strings.HasSuffix(p, ".md")
 }
 
+// twiceMend is how one ID on two rules is mended, whichever file holds them.
+const twiceMend = "give one of the two rules an ID of its own: a finding cites a rule by its ID, and the tally counts by it"
+
+// badOpening is what is wrong with how a rule's item opens, in the handbook
+// or in the project's rules, nil where nothing is: its bold title and its ID
+// not in their form, an ID that is not one, or one opening with the prefix of
+// saasy's own rules.
+func badOpening(item markdown.TaggedItem) *Problem {
+	switch id := item.Code; {
+	case !item.Exact:
+		return problem(Shape, "write the rule's ID right after its bold title and one space, alone in a code span in parentheses, as - **Title** (`example-rule`); a parenthesis of other words goes after the title's sentence", "the item opens with a bold title and a parenthesis holding code, and not in a rule's form")
+	case !IsTrackID(id):
+		return problem(NotAnID, "write the ID in lowercase letters and digits, in words joined by single hyphens, within 64 characters, as example-rule", "the rule's ID %q is not in a rule ID's form", id)
+	case strings.HasPrefix(id, templates.RulePrefix):
+		return problem(NameTaken, fmt.Sprintf("give the rule an ID of its own that does not open with %s: saasy's own rules and the project's are one set, and the prefix keeps them apart", templates.RulePrefix), "the rule's ID %q opens with %s, which only saasy's own rules' IDs do", id, templates.RulePrefix)
+	}
+	return nil
+}
+
 // Handbook finds every way the handbook's rule IDs break their format: an
 // item in a broken form, an ID that is not one, an ID used twice across the
 // handbook, one of builtin, saasy's own rules' IDs, or one opening with their
@@ -101,34 +120,27 @@ func Handbook(studio string, builtin []string) Result {
 			Mend: "keep the handbook one way: this one file, or its parts in the folder alone"})
 	}
 	first := map[string]string{}
+	res.ruleIDs = first
 	sectioned := false
 	for _, part := range parts {
 		res.Read = append(res.Read, File{Path: part.file, Object: blobID(part.raw)})
 		doc := markdown.Parse(part.raw)
-		// A part's problems in the order of their lines.
-		type lined struct {
-			line int
-			p    Problem
-		}
 		var found []lined
 		add := func(line int, kind Kind, mend, text string, args ...any) {
-			found = append(found, lined{line, Problem{Kind: kind, File: part.file, Text: fmt.Sprintf("line %d: ", line) + fmt.Sprintf(text, args...), Mend: mend}})
+			found = append(found, lined{line, Problem{Kind: kind, File: part.file, Text: fmt.Sprintf(text, args...), Mend: mend}})
 		}
 		tagged := map[int]bool{}
 		for _, item := range doc.TaggedItems() {
 			tagged[item.Line] = true
 			id, at := item.Code, fmt.Sprintf("%s, line %d", part.file, item.Line)
+			p := badOpening(item)
 			switch {
-			case !item.Exact:
-				add(item.Line, Shape, "write the rule's ID right after its bold title and one space, alone in a code span in parentheses, as - **Title** (`example-rule`); a parenthesis of other words goes after the title's sentence", "the item opens with a bold title and a parenthesis holding code, and not in a rule's form")
-			case !IsTrackID(id):
-				add(item.Line, NotAnID, "write the ID in lowercase letters and digits, in words joined by single hyphens, within 64 characters, as example-rule", "the rule's ID %q is not in a rule ID's form", id)
-			case strings.HasPrefix(id, templates.RulePrefix):
-				add(item.Line, NameTaken, fmt.Sprintf("give the rule an ID of its own that does not open with %s: saasy's own rules and the handbook's are one set, and the prefix keeps them apart", templates.RulePrefix), "the rule's ID %q opens with %s, which only saasy's own rules' IDs do", id, templates.RulePrefix)
+			case p != nil:
+				add(item.Line, p.Kind, p.Mend, "%s", p.Text)
 			case slices.Contains(builtin, id):
-				add(item.Line, NameTaken, "give the rule an ID of its own: saasy's own rules and the handbook's are one set", "the rule's ID %q is one of saasy's own rules'", id)
+				add(item.Line, NameTaken, "give the rule an ID of its own: saasy's own rules and the project's are one set", "the rule's ID %q is one of saasy's own rules'", id)
 			case first[id] != "":
-				add(item.Line, Twice, "give one of the two rules an ID of its own: a finding cites a rule by its ID, and the tally counts by it", "the rule's ID %q is the rule's at %s too", id, first[id])
+				add(item.Line, Twice, twiceMend, "the rule's ID %q is the rule's at %s too", id, first[id])
 			default:
 				first[id] = at
 			}
@@ -144,10 +156,7 @@ func Handbook(studio string, builtin []string) Result {
 				}
 			}
 		}
-		slices.SortStableFunc(found, func(a, b lined) int { return a.line - b.line })
-		for _, f := range found {
-			res.Problems = append(res.Problems, f.p)
-		}
+		res.Problems = append(res.Problems, inLines(found)...)
 	}
 	if len(parts) > 0 && !sectioned {
 		file := config.StudioHandbookFile

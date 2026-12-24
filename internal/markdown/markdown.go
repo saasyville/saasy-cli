@@ -171,9 +171,20 @@ type TaggedItem struct {
 // lists and block quotes; an item in code or in HTML is none. The title and
 // the parenthesis's opening stand on the item's first line.
 func (d Document) TaggedItems() []TaggedItem {
+	return d.taggedItems(func(ast.Node) bool { return true })
+}
+
+// InnerTaggedItems are the TaggedItems that WholeItems does not list as items
+// of their own: each one inside another item, or in a block quote.
+func (d Document) InnerTaggedItems() []TaggedItem {
+	return d.taggedItems(func(item ast.Node) bool { return item.Parent().Parent() != d.root })
+}
+
+// taggedItems are the document's tagged items that which takes.
+func (d Document) taggedItems(which func(item ast.Node) bool) []TaggedItem {
 	var items []TaggedItem
 	_ = ast.Walk(d.root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering || n.Kind() != ast.KindListItem {
+		if !entering || n.Kind() != ast.KindListItem || !which(n) {
 			return ast.WalkContinue, nil
 		}
 		if item, ok := d.tagged(n); ok {
@@ -214,6 +225,104 @@ func (d Document) tagged(item ast.Node) (TaggedItem, bool) {
 		closed = strings.HasPrefix(next.Value.Value(d.source), ")")
 	}
 	return TaggedItem{Line: d.line(item.Pos()), Code: code.Value.Value(d.source), Exact: between == " (" && closed}, true
+}
+
+// WholeItem is an item of a list at a document's top level, whole: its line,
+// List, which of the document's lists it is in, from 0, and Source, its lines
+// as the document writes them, from its marker's to its last that is not
+// blank, its sub-items, its later paragraphs, and a code block's closing fence
+// among them, each ending in a line break. An item written indented has as
+// many of the spaces before its marker taken off each of its lines, so that
+// it does not read as the sub-item of another one written before it. A line
+// indented less than the item's text may read otherwise once they are gone:
+// text that ran on from the line above may then open a block of its own, which
+// OutsideFirstItem finds. Tag is how the item opens, nil where it is no tagged
+// item.
+type WholeItem struct {
+	Line   int
+	List   int
+	Source string
+	Tag    *TaggedItem
+}
+
+// WholeItems are the items of the document's lists at its top level, in their
+// order. An item ends where the parser ends it, so what stands between two
+// items or after the last, a heading, a paragraph, or an HTML comment, is in
+// none; a sub-item is its item's, and a block quote's list, or one in code or
+// in HTML, is no list of the document's.
+func (d Document) WholeItems() []WholeItem {
+	var out []WholeItem
+	lists := 0
+	for list := d.root.FirstChild(); list != nil; list = list.NextSibling() {
+		if list.Kind() != ast.KindList {
+			continue
+		}
+		for n := list.FirstChild(); n != nil; n = n.NextSibling() {
+			item := WholeItem{Line: d.line(n.Pos()), List: lists, Source: d.whole(n)}
+			if tag, ok := d.tagged(n); ok {
+				item.Tag = &tag
+			}
+			out = append(out, item)
+		}
+		lists++
+	}
+	return out
+}
+
+// OutsideFirstItem is the line of the first thing the document holds beside
+// the first item of a list it opens with: a second item, or another block of
+// any kind; 0 where that one item is all there is. A document that opens with
+// no list holds no such item, and its first line is the answer.
+func (d Document) OutsideFirstItem() int {
+	list := d.root.FirstChild()
+	if list == nil || list.Kind() != ast.KindList {
+		return 1
+	}
+	next := list.FirstChild().NextSibling()
+	if next == nil {
+		next = list.NextSibling()
+	}
+	if next == nil {
+		return 0
+	}
+	return max(d.line(next.Pos()), 1)
+}
+
+// whole is a top-level list item's lines, as WholeItem's Source holds them:
+// those up to the line of the block after it, the next item or else what
+// follows its list.
+func (d Document) whole(item ast.Node) string {
+	next := item.NextSibling()
+	if next == nil {
+		next = item.Parent().NextSibling()
+	}
+	start, end := d.lineStart(item.Pos()), len(d.source)
+	if next != nil {
+		end = d.lineStart(next.Pos())
+	}
+	lines := bytes.SplitAfter(d.source[start:end], []byte("\n"))
+	for len(lines) > 0 && len(bytes.TrimSpace(lines[len(lines)-1])) == 0 {
+		lines = lines[:len(lines)-1]
+	}
+	var out strings.Builder
+	for _, line := range lines {
+		for cut := item.Pos() - start; cut > 0 && line[0] == ' '; cut-- {
+			line = line[1:]
+		}
+		out.Write(line)
+		if line[len(line)-1] != '\n' {
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}
+
+// lineStart is the offset the line of the byte at pos starts at.
+func (d Document) lineStart(pos int) int {
+	if n := d.line(pos); n > 1 {
+		return d.lines[n-2]
+	}
+	return 0
 }
 
 // plain is the text a node's inline content shows: its text with escapes and

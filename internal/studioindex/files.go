@@ -140,7 +140,7 @@ func Crowded(studio string, folders []string, max int) []Problem {
 			continue
 		}
 		found = append(found, Problem{Kind: TooManyEntries, File: file,
-			Text: fmt.Sprintf("it holds more than %d entries, the most the sync reads of a folder of the last synced commit: committed so, no later sync could read it back", max),
+			Text: fmt.Sprintf("it holds more than %d entries, the most the sync reads of a folder of a commit: committed so, no later sync could read it back", max),
 			Mend: fmt.Sprintf("move entries out of it, into folders of their own, until it holds %d or fewer, then sync again", max)})
 	}
 	return found

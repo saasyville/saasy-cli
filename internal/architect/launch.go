@@ -10,16 +10,20 @@
 // hands over it refuses what would start a session with less than its floor:
 // a start from inside a session, a config at its old place, a charter that
 // does not check (an Architect's entry missing, inactive, or retired among
-// it), a workspace that is not what the charter's commit gives (its three
-// files, and the subagents saasy installed there as it recorded them), a
-// local settings file of the vendor's there that sets a key the floor holds
-// to a value it does not allow, since a single value there outranks the
-// shared file's, or lists an excluded command, which merges with them, one of
-// saasy's own folders leading elsewhere, a pin that is missing or changed, a
-// harness pointed at another server, and settings the pinned copy does not
-// load whole. It passes no --setting-sources and no --settings, so the
-// harness's default sources load the workspace's settings file and the floor
-// in it.
+// it), project's rules it cannot tell to be in force (a studio whose last
+// commit holds some, where this machine keeps no commit it last synced the
+// studio at, or keeps one whose rules do not read, or a studio whose git
+// folder is refused, whatever it holds), a workspace that is not what the
+// charter's commit gives, with
+// the project's rules in force (its three files, and the subagents saasy
+// installed there as it recorded them), a local settings file of the
+// vendor's there that sets a key the floor holds to a value it does not
+// allow, since a single value there outranks the shared file's, or lists an
+// excluded command, which merges with them, one of saasy's own folders
+// leading elsewhere, a pin that is missing or changed, a harness pointed at
+// another server, and settings the pinned copy does not load whole. It passes
+// no --setting-sources and no --settings, so the harness's default sources
+// load the workspace's settings file and the floor in it.
 package architect
 
 import (

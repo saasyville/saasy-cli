@@ -22,8 +22,8 @@ import (
 // file, read back held to its IDs (atcommit.go). The ref is never a branch,
 // and never a remote-tracking ref: nothing here can move main.
 
-// ownRefRe is the shape of a ref saasy keeps at origin off every branch:
-// under refs/saasy/, each part a plain name.
+// ownRefRe is the shape of a ref of saasy's own off every branch, at origin or
+// in a repository alone (kept.go): under refs/saasy/, each part a plain name.
 var ownRefRe = regexp.MustCompile(`^refs/saasy(/[a-z][a-z0-9-]*)+$`)
 
 // zeroID is git's "no object", in either hash's length as the repository
@@ -33,10 +33,10 @@ const zeroID = "0000000000000000000000000000000000000000"
 // maxOwnBlob bounds the file read from under one of these refs.
 const maxOwnBlob = 64 << 10
 
-// checkOwnRef holds ref to the refs this file moves.
+// checkOwnRef holds ref to the refs this file and kept.go move.
 func checkOwnRef(ref string) error {
 	if !ownRefRe.MatchString(ref) {
-		return fmt.Errorf("%q is not a ref saasy keeps at origin (refs/saasy/<name>); a branch or a remote's ref is never moved this way", printable(ref, 120))
+		return fmt.Errorf("%q is not a ref saasy keeps of its own (refs/saasy/<name>); a branch or a remote's ref is never moved this way", printable(ref, 120))
 	}
 	return nil
 }

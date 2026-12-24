@@ -7,7 +7,23 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
+
+// `saasy architect --help` gives each cause of the project's rules not being
+// known here among what stops a start, and what mends it: the studio's sync
+// the first two, and a hand the third, for a project with no rules too.
+func TestArchitectsHelpGivesEachCauseOfRulesNotKnown(t *testing.T) {
+	root := &cobra.Command{Use: "saasy"}
+	RegisterCommands(root, &cli.Output{})
+	cmd, _, err := root.Find([]string{"architect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.SaysEach(t, "the help", strings.Join(strings.Fields(cmd.Long), " "),
+		"keeps no commit it last synced the studio at", "the rules there do not read", "`saasy studio sync` mends both",
+		"saasy refuses the studio's git folder", "a project with no rules", "mended by hand")
+}
 
 // `saasy architect --help` names the reviewer App's key among what every
 // command's start takes out unnamed, and the warning of the opt-in that lets

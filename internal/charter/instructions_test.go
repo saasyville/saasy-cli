@@ -160,7 +160,8 @@ func TestTheBuiltInSpellsNoStudioFolder(t *testing.T) {
 }
 
 // The workspace's instructions are the instructions, the built-in ones or the
-// charter's own bytes whole; then the default rules; then the safety rules,
+// charter's own bytes whole; then the default rules; then the project's own
+// rules for the Architect, where there are any; then the safety rules,
 // rendered with the machine's paths; then, where the charter's own follow a
 // version below the built-in's, the notice: none for the built-in ones, a key
 // with no own file beside it, a key at the built-in's, or one above it.
@@ -224,6 +225,24 @@ func TestTheSafetyPartAndTheNoticeFollowTheInstructions(t *testing.T) {
 	} {
 		if got := render(c.arch, c.files); got != c.want {
 			t.Errorf("%s: the workspace's instructions are\n%s\nwant\n%s", c.name, got, c.want)
+		}
+	}
+	// The project's rules stand between the two parts of saasy's, whichever
+	// the instructions are, and the notice stays last.
+	project := []studioindex.Rule{{ID: "town-words", Roles: []string{templates.RoleArchitect}, Text: "- **Words** (`town-words`). Plain ones.\n"}}
+	for name, c := range map[string]struct {
+		files map[string][]byte
+		want  []string
+	}{
+		"the built-in": {nil, []string{defaultHeading, projectHeading, safetyHeading}},
+		"an own file":  {ownFile, []string{"Town", defaultHeading, projectHeading, safetyHeading, noticeHeading}},
+	} {
+		out, problems := renderWithRules(where, "tw", arch, Rules{}, project, c.files)
+		if len(problems) > 0 {
+			t.Fatalf("%s: the workspace does not render: %q", name, problems)
+		}
+		if got := headings(string(out.instructions)); !slices.Equal(got[len(got)-len(c.want):], c.want) {
+			t.Errorf("%s, with a rule of the project's: the headings are %q, and end otherwise than %q", name, got, c.want)
 		}
 	}
 	// A newer built-in: the notice names both versions.

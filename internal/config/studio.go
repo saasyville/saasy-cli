@@ -77,6 +77,14 @@ const (
 	StudioHandbookFile = StudioDomainDir + "/layers/handbook.md"
 	StudioHandbookDir  = StudioDomainDir + "/layers/handbook"
 
+	// StudioRulesDir is the folder of the project's own rules, at the studio's
+	// top. StudioRulesFile holds their words, each item of its lists one rule
+	// with its ID, and StudioRuleRolesFile which roles each is written for,
+	// a table for each rule. Both are paths from the studio's top.
+	StudioRulesDir      = "rules"
+	StudioRulesFile     = StudioRulesDir + "/project.md"
+	StudioRuleRolesFile = StudioRulesDir + "/roles.toml"
+
 	// StudioIndexFile is the file a folder of the studio opens at: a spec kept
 	// as a folder is read from its index. It is relative to that folder.
 	StudioIndexFile = "index.md"

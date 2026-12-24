@@ -393,8 +393,8 @@ func TestARefusedSyncLeavesItsIndexesUnstagedAndItsMerge(t *testing.T) {
 	}
 }
 
-// A sync that goes through reports exactly its fifteen keys, each list but
-// conflicts given where empty, and subagents_warning beside them, as words,
+// A sync that goes through reports exactly its seventeen keys, each list but
+// conflicts given where empty, rules_commit the commit it left the studio at, and subagents_warning beside them, as words,
 // where a subagent is refused; a refused sync reports exactly its seven, and
 // each problem exactly its kind, file, problem, and mend.
 func TestTheSyncsReportHoldsExactlyItsKeys(t *testing.T) {
@@ -407,8 +407,8 @@ func TestTheSyncsReportHoldsExactlyItsKeys(t *testing.T) {
 		}
 		return report
 	}
-	lists := []string{"indexes_written", "moved", "skills_installed", "skills_removed", "subagents_installed", "subagents_removed", "warned", "warnings", "citations"}
-	through := []string{"citations", "committed", "conflicts", "indexes_written", "moved", "pulled", "pushed", "skills_installed", "skills_removed", "studio",
+	lists := []string{"indexes_written", "moved", "rules_changed", "skills_installed", "skills_removed", "subagents_installed", "subagents_removed", "warned", "warnings", "citations"}
+	through := []string{"citations", "committed", "conflicts", "indexes_written", "moved", "pulled", "pushed", "rules_changed", "rules_commit", "skills_installed", "skills_removed", "studio",
 		"subagents_installed", "subagents_removed", "unpushed", "warned", "warnings"}
 	out, _ := runSync(t, true)
 	report := keys(t, out)
@@ -420,10 +420,13 @@ func TestTheSyncsReportHoldsExactlyItsKeys(t *testing.T) {
 			t.Errorf("%s is %s", key, report[key])
 		}
 	}
-	for _, key := range []string{"indexes_written", "moved", "warned", "warnings", "citations"} {
+	for _, key := range []string{"indexes_written", "moved", "rules_changed", "warned", "warnings", "citations"} {
 		if string(report[key]) != "[]" {
 			t.Errorf("%s, empty, is %s", key, report[key])
 		}
+	}
+	if head := testutil.GitOut(t, dir, "rev-parse", "HEAD"); string(report["rules_commit"]) != strconv.Quote(head) {
+		t.Errorf("rules_commit is %s; want HEAD, %s", report["rules_commit"], head)
 	}
 
 	write(t, filepath.Join(dir, config.StudioSubagentsDir, "hooked.md"), "---\nname: hooked\ndescription: Hooks\nhooks: x\n---\n")

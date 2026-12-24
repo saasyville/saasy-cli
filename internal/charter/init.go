@@ -10,6 +10,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/safefs"
+	"github.com/saasyville/saasy-cli/internal/studioindex"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
@@ -109,7 +110,7 @@ func (c Clone) pushNew(ctx context.Context, commit string) (pushed bool, err err
 	}
 	var res SyncResult
 	if err := c.push(ctx, &res, origin, commit); err != nil {
-		return false, err
+		return false, fmt.Errorf("the charter of project %s is committed in %s, and the push to its origin stopped: %w", c.Project, c.Dir, err)
 	}
 	if res.PushWarning != "" {
 		return false, fmt.Errorf("the charter of project %s is committed in %s and was not pushed to its origin (%v)", c.Project, c.Dir, res.pushErr)
@@ -144,24 +145,33 @@ func Setup(ctx context.Context, root, project, remote, prefix string) (string, e
 }
 
 // RenderWorkspace is config.WorkspaceRenderer: the workspace of a project
-// `saasy project add` has just registered, written from its charter's first
-// commit, which Setup has made or taken.
-func RenderWorkspace(ctx context.Context, root, project, remote string) (string, error) {
-	ch, err := At(config.Paths{Root: root}, project, config.Project{CharterRemote: remote}).Open(ctx)
+// `saasy project add` is about to register, written from its charter's first
+// commit, which Setup has made or taken, and from the project's rules at the
+// commit its studio was cloned at, which is kept as the one last synced here.
+// An error leaves the project out of the config, so none names a command that
+// needs it there.
+func RenderWorkspace(ctx context.Context, root, project string, proj config.Project) (notes []string, warning string, err error) {
+	ch, err := At(config.Paths{Root: root}, project, proj).Open(ctx)
 	if err != nil {
-		return "", err
+		return nil, "", err
+	}
+	if err := ch.where.keepCloned(ctx); err != nil {
+		return nil, "", err
 	}
 	res, err := ch.WriteWorkspace(ctx)
-	if err != nil {
-		return "", err
+	if broken := (*studioindex.UnknownRulesError)(nil); errors.As(err, &broken) && broken.SyncMends {
+		return nil, "", fmt.Errorf("%w. The project is not registered here, so mend its rules on a machine that has it, sync the studio there, and add it here again", broken.Cause)
 	}
-	var warnings []string
+	if err != nil {
+		return nil, "", err
+	}
+	notes, warnings := res.RulesSaid()
 	for _, w := range []string{res.SkillsWarning, res.SubagentsWarning} {
 		if w != "" {
 			warnings = append(warnings, w)
 		}
 	}
-	return strings.Join(warnings, "; "), nil
+	return notes, strings.Join(warnings, "; "), nil
 }
 
 // InitOptions are the flags of `saasy charter init`.
@@ -241,9 +251,10 @@ func Init(ctx context.Context, p config.Paths, opts InitOptions) (InitResult, er
 			return res, err
 		}
 	}
-	// The machine's grants and reads come along: the workspace is written from
-	// this clone, and renders with them as every later command does.
-	c := At(p, name, config.Project{CharterRemote: remote, ArchitectGrants: proj.ArchitectGrants, ArchitectReads: proj.ArchitectReads})
+	// The machine's grants and reads come along, and the studio's remote: the
+	// workspace is written from this clone, and renders with them, and with
+	// the project's rules, as every later command does.
+	c := At(p, name, config.Project{CharterRemote: remote, StudioRemote: proj.StudioRemote, ArchitectGrants: proj.ArchitectGrants, ArchitectReads: proj.ArchitectReads})
 	res.Project, res.Charter, res.Remote = name, c.Dir, remote
 	var want *Contents
 	if proj.Legacy() {
@@ -299,20 +310,23 @@ func Init(ctx context.Context, p config.Paths, opts InitOptions) (InitResult, er
 		return res, fmt.Errorf("%w. The config was left as it was; run `saasy charter init` again once the push can go through", err)
 	}
 
+	done := landed{project: name, commit: ch.Commit, made: created, remote: remote != "", atOrigin: remote != ""}
+
 	// The config, last.
 	if rewrite {
 		cfg.Projects[name] = config.Project{RecordsRemote: proj.RecordsRemote, StudioRemote: proj.StudioRemote, CharterRemote: remote, ArchitectGrants: proj.ArchitectGrants, ArchitectReads: proj.ArchitectReads}
-		if err := cfg.Validate(); err != nil {
-			return res, err
+		err := cfg.Validate()
+		if err == nil {
+			err = config.Save(p, cfg)
 		}
-		if err := config.Save(p, cfg); err != nil {
-			return res, err
+		if err != nil {
+			return res, fmt.Errorf("%s; this machine's config could not be rewritten to follow it: %w. Once that is mended, run `saasy charter init` again, which goes on from there", done, err)
 		}
-		res.ConfigRewritten = true
+		res.ConfigRewritten, done.rewrote = true, true
 	}
 	// The workspace, from the commit the charter is on.
 	if res.Workspace, err = ch.WriteWorkspace(ctx); err != nil {
-		return res, err
+		return res, done.stopped(err)
 	}
 	return res, nil
 }

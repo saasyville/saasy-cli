@@ -4,8 +4,8 @@
 # has no limit. Patterns are relative to a studio's root, or to .saasy/ in a
 # code repo, which holds its own kinds of file: its blueprints' index, specs,
 # decisions, and gotchas at the studio's paths, its architecture and
-# contracts, which the studio does not hold, and no tracks or skills, so the
-# tiers match the kinds it holds; * stays inside one folder and ** spans
+# contracts, which the studio does not hold, and no rules, tracks, or skills, so
+# the tiers match the kinds it holds; * stays inside one folder and ** spans
 # folders. Nothing else in a code repo has a budget: the rest is its owners'.
 # A split file's parts stay in its tier where a pattern reaches its folder.
 # The living-specs tier's reason is written for a studio's living spec, whose
@@ -25,6 +25,12 @@ name = "always-loaded"
 lines = 100
 characters = 10000
 paths = ["blueprints/index.md"]
+
+[[tier]]
+name = "rules"
+lines = 100
+characters = 20000
+paths = ["rules/project.md"]
 
 [[tier]]
 name = "board"

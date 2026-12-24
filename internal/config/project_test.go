@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -150,16 +151,16 @@ func TestAddProjectHandsTheCharterItsFirstCommit(t *testing.T) {
 	})
 	t.Cleanup(func() { SetCharterSetup(nil) })
 	var rendered []string
-	SetWorkspaceRenderer(func(_ context.Context, r, project, remote string) (string, error) {
-		rendered = []string{r, project, remote}
+	SetWorkspaceRenderer(func(_ context.Context, r, project string, proj Project) ([]string, string, error) {
+		rendered = []string{r, project, proj.CharterRemote, proj.StudioRemote}
 		if _, err := os.Lstat(p.WorkspaceStudioLink(project)); err != nil {
 			t.Error("the workspace is rendered after its link to the studio is made")
 		}
-		return "a skill was refused", nil
+		return []string{"a rule is left out"}, "a skill was refused", nil
 	})
 	t.Cleanup(func() { SetWorkspaceRenderer(nil) })
 
-	res, err := AddProject(context.Background(), root, AddProjectOptions{Name: "town", CharterRemote: "/srv/git/c.git"}, &gitRecorder{})
+	res, err := AddProject(context.Background(), root, AddProjectOptions{Name: "town", CharterRemote: "/srv/git/c.git", StudioRemote: "/srv/git/s.git"}, &gitRecorder{})
 	if err != nil {
 		t.Fatalf("AddProject: %v", err)
 	}
@@ -169,11 +170,14 @@ func TestAddProjectHandsTheCharterItsFirstCommit(t *testing.T) {
 	if res.TicketPrefix != "held" {
 		t.Errorf("the prefix is the charter's: result %q", res.TicketPrefix)
 	}
-	if want := []string{root, "town", "/srv/git/c.git"}; strings.Join(rendered, "|") != strings.Join(want, "|") {
+	if want := []string{root, "town", "/srv/git/c.git", "/srv/git/s.git"}; strings.Join(rendered, "|") != strings.Join(want, "|") {
 		t.Errorf("the workspace renderer was called with %v, want %v", rendered, want)
 	}
 	if res.Warning != "a skill was refused" {
 		t.Errorf("the renderer's warning is not carried: %q", res.Warning)
+	}
+	if !slices.Equal(res.Notes, []string{"a rule is left out"}) {
+		t.Errorf("the renderer's notes are not carried: %q", res.Notes)
 	}
 
 	SetCharterSetup(func(context.Context, string, string, string, string) (string, error) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/markdown"
+	"github.com/saasyville/saasy-cli/internal/studioindex"
 	"github.com/saasyville/saasy-cli/internal/templates"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 )
@@ -52,6 +53,7 @@ func cutAt(text, heading string) (before, after string, ok bool) {
 // of its own.
 const (
 	defaultHeading = "Default rules"
+	projectHeading = "Project rules"
 	safetyHeading  = "Safety rules"
 	noticeHeading  = "saasy's instructions have changed"
 )
@@ -126,6 +128,13 @@ func TestTheRulesTableTakesTheDefaultRulesItTurnsOff(t *testing.T) {
 // AGENTS.md after the instructions.
 func rulesWorkspace(t *testing.T, own string, off ...string) (workspaceFiles, []string) {
 	t.Helper()
+	return rulesWorkspaceWith(t, own, nil, off...)
+}
+
+// rulesWorkspaceWith is rulesWorkspace with project, the project's own rules
+// in force.
+func rulesWorkspaceWith(t *testing.T, own string, project []studioindex.Rule, off ...string) (workspaceFiles, []string) {
+	t.Helper()
 	version, err := templates.InstructionsVersion()
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +149,7 @@ func rulesWorkspace(t *testing.T, own string, off ...string) (workspaceFiles, []
 		before = []byte(own)
 	}
 	root := filepath.Join(t.TempDir(), ".saasy")
-	out, problems := renderWorkspace(place{project: "town", home: filepath.Dir(root), root: root}, "tw", Architect{InstructionsVersion: version}, Rules{Off: off}, files)
+	out, problems := renderWithRules(place{project: "town", home: filepath.Dir(root), root: root}, "tw", Architect{InstructionsVersion: version}, Rules{Off: off}, project, files)
 	if len(problems) > 0 {
 		t.Fatalf("the workspace does not render: %q", problems)
 	}
@@ -251,12 +260,19 @@ func TestAFinishedInstructionsFilePastWhatCodexReadsIsWarnedOf(t *testing.T) {
 }
 
 // The warning of a long AGENTS.md offers only what shortens it: the charter's
-// own file always; turning a default rule off where saasy still writes one,
+// own file where there is one; the studio's file of the project's rules where
+// one of them is written, and not where the charter's file holds each or none
+// is the Architect's; turning a default rule off where saasy still writes one,
 // and not where every one is off or held; and, where the charter's file holds
 // one, taking it out of there, by its ID, since turning it off leaves it.
 func TestTheSizeWarningOffersOnlyWhatShortensTheFile(t *testing.T) {
 	all := defaultRuleIDs(t)
 	long := "# Town\n\n" + strings.Repeat("A line of the project's own words.\n", 1000)
+	// ours is a rule of the project's for role, long enough to pass the limit
+	// where the instructions are saasy's own.
+	ours := func(role string) []studioindex.Rule {
+		return []studioindex.Rule{{ID: "town-words", Roles: []string{role}, Text: "- **Words** (`town-words`).\n" + strings.Repeat("  A line of the rule's.\n", 1500)}}
+	}
 	rules := func(ids ...string) string {
 		var b strings.Builder
 		for _, id := range ids {
@@ -267,23 +283,49 @@ func TestTheSizeWarningOffersOnlyWhatShortensTheFile(t *testing.T) {
 	for _, c := range []struct {
 		row, own string
 		off      []string
+		project  []studioindex.Rule
 		turnOff  bool
 		held     []string
+		// studio is whether the studio's file of the project's rules is
+		// offered.
+		studio bool
 	}{
-		{"every rule written", long, nil, true, nil},
-		{"some off", long, all[:3], true, nil},
-		{"every one off", long, all, false, nil},
-		{"one held, the others written", long + "\n" + rules(all[1]), nil, true, all[1:2]},
-		{"one held, the others off", long + "\n" + rules(all[0]), all[1:], false, all[:1]},
-		{"every one held", long + "\n" + rules(all...), nil, false, all},
+		{"every rule written", long, nil, nil, true, nil, false},
+		{"some off", long, all[:3], nil, true, nil, false},
+		{"every one off", long, all, nil, false, nil, false},
+		{"one held, the others written", long + "\n" + rules(all[1]), nil, nil, true, all[1:2], false},
+		{"one held, the others off", long + "\n" + rules(all[0]), all[1:], nil, false, all[:1], false},
+		{"every one held", long + "\n" + rules(all...), nil, nil, false, all, false},
+		{"a rule of the project's written", long, all, ours(templates.RoleArchitect), false, nil, true},
+		{"a rule of the project's written, a default one held", long + "\n" + rules(all[1]), nil, ours(templates.RoleArchitect), true, all[1:2], true},
+		{"a rule of the project's held", long + "\n" + rules("town-words"), nil, ours(templates.RoleArchitect), true, nil, false},
+		{"a rule of the project's for another role", long, nil, ours(templates.RoleBuilder), true, nil, false},
+		{"a rule of the project's and no own file", "", nil, ours(templates.RoleArchitect), true, nil, true},
+		{"a rule of the project's alone", "", all, ours(templates.RoleArchitect), false, nil, true},
 	} {
-		out, _ := rulesWorkspace(t, c.own, c.off...)
-		testutil.SaysEach(t, c.row, out.sizeWarning, "Shorten the charter's "+ArchitectInstructions)
+		out, _ := rulesWorkspaceWith(t, c.own, c.project, c.off...)
+		testutil.SaysEach(t, c.row, out.sizeWarning, "past 32768")
+		if got := strings.Contains(out.sizeWarning, "Shorten the charter's "+ArchitectInstructions); got != (c.own != "") {
+			t.Errorf("%s: shortening the charter's own file is offered: %v\n%s", c.row, got, out.sizeWarning)
+		}
+		// It opens the sentence where the charter has no file of its own.
+		shorten := "shorten"
+		if c.own == "" {
+			shorten = "Shorten"
+		}
+		if got := strings.Contains(out.sizeWarning, shorten+" the studio's rules/project.md"); got != c.studio {
+			t.Errorf("%s: shortening the project's rules is offered: %v\n%s", c.row, got, out.sizeWarning)
+		}
 		if got := strings.Contains(out.sizeWarning, "turn off a default rule that saasy still writes"); got != c.turnOff {
 			t.Errorf("%s: turning a rule off is offered: %v\n%s", c.row, got, out.sizeWarning)
 		}
 		if got := strings.Contains(out.sizeWarning, "taking the rule out of the file"); got != (len(c.held) > 0) {
 			t.Errorf("%s: taking a rule out of the file is offered: %v\n%s", c.row, got, out.sizeWarning)
+		}
+		// The file that holds the rules is named where they are: the studio's
+		// may be the one named before it.
+		if len(c.held) > 0 {
+			testutil.SaysEach(t, c.row, out.sizeWarning, "charter's "+ArchitectInstructions+" holds "+c.held[0])
 		}
 		for _, id := range all {
 			if strings.Contains(out.sizeWarning, id) != slices.Contains(c.held, id) {
@@ -322,29 +364,30 @@ func TestAnOldIDsMendIsOneThatChangesSomething(t *testing.T) {
 
 // `charter status`, and `init`, `sync`, and `apply` through printWorkspace,
 // say in the same words each default rule turned off, each the charter's own
-// file holds, each old ID in off with the rule that holds its words now where
-// one does, and the size's warning; and nothing of any where there is none.
-// --json carries each, status's in its own fields and the others' in the
-// workspace's.
+// file holds, each of the project's own rules that file holds, each old ID in
+// off with the rule that holds its words now where one does, and the size's
+// warning; and nothing of any where there is none. --json carries each,
+// status's in its own fields and the others' in the workspace's.
 func TestTheCommandsSayWhichDefaultRulesAreLeftOut(t *testing.T) {
 	rules := DefaultRules{Off: []string{"saasy-steps", "saasy-lessons"}, Held: []string{"saasy-decisions"}, Old: []OldRule{{ID: "saasy-gotchas", Now: "saasy-current-text"}, {ID: "saasy-tracks"}}}
-	size := sizeWarning(40000, true, rules.Held)
-	none := DefaultRules{Off: []string{}, Held: []string{}, Old: []OldRule{}}
-	shown := func(col cli.Palette, rules DefaultRules, size string) map[string]string {
+	ours := ProjectRules{Held: []string{"town-words", "town-hours"}}
+	size := sizeWarning(40000, shortens{own: true, project: true, defaults: true}, rules.Held)
+	none, noneOurs := DefaultRules{Off: []string{}, Held: []string{}, Old: []OldRule{}}, ProjectRules{Held: []string{}}
+	shown := func(col cli.Palette, rules DefaultRules, ours ProjectRules, size string) map[string]string {
 		var status, wrote strings.Builder
-		printStatus(&status, col, Status{Charter: "/c", DefaultRules: &rules, SizeWarning: size})
-		printWorkspace(&wrote, col, &WorkspaceResult{Written: []string{"/w/AGENTS.md"}, DefaultRules: rules, SizeWarning: size})
+		printStatus(&status, col, Status{Charter: "/c", DefaultRules: &rules, ProjectRules: &ours, SizeWarning: size})
+		printWorkspace(&wrote, col, &WorkspaceResult{Written: []string{"/w/AGENTS.md"}, DefaultRules: rules, ProjectRules: ours, SizeWarning: size})
 		return map[string]string{"status": status.String(), "a writing command": wrote.String()}
 	}
-	for name, text := range shown(cli.Palette{}, rules, size) {
+	for name, text := range shown(cli.Palette{}, rules, ours, size) {
 		var said []string
 		for _, line := range strings.Split(text, "\n") {
 			if strings.Contains(line, "note:") || strings.Contains(line, "warning:") {
 				said = append(said, line)
 			}
 		}
-		if len(said) != 5 {
-			t.Fatalf("%s says %d lines, want 5:\n%s", name, len(said), text)
+		if len(said) != 6 {
+			t.Fatalf("%s says %d lines, want 6:\n%s", name, len(said), text)
 		}
 		for i, line := range []struct {
 			mark string
@@ -352,6 +395,7 @@ func TestTheCommandsSayWhichDefaultRulesAreLeftOut(t *testing.T) {
 		}{
 			{"note:", []string{File, "[rules] off", "turns off 2", "does not write them", "saasy-steps", "saasy-lessons"}},
 			{"note:", []string{ArchitectInstructions, "holds 1", "by ID", "a second time", "saasy-decisions"}},
+			{"note:", []string{ArchitectInstructions, "holds 2", "the project's own rules", "rules/project.md", "by ID", "a second time", "town-words", "town-hours"}},
 			{"warning:", []string{File, "[rules] off", "saasy-gotchas", "an older saasy's", "turns nothing off", "saasy-current-text"}},
 			{"warning:", []string{File, "[rules] off", "saasy-tracks", "an older saasy's", "turns nothing off", "no rule any more"}},
 			{"warning:", []string{size}},
@@ -362,12 +406,12 @@ func TestTheCommandsSayWhichDefaultRulesAreLeftOut(t *testing.T) {
 			testutil.SaysEach(t, fmt.Sprintf("%s: line %d", name, i+1), said[i], line.says...)
 		}
 	}
-	for name, text := range shown(cli.Palette{On: true}, rules, size) {
-		if on := (cli.Palette{On: true}); strings.Count(text, on.Yellow("warning:")) != 3 || strings.Count(text, on.Dim("note:")) != 2 {
+	for name, text := range shown(cli.Palette{On: true}, rules, ours, size) {
+		if on := (cli.Palette{On: true}); strings.Count(text, on.Yellow("warning:")) != 3 || strings.Count(text, on.Dim("note:")) != 3 {
 			t.Errorf("%s: the notes and the warnings are not colored as such:\n%q", name, text)
 		}
 	}
-	for name, text := range shown(cli.Palette{}, none, "") {
+	for name, text := range shown(cli.Palette{}, none, noneOurs, "") {
 		if strings.Contains(text, "rule") || strings.Contains(text, "warning:") || strings.Contains(text, "note:") {
 			t.Errorf("%s says something where nothing is left out:\n%s", name, text)
 		}
@@ -390,18 +434,27 @@ func TestTheCommandsSayWhichDefaultRulesAreLeftOut(t *testing.T) {
 		"held": []any{"saasy-decisions"},
 		"old":  []any{map[string]any{"id": "saasy-gotchas", "now": "saasy-current-text"}, map[string]any{"id": "saasy-tracks"}},
 	}
-	for name, v := range map[string]any{"status": Status{DefaultRules: &rules, SizeWarning: size}, "a writing command": WorkspaceResult{DefaultRules: rules, SizeWarning: size}} {
+	for name, v := range map[string]any{"status": Status{DefaultRules: &rules, ProjectRules: &ours, SizeWarning: size}, "a writing command": WorkspaceResult{DefaultRules: rules, ProjectRules: ours, SizeWarning: size}} {
 		got := fields(v)
 		if !reflect.DeepEqual(got["default_rules"], want) {
 			t.Errorf("--json of %s: default_rules is %v, want %v", name, got["default_rules"], want)
+		}
+		if want := (map[string]any{"held": []any{"town-words", "town-hours"}}); !reflect.DeepEqual(got["project_rules"], want) {
+			t.Errorf("--json of %s: project_rules is %v, want %v", name, got["project_rules"], want)
 		}
 		if got["size_warning"] != size {
 			t.Errorf("--json of %s: size_warning is %v, want %q", name, got["size_warning"], size)
 		}
 	}
-	got := fields(WorkspaceResult{DefaultRules: none})
+	// Of the project's rules the render itself gives an empty list, never none:
+	// what the commands carry is its own.
+	out, _ := rulesWorkspace(t, "# Town\n")
+	got := fields(WorkspaceResult{DefaultRules: none, ProjectRules: out.projectRules})
 	if empty := (map[string]any{"off": []any{}, "held": []any{}, "old": []any{}}); !reflect.DeepEqual(got["default_rules"], empty) {
 		t.Errorf("--json with nothing left out: default_rules is %v, want three empty lists", got["default_rules"])
+	}
+	if empty := (map[string]any{"held": []any{}}); !reflect.DeepEqual(got["project_rules"], empty) {
+		t.Errorf("--json with nothing left out: project_rules is %v, want an empty list", got["project_rules"])
 	}
 	if warned, there := got["size_warning"]; there {
 		t.Errorf("--json with nothing to warn of: size_warning is %v", warned)

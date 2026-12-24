@@ -82,6 +82,111 @@ func TestTaggedItemsAreReadAtAnyDepthOutsideCodeAndHTML(t *testing.T) {
 	}
 }
 
+// An item of a top-level list is read whole, as the document writes it: its
+// sub-items, later paragraphs, lazy lines, and code with its closing fence.
+// It ends where the parser ends it, so whatever block stands between two
+// items or after the last is in neither, and blank lines at its end are left
+// out. A sub-item is no item of its own, and a block quote's list, or one in
+// code or HTML, holds none. An indented item loses its marker's indentation
+// on every line. An item says how it opens where it is tagged itself, and not
+// for a tagged item that opens inside it.
+func TestATopLevelItemIsReadWholeAndEndsWhereTheParserEndsIt(t *testing.T) {
+	type item struct {
+		line, list  int
+		source, tag string
+	}
+	one := item{1, 0, "- one\n", ""}
+	for _, tc := range []struct {
+		name, doc string
+		want      []item
+	}{
+		{"none", "# Rules\n\nProse.\n", nil},
+		{"two items", "- one\n- **Two** (`two`). x\n", []item{one, {2, 0, "- **Two** (`two`). x\n", "two"}}},
+		{"no line break at the end", "- one\n- two", []item{one, {2, 0, "- two\n", ""}}},
+		{"sub-items and a later paragraph", "- one\n  - inner\n\n  More.\nlazy\n\n\n- two\n", []item{{1, 0, "- one\n  - inner\n\n  More.\nlazy\n", ""}, {8, 0, "- two\n", ""}}},
+		{"code to its closing fence", "- one\n\n  ```\n  - in code\n\n  # x\n  ```\n\nAfter.\n", []item{{1, 0, "- one\n\n  ```\n  - in code\n\n  # x\n  ```\n", ""}}},
+		{"a code fence never closed", "- one\n  ```\n  code\n\n- two\n", []item{{1, 0, "- one\n  ```\n  code\n", ""}, {5, 0, "- two\n", ""}}},
+		{"a comment inside the item", "- one\n  <!-- kept -->\n- two\n", []item{{1, 0, "- one\n  <!-- kept -->\n", ""}, {3, 0, "- two\n", ""}}},
+		{"a heading after it", "- one\n# Next\n- two\n", []item{one, {3, 1, "- two\n", ""}}},
+		{"an underlined heading after it", "- one\n\nNext\n====\n\n- two\n", []item{one, {6, 1, "- two\n", ""}}},
+		{"a paragraph after it", "- one\n\nProse\nof two lines.\n\n- two\n", []item{one, {6, 1, "- two\n", ""}}},
+		{"an HTML comment after it", "- one\n<!-- a note\nof two lines -->\n- two\n", []item{one, {4, 1, "- two\n", ""}}},
+		{"an HTML comment holding an item", "- one\n\n<!--\n- **Hidden** (`hidden`).\n-->\n", []item{one}},
+		{"HTML after it", "- one\n\n<div>\n- x\n</div>\n", []item{one}},
+		{"a thematic break after it", "- one\n\n***\n\n- two\n", []item{one, {5, 1, "- two\n", ""}}},
+		{"a table after it", "- one\n\n| a |\n| --- |\n| b |\n", []item{one}},
+		{"a link's definition after it", "- one\n\n[x]: https://example.invalid\n\n- two\n", []item{one, {5, 1, "- two\n", ""}}},
+		{"fenced code after it", "- one\n```\n- in code\n```\n", []item{one}},
+		{"indented code after a heading", "- one\n\n# H\n\n        - in code\n", []item{one}},
+		{"a block quote after it", "- one\n\n> - quoted\n", []item{one}},
+		{"another marker after it", "- one\n* two\n1. three\n2) four\n", []item{one, {2, 1, "* two\n", ""}, {3, 2, "1. three\n", ""}, {4, 3, "2) four\n", ""}}},
+		{"indented items", " - one\n   - inner\n\n   More.\n  - two\n\n    More.\n", []item{{1, 0, "- one\n  - inner\n\n  More.\n", ""}, {5, 0, "- two\n\n  More.\n", ""}}},
+		{"carriage returns", "- one\r\n\r\n  More.\r\n\r\n- two\r\n", []item{{1, 0, "- one\r\n\r\n  More.\r\n", ""}, {5, 0, "- two\r\n", ""}}},
+		{"a tagged item inside an item that is not", "- - **Inner** (`inner`). x\n", []item{{1, 0, "- - **Inner** (`inner`). x\n", ""}}},
+		{"braces and wide characters", "- é {{.Name}} – x\n\n# é\n\n- two\n", []item{{1, 0, "- é {{.Name}} – x\n", ""}, {5, 1, "- two\n", ""}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []item
+			for _, i := range Parse([]byte(tc.doc)).WholeItems() {
+				tag := ""
+				if i.Tag != nil {
+					tag = i.Tag.Code
+				}
+				got = append(got, item{i.Line, i.List, i.Source, tag})
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("items %+v\nwant  %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A tagged item inside another item, tagged or not, or in a block quote is an
+// inner one, at any depth; one of a top-level list is not.
+func TestATaggedItemInsideAnItemOrAQuoteIsAnInnerOne(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+		want      []TaggedItem
+	}{
+		{"top-level items", "- **One** (`one`).\n\nProse.\n\n1. **Two** (`two`).\n", nil},
+		{"inside a tagged item", "- **One** (`one`).\n  - a step\n    - **Deep** (`deep`, x).\n", []TaggedItem{{3, "deep", false}}},
+		{"inside an item with no tag", "- - **Inner** (`inner`).\n", []TaggedItem{{1, "inner", true}}},
+		{"in a block quote", "- **One** (`one`).\n\n> - **Quoted** (`quoted`).\n", []TaggedItem{{3, "quoted", true}}},
+		{"in an item's block quote", "- **One** (`one`).\n\n  > - **Quoted** (`quoted`).\n", []TaggedItem{{3, "quoted", true}}},
+		{"in code", "- **One** (`one`).\n\n  ```\n  - **Code** (`code`).\n  ```\n", nil},
+	} {
+		if got := Parse([]byte(tc.doc)).InnerTaggedItems(); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: inner items %+v; want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A document that is one list item and nothing beside it has no line outside
+// that item, whatever the item holds; any other has the line of the first
+// thing that is outside it, its first line where no list opens it.
+func TestTheFirstLineOutsideADocumentsFirstItemIsFound(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+		want      int
+	}{
+		{"one item", "- one\n", 0},
+		{"one item and all it holds", "1. one\n\n   ```\n   code\n   ```\n\n   - inner\nlazy\n\n   # Its own\n", 0},
+		{"a fence it never closes", "- one\n\n  ```\n  code\n", 0},
+		{"a second item", "- one\n\n- two\n", 3},
+		{"an item with another marker", "- one\n* two\n", 2},
+		{"a fence short of its text", "1. one\n  ```\n  code\n", 2},
+		{"a comment short of its text", "1. one\n  <!-- x\n", 2},
+		{"a heading short of its text", "1. one\n  # x\n", 2},
+		{"a paragraph", "- one\n\nProse.\n", 3},
+		{"a list that opens nothing", "Prose.\n\n- one\n", 1},
+		{"no words", "", 1},
+	} {
+		if got := Parse([]byte(tc.doc)).OutsideFirstItem(); got != tc.want {
+			t.Errorf("%s: line %d; want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
 // heading is a section as the tests compare it.
 type heading struct {
 	level int

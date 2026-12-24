@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/subagent"
 )
 
@@ -233,7 +234,7 @@ func TestTheSubagentsWarningWritesEachNameOutAndFailsNothing(t *testing.T) {
 	if !strings.Contains(shown.String(), "warning: "+warning+"\n") {
 		t.Errorf("the sync says:\n%s", shown.String())
 	}
-	said, err := RenderWorkspace(t.Context(), m.p.Root, "town", remote)
+	_, said, err := RenderWorkspace(t.Context(), m.p.Root, "town", config.Project{CharterRemote: remote})
 	if err != nil || said != warning {
 		t.Errorf("project add's renderer says %q, %v; want %q", said, err, warning)
 	}

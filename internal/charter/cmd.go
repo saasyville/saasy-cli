@@ -67,11 +67,13 @@ terminal the command refuses; there is no flag that answers for you.`,
 			}
 			opts.In, opts.Out, opts.IsTerminal = cmd.InOrStdin(), out.Stdout, terminal
 			res, err := c.Apply(cmd.Context(), opts)
-			if err != nil {
-				return err
-			}
+			// Before the error of a later step, which does not say why the push
+			// failed.
 			if res.PushWarning != "" {
 				out.Warnf("%s", res.PushWarning)
+			}
+			if err != nil {
+				return err
 			}
 			return out.Emit(res, func(w io.Writer) {
 				col := out.Color
@@ -169,13 +171,20 @@ records, 0 where it names none; and, for a charter's own, whether an update
 of saasy's waits, the built-in's version being above it, or the charter is
 ahead of this saasy, its version above the built-in's.
 
-After the instructions, whichever they are, saasy writes its own rules into
-the session's AGENTS.md, the default rules and then the safety rules. It
-names each default rule that charter.toml's [rules] off turns off, and each
-that the charter's own architect/AGENTS.md holds by its ID, which saasy does
-not write a second time. It warns of each ID in off that an older saasy had,
-which turns nothing off, and of a finished AGENTS.md longer than Codex reads,
-32,768 bytes. sync, init, and apply say the same.
+After the instructions, whichever they are, saasy writes into the session's
+AGENTS.md its own default rules, then the project's own rules for the
+Architect, from the studio's commit this machine last synced, and then its
+safety rules. It names each default rule that charter.toml's [rules] off
+turns off, and each default rule and each of the project's that the charter's
+own architect/AGENTS.md holds by its ID, which saasy does not write a second
+time. It warns of each ID in off that an older saasy had, which turns nothing
+off, and of a finished AGENTS.md longer than Codex reads, 32,768 bytes. sync,
+init, and apply say the same. A studio whose last commit holds rules, on a
+machine that keeps no commit it synced the studio at, is a problem, and so are
+rules that do not read there: ` + "`saasy studio sync`" + ` mends both. A studio
+whose git folder saasy refuses is a problem too, for a project with no rules
+as well: no sync goes through there either, and the problem says what to mend
+by hand. Until each is mended, sync, init, and apply write no workspace.
 
 It compares the subagents saasy installed in the workspace's .claude/agents/
 with what it recorded writing them from, never with the studio: one that is
@@ -373,8 +382,8 @@ func printStatus(w io.Writer, c cli.Palette, st Status) {
 	if len(st.DefaultsLeftOut) > 0 {
 		fmt.Fprintf(w, "  %s the charter's settings do not carry saasy's default group(s) %s whole, though charter.toml keeps them: a template renders them through .Defaults, and [architect] drop_defaults in charter.toml drops a group\n", c.Dim("note:"), strings.Join(st.DefaultsLeftOut, ", "))
 	}
-	if st.DefaultRules != nil {
-		printDefaultRules(w, c, *st.DefaultRules, st.SizeWarning)
+	if st.DefaultRules != nil && st.ProjectRules != nil {
+		printRules(w, c, *st.DefaultRules, *st.ProjectRules, st.SizeWarning)
 	}
 	if st.GitConfigUnchecked != "" {
 		fmt.Fprintf(w, "  %s %s could not be read from here, so whether it holds a file git reads is not checked; `saasy charter status` from a terminal checks it\n", c.Dim("note:"), printable(st.GitConfigUnchecked))
@@ -410,7 +419,7 @@ func printWorkspace(w io.Writer, col cli.Palette, res *WorkspaceResult) {
 		from = "the charter's " + strings.Join(res.FromCharter, " and ")
 	}
 	fmt.Fprintf(w, "  %s %d workspace file(s) from %s\n", col.Green("wrote"), len(res.Written), from)
-	printDefaultRules(w, col, res.DefaultRules, res.SizeWarning)
+	printRules(w, col, res.DefaultRules, res.ProjectRules, res.SizeWarning)
 	if res.Skills != nil && (len(res.Skills.Installed) > 0 || len(res.Skills.Removed) > 0) {
 		fmt.Fprintf(w, "  %s %d skill(s) into the workspace, %d removed\n", col.Green("installed"), len(res.Skills.Installed), len(res.Skills.Removed))
 	}
@@ -479,19 +488,21 @@ line of its own; every command reads either shape until then.`,
 				return err
 			}
 			res, err := c.Sync(cmd.Context(), opts)
-			if err != nil {
-				return err
-			}
-			if said, err := config.Move(config.Paths{Root: c.root}, policy.ClosesConfigDir); err != nil {
-				return err
-			} else if said != "" {
-				fmt.Fprintln(out.Stderr, said)
-			}
+			// Before the error of a later step, which does not say why the push
+			// failed.
 			if res.PushWarning != "" {
 				out.Warnf("%s", res.PushWarning)
 			}
 			if res.UnseenRequests != "" {
 				out.Warnf("%s", res.UnseenRequests)
+			}
+			if err != nil {
+				return err
+			}
+			if said, err := config.Move(config.Paths{Root: c.root}, policy.ClosesConfigDir); err != nil {
+				return fmt.Errorf("the charter of project %s is at %s, and the workspace is written from it; moving this machine's config failed: %w", res.Project, short(res.Commit), err)
+			} else if said != "" {
+				fmt.Fprintln(out.Stderr, said)
 			}
 			return out.Emit(res, func(w io.Writer) {
 				col := out.Color
