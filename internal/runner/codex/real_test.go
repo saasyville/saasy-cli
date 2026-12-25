@@ -78,6 +78,12 @@ const realAccountEnv = "SAASY_CODEX_TEST_ACCOUNT"
 // the broker's record, the proofs' answers, the guard's record, and the
 // stream in it. It runs from a terminal: SAASY_CODEX_TEST_ACCOUNT=<account>
 // make test-run RUN=TestARealCodexRunsATrivialTicket PKG=./internal/runner/codex/
+//
+// When the key comes from the variable named by secret, replace <NAME>
+// with that name and read it in a subshell so the key stays out of the
+// calling shell's environment.
+//
+//	( read -s <NAME> && export <NAME> && SAASY_CODEX_TEST_ACCOUNT=<account> make test-run RUN=TestARealCodexRunsATrivialTicket PKG=./internal/runner/codex/ )
 func TestARealCodexRunsATrivialTicket(t *testing.T) {
 	account := os.Getenv(realAccountEnv)
 	if account == "" {

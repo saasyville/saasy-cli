@@ -68,7 +68,9 @@ func CheckTicketPrefix(prefix string) error {
 
 // Builder is one repo-owning agent. A builder owns its repo for its whole
 // life and is the only agent that writes there. It is registered in its
-// project's charter, as a table of charter.toml.
+// project's charter, as a table of charter.toml. Use omitzero in the TOML
+// tag of a numeric key. With omitempty the charter's encoder writes an
+// unset number as 0, which the parser refuses.
 type Builder struct {
 	Remote string `toml:"remote"`
 	// Harness is the program the Builder's sessions run in, claudecode or

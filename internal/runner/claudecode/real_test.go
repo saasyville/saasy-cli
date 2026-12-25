@@ -48,6 +48,10 @@ const (
 // ANTHROPIC_API_KEY; with neither they skip. Set SAASY_RUNNER_KEEP to a
 // directory to keep each run's files, and SAASY_RUNNER_MODEL and
 // SAASY_RUNNER_EFFORT to run each session on another model (realModel).
+// With SAASY_RUNNER_LOGIN_DIR unset, read the key in a subshell so it
+// stays out of the calling shell's environment.
+//
+//	( read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY && SAASY_RUNNER_TEST=1 SAASY_RUNNER_PINNED=1 make test-run RUN=TestRealRemovalAndRenameThroughTheBoundary PKG=./internal/runner/claudecode/ )
 func realFixture(t *testing.T) (*Launcher, runner.RunSpec) {
 	t.Helper()
 	return realFixtureOn(t, os.Getenv("SAASY_RUNNER_LOGIN_DIR"))

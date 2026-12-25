@@ -33,7 +33,9 @@ const leftRun = "33333333-4444-4555-8666-777777777777"
 // writes it and its number to record/session (sessionPerl), carrying
 // --session-id and the run as the sandbox runtime's process does,
 // notes each stop signal in record/term and ends on it (with hang, goes on),
-// and ends by itself once record/end is there.
+// and ends by itself once record/end is there. Until Linux has a process
+// table reader, a test that waits for the kernel's process table to confirm
+// the run's group passes only on macOS.
 type liveRun struct {
 	pid, session int
 	record       string

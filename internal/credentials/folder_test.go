@@ -431,7 +431,8 @@ func TestACredentialsFolderSessionsCouldReachIsRefused(t *testing.T) {
 // the home folder, and a folder of the test's own under it, removed when the
 // test ends, excluded once `tmutil addexclusion` has run. The machine's temp
 // folders are excluded by the system already (seen 2026-10-23), so the
-// folder is not made there.
+// folder is not made there. The test skips in a Builder's session because
+// it cannot ask Time Machine about the home folder.
 func TestACredentialsFolderSessionsCouldReachIsRefusedByTheRealTimeMachine(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Time Machine is macOS's")

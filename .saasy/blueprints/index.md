@@ -4,7 +4,7 @@ Code-specific knowledge of this repository, kept by its Builder. The project's d
 
 ## Files
 
-What the gate runs is `.saasy/gate.toml`, and the paths whose changes are boundary or core `.saasy/risk-areas.toml`: settings saasy reads from the base commit, which `.saasy/README.md` describes. How to build, run each test tier, lint, and typecheck is the root `AGENTS.md`'s section on testing, with a package's own detail in that package's `AGENTS.md`.
+What the gate runs is `.saasy/gate.toml`, and the paths whose changes are boundary or core `.saasy/risk-areas.toml`: settings saasy reads from the base commit, which `.saasy/README.md` describes. The root `AGENTS.md` gives the build, test and lint commands. `make lint` includes the typecheck.
 
 - `knowledge/architecture.md`: what exists at the current commit, what is a placeholder, the packages and the import rules kept by hand, the three repos of a project and who touches them, what a run leaves on disk, the conventions a newcomer breaks, and the judgement the risk areas' lists cannot hold (the risk levels' columns).
 - `knowledge/contracts.md`: no repo imports Go from here; the file shapes other repos and machines depend on (records schema, charter layout, `.saasy/`, the gate's settings, the bridge tools), and what this repo needs from the machine and the network (git, GitHub's API, the pinned tools).
@@ -13,7 +13,7 @@ What the gate runs is `.saasy/gate.toml`, and the paths whose changes are bounda
 
 ## Reading order for a ticket
 
-1. This index, then the root `AGENTS.md`'s section on testing, and a package's own `AGENTS.md` before you change its files.
+1. This index, then the root `AGENTS.md`'s section on testing. Package-specific testing details are in comments beside the code.
 2. `knowledge/architecture.md` for any ticket that adds a package, a command, or an import between packages.
 3. `knowledge/gotchas.md` for any ticket under the packages it names.
 4. `knowledge/contracts.md` for any ticket that changes a file shape another repo reads.

@@ -148,7 +148,7 @@ func TestTheCheckFollowsGitsVirtualBase(t *testing.T) {
 		records, clone := w.daemon.Store.Dir, w.session.Store.Dir
 		path := "tickets/" + w.ran.ID + ".json"
 		b := w.crissCross(t, func() { w.retitle(t, w.session, "the session's") })
-		commitInClone(t, records, map[string]string{path: testutil.Git(t, records, "show", b+":"+path)}, "back by hand")
+		commitInClone(t, records, map[string]string{path: w.ticketAt(t, b, path)}, "back by hand")
 		commitInClone(t, clone, map[string]string{path: edited(t, clone, w.ran.ID, func(x *Ticket) { x.Comments = x.Comments[:1] })}, "by hand")
 		if n := w.takeBases(t); n != 2 {
 			t.Fatalf("the take's merge bases: %d; want two", n)

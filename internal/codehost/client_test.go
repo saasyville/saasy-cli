@@ -263,6 +263,8 @@ func TestTheClientKeepsOneMebibyteOfAnAnswer(t *testing.T) {
 // certificate. The client's base is https, with no name, password, query,
 // or fragment in it, not even a bare "?" or "#", and no escape anywhere: an
 // escape the parser writes back the same way leaves no RawPath.
+// The test host logs one TLS handshake error, "bad certificate", when the
+// client refuses the certificate as intended. That line is no test failure.
 func TestTheClientVerifiesTheHostsCertificate(t *testing.T) {
 	h := newTestHost(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 	c := h.client(t)

@@ -57,8 +57,8 @@ func (term *terminal) listen() {
 	}
 }
 
-// newPTY is the real twin: a pseudo-terminal, which a session cannot open
-// (internal/passphrase/AGENTS.md).
+// newPTY opens a real pseudo-terminal. This row skips in a Builder's
+// session because the sandbox denies access to /dev/ptmx.
 func newPTY(t *testing.T) *terminal {
 	master, name := openPTY(t)
 	held, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)

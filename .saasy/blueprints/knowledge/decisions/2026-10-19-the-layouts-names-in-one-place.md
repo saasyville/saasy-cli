@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # The studio layout's folder and file names defined once in the code
 
-*Status: intact.*
+*Status: revised. Point 3 no longer applies to a package's own testing details, which stand in comments beside the code, or to the test-naming rule, which has left the root file.*
 
 **Decision:**
 

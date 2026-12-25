@@ -605,6 +605,20 @@ func TestASessionOfRecordsNeverPushedPullsNothing(t *testing.T) {
 	}
 }
 
+// ticketAt reads the committed bytes from git's stdout alone. A diagnostic
+// on stderr or trimming the final newline would change the blob we restore.
+func (w *holdWorld) ticketAt(t *testing.T, commit, path string) string {
+	t.Helper()
+	raw, err := w.daemon.Repo.FileAt(t.Context(), commit, path, maxRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) == 0 {
+		t.Fatalf("no ticket at %s:%s", commit, path)
+	}
+	return string(raw)
+}
+
 // commitInClone commits files into the clone by plain git, as a session
 // that runs git itself would, or as a saasy that has gone wrong.
 func commitInClone(t *testing.T, clone string, files map[string]string, message string) {
@@ -677,7 +691,7 @@ func TestARecordIsTakenAtMode100644Alone(t *testing.T) {
 		refresh(t, w.session)
 		testutil.Git(t, records, "merge", "-q", "--no-edit", "s1")
 		w.runMoves(t, StatusInProgress, StatusVerifying, "")
-		commitInClone(t, clone, map[string]string{path: testutil.Git(t, records, "show", b+":"+path)}, "back by hand")
+		commitInClone(t, clone, map[string]string{path: w.ticketAt(t, b, path)}, "back by hand")
 		chmodInClone(t, clone, path, 0o644)
 		if n := w.takeBases(t); n != 2 {
 			t.Fatalf("the take's merge bases: %d; want two", n)

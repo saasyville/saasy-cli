@@ -10,7 +10,7 @@ keeps-guarantee: yes
 
 **Decision:**
 
-1. **The mark is the retry table's alone:** `run.GateReturn` is planted in `ticket` beside `run.NoResult`, and the views and the export read it; neither SQL nor the tally copies a rule of the table. Its plantings are `internal/ticket/AGENTS.md`'s.
+1. **The mark is the retry table's alone:** `run.GateReturn` is planted in `ticket` beside `run.NoResult`, and the views and the export read it; neither SQL nor the tally copies a rule of the table. See `SetNoResult` and `SetGateReturn` in `internal/ticket/index.go` for who plants them.
 2. **The view decides one thing of a build's gate before its first pass:** `pull_requests`' `returned_first` says whether every try before the gate first passed was a gate return, and lists their failed checks. It is computed beside `first_try`, over the same order of tries: a gate judged again, a run that is no result, and a write in place of a claim are no try, and a try's verdict and mark are those of its newest gate judged again that holds a gate verdict, where it has one. The other gate return columns are counts and lists, judging nothing. `ticket.indexSchema`'s doc says what each column holds.
 3. **The tally judges which checks are excused:** whether a failed check is a further test tier is `furtherTier` in `internal/tally/builders.go`, by `gate.TierCheck`'s whole name; the count by check, the builds left out for a failed check that names no mender, and the spans are counted there too.
 

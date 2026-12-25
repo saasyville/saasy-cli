@@ -463,7 +463,8 @@ func execIn(dir, path string, argv, env []string) error {
 // current window, is dead (#{pane_dead}, tmux(1)'s format for it). The
 // pane's target ends in a colon, so tmux reads the name as a session's
 // alone, and never as a window's of another session. An answer tmux does not
-// give is no session, and a live pane.
+// give is no session, and a live pane. The tests use only a stand-in for
+// tmux, so try changes here by hand with a real tmux.
 func askTmux(ctx context.Context, tmux, session string, env []string) (there, dead bool) {
 	ctx, cancel := context.WithTimeout(ctx, tmuxTimeout)
 	defer cancel()

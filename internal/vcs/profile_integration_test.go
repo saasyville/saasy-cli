@@ -3,6 +3,7 @@
 package vcs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +29,9 @@ func brokenHome(t *testing.T, remote string) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "none"))
 	_, err := (call{profile: network, dir: t.TempDir()}).run(t.Context(), "ls-remote", "--", remote)
-	if err == nil || !strings.Contains(err.Error(), "bad config") {
+	// A git shim can write its own line before git reports the bad config.
+	var ge *gitError
+	if !errors.As(err, &ge) || !strings.Contains(ge.Stderr, "bad config") {
 		t.Fatalf("the control: a call to %s that reads the global config gave %v; the test proves nothing", remote, err)
 	}
 }

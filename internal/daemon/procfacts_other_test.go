@@ -21,6 +21,10 @@ import (
 // group, though a group left in the run's directory is there and its leader
 // carries --session-id and the run's ID, as a session's does: the reason said
 // is the table's. The table's darwin form is procfacts_darwin_test.go's.
+// On a Mac, make vet-linux builds this test. To run it there, temporarily
+// set the build constraints in procfacts_darwin.go and procfacts_darwin_test.go
+// to //go:build ignore and those in procfacts_other.go and procfacts_other_test.go
+// to //go:build darwin || !darwin. Run this test by name, then restore all four.
 func TestOffMacOSEveryReadOfAProcessErrs(t *testing.T) {
 	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e70"
 	procs := kernelProcs{}
