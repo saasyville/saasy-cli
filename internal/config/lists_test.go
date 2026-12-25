@@ -173,6 +173,7 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 		"architect;design;claudecode;claude-opus-5-5;xhigh":   {5, ReasonResults},
 		"builder;code;codex;gpt-6-astra;max":                  {3, "our estimate, no results yet"},
 		"builder;code;claudecode;claude-opus-5-5;max":         {3, "our estimate from Terminal-Bench 4.0, no results yet"},
+		"builder;code;claudecode;claude-opus-5-5;high":        {4, early},
 		"builder;integration;claudecode;claude-opus-5-5;high": {3, ReasonBoard},
 		"architect;design;claudecode;claude-opus-5-5;high":    {3, ReasonBoard},
 		"builder;code;claudecode;claude-sonnet-5-5;medium":    {2, ReasonBoard},
@@ -180,10 +181,13 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 		"builder;contracts;codex;gpt-6.1-sol;xhigh":           {3, ReasonBoard},
 		"builder;code;codex;gpt-6-astra;low":                  {2, ReasonBoard},
 		"builder;code;codex;gpt-6.3-astra;max":                {3, ReasonBoard},
-		"builder;code;codex;gpt-6.3-astra;xhigh":              {4, early},
+		"builder;code;codex;gpt-6.3-astra;xhigh":              {5, early},
+		"builder;code;codex;gpt-6.3-astra;high":               {4, early},
 		"builder;code;codex;gpt-6.3-astra;low":                {2, ReasonBoard},
+		"builder;integration;codex;gpt-6.3-astra;high":        {3, ReasonBoard},
 		"inspector;review;codex;gpt-6.3-astra;max":            {5, early},
-		"inspector;review;codex;gpt-6.3-astra;xhigh":          {4, early},
+		"inspector;review;codex;gpt-6.3-astra;xhigh":          {5, early},
+		"inspector;review;codex;gpt-6.3-astra;high":           {4, early},
 		"inspector;review;codex;gpt-6.3-astra;medium":         {2, ReasonBoard},
 		"builder;code;claudecode;claude-haiku-5-5;high":       {2, "our estimate, no results yet"},
 		"builder;code;claudecode;claude-haiku-5-5;low":        {1, ReasonEstimate},
@@ -226,7 +230,7 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 	if len(keys) != 5*(11*5+2*4+4*5) {
 		t.Errorf("saasy's list holds %d keys", len(keys))
 	}
-	// Only the three keys with early results have their own tiers.
+	// Only the five gpt-6.3-astra keys with early results have their own tiers.
 	// A first commit leaves every gpt-6.3-astra key off.
 	for _, k := range keys {
 		if k.Model != "gpt-6.3-astra" {
@@ -236,8 +240,9 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 		if slices.Contains(SaasyvilleEntries, s) {
 			t.Errorf("a first commit turns on %s", s)
 		}
-		wantOwn := k.Role == RoleBuilder && k.Kind == KindCode && k.Effort == "xhigh" ||
-			k.Role == RoleInspector && k.Kind == KindReview && (k.Effort == "xhigh" || k.Effort == "max")
+		highOrXhigh := k.Effort == "high" || k.Effort == "xhigh"
+		wantOwn := k.Role == RoleBuilder && k.Kind == KindCode && highOrXhigh ||
+			k.Role == RoleInspector && k.Kind == KindReview && (highOrXhigh || k.Effort == "max")
 		if _, own := startingResults[s]; own != wantOwn {
 			t.Errorf("startingResults contains %s = %v, want %v", s, own, wantOwn)
 		}
@@ -252,8 +257,8 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 			t.Errorf("%s: tier %d (%s), %v, want %d (%s)", s, tier, reason, ok, want, ReasonBoard)
 		}
 	}
-	if len(startingResults) != 11 {
-		t.Errorf("our results and estimates hold %d keys, want 11", len(startingResults))
+	if len(startingResults) != 14 {
+		t.Errorf("our results and estimates hold %d keys, want 14", len(startingResults))
 	}
 	for _, s := range []string{"builder;code;claudecode;claude-opus-4-6;xhigh", "builder;code;codex;gpt-6-astra;ultra", "builder;design;claudecode;claude-opus-5-5;high", "builder;code;codex;claude-opus-5-5;high", "researcher;code;claudecode;claude-opus-5-5;high", "builder;code;claudecode;opus;high"} {
 		if tier, _, ok := StartingTier(key(s)); ok {
@@ -298,10 +303,10 @@ func TestSaasysModelListRefusesWhatItDoesNotHold(t *testing.T) {
 
 // Every key of claude-opus-5-6 starts at its claude-opus-5-5 twin's tier, and
 // every key of claude-fable-5-2 at its claude-opus-5-6 counterpart's, effort
-// for effort, each with a reason naming the model it comes from, the
-// counterpart's an educated guess; no key of either has a tier of its own;
-// and our results' five keys on claude-opus-5-5, and two of its estimate's,
-// give their twins on both models the tiers they hold.
+// for effort. Each reason names the source model and the counterpart's
+// reason says it is an educated guess. No key of either has a tier of its
+// own. The examples cover Opus 5.5's results, its estimate from early
+// results, and its model tier.
 func TestEveryKeyOfOpus56AndFable52StartsAtTheKeyItComesFrom(t *testing.T) {
 	for model, from := range map[string]struct{ model, reason string }{
 		"claude-opus-5-6":  {"claude-opus-5-5", laterVersion.reason("claude-opus-5-5")},
@@ -335,7 +340,7 @@ func TestEveryKeyOfOpus56AndFable52StartsAtTheKeyItComesFrom(t *testing.T) {
 			"inspector;review;claudecode;<model>;xhigh":  5,
 			"inspector;review;claudecode;<model>;high":   4,
 			"architect;design;claudecode;<model>;xhigh":  5,
-			"builder;code;claudecode;<model>;high":       3,
+			"builder;code;claudecode;<model>;high":       4,
 			"inspector;review;claudecode;<model>;medium": 2,
 		} {
 			k, err := ParseKey(strings.Replace(s, "<model>", model, 1))
@@ -523,6 +528,14 @@ func TestEachListedModelsStartingTierIsPinned(t *testing.T) {
 	for _, row := range rows {
 		for effort, want := range map[string]int{"high": row.high, "medium": row.lower, "low": row.lower} {
 			k := Key{Role: RoleBuilder, Kind: KindCode, Harness: row.harness, Model: row.model, Effort: effort}
+			// At high these code keys have or inherit an estimate of their
+			// own. Their integration keys still use the model's tier.
+			if effort == "high" {
+				switch row.model {
+				case "claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2", "gpt-6.3-astra":
+					k.Kind = KindIntegration
+				}
+			}
 			if tier, reason, ok := StartingTier(k); !ok || tier != want || reason != row.reason {
 				t.Errorf("%s: tier %d (%s), %v; want %d (%s)", k, tier, reason, ok, want, row.reason)
 			}

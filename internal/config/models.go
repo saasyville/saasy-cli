@@ -175,8 +175,11 @@ var startingResults = map[string]struct {
 	"inspector;review;codex;gpt-6-astra;max":            {3, ReasonResults},
 	"architect;design;claudecode;claude-opus-5-5;xhigh": {5, ReasonResults},
 	"builder;code;codex;gpt-6-astra;max":                {3, ReasonChief},
-	"builder;code;codex;gpt-6.3-astra;xhigh":            {4, ReasonEarly},
-	"inspector;review;codex;gpt-6.3-astra;xhigh":        {4, ReasonEarly},
+	"builder;code;claudecode;claude-opus-5-5;high":      {4, ReasonEarly},
+	"builder;code;codex;gpt-6.3-astra;high":             {4, ReasonEarly},
+	"builder;code;codex;gpt-6.3-astra;xhigh":            {5, ReasonEarly},
+	"inspector;review;codex;gpt-6.3-astra;high":         {4, ReasonEarly},
+	"inspector;review;codex;gpt-6.3-astra;xhigh":        {5, ReasonEarly},
 	"inspector;review;codex;gpt-6.3-astra;max":          {5, ReasonEarly},
 }
 
