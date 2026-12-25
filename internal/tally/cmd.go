@@ -419,7 +419,10 @@ of its Builder holds is named with why, and so is a row whose batch names no
 batch of its entry; a reader batch the file's keys or another batch of its
 entry leave wrong is named and given no state, and counts no read. None of
 these refuses the tally; a missing ` + ReaderShadowsFile + `
-holds no batch, which the tally says.
+holds no batch, which the tally says. Where the studio still keeps the file
+at ` + oldReaderShadowsFile + `, its place before the
+criteria moved to the studio's top, the tally says that instead, with where
+to move it, and reads no batch from there.
 
 Its first lines name the project's records commit and the studio's commit
 the tables and the reader batches came from, saying so when the tables hold

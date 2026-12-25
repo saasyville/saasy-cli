@@ -45,6 +45,8 @@ func TestEachBreakOfTheRulesFormIsRefusedNamingItsLine(t *testing.T) {
 		{"sub-items with no ID", "- **A title** (`one`). An order.\n  - a step\n  - **Another** (`two`). a step\n", row, nil, nil, nil},
 		{"an ID of 64 characters", ruleItem(long[1:]), ruleRow(long[1:], "builder"), nil, nil, nil},
 		{"both empty", "", "", nil, nil, nil},
+		{"a title in underscores", "- __A title__ (`one`). An order.\n", row, nil, nil, nil},
+		{"its ID again in code and in a comment", good + "\n```\n- **In code** (`one`).\n```\n\n<!--\n- **Hidden** (`one`).\n-->\n\nAn example:\n\n        - **Indented** (`one`).\n", row, nil, nil, nil},
 		{"comments in the rows", good, "# Why.\n\n" + row + "# After.\n", nil, nil, nil},
 		{"a key quoted, an ID in the other quotes, roles on lines of their own", good, "[[ rule ]]\n\"id\" = 'one' # it\nroles = [\n  \"architect\", # one\n  # and\n  \"builder\",\n]\n", nil, nil, nil},
 
@@ -63,11 +65,13 @@ func TestEachBreakOfTheRulesFormIsRefusedNamingItsLine(t *testing.T) {
 		{"a rule with no title", good + "- An order.\n", row, []string{"missing-field rules/project.md:2"}, []string{"no ID"}, []string{"bold title"}},
 		{"an item of a later list with no ID", good + "\n## More\n\n1. An order.\n", row, []string{"missing-field rules/project.md:5"}, []string{"no ID"}, nil},
 		{"an ID not alone in its parentheses", "- **A title** (`one`, ours). An order.\n", row, []string{"shape rules/project.md:1"}, []string{"not in a rule's form"}, []string{"alone in a code span"}},
+		{"a parenthesis of words and code", good + "- **Ours** (the mirror, `saasy publish`). An order.\n", row, []string{"shape rules/project.md:2"}, []string{"not in a rule's form"}, []string{"goes after the title's sentence"}},
 		{"an ID right after its title", "\n- **A title**(`one`). An order.\n", row, []string{"shape rules/project.md:2"}, []string{"not in a rule's form"}, []string{"one space"}},
 		{"an ID that is no short name", good + ruleItem("Two_Words"), row, []string{"not-an-id rules/project.md:2"}, []string{`"Two_Words"`}, []string{"lowercase", "64 characters", "table in " + roles, "the same ID"}},
 		{"an ID of 65 characters", ruleItem(long), ruleRow(long, "builder"), []string{"not-an-id rules/project.md:1"}, []string{long}, []string{"64 characters"}},
 		{"an ID that opens with saasy's prefix", ruleItem("saasy-words"), ruleRow("saasy-words", "architect"), []string{"name-taken rules/project.md:1"}, []string{`"saasy-words"`, "saasy-"}, []string{"an ID of its own", "table in " + roles, "the same ID"}},
 		{"an ID twice", good + "- **B** (`two`). An order.\n\n" + good, row + ruleRow("two", "builder"), []string{"twice rules/project.md:4"}, []string{`"one"`, "line 1"}, []string{"an ID of its own", "a table of its own in " + roles}},
+		{"an ID twice in an ordered list, below a block of code", "```\n- **In code** (`one`).\n```\n\n1. **A title** (`one`). An order.\n2. **Again** (`one`). Twice.\n", row, []string{"twice rules/project.md:6"}, []string{`"one"`, "line 5"}, []string{"an ID of its own"}},
 		{"a rule with no table", good + ruleItem("two"), row, []string{"no-roles rules/project.md:2"}, []string{`"two"`, "no table", roles}, []string{"[[rule]]", `"two"`, "architect", "builder", "inspector"}},
 		{"no roles' file", good, "", []string{"no-roles rules/project.md:1"}, []string{roles}, []string{"[[rule]]"}},
 		{"text that is not UTF-8", good + "\nCaf\xe9.\n", row, []string{"not-plain rules/project.md:3"}, []string{"not UTF-8"}, []string{"UTF-8"}},
@@ -98,11 +102,13 @@ func TestEachBreakOfTheRulesFormIsRefusedNamingItsLine(t *testing.T) {
 		{"a file that is not TOML", good, row + "roles: [builder]\n", []string{"shape rules/roles.toml:4"}, []string{"TOML"}, []string{"[[rule]]"}},
 		{"a value longer than the reader looks", good, "[[rule]]\nid = \"one\"\nroles = [\n" + strings.Repeat("\n", 100) + "\"architect\"]\n", []string{"shape rules/roles.toml:3"}, []string{"100 lines"}, []string{"[[rule]]"}},
 
+		{"a sub-item's before a later rule's, in the order of their lines", good + "  - **Another** (`saasy-steps`). a step\n- no ID\n- **Tight**(`tight`). An order.\n" + good, row,
+			[]string{"name-taken rules/project.md:2", "missing-field rules/project.md:3", "shape rules/project.md:4", "twice rules/project.md:5"}, nil, nil},
 		{"one of each, in the order of the files and their lines", "- no ID\n" + good + good, "x = 1\n" + ruleRow("gone", "builder") + row,
 			[]string{"missing-field rules/project.md:1", "twice rules/project.md:3", "unknown-field rules/roles.toml:1", "no-rule rules/roles.toml:2"}, nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := Rules(studioOf(t, map[string]string{words: tc.text, roles: tc.rows}), Result{})
+			res := Rules(studioOf(t, map[string]string{words: tc.text, roles: tc.rows}), nil)
 			var got []string
 			for _, p := range res.Problems {
 				line, _, _ := strings.Cut(strings.TrimPrefix(p.Text, "line "), ":")
@@ -131,43 +137,51 @@ func TestAStudioWithNoRulesFolderIsRefusedNothing(t *testing.T) {
 	bare := studioOf(t, map[string]string{"blueprints/index.md": "# Studio\n"})
 	beside := studioOf(t, map[string]string{"rules/readme.md": "- no rule\n"})
 	for name, studio := range map[string]string{"no folder": bare, "another file there": beside} {
-		if res := Rules(studio, Result{}); len(res.Problems) > 0 || len(res.Read) > 0 {
+		if res := Rules(studio, nil); len(res.Problems) > 0 || len(res.Read) > 0 {
 			t.Errorf("%s: refused %v, read %v", name, res.Problems, res.Read)
 		}
 	}
-	if res := Rules(studioOf(t, map[string]string{"rules/project.md": ruleItem("one")}), Result{}); !slices.Equal(foundIn(res), []found{{NoRoles, "rules/project.md"}}) {
+	if res := Rules(studioOf(t, map[string]string{"rules/project.md": ruleItem("one")}), nil); !slices.Equal(foundIn(res), []found{{NoRoles, "rules/project.md"}}) {
 		t.Errorf("the rules alone: %v", res.Problems)
 	}
-	if res := Rules(studioOf(t, map[string]string{"rules/roles.toml": ruleRow("one", "builder")}), Result{}); !slices.Equal(foundIn(res), []found{{NoRule, "rules/roles.toml"}}) {
+	if res := Rules(studioOf(t, map[string]string{"rules/roles.toml": ruleRow("one", "builder")}), nil); !slices.Equal(foundIn(res), []found{{NoRule, "rules/roles.toml"}}) {
 		t.Errorf("the roles alone: %v", res.Problems)
 	}
 	linked := studioOf(t, map[string]string{"rules/roles.toml": ruleRow("one", "builder"), "elsewhere.md": ruleItem("one")})
 	if err := os.Symlink("../elsewhere.md", filepath.Join(linked, "rules/project.md")); err != nil {
 		t.Fatal(err)
 	}
-	if res := Rules(linked, Result{}); !slices.Equal(foundIn(res), []found{{Link, "rules/project.md"}}) {
+	if res := Rules(linked, nil); !slices.Equal(foundIn(res), []found{{Link, "rules/project.md"}}) {
 		t.Errorf("a link: %v", res.Problems)
 	}
 }
 
-// An ID that a rule of the handbook has and one of the project's rules too is
-// refused at the project's rule, naming where the handbook's stands, whether
-// the handbook is one file or parts; the handbook's own check goes on beside
-// it, its ## Rules held as before.
-func TestAnIDInTheHandbookAndTheRulesIsRefused(t *testing.T) {
-	for name, file := range map[string]string{"one file": "blueprints/domain/layers/handbook.md", "a part": "blueprints/domain/layers/handbook/words.md"} {
-		studio := studioOf(t, map[string]string{file: "# Handbook\n\n## Rules\n\n" + ruleItem("one") + "- no ID\n",
-			"rules/project.md": ruleItem("two") + ruleItem("one"), "rules/roles.toml": ruleRow("one", "architect") + ruleRow("two", "architect")})
-		handbook := Handbook(studio, nil)
-		if got := foundIn(handbook); !slices.Equal(got, []found{{MissingField, file}}) {
-			t.Errorf("%s: the handbook's own: %v", name, handbook.Problems)
-		}
-		res := Rules(studio, handbook)
-		if len(res.Problems) != 1 || res.Problems[0].Kind != Twice || res.Problems[0].File != "rules/project.md" {
-			t.Fatalf("%s: %v", name, res.Problems)
-		}
-		testutil.SaysEach(t, name, res.Problems[0].Text, "line 2:", `"one"`, file, "line 5")
-		testutil.SaysEach(t, name, res.Problems[0].Mend, "one of the two files", "its table in rules/roles.toml", "goes or takes it too")
+// An ID a rule of saasy's own has or once had is refused of the project's
+// rules, one that opens with no prefix of saasy's among them, naming its line
+// and, since its table names the rule by it, the table; the rules beside it
+// are refused nothing, and one with the prefix is refused once. A mention in a
+// sub-item, which gives no rule its ID, is refused nothing. The reader that a
+// commit's rules are read by too finds nothing wrong with such an ID.
+func TestAnIDARuleOfSaasysHasOrHadIsRefusedByTheSyncsCheckAlone(t *testing.T) {
+	builtin := []string{"saasy-new", "once-ours", "ours-too"}
+	text := ruleItem("one") + ruleItem("once-ours") + "  - **Within** (`ours-too`). a step\n" + ruleItem("two") + ruleItem("ours-too")
+	rows := ruleRow("one", "architect") + ruleRow("once-ours", "architect") + ruleRow("two", "builder") + ruleRow("ours-too", "builder")
+	res := Rules(studioOf(t, map[string]string{"rules/project.md": text, "rules/roles.toml": rows}), builtin)
+	if got := foundIn(res); !slices.Equal(got, []found{{NameTaken, "rules/project.md"}, {NameTaken, "rules/project.md"}}) {
+		t.Fatalf("refused %v", res.Problems)
+	}
+	testutil.SaysEach(t, "the first refusal", res.Problems[0].Text, "line 2:", `"once-ours"`, "saasy's own", "has or had")
+	testutil.SaysEach(t, "the second refusal", res.Problems[1].Text, "line 5:", `"ours-too"`)
+	testutil.SaysEach(t, "the mend", res.Problems[0].Mend, "an ID of its own", "table in rules/roles.toml", "the same ID")
+
+	prefixed := Rules(studioOf(t, map[string]string{"rules/project.md": ruleItem("saasy-new"), "rules/roles.toml": ruleRow("saasy-new", "architect")}), builtin)
+	if got := foundIn(prefixed); !slices.Equal(got, []found{{NameTaken, "rules/project.md"}}) {
+		t.Errorf("one with the prefix: %v", prefixed.Problems)
+	}
+
+	rules, broken := readRules([]byte(text), []byte(rows))
+	if len(broken) > 0 || len(rules) != 4 || rules[1].ID != "once-ours" || rules[3].ID != "ours-too" {
+		t.Errorf("the reader takes %v, and finds %+v", rules, broken)
 	}
 }
 
@@ -177,7 +191,7 @@ func TestAnIDInTheHandbookAndTheRulesIsRefused(t *testing.T) {
 func TestTheRulesReadAreHeldToWhatIsStaged(t *testing.T) {
 	words, rows := ruleItem("one"), ruleRow("one", "architect")
 	studio := studioOf(t, map[string]string{"rules/project.md": words, "rules/roles.toml": rows})
-	res := Rules(studio, Result{})
+	res := Rules(studio, nil)
 	asRead := map[string]string{"rules/project.md": blobID([]byte(words)), "rules/roles.toml": blobID([]byte(rows))}
 	if found := res.Compare(studio, asRead); len(found) > 0 {
 		t.Errorf("staged as read: %v", found)
@@ -202,7 +216,7 @@ func TestTheRulesReadAreHeldToWhatIsStaged(t *testing.T) {
 		}
 		writeEntry(t, filepath.Join(studio, file), text)
 	}
-	none := Rules(t.TempDir(), Result{})
+	none := Rules(t.TempDir(), nil)
 	if found := none.Compare(studio, asRead); len(found) != 2 {
 		t.Errorf("both files added since: %v", found)
 	}

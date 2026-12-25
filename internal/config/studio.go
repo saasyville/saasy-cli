@@ -56,24 +56,34 @@ const (
 	StudioHandoffFile = "handoff.md"
 
 	// StudioDomainDir holds the project's domain, its layers and its
-	// glossary; StudioCriteriaDir the values people and agents judge work
-	// by; StudioGotchasFile the verified facts from outside, and
+	// glossary; StudioGotchasFile the verified facts from outside, and
 	// StudioGotchasDir their parts once split, a name of its own so that the
 	// file's name can move into the folder. Each is a path from the studio's
 	// top, under the blueprints folder, which the Architect's built-in
 	// instructions name.
 	StudioDomainDir   = StudioBlueprintsDir + "/domain"
-	StudioCriteriaDir = StudioBlueprintsDir + "/criteria"
 	StudioGotchasFile = StudioBlueprintsDir + "/gotchas.md"
 	StudioGotchasDir  = StudioBlueprintsDir + "/gotchas"
+
+	// StudioCriteriaDir holds the values people and agents judge work by. It
+	// is at the studio's top, since they say how the project works and not
+	// what it builds.
+	StudioCriteriaDir = "criteria"
+
+	// StudioOldCriteriaDir is where a studio kept its criteria before they had
+	// a folder at its top. Nothing in it is read as criteria: the name is here
+	// so that a studio with files still there is told to move them.
+	StudioOldCriteriaDir = StudioBlueprintsDir + "/criteria"
 
 	// StudioGlossaryFile is the project's glossary, in the domain's folder,
 	// which the Architect's built-in instructions send a session to for a word
 	// it does not know.
 	StudioGlossaryFile = StudioDomainDir + "/glossary.md"
 
-	// StudioHandbookFile is the handbook, whose rules carry the IDs a finding
-	// cites; StudioHandbookDir holds its parts instead once it is split.
+	// StudioHandbookFile is the handbook, one of the domain's layers, and
+	// StudioHandbookDir holds its parts instead once it is split. The project's
+	// rules once stood there under a heading of their own, and a studio that
+	// still has the heading is told to move them to StudioRulesFile.
 	StudioHandbookFile = StudioDomainDir + "/layers/handbook.md"
 	StudioHandbookDir  = StudioDomainDir + "/layers/handbook"
 

@@ -29,7 +29,7 @@ func TestSyncHelpNamesItsGeneratedIndexes(t *testing.T) {
 	for _, want := range []string{"blueprints/decisions/index.md", "tracks/index.md", "research/index.md", "missing folder is skipped", "refuses a studio whose decisions break their format",
 		"These are the kinds it refuses", "the board tracks/plan.md from tracks/plan.toml", "a depends-on naming no live track", "Explorations out of ID", "a goal or a gate not one line",
 		"the ended list not TOML in its form", "an entry's ID, title, ending, date, note, or into", "a track's folder with no ended entry", "cannot be written,\nor the board",
-		"a handbook rule ID in a broken form", "blueprints/domain/layers/handbook.md", "cannot be opened", "the index of a folder it checks cannot be written", ".gitattributes",
+		"blueprints/domain/layers/handbook.md", "cannot be opened", "the index of a folder it checks cannot be written", ".gitattributes",
 		"a status or\n    keeps-guarantee value it does not take", "a short name another decision\n    has", "no first heading", "front matter that is not plain",
 		"a character that draws nothing", "a link where a plain file\n    or folder belongs", "cannot be read", "holds more than 65536 entries",
 		"blueprints/, blueprints/decisions/, blueprints/specs/, or tracks/", "a sequence of either, or a\nbisect", "a path unmerged",
@@ -63,7 +63,7 @@ func TestTheSyncsHelpNamesItsSizeAndNameRefusals(t *testing.T) {
 		"a decision is written as two, or its status line cut to short pointers naming the decisions that revise it",
 		"a track's file is cut to what is current",
 		"a skill's SKILL.md moves detail into files beside it that it names, and its other files split into parts beside them",
-		"blueprints/gotchas.md, a file under blueprints/criteria/ or blueprints/domain/, or any other is split into a folder of the same name, its index.md and its parts",
+		"blueprints/gotchas.md, a file under criteria/ or blueprints/domain/, or any other is split into a folder of the same name, its index.md and its parts",
 		"A file the change leaves alone is not judged, however large, nor one no tier matches or an index the sync writes; nor, by its size or its name, any file whose name ends in .remote, the <file>.remote copy a pull keeps among them, which the pull's merge commits",
 		"The board, tracks/plan.md, is judged once written: past its tier, the refusal names tracks/plan.toml, to shrink by ending, dropping, or merging tracks, and the indexes the sync wrote stay in the folder uncommitted",
 		"a name the last synced commit does not hold, a new file's or folder's or the new path of a renamed one, anywhere in the studio, longer than 64 characters, a file's counted without its extension: rename it within 64",
@@ -115,7 +115,7 @@ func TestTheSyncsHelpNamesTheListAndItsReportsKeys(t *testing.T) {
 	_, list, _ := strings.Cut(said, "commit hash and pull request number in")
 	list, _, _ = strings.Cut(list, "It reads")
 	read, skips, _ := strings.Cut(list, "never")
-	testutil.SaysEach(t, "what the list reads", read, "the studio's current text", "blueprints/index.md", "blueprints/domain/", "blueprints/criteria/", "each living spec",
+	testutil.SaysEach(t, "what the list reads", read, "the studio's current text", "blueprints/index.md", "under blueprints/domain/ and criteria/", "each living spec",
 		"blueprints/gotchas.md", "blueprints/gotchas/", "each decision's title at every sync", "whole text only in the sync that adds it", "tracks/ but a track's handoff.md",
 		"rules/", "skills/", "workflows/", "subagents/")
 	testutil.SaysEach(t, "what the list skips", skips, "research/", "results/", "a file the sync writes", "name ends in .remote")
@@ -147,13 +147,13 @@ func TestTheSyncsHelpSaysWhatItChecksKeepsAndWritesOfTheRules(t *testing.T) {
 		"that are new", "gone", "in other words", "for other roles",
 		"into the workspace's AGENTS.md", "between saasy's default rules and its safety rules", "touches no other file", "`saasy charter sync`", "your charter leaves out", "too long for Codex",
 		"If your charter does not open", "cannot be put together", "keep the file you had", "missing or cut short", "the next sync writes it",
-		"handbook, rules, or living specs break theirs", "rules/project.md is held to UTF-8 alone", "the handbook to neither",
+		"whose tracks, rules, or living specs break theirs", "rules/project.md is held to UTF-8 alone", "the handbook to neither",
 		"rules/project.md keeps of each rule what to do and why", "going to the skill",
 		"reads back from a commit", "rules/, blueprints/")
-	_, refused, _ := strings.Cut(said, "in rules/project.md,")
+	_, refused, _ := strings.Cut(said, "; - in rules/project.md,")
 	refused, _, _ = strings.Cut(refused, "a living spec held")
-	words, rows, _ := strings.Cut(refused, "in rules/roles.toml,")
-	testutil.SaysEach(t, "what is refused of the rules", words, "does not open as the example", "not lower-case words joined by hyphens", "past 64 characters", "another rule has", "in the handbook",
+	words, rows, _ := strings.Cut(refused, "; - in rules/roles.toml,")
+	testutil.SaysEach(t, "what is refused of the rules", words, "does not open as the example", "not lower-case words joined by hyphens", "past 64 characters", "another rule has", "a rule of saasy's own has or once had",
 		"opens with saasy-", "inside a rule or a quote", "the spaces before it are taken off", "indented less than its text", "rules/roles.toml has no table for")
 	testutil.SaysEach(t, "what is refused of their roles", rows, "not TOML", "no item of its own", "a second table", "without its id or its roles", "a role written twice", "saasy does not know",
 		"any table or key but the example's", "small letters", "past 100 lines", "without the folder rules/", "refused nothing")
@@ -215,11 +215,12 @@ func TestTheSyncRefusesEachCheckedProblemOnceAndWarnsOfTheRest(t *testing.T) {
 	studio := studioindex.Problem{Kind: studioindex.Unreadable, File: ".", Text: "the studio's folder could not be opened", Mend: "make it a plain folder"}
 	waiting := studioindex.Problem{Kind: studioindex.WaitingDeletion, File: "tracks/old/track.md", Text: "waits", Mend: "delete it"}
 	field := studioindex.Problem{Kind: studioindex.UnknownField, File: "tracks/one/track.md", Text: "a field", Mend: "take it out"}
+	place := studioindex.Problem{Kind: studioindex.OldPlace, File: "blueprints/criteria", Text: "it still holds files", Mend: "move it"}
 	report := studioindex.Problem{Kind: studioindex.NotPlain, File: "research/one.md", Text: "no front matter", Mend: "add it"}
 	refused, warned := sortProblems(
-		[]studioindex.Result{{Problems: []studioindex.Problem{studio}}, {Problems: []studioindex.Problem{studio, waiting, field}}, {Problems: []studioindex.Problem{studio}}},
+		[]studioindex.Result{{Problems: []studioindex.Problem{studio}}, {Problems: []studioindex.Problem{studio, waiting, field}}, {Problems: []studioindex.Problem{studio, place}}},
 		studioindex.Result{Problems: []studioindex.Problem{studio, report}})
-	if !slices.Equal(refused, []studioindex.Problem{studio, field}) || !slices.Equal(warned, []studioindex.Problem{waiting, report}) {
+	if !slices.Equal(refused, []studioindex.Problem{studio, field, place}) || !slices.Equal(warned, []studioindex.Problem{waiting, report}) {
 		t.Errorf("refused %v, warned %v", refused, warned)
 	}
 }
@@ -236,17 +237,11 @@ func TestTheSyncWarnsOfATestOwedAndRefusesTheSpecsOtherProblems(t *testing.T) {
 	}
 }
 
-// A handbook with no Rules heading is warned of, refusing nothing; a rule
-// with no ID under the heading, and one whose ID opens with saasy-, refuse
-// the sync. Its help says both.
-func TestTheSyncWarnsOfAHandbookWithNoRulesHeading(t *testing.T) {
-	none := studioindex.Problem{Kind: studioindex.NoRulesSection, File: "blueprints/domain/layers/handbook.md", Text: "the handbook has no ## Rules heading", Mend: "add it"}
-	missing := studioindex.Problem{Kind: studioindex.MissingField, File: "blueprints/domain/layers/handbook.md", Text: "line 5: the rule has no ID", Mend: "write it"}
-	ours := studioindex.Problem{Kind: studioindex.NameTaken, File: "blueprints/domain/layers/handbook.md", Text: `line 6: the rule's ID "saasy-steps" opens with saasy-`, Mend: "give it its own"}
-	refused, warned := sortProblems([]studioindex.Result{{Problems: []studioindex.Problem{none, missing, ours}}})
-	if !slices.Equal(refused, []studioindex.Problem{missing, ours}) || !slices.Equal(warned, []studioindex.Problem{none}) {
-		t.Errorf("refused %v, warned %v", refused, warned)
-	}
+// The sync's help says the two places it refuses, each with where what stands
+// there goes, and that nothing else of the handbook is judged; of the rules
+// the handbook once held it says no more. The old folder of the criteria is
+// named there alone.
+func TestTheSyncsHelpSaysWhichOldPlacesItRefuses(t *testing.T) {
 	var help bytes.Buffer
 	root := &cobra.Command{Use: "saasy"}
 	root.SetOut(&help)
@@ -255,10 +250,19 @@ func TestTheSyncWarnsOfAHandbookWithNoRulesHeading(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"one of saasy's own,\n    or opening with saasy-, which only saasy's own rules' do", "a rule with no\n    ID, every item of a list under a handbook file's ## Rules heading and\n    its subheadings being a rule",
-		"and, once, a handbook none of whose files holds a\n## Rules heading."} {
-		if !strings.Contains(help.String(), want) {
-			t.Errorf("help omitted %q: %s", want, help.String())
+	said := strings.Join(strings.Fields(help.String()), " ")
+	_, places, _ := strings.Cut(said, "These are the kinds it refuses")
+	places, _, _ = strings.Cut(places, "a decision's file name")
+	criteria, handbook, _ := strings.Cut(places, "a level-two heading Rules")
+	testutil.SaysEach(t, "the help on the criteria's old folder", criteria, "a file anywhere under blueprints/criteria/", "move the folder to criteria/", "the studio's top", "holds no file is refused nothing")
+	testutil.SaysEach(t, "the help on the handbook's old heading", handbook, "in any letter case", "blueprints/domain/layers/handbook.md", "a .md file directly in blueprints/domain/layers/handbook/",
+		"move its rules to rules/project.md", "its table in rules/roles.toml", "take the heading out", "Nothing else of the handbook is judged")
+	if n := strings.Count(said, "blueprints/criteria"); n != 1 {
+		t.Errorf("the help names the criteria's old folder %d times, want once, in its refusal", n)
+	}
+	for _, gone := range []string{"handbook rule", "## Rules", "handbook none of whose files"} {
+		if strings.Contains(said, gone) {
+			t.Errorf("the help still says %q of the handbook", gone)
 		}
 	}
 }

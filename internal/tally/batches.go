@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,10 @@ import (
 
 // ReaderShadowsFile is the reader batches' file, in the studio.
 const ReaderShadowsFile = config.StudioReaderShadowsFile
+
+// oldReaderShadowsFile is where a studio that has not moved its criteria to
+// its top still keeps the file, which is never read there.
+var oldReaderShadowsFile = path.Join(config.StudioOldCriteriaDir, path.Base(ReaderShadowsFile))
 
 // A batch's states, the first that holds: cancelled, its ended its from; not
 // begun, its from after today; full, its count reached or passed; stopped,
@@ -271,7 +276,10 @@ func (b *readerBatch) String() string {
 // readReaderBatches reads the reader batches' file from the studio's folder,
 // as it stands, under the guards the tables have (safefs.ReadIn), refusing
 // the tally where one refuses it; where the file is missing it holds no
-// batch, which named says, and otherwise it is read by parseReaderBatches.
+// batch, which named says, and otherwise it is read by parseReaderBatches. A
+// missing file that the studio still keeps where its layout once had it is
+// said to be there, with where to move it, and is not read: read from either
+// place, it would leave no one place to look for the batches.
 func readReaderBatches(studio string) ([]*readerBatch, []string, error) {
 	root, err := os.OpenRoot(studio)
 	if err != nil {
@@ -281,6 +289,9 @@ func readReaderBatches(studio string) ([]*readerBatch, []string, error) {
 	raw, err := safefs.ReadIn(root, ReaderShadowsFile, maxTable)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		if _, err := root.Lstat(oldReaderShadowsFile); err == nil {
+			return nil, []string{fmt.Sprintf("the studio still keeps the reader batches' file at %s, and no batch was read from it: move it to %s", oldReaderShadowsFile, ReaderShadowsFile)}, nil
+		}
 		return nil, []string{fmt.Sprintf("%s is not in the studio, so it holds no reader batch", ReaderShadowsFile)}, nil
 	case err != nil:
 		return nil, nil, fmt.Errorf("the studio's %s: %w", ReaderShadowsFile, err)

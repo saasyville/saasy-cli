@@ -21,10 +21,11 @@ func TestARulesRolesAreTheConfigs(t *testing.T) {
 // The binary's own rules: seven safety rules and fourteen default ones, each in
 // its text's order, the last of each the Builders' alone, two of the default
 // ones the Architect's and the Builders', and the rest the Architect's; the
-// two old IDs whose words another rule holds now, and the eight that are no
-// rule any more, none of them for a Builders' rule. An ID is a
-// safety rule's, a default rule's, an old one's with the rule that holds its
-// words, or no rule's at all; and the IDs saasy takes are all of them.
+// four old IDs whose words another rule holds now, the two that were a
+// project's rules opening with no saasy-, and the eight that are no rule any
+// more. An ID is a safety rule's, a default rule's, an old one's with the rule
+// that holds its words, or no rule's at all; and the IDs saasy takes are all
+// of them.
 func TestSaasysOwnRulesAndTheirOldIDsAreReadFromTheBinary(t *testing.T) {
 	rules, err := ReadRules()
 	if err != nil {
@@ -34,7 +35,7 @@ func TestSaasysOwnRulesAndTheirOldIDsAreReadFromTheBinary(t *testing.T) {
 	defaults := []string{"saasy-steps", "saasy-decisions", "saasy-one-home", "saasy-current-text", "saasy-self-contained", "saasy-model-and-effort", "saasy-research-first",
 		"saasy-one-handoff", "saasy-check-the-studio", "saasy-no-internal-reference", "saasy-indexes", "saasy-blueprints-hold", "saasy-lessons", "saasy-the-codes-way"}
 	retired := []string{"saasy-tracks", "saasy-plan", "saasy-bugs-and-upkeep", "saasy-by-kind", "saasy-project-rules", "saasy-names", "saasy-ticket-body", "saasy-size-limits"}
-	moved := map[string]string{"saasy-gotchas": "saasy-current-text", "saasy-contents-lists": "saasy-indexes"}
+	moved := map[string]string{"what-it-reverses": "saasy-decisions", "saasy-gotchas": "saasy-current-text", "saasy-contents-lists": "saasy-indexes", "the-codes-way": "saasy-the-codes-way"}
 	if got := ids(rules.Safety); !slices.Equal(got, safety) {
 		t.Errorf("the safety rules are %q, want %q", got, safety)
 	}
@@ -56,8 +57,14 @@ func TestSaasysOwnRulesAndTheirOldIDsAreReadFromTheBinary(t *testing.T) {
 		if !slices.Equal(rule.Roles, want) {
 			t.Errorf("%s is for %q, want %q", rule.ID, rule.Roles, want)
 		}
-		if slices.Equal(want, []string{RoleBuilder}) && len(rule.Was) != 0 {
-			t.Errorf("%s, which no older saasy had, has the old IDs %q", rule.ID, rule.Was)
+		var was []string
+		for old, now := range moved {
+			if now == rule.ID {
+				was = append(was, old)
+			}
+		}
+		if !slices.Equal(rule.Was, was) {
+			t.Errorf("%s has the old IDs %q, want %q", rule.ID, rule.Was, was)
 		}
 	}
 	kinds := map[string]RuleKind{"saasy-nothing": NoRule, "": NoRule}
@@ -67,7 +74,8 @@ func TestSaasysOwnRulesAndTheirOldIDsAreReadFromTheBinary(t *testing.T) {
 	for _, id := range defaults {
 		kinds[id] = DefaultRule
 	}
-	for _, id := range slices.Concat(retired, []string{"saasy-gotchas", "saasy-contents-lists"}) {
+	old := []string{"what-it-reverses", "saasy-gotchas", "saasy-contents-lists", "the-codes-way"}
+	for _, id := range slices.Concat(retired, old) {
 		kinds[id] = OldDefaultRule
 	}
 	for id, want := range kinds {
@@ -75,7 +83,7 @@ func TestSaasysOwnRulesAndTheirOldIDsAreReadFromTheBinary(t *testing.T) {
 			t.Errorf("%q is of kind %d, its words in %q; want %d and %q", id, kind, now, want, moved[id])
 		}
 	}
-	if want := slices.Concat(safety, defaults, []string{"saasy-gotchas", "saasy-contents-lists"}, retired); !slices.Equal(rules.IDs(), want) {
+	if want := slices.Concat(safety, defaults, old, retired); !slices.Equal(rules.IDs(), want) {
 		t.Errorf("the IDs saasy takes are %q, want %q", rules.IDs(), want)
 	}
 }
@@ -386,8 +394,9 @@ func TestEachDefaultRuleSaysWhatItAsks(t *testing.T) {
 		"saasy-check-the-studio":      {"The studio check", "At each session's start", "Tell the Chief what is pending", "Never sync the studio"},
 		"saasy-no-internal-reference": {"No internal reference", "messages and help text", "Cite none of the project's decisions, specs, tickets, or steps", "In a code comment, give the reason in its own words", "are not covered"},
 		"saasy-indexes":               {"Indexes", "give each entry one line", "Put no rules and no content in it", "with a table of contents"},
-		"saasy-blueprints-hold":       {"What the blueprints hold", "only what reading the code cannot tell", "only in the file where saasy reads it", "in a session's memory alone"},
-		"saasy-lessons":               {"Lessons", "into the file that the work loads", "a rule, a line of the instructions, or a step of a skill", "turn it into a check", "with how it was verified", "by a ticket", "Split a fact that does both"},
+		"saasy-blueprints-hold": {"What the blueprints hold", "only what reading the code cannot tell", "what a person or another program relies on", "what must stay true and why", "the project's words, and facts from outside.",
+			"only in the file where saasy reads it", "in a session's memory alone"},
+		"saasy-lessons": {"Lessons", "into the file that the work loads", "a rule, a line of the instructions, or a step of a skill", "turn it into a check", "with how it was verified", "by a ticket", "Split a fact that does both"},
 		"saasy-the-codes-way": {"The code's way", "follow the code", "unless your ticket asks for the change", "Name the disagreement in your summary", "a living spec's statement that your work relies on", "ask with `spec-question`", "never build around it",
 			"that your ticket's Spec change adds or changes", "as the change has it", "never a question", "Update every comment, doc, message, and help text", "that your change makes untrue",
 			"keeps out of scope", "that you may not change", "name it in your summary"},
@@ -448,7 +457,7 @@ func TestTheTicketTemplatesExampleRowsNameTheStudiosFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	folders := []string{config.StudioDecisionsDir, config.StudioDomainDir, config.StudioCriteriaDir, path.Join(config.StudioBlueprintsDir, config.StudioSpecsDir)}
+	folders := []string{config.StudioDecisionsDir, config.StudioDomainDir, path.Join(config.StudioBlueprintsDir, config.StudioSpecsDir)}
 	tables := markdown.Parse(raw).Whole().Tables()
 	if len(tables) != 1 || !slices.Equal(tables[0].Header, []string{"Source", "File", "Section", "Why"}) {
 		t.Fatalf("the template's one table is not its inputs: %+v", tables)

@@ -110,7 +110,7 @@ func TestTheSizeHookNamesTheMendForEachKindOfFile(t *testing.T) {
 	for _, rel := range []string{
 		"blueprints/index.md", "tracks/plan.toml", "blueprints/specs/runner.md", "blueprints/specs/S-" + "002-thing.md",
 		"tracks/first/steps.md", "blueprints/decisions/2026-01-02-a.md", "blueprints/gotchas.md", "blueprints/gotchas/git.md",
-		"blueprints/criteria/tiers.md", "blueprints/domain/glossary.md", "skills/builder/testing/SKILL.md", "skills/builder/testing/examples.md",
+		"criteria/tiers.md", "blueprints/domain/glossary.md", "skills/builder/testing/SKILL.md", "skills/builder/testing/examples.md",
 	} {
 		w := SizeCheck(b, rel, bytes.Repeat([]byte("line\n"), 501))
 		if want := ": " + config.SizeMend(rel, false); !strings.HasPrefix(w, rel+" is 501 lines") || !strings.HasSuffix(w, want) {

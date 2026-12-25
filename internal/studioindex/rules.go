@@ -31,6 +31,8 @@ const (
 	// sameID ends a mend that changes a rule's ID: its table names the rule by
 	// it, so the ID changed in one file alone would be refused next.
 	sameID = "; its table in " + rolesFile + " takes the same ID"
+	// twiceMend is how one ID on two rules is mended.
+	twiceMend = "give one of the two rules an ID of its own: a finding cites a rule by its ID, and the tally counts by it"
 )
 
 // MaxValueLines bounds the lines one key's value may take in the roles' file.
@@ -73,12 +75,15 @@ func RulesFor(rules []Rule, role string, leaveOut []string) string {
 
 // Rules is the sync's check of the project's rules. It reads the two files off
 // the disk, reports what readRules finds in them, and looks each rule up in
-// handbook, the handbook's own check, because a finding names a rule by
-// nothing but its ID and could not say which of two it meant. Most studios
+// builtin, the IDs saasy's own rules have or had, because a finding names a
+// rule by nothing but its ID and could not say which of two it meant. An old
+// one may open with no prefix that would tell it apart. That is looked up here
+// alone: a commit's rules, which RulesAt reads for the sessions given them,
+// were free to take an ID that a later saasy came to list. Most studios
 // keep no rules here: without the folder there is nothing to report, while a
 // folder with one file of the two is judged as if the other were empty, so
 // that the half that is missing is said. No index comes of it.
-func Rules(studio string, handbook Result) Result {
+func Rules(studio string, builtin []string) Result {
 	res := Result{Folder: config.StudioRulesDir, judges: func(p string) bool { return p == rulesFile || p == rolesFile }}
 	var texts [2][]byte
 	for i, file := range []string{rulesFile, rolesFile} {
@@ -96,9 +101,9 @@ func Rules(studio string, handbook Result) Result {
 	}
 	rules, found := readRules(texts[0], texts[1])
 	for _, r := range rules {
-		if at := handbook.ruleIDs[r.ID]; at != "" {
-			found = append(found, lined{r.Line, Problem{Kind: Twice, File: rulesFile, Text: fmt.Sprintf("the rule's ID %q is the rule's at %s too", r.ID, at),
-				Mend: "keep the rule in one of the two files and take it out of the other, or give one of the two an ID of its own; where the one here goes, or takes another ID, its table in " + rolesFile + " goes or takes it too"}})
+		if slices.Contains(builtin, r.ID) {
+			found = append(found, lined{r.Line, Problem{Kind: NameTaken, File: rulesFile, Text: fmt.Sprintf("the rule's ID %q is one that a rule of saasy's own has or had", r.ID),
+				Mend: "give the rule an ID of its own: saasy's own rules and the project's are one set, and an ID saasy once used may still be cited for its rule" + sameID}})
 		}
 	}
 	res.Problems = inLines(found)
@@ -126,6 +131,21 @@ func inLines(found []lined) []Problem {
 		out = append(out, f.p)
 	}
 	return out
+}
+
+// badOpening is what is wrong with how a rule's item opens, nil where nothing
+// is: its bold title and its ID not in their form, an ID that is not one, or
+// one opening with the prefix of saasy's own rules.
+func badOpening(item markdown.TaggedItem) *Problem {
+	switch id := item.Code; {
+	case !item.Exact:
+		return problem(Shape, "write the rule's ID right after its bold title and one space, alone in a code span in parentheses, as - **Title** (`example-rule`); a parenthesis of other words goes after the title's sentence", "the item opens with a bold title and a parenthesis holding code, and not in a rule's form")
+	case !IsTrackID(id):
+		return problem(NotAnID, "write the ID in lowercase letters and digits, in words joined by single hyphens, within 64 characters, as example-rule", "the rule's ID %q is not in a rule ID's form", id)
+	case strings.HasPrefix(id, templates.RulePrefix):
+		return problem(NameTaken, fmt.Sprintf("give the rule an ID of its own that does not open with %s: saasy's own rules and the project's are one set, and the prefix keeps them apart", templates.RulePrefix), "the rule's ID %q opens with %s, which only saasy's own rules' IDs do", id, templates.RulePrefix)
+	}
+	return nil
 }
 
 // readRules reads the rules' file, text, against the roles' file, roles, and

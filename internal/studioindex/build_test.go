@@ -312,16 +312,19 @@ func TestAStudioThatCannotBeOpenedIsTheStudiosOwnProblem(t *testing.T) {
 	for _, fixture := range indexFixtures {
 		fixture.write(t, target)
 	}
-	writeEntry(t, filepath.Join(target, "blueprints/domain/layers/handbook.md"), "- **One** (`one`).\n")
+	writeEntry(t, filepath.Join(target, "blueprints/domain/layers/handbook.md"), "## Rules\n\n- **One** (`one`).\n")
+	writeEntry(t, filepath.Join(target, "blueprints/criteria/tiers.md"), "# Tiers\n")
+	writeEntry(t, filepath.Join(target, "rules/project.md"), "- no ID\n")
 	studio := filepath.Join(t.TempDir(), "studio")
 	if err := os.Symlink(target, studio); err != nil {
 		t.Fatal(err)
 	}
 	for name, build := range map[string]func(string) Result{
-		"decisions": func(s string) Result { return Decisions(s, []string{"2026-01-02-example-gone-choice"}) },
-		"tracks":    func(s string) Result { return Tracks(s, TracksAt{IDs: []string{"gone"}, Ended: []string{"old"}}) },
-		"handbook":  func(s string) Result { return Handbook(s, nil) },
-		"research":  Research,
+		"decisions":  func(s string) Result { return Decisions(s, []string{"2026-01-02-example-gone-choice"}) },
+		"tracks":     func(s string) Result { return Tracks(s, TracksAt{IDs: []string{"gone"}, Ended: []string{"old"}}) },
+		"old places": OldPlaces,
+		"rules":      func(s string) Result { return Rules(s, nil) },
+		"research":   Research,
 	} {
 		res := build(studio)
 		if len(res.Problems) != 1 || res.Problems[0].Kind != Unreadable || res.Problems[0].File != "." || !strings.Contains(res.Problems[0].Mend, "the studio's folder, "+studio+",") {

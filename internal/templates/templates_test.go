@@ -358,7 +358,7 @@ func TestTheBuiltInBudgetsHoldSevenTiersInOrder(t *testing.T) {
 		{"board", 400, 40000, []string{"tracks/plan.toml", "tracks/plan.md"}},
 		{"living-specs", 400, 40000, []string{"blueprints/specs/*.md"}},
 		{"working", 200, 40000, []string{"tracks/*/*.md"}},
-		{"reference", 400, 100000, []string{"blueprints/decisions/*.md", "blueprints/domain/**", "blueprints/criteria/**", "blueprints/gotchas.md", "blueprints/gotchas/**", "blueprints/architecture.md", "blueprints/contracts.md"}},
+		{"reference", 400, 100000, []string{"blueprints/decisions/*.md", "blueprints/domain/**", "criteria/**", "blueprints/gotchas.md", "blueprints/gotchas/**", "blueprints/architecture.md", "blueprints/contracts.md"}},
 		{"skills", 500, 20000, []string{"skills/**"}},
 	}
 	if !reflect.DeepEqual(b.Tiers, want) {
@@ -375,7 +375,7 @@ func TestTheBuiltInBudgetsHoldSevenTiersInOrder(t *testing.T) {
 		"tracks/first/notes/a.md": "", "research/report.md": "", "tracks/ended.toml": "", "rules/project.md": "rules", "rules/roles.toml": "",
 		"blueprints/specs/retired.toml": "", "workflows/release.md": "", "subagents/reader.md": "", "results/reviewers/reads.csv": "",
 		"blueprints/gotchas.md": "reference", "blueprints/gotchas/index.md": "reference", "blueprints/gotchas/git.md": "reference",
-		"blueprints/criteria/tiers.md": "reference", "blueprints/criteria/tiers/index.md": "reference", "blueprints/criteria/tiers/marks.md": "reference",
+		"criteria/tiers.md": "reference", "criteria/tiers/index.md": "reference", "criteria/tiers/marks.md": "reference", "blueprints/criteria/tiers.md": "",
 	} {
 		got := ""
 		if found := b.TierFor(rel); found != nil {
@@ -1394,11 +1394,16 @@ func TestTheBuiltInInstructionsHoldSaasysOwnRules(t *testing.T) {
 	for _, row := range studios.Rows {
 		folders = append(folders, row.Cells[0])
 	}
-	if want := []string{"blueprints/", "tracks/", "skills/", "subagents/", "workflows/", "research/", "results/"}; !slices.Equal(folders, want) {
+	if want := []string{"blueprints/", "tracks/", "rules/", "criteria/", "skills/", "subagents/", "workflows/", "research/", "results/"}; !slices.Equal(folders, want) {
 		t.Errorf("the studio's folders are %q, want %q", folders, want)
 	}
-	testutil.SaysEach(t, "the row of the blueprints", studios.Rows[0].Cells[1], "index.md is its map", "domain/ what the project is about", "specs/ the living specs",
-		"decisions/ the decisions", "criteria/ the values", "gotchas.md the verified facts")
+	testutil.SaysEach(t, "the row of the blueprints", studios.Rows[0].Cells[1], "the one folder a Builder's run reads", "index.md is its map", "domain/ what the project is about", "specs/ the living specs",
+		"decisions/ the decisions", "gotchas.md the verified facts")
+	if row := studios.Rows[0].Cells[1]; strings.Contains(row, "criteria") || strings.Contains(row, "judged") {
+		t.Errorf("the row of the blueprints still holds the criteria: %s", row)
+	}
+	testutil.SaysEach(t, "the row of the rules", studios.Rows[2].Cells[1], "The project's own rules", "which roles each is for")
+	testutil.SaysEach(t, "the row of the criteria", studios.Rows[3].Cells[1], "The values that work is judged by")
 	parts := sections[len(sections)-1].ListItems()
 	settingsParts := []struct {
 		title string
@@ -1438,10 +1443,12 @@ func TestTheBuiltInInstructionsHoldSaasysOwnRules(t *testing.T) {
 		raw  []byte
 		says []string
 	}{
-		{"the instructions", agents, []string{"`studio/blueprints/index.md`", "`studio/blueprints/domain/layers/handbook.md`", "`studio/blueprints/domain/glossary.md`",
+		{"the instructions", agents, []string{"`studio/blueprints/index.md`", "`studio/blueprints/domain/glossary.md`",
+			"the list items of `studio/rules/project.md`", "its bold title and its ID in a code span in parentheses", "Give it a table in `studio/rules/roles.toml` that names the roles it is for",
+			"in force once the Chief has synced the studio",
 			"`studio/tracks/plan.toml`", "the board, `studio/tracks/plan.md`", "`studio/tracks/ended.toml`", "Its `track.md` holds its fields",
 			"File a ticket only on an opened track.", "only a track's `depends-on` binds", "one for bugs and one for upkeep", "Never edit the board",
-			"never by the folder you put it in", "in lowercase with hyphens", "`## Rules` heading of its handbook",
+			"never by the folder you put it in", "in lowercase with hyphens",
 			"recommend its model and effort to the Chief", "(`saasy-check-the-studio`)", "(`saasy-draft-the-charter`)", "`saasy-lessons`", "`saasy-ticket` skill", "`saasy-risk-levels`",
 			"`saasy charter status --instructions`", "`scratch/`"}},
 		{"the default rules", defaults, []string{"`studio/blueprints/decisions/`", "`studio/blueprints/gotchas.md`", "`studio/blueprints/`", "`studio/research/`", "`studio/results/`",
@@ -1456,7 +1463,7 @@ func TestTheBuiltInInstructionsHoldSaasysOwnRules(t *testing.T) {
 	}
 	for name, raw := range map[string][]byte{"the instructions": agents, "the default rules": defaults} {
 		text := strings.Join(strings.Fields(string(raw)), " ")
-		for _, gone := range []string{"refused command", "credentials", "Claude", "CLAUDE.md", "Codex", ".claude", "claudecode", "settings.json", "knowledge/", "plans/"} {
+		for _, gone := range []string{"refused command", "credentials", "Claude", "CLAUDE.md", "Codex", ".claude", "claudecode", "settings.json", "knowledge/", "plans/", "handbook", "## Rules"} {
 			if strings.Contains(text, gone) {
 				t.Errorf("%s: it says %q:\n%s", name, gone, raw)
 			}
@@ -1475,10 +1482,11 @@ func TestTheBuiltInInstructionsHoldSaasysOwnRules(t *testing.T) {
 func sampleLayout() Layout {
 	return Layout{
 		Blueprints: "blueprints", Index: "blueprints/index.md", Decisions: "blueprints/decisions", Gotchas: "blueprints/gotchas.md",
-		Handbook: "blueprints/domain/layers/handbook.md", Glossary: "blueprints/domain/glossary.md",
-		InBlueprints: InBlueprints{Domain: "domain", Specs: "specs", Decisions: "decisions", Criteria: "criteria", Gotchas: "gotchas.md"},
+		Glossary:     "blueprints/domain/glossary.md",
+		InBlueprints: InBlueprints{Domain: "domain", Specs: "specs", Decisions: "decisions", Gotchas: "gotchas.md"},
 		Tracks:       "tracks", Plan: "tracks/plan.toml", Board: "tracks/plan.md", Ended: "tracks/ended.toml",
-		Track: "track.md", Handoff: "handoff.md", Research: "research", Results: "results", Skills: "skills",
+		Track: "track.md", Handoff: "handoff.md", Rules: "rules", RulesFile: "rules/project.md", RuleRoles: "rules/roles.toml",
+		Criteria: "criteria", Research: "research", Results: "results", Skills: "skills",
 		Subagents: "subagents", Workflows: "workflows", FolderIndex: "index.md", RepoBlueprints: ".saasy/blueprints",
 	}
 }

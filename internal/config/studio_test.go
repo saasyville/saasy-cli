@@ -218,8 +218,9 @@ func TestTheSubagentsFolderIsHeldByTheStudioNamesGuard(t *testing.T) {
 	}
 }
 
-// The studio's layout as a person sees it: each folder and file at the place
-// it has always had.
+// The studio's layout as a person sees it: each folder and file at its place,
+// the criteria and the project's rules at the studio's top, and the folder the
+// criteria left, whose name a refusal alone gives.
 func TestTheStudioLayoutKeepsItsPlaces(t *testing.T) {
 	for _, c := range []struct{ got, want string }{
 		{StudioBlueprintsDir, "blueprints"},
@@ -237,7 +238,8 @@ func TestTheStudioLayoutKeepsItsPlaces(t *testing.T) {
 		{StudioGotchasDir, "blueprints/gotchas"},
 		{StudioDomainDir, "blueprints/domain"},
 		{StudioGlossaryFile, "blueprints/domain/glossary.md"},
-		{StudioCriteriaDir, "blueprints/criteria"},
+		{StudioCriteriaDir, "criteria"},
+		{StudioOldCriteriaDir, "blueprints/criteria"},
 		{StudioSubagentsDir, "subagents"},
 		{StudioHandbookFile, "blueprints/domain/layers/handbook.md"},
 		{StudioHandbookDir, "blueprints/domain/layers/handbook"},
@@ -252,7 +254,8 @@ func TestTheStudioLayoutKeepsItsPlaces(t *testing.T) {
 		{StudioReadsFile, "results/reviewers/reads.csv"},
 		{StudioFindingsFile, "results/reviewers/findings.csv"},
 		{StudioEvaluationsDir, "results/evaluations"},
-		{StudioMarksFile, "blueprints/criteria/tiers.md"},
+		{StudioMarksFile, "criteria/tiers.md"},
+		{StudioReaderShadowsFile, "criteria/reader-shadows.toml"},
 		{StudioWorkflowsDir, "workflows"},
 		{StudioRunsFile, "results/builders/runs.csv"},
 	} {

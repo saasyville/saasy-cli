@@ -201,6 +201,28 @@ func TestEveryRunOfAShadowIsGivenItsFirstRealRunsRules(t *testing.T) {
 	}
 }
 
+// Rules in force that hold an ID a rule of saasy's own once had, which a sync
+// of today refuses, stop no run: a run starts and is given them, and so does a
+// shadow of it, which reads them at the real run's commit.
+func TestARunAndItsShadowStartOnRulesWithAnIDThatWasSaasysOwn(t *testing.T) {
+	t.Parallel()
+	s := newScratch(t, nil)
+	text := "- **Reverses** (`what-it-reverses`). The project's own.\n- **The code** (`the-codes-way`). The project's too.\n"
+	commit := s.rulesInForce(text, `"builder"`, "what-it-reverses", "the-codes-way")
+	tk, real := s.shadowed()
+	if got := s.session.spec.Rules.Project; !strings.HasSuffix(got, text) || real.RulesCommit != commit {
+		t.Errorf("the run, naming the rules of %q, want %s, was given\n%s", real.RulesCommit, commit, got)
+	}
+	s.rulesInForce(townWords("In force now."), `"builder"`, "town-words")
+	res, err := s.driver.Shadow(t.Context(), tk.ID, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.session.spec; got.RunID != res.RunID || !strings.HasSuffix(got.Rules.Project, text) || s.record(res.RunID).RulesCommit != commit {
+		t.Errorf("the shadow, naming the rules of %q, want %s, was given\n%s", s.record(res.RunID).RulesCommit, commit, got.Rules.Project)
+	}
+}
+
 // A shadow whose real run's record names no commit of the rules, one from
 // before records did or of a project that had none in force, is given what a
 // run starting now is, and its own record names that commit.

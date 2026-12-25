@@ -1,12 +1,13 @@
-# Which role is given which of saasy's own rules, and the IDs an older saasy
-# had. The rules' words are in the two texts beside this file, the safety
-# rules in safety.md.tmpl and the default rules in defaults.md.tmpl, and none
-# are here. Each rule of the two has one [[rule]] table:
+# Which role is given which of saasy's own rules, and the rules' old IDs. The
+# rules' words are in the two texts beside this file, the safety rules in
+# safety.md.tmpl and the default rules in defaults.md.tmpl, and none are here.
+# Each rule of the two has one [[rule]] table:
 #
 #   id     the rule's ID, as its text gives it
 #   roles  the roles it is written for: builder, architect, inspector
-#   was    the IDs an older saasy had for words this rule holds now, left out
-#          where there are none
+#   was    the IDs that words this rule holds now once had, in an older saasy
+#          or among a project's own rules, where an ID opens with no saasy-;
+#          left out where there are none
 #
 # saasy refuses a key not named here, a role it does not have, a rule with no
 # table, a table with no rule, and an ID given twice, an old one among them.
@@ -64,6 +65,7 @@ roles = ["architect"]
 [[rule]]
 id = "saasy-decisions"
 roles = ["architect"]
+was = ["what-it-reverses"]
 
 [[rule]]
 id = "saasy-one-home"
@@ -114,3 +116,4 @@ roles = ["architect"]
 [[rule]]
 id = "saasy-the-codes-way"
 roles = ["builder"]
+was = ["the-codes-way"]

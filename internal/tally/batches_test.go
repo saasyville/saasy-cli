@@ -16,6 +16,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -304,7 +305,7 @@ func TestTheReaderBatchesFileIsReadUnderTheTablesGuards(t *testing.T) {
 		{"16,777,216 bytes", func(t *testing.T, studio, path string) { writeTable(t, path, padded(16777216)) }, "", ""},
 		{"a link inside the studio", func(t *testing.T, studio, path string) {
 			writeTable(t, filepath.Join(studio, "batches.toml"), good)
-			replaceWith(t, path, func() error { return os.Symlink(filepath.Join("..", "..", "batches.toml"), path) })
+			replaceWith(t, path, func() error { return os.Symlink(filepath.Join("..", "batches.toml"), path) })
 		}, "", ""},
 		{"missing", func(t *testing.T, studio, path string) {
 			if err := os.Remove(path); err != nil {
@@ -332,6 +333,33 @@ func TestTheReaderBatchesFileIsReadUnderTheTablesGuards(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The reader batches are read at criteria/reader-shadows.toml alone. Where
+// that file is missing and the studio still keeps one where its criteria once
+// were, no batch is read from it, nothing is refused, and one line says so,
+// with both places; where the file is at its place, the old one goes unsaid.
+func TestAReaderBatchesFileAtItsOldPlaceIsNamedAndNotRead(t *testing.T) {
+	const at, old = "criteria/reader-shadows.toml", "blueprints/criteria/reader-shadows.toml"
+	put := func(studio, file string) {
+		t.Helper()
+		path := filepath.Join(studio, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTable(t, path, oneBatch(astraMax, "[3]", 4, "2026-03-18", ""))
+	}
+	studio := t.TempDir()
+	put(studio, old)
+	batches, named, err := readReaderBatches(studio)
+	if err != nil || len(batches) != 0 || len(named) != 1 {
+		t.Fatalf("the file at its old place alone: %d batches, named %q, %v; want none, one line", len(batches), named, err)
+	}
+	testutil.SaysEach(t, "the line", named[0], "still keeps", "at "+old, "no batch was read from it", "move it to "+at)
+	put(studio, at)
+	if batches, named, err := readReaderBatches(studio); err != nil || len(batches) != 1 || len(named) != 0 {
+		t.Errorf("the file at its place, one at the old place beside it: %d batches, named %q, %v; want its one batch", len(batches), named, err)
 	}
 }
 
@@ -715,8 +743,8 @@ func TestTheBatchesPrintAfterTheEntriesAndBeforeWhatIsLeftOut(t *testing.T) {
 }
 
 // The command's help names the reader batches' file by its path in the
-// studio, the batch column, the five states, and whose days each kind of
-// batch counts in.
+// studio, what is said of one still at its old place, the batch column, the
+// five states, and whose days each kind of batch counts in.
 func TestTheTallysHelpNamesTheBatches(t *testing.T) {
 	root := &cobra.Command{Use: "saasy"}
 	RegisterCommands(root, &cli.Output{})
@@ -726,12 +754,13 @@ func TestTheTallysHelpNamesTheBatches(t *testing.T) {
 	}
 	help := words(cmd.Long)
 	for _, want := range []string{
-		"Each [[batch]] of the studio's blueprints/criteria/reader-shadows.toml, a reader batch, counts the rows of results/reviewers/reads.csv whose batch column is its from and whose entry is its entry",
+		"Each [[batch]] of the studio's criteria/reader-shadows.toml, a reader batch, counts the rows of results/reviewers/reads.csv whose batch column is its from and whose entry is its entry",
 		"Each [[shadow_batch]] of the charter, a Builder batch, counts its tickets by the count the daemon owes shadows by",
 		"the first that holds: cancelled, its ended its from; not begun, its from after today; full, its count reached",
 		"stopped, room left at an ended on or before today, or at a move of its roster entry, its since after its from, whichever came first, the move where its since is on or before the ended; or open.",
 		"A Builder batch's days, and a claim's, are UTC days, as the charter's are; a reader batch's, and a read's day, are the studio's own, the machine's local days.",
-		"a missing blueprints/criteria/reader-shadows.toml holds no batch",
+		"a missing criteria/reader-shadows.toml holds no batch",
+		"still keeps the file at blueprints/criteria/reader-shadows.toml", "with where to move it", "reads no batch from there",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("the help lacks %q:\n%s", want, cmd.Long)

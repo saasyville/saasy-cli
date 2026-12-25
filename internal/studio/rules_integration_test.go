@@ -365,7 +365,8 @@ func nameTaken(t *testing.T, dir string) {
 }
 
 // What puts no rule in force moves no commit kept and leaves AGENTS.md as it
-// was: a refusal of the rules, of another folder's file, of an index that
+// was: a refusal of the rules, of the place they once stood, of another
+// folder's file, of an index that
 // cannot be written, and of the rules changed between their check and the
 // commit, each after a pull that moved HEAD to origin's reworded rule; and
 // `studio status` with its fetch.
@@ -375,9 +376,9 @@ func TestNothingButASyncThatGoesThroughMovesTheCommitKept(t *testing.T) {
 		cause func(t *testing.T, dir string)
 		says  []string
 	}{
-		{"a rule the handbook has too", func(t *testing.T, dir string) {
+		{"the rules' old heading in the handbook", func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, "blueprints/domain/layers/handbook.md"), "# Handbook\n\n## Rules\n\n- **Plain** (`plain`). Here too.\n")
-		}, []string{config.StudioRulesFile, "line 3", `"plain"`, "blueprints/domain/layers/handbook.md"}},
+		}, []string{"blueprints/domain/layers/handbook.md", "line 3", `"Rules"`, config.StudioRulesFile}},
 		{"a decision's form", func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, "blueprints/decisions/2026-01-03-example-unknown-field.md"), "---\nlayer: handbook\nstatus: intact\nowner: someone\n---\n# Unknown field\n")
 		}, []string{"2026-01-03-example-unknown-field.md"}},

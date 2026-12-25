@@ -55,10 +55,11 @@ func TestTheNewestKeptInstructionsAreTheCurrentRender(t *testing.T) {
 }
 
 // saasy's own rules' IDs are each safety rule's and each default rule's, in
-// their texts' order, then the ones an older saasy had: each current one
-// written in the template's own text, none inside a template action, so that
-// the render's IDs are the text's; the instructions hold none; and each is in
-// a rule ID's form, opening with saasy-, and none is given twice.
+// their texts' order, then the old ones: each current one written in the
+// template's own text, none inside a template action, so that the render's IDs
+// are the text's; the instructions hold none; each is in a rule ID's form, a
+// current one opening with saasy-, and an old one too but the two that were a
+// project's rules; and none is given twice.
 func TestSaasysOwnRuleIDsAreReadFromBothTexts(t *testing.T) {
 	ids, err := BuiltinRules()
 	if err != nil {
@@ -78,18 +79,19 @@ func TestSaasysOwnRuleIDsAreReadFromBothTexts(t *testing.T) {
 			written = append(written, item.Code)
 		}
 	}
-	old := []string{"saasy-gotchas", "saasy-contents-lists", "saasy-tracks", "saasy-plan", "saasy-bugs-and-upkeep", "saasy-by-kind", "saasy-project-rules", "saasy-names", "saasy-ticket-body", "saasy-size-limits"}
+	projects := []string{"what-it-reverses", "the-codes-way"}
+	old := []string{projects[0], "saasy-gotchas", "saasy-contents-lists", projects[1], "saasy-tracks", "saasy-plan", "saasy-bugs-and-upkeep", "saasy-by-kind", "saasy-project-rules", "saasy-names", "saasy-ticket-body", "saasy-size-limits"}
 	if len(written) != 21 || !slices.Equal(ids, slices.Concat(written, old)) {
-		t.Errorf("saasy's rules are %q; the templates' own text writes %q, and an older saasy had %q", ids, written, old)
+		t.Errorf("saasy's rules are %q; the templates' own text writes %q, and the old IDs are %q", ids, written, old)
 	}
 	seen := map[string]bool{}
 	for _, id := range ids {
-		if !studioindex.IsTrackID(id) || !strings.HasPrefix(id, templates.RulePrefix) || seen[id] {
-			t.Errorf("saasy's rule %q is not in a rule ID's form with saasy's prefix, or is given twice", id)
+		if !studioindex.IsTrackID(id) || strings.HasPrefix(id, templates.RulePrefix) == slices.Contains(projects, id) || seen[id] {
+			t.Errorf("saasy's rule %q is not in a rule ID's form with saasy's prefix, which the two that were a project's lack, or is given twice", id)
 		}
 		seen[id] = true
 	}
-	// A handbook takes none of them, the Builders' own two among them.
+	// No rule of the project's takes one, the Builders' own two among them.
 	for _, id := range []string{"saasy-within-the-boundary", "saasy-check-the-studio", "saasy-keep-the-tests", "saasy-the-codes-way"} {
 		if !slices.Contains(ids, id) {
 			t.Errorf("saasy's rules lack %s: %q", id, ids)
@@ -151,13 +153,18 @@ func TestTheBuiltInSpellsNoStudioFolder(t *testing.T) {
 	// The names inside the blueprints folder are its own folders' and files',
 	// as config gives them from the studio's top.
 	in := studioLayout().InBlueprints
-	for name, whole := range map[string]string{in.Domain: config.StudioDomainDir, in.Decisions: config.StudioDecisionsDir, in.Criteria: config.StudioCriteriaDir, in.Gotchas: config.StudioGotchasFile} {
+	for name, whole := range map[string]string{in.Domain: config.StudioDomainDir, in.Decisions: config.StudioDecisionsDir, in.Gotchas: config.StudioGotchasFile} {
 		if config.StudioBlueprintsDir+"/"+name != whole {
 			t.Errorf("the blueprints folder's %s is not %s", name, whole)
 		}
 	}
 	if in.Specs != config.StudioSpecsDir {
 		t.Errorf("the specs' folder is %s, want %s", in.Specs, config.StudioSpecsDir)
+	}
+	// The project's rules and its criteria stand at the studio's top.
+	at := studioLayout()
+	if at.Rules != config.StudioRulesDir || at.RulesFile != config.StudioRulesFile || at.RuleRoles != config.StudioRuleRolesFile || at.Criteria != config.StudioCriteriaDir {
+		t.Errorf("the layout gives the rules %q, %q, and %q, and the criteria %q", at.Rules, at.RulesFile, at.RuleRoles, at.Criteria)
 	}
 }
 

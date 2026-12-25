@@ -1063,18 +1063,19 @@ func TestTheSyncRefusesToStartOverAnOperationLeftHalfDone(t *testing.T) {
 
 // A file a check judges added, removed, or changed between the sync's check
 // and its staging, each decision and the decisions' index, each track's
-// track.md, the plan, the ended list, the board, and the handbook among them, is
-// refused, each named once, written out, a decision both its folder's check
-// and the size limits judged among them: the staging undone, nothing committed or
-// pushed, the change left in the work tree. A file outside the files the
-// sync checks, one beside a one-file handbook among them, is committed as
-// before.
+// track.md, the plan, the ended list, the board, the handbook, and one put in
+// the criteria's old folder among them, is refused, each named once, written
+// out, a decision both its folder's check and the size limits judged among
+// them: the staging undone, nothing committed or pushed, the change left in
+// the work tree. A file outside the files the sync checks, one beside a
+// one-file handbook among them, is committed as before.
 func TestTheSyncRefusesADecisionWrittenBetweenItsCheckAndItsCommit(t *testing.T) {
 	folder := "blueprints/decisions"
 	second := folder + "/2026-01-03-example-second-choice.md"
 	const (
 		text     = "---\nlayer: handbook\nstatus: intact\n---\n# Second choice\n"
 		handbook = "blueprints/domain/layers/handbook.md"
+		criteria = "blueprints/criteria/tiers.md"
 	)
 	for _, tc := range []struct {
 		name, file string
@@ -1111,6 +1112,9 @@ func TestTheSyncRefusesADecisionWrittenBetweenItsCheckAndItsCommit(t *testing.T)
 		{"the handbook changed", handbook, func(dir string) {
 			write(t, filepath.Join(dir, handbook), "- **One** (`one`).\n- **Two** (`two`).\n")
 		}, "changed"},
+		{"a file put in the criteria's old folder", criteria, func(dir string) {
+			write(t, filepath.Join(dir, criteria), "# Tiers\n")
+		}, "added"},
 		{"a file beside the handbook", "blueprints/domain/layers/other.md", func(dir string) {
 			write(t, filepath.Join(dir, "blueprints/domain/layers/other.md"), "written after the check\n")
 		}, ""},
@@ -1159,7 +1163,16 @@ func TestTheSyncRefusesADecisionWrittenBetweenItsCheckAndItsCommit(t *testing.T)
 			if staged := testutil.GitOut(t, dir, "diff", "--cached", "--name-only"); staged != "" {
 				t.Errorf("the refused sync left staged:\n%s", staged)
 			}
-			// The next sync checks the studio as it stands, and commits it.
+			// The next sync checks the studio as it stands, and commits it, but
+			// where what was written is what its check refuses.
+			if tc.file == criteria {
+				if refused := refusedBy(t, "the sync after it"); len(refused) != 1 || refused[0].Kind != studioindex.OldPlace {
+					t.Errorf("the sync after it refused %v", refused)
+				}
+				if err := os.RemoveAll(filepath.Join(dir, filepath.Dir(criteria))); err != nil {
+					t.Fatal(err)
+				}
+			}
 			runSync(t, false)
 			if left := testutil.GitOut(t, dir, "status", "--porcelain"); left != "" {
 				t.Errorf("the next sync left the studio uncommitted:\n%s", left)
@@ -1207,11 +1220,11 @@ func TestTheSyncNamesTheRuleThatStagesAFileOtherwiseThanItStands(t *testing.T) {
 	}
 }
 
-// A sync of tracks or a handbook that break their formats stops as one of
-// broken decisions does: each problem named with its file and its mend,
-// every name written out, no index written, nothing committed or pushed,
-// exit 1, the closing message counting them and naming no folder alone.
-// Mended, the next sync goes through.
+// A sync of tracks that break their formats, and of a handbook that keeps the
+// rules' old heading, stops as one of broken decisions does: each problem
+// named with its file and its mend, every name written out, no index written,
+// nothing committed or pushed, exit 1, the closing message counting them and
+// naming no folder alone. Mended, the next sync goes through.
 func TestSyncRefusesTracksAndAHandbookThatBreakTheirFormats(t *testing.T) {
 	for _, jsonOut := range []bool{false, true} {
 		t.Run(map[bool]string{false: "text", true: "json"}[jsonOut], func(t *testing.T) {
@@ -1225,7 +1238,7 @@ func TestSyncRefusesTracksAndAHandbookThatBreakTheirFormats(t *testing.T) {
 				"tracks/second/track.md":               "---\ntitle: Second\nstatus: staged\nowner: person\ncreated: 2026-01-02\nrank: 1\n---\n",
 				odd:                                    "---\ntitle: Odd\n---\n",
 				"tracks/ended.toml":                    "[[track]]\nid = \"gone\"\ntitle = \"Gone\"\nhow = \"paused\"\ndate = 2026-01-05\n",
-				"blueprints/domain/layers/handbook.md": "- **One** (`one`). A rule.\n- **Again** (`one`). Another.\n",
+				"blueprints/domain/layers/handbook.md": "## Rules\n\n- **One** (`one`). A rule.\n",
 			}
 			for file, text := range broken {
 				write(t, filepath.Join(dir, file), text)
@@ -1235,7 +1248,7 @@ func TestSyncRefusesTracksAndAHandbookThatBreakTheirFormats(t *testing.T) {
 			}
 			want := map[string]studioindex.Kind{
 				"tracks/second/track.md": studioindex.UnknownField, odd: studioindex.UnprintableName, "tracks/ended.toml": studioindex.UnknownValue,
-				"tracks/linked": studioindex.Link, "blueprints/domain/layers/handbook.md": studioindex.Twice,
+				"tracks/linked": studioindex.Link, "blueprints/domain/layers/handbook.md": studioindex.OldPlace,
 			}
 
 			out, warned, err := trySync(t, jsonOut)
@@ -1291,34 +1304,123 @@ func TestSyncRefusesTracksAndAHandbookThatBreakTheirFormats(t *testing.T) {
 	}
 }
 
-// The sync holds the handbook to its rules section: a rule with no ID under
-// its ## Rules heading, and a rule whose ID opens with saasy-, one of
-// saasy's own among them, refuse it, each named with its line, nothing
-// committed or pushed; a handbook with no such heading is warned of once,
-// and committed.
-func TestSyncHoldsTheHandbooksRulesSection(t *testing.T) {
+// A sync of a studio that keeps a file in the criteria's old folder, or the
+// rules' old heading in its handbook, in one file or in parts, is refused, with
+// no index written and nothing committed or pushed, whether the last synced
+// commit holds the old place or not; one that keeps both is told both at once.
+func TestTheSyncRefusesAStudioThatKeepsAnOldPlace(t *testing.T) {
+	const (
+		criteria = "blueprints/criteria"
+		handbook = "blueprints/domain/layers/handbook.md"
+		part     = "blueprints/domain/layers/handbook/work.md"
+		ruled    = "# Handbook\n\n## Rules\n\n- **One** (`one`). A rule.\n"
+	)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		// want is the file of each refusal.
+		want []string
+	}{
+		{"the criteria", map[string]string{criteria + "/marks/levels.md": "# Levels\n"}, []string{criteria}},
+		{"a handbook of one file", map[string]string{handbook: ruled}, []string{handbook}},
+		{"a handbook in parts", map[string]string{part: ruled, "blueprints/domain/layers/handbook/index.md": "# Handbook\n"}, []string{part}},
+		{"both", map[string]string{criteria + "/tiers.md": "# Tiers\n", handbook: ruled}, []string{criteria, handbook}},
+	} {
+		for _, held := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{false: ", new", true: ", as synced"}[held], func(t *testing.T) {
+				dir, seed, remote := indexSyncStudio(t)
+				in := map[bool]string{false: dir, true: seed}[held]
+				for file, text := range tc.files {
+					write(t, filepath.Join(in, file), text)
+				}
+				if held {
+					pushFromSeed(t, seed)
+				}
+				for _, entry := range syncIndexEntries {
+					writeEntry(t, dir, entry)
+				}
+				pushed := testutil.GitOut(t, remote, "rev-parse", "main")
+				var got []string
+				for _, p := range refusedBy(t, tc.name) {
+					got = append(got, p.File)
+					if p.Kind != studioindex.OldPlace || p.Mend == "" {
+						t.Errorf("refused %v, of kind %s", p, p.Kind)
+					}
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("refused %q, want %q", got, tc.want)
+				}
+				// What the pull brought is all that HEAD moved by.
+				unmoved(t, dir, remote, pushed, pushed)
+				for _, entry := range syncIndexEntries {
+					if _, err := os.Lstat(filepath.Join(dir, entry.folder, "index.md")); !os.IsNotExist(err) {
+						t.Errorf("the refused sync wrote %s's index: %v", entry.folder, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A studio that has moved its criteria and its rules is refused nothing for the
+// old places, and neither is one with no handbook, one whose old folder of the
+// criteria holds no file, or one with neither rules nor criteria. The items of
+// a handbook's lists are held to no form, and a handbook with no heading for
+// rules is warned of nothing.
+func TestTheSyncTakesAStudioWithNoOldPlace(t *testing.T) {
 	const handbook = "blueprints/domain/layers/handbook.md"
+	items := "# Handbook\n\n- **One** (`one`). An ID.\n- **Again** (`one`). Twice.\n- **Two**. None.\n- **Tight**(`tight`). x\n- **Ours** (`saasy-steps`). x\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"moved", map[string]string{"criteria/tiers.md": "# Tiers\n", "criteria/reader-shadows.toml": "", handbook: items,
+			config.StudioRulesFile: "# Rules\n\n## Rules\n\n- **One** (`one`). A rule.\n", config.StudioRuleRolesFile: "[[rule]]\nid = \"one\"\nroles = [\"inspector\"]\n"}},
+		{"no handbook", map[string]string{"criteria/tiers.md": "# Tiers\n"}},
+		{"neither rules nor criteria", map[string]string{handbook: items}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, _, remote := indexSyncStudio(t)
+			withCharter(t, "", nil)
+			for file, text := range tc.files {
+				write(t, filepath.Join(dir, file), text)
+			}
+			// What a move that left its folders behind leaves.
+			if err := os.MkdirAll(filepath.Join(dir, config.StudioOldCriteriaDir, "marks"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if out, warned := runSync(t, false); warned != "" {
+				t.Errorf("the sync warns:\n%s%s", out, warned)
+			}
+			for file, text := range tc.files {
+				if got := testutil.GitOut(t, remote, "show", "main:"+file); got != strings.TrimSpace(text) {
+					t.Errorf("origin holds %s as %q", file, got)
+				}
+			}
+		})
+	}
+}
+
+// A rule of the project's that takes an ID a rule of saasy's own has or once
+// had, as this binary holds them, refuses the sync at its line, one that opens
+// with no prefix of saasy's among them, and the rules in force stay those of
+// the commit kept before.
+func TestTheSyncRefusesARuleThatTakesAnIDOfSaasysOwn(t *testing.T) {
 	dir, _, remote := indexSyncStudio(t)
-	for _, entry := range syncIndexEntries {
-		writeEntry(t, dir, entry)
-	}
+	writeRules(t, dir, studioRule{"plain", "In force.", forArchitect})
+	runSync(t, false)
 	pushed := testutil.GitOut(t, remote, "rev-parse", "main")
-	write(t, filepath.Join(dir, handbook), "# Handbook\n\n## Rules\n\n- **One** (`one`). A rule.\n- **Two**. No ID.\n- **Ours** (`saasy-check-the-studio`). saasy's own.\n")
-	out, warned, err := trySync(t, false)
-	if err == nil || !strings.Contains(err.Error(), "the studio breaks saasy's formats in 2 place(s)") ||
-		!strings.Contains(out, "refused "+handbook+": line 6: the rule has no ID") || !strings.Contains(out, "refused "+handbook+`: line 7: the rule's ID "saasy-check-the-studio" opens with saasy-`) {
-		t.Fatalf("a handbook breaking its rules section: %v\n%s%s", err, out, warned)
+	for _, id := range []string{"what-it-reverses", "the-codes-way", "saasy-the-codes-way"} {
+		writeRules(t, dir, studioRule{"plain", "Plain.", forArchitect}, studioRule{id, "Taken.", forArchitect})
+		refused := refusedBy(t, id)
+		if len(refused) != 1 || refused[0].Kind != studioindex.NameTaken || refused[0].File != config.StudioRulesFile {
+			t.Fatalf("%s: refused %v", id, refused)
+		}
+		testutil.SaysEach(t, id, refused[0].Text, "line 4:", strconv.Quote(id))
+		unmoved(t, dir, remote, pushed, pushed)
 	}
-	if testutil.GitOut(t, dir, "rev-parse", "HEAD") != pushed || testutil.GitOut(t, remote, "rev-parse", "main") != pushed {
-		t.Error("the refused sync committed or pushed")
-	}
-	write(t, filepath.Join(dir, handbook), "# Handbook\n\n- **One** (`one`). A rule.\n- Two, no rule.\n")
-	out, warned = runSync(t, false)
-	if strings.Count(warned, "the handbook has no ## Rules heading") != 1 || !strings.Contains(warned, handbook) {
-		t.Errorf("a handbook with no rules section:\n%s%s", out, warned)
-	}
-	if got := testutil.GitOut(t, remote, "show", "main:"+handbook); !strings.Contains(got, "- Two, no rule.") {
-		t.Errorf("origin holds %q", got)
+	if kept := keptAt(t, dir); kept != pushed {
+		t.Errorf("a refused sync moved the commit kept from %s to %s", pushed, kept)
 	}
 }
 

@@ -105,8 +105,8 @@ type Data struct {
 // them, so a name changed there is changed in both texts.
 type Layout struct {
 	// Blueprints is the current truth's folder; Index its map; Decisions its
-	// folder of decisions; Gotchas, Handbook, and Glossary its files.
-	Blueprints, Index, Decisions, Gotchas, Handbook, Glossary string
+	// folder of decisions; Gotchas and Glossary its files.
+	Blueprints, Index, Decisions, Gotchas, Glossary string
 	// InBlueprints are the names the instructions' table of folders gives
 	// inside the row of Blueprints.
 	InBlueprints InBlueprints
@@ -115,6 +115,11 @@ type Layout struct {
 	Tracks, Plan, Board, Ended string
 	// Track and Handoff are files of each track's folder, by their names.
 	Track, Handoff string
+	// Rules is the folder of the project's own rules; RulesFile their words;
+	// RuleRoles which roles each is for.
+	Rules, RulesFile, RuleRoles string
+	// Criteria is the folder of the values that work is judged by.
+	Criteria string
 	// Research, Results, Skills, Subagents, and Workflows are folders at the
 	// studio's top.
 	Research, Results, Skills, Subagents, Workflows string
@@ -129,7 +134,7 @@ type Layout struct {
 // InBlueprints is folders and a file of the blueprints folder, each by its
 // path from that folder.
 type InBlueprints struct {
-	Domain, Specs, Decisions, Criteria, Gotchas string
+	Domain, Specs, Decisions, Gotchas string
 }
 
 // Defaults is the lists of saasy's built-in defaults a charter carries: every

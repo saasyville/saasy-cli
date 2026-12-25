@@ -25,8 +25,9 @@ import (
 // (builderrules.go).
 
 // Rules is charter.toml's [rules]: Off, the IDs of saasy's default rules the
-// project turns off, each once. An ID an older saasy had for a default rule is
-// taken and turns nothing off, so that a charter outlives a rule's renaming.
+// project turns off, each once. A default rule's old ID, an older saasy's or
+// one its words had as a project's rule, is taken and turns nothing off, so
+// that a charter outlives a rule's renaming.
 type Rules struct {
 	Off []string `toml:"off,omitempty"`
 }
@@ -76,8 +77,8 @@ type DefaultRules struct {
 	Old []OldRule `json:"old"`
 }
 
-// OldRule is an ID an older saasy had for a default rule, and Now the rule
-// that holds its words, "" where none does.
+// OldRule is a default rule's old ID, and Now the rule that holds its words,
+// "" where none does.
 type OldRule struct {
 	ID  string `json:"id"`
 	Now string `json:"now,omitempty"`
@@ -203,7 +204,7 @@ func rulesSaid(d DefaultRules, p ProjectRules, size string) (notes, warnings []s
 		notes = append(notes, fmt.Sprintf("the charter's %s holds %d of the project's own rules, of the studio's %s, by ID, %s, and %s", ArchitectInstructions, len(p.Held), config.StudioRulesFile, strings.Join(p.Held, ", "), heldSaid))
 	}
 	for _, old := range d.Old {
-		warnings = append(warnings, fmt.Sprintf("%s's [rules] off names %s, an older saasy's default rule, which turns nothing off: %s", File, old.ID, d.mend(old)))
+		warnings = append(warnings, fmt.Sprintf("%s's [rules] off names %s, an older saasy's default rule or one that was a project's, which turns nothing off: %s", File, old.ID, d.mend(old)))
 	}
 	if size != "" {
 		warnings = append(warnings, size)

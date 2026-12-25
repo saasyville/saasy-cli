@@ -204,6 +204,40 @@ func TestTheRulesOfTwoCommitsAreThoseARunThatReadThemWasGiven(t *testing.T) {
 	}
 }
 
+// A commit whose rules hold an ID that a rule of saasy's own once had, which a
+// sync of today refuses, is read all the same: a studio synced by an older
+// saasy may hold one, and its rules are in force. A run that starts now is
+// given them, a run given those of an older one's commits too, and the
+// workspace holds the Architect's.
+func TestACommitsRulesMayHaveAnIDThatWasSaasysOwn(t *testing.T) {
+	m, _ := seeded(t, base+api)
+	studioRemote := testutil.BareRemote(t)
+	ids := []string{"what-it-reverses", "the-codes-way"}
+	builtin, err := BuiltinRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if !slices.Contains(builtin, id) {
+			t.Fatalf("%s is no ID of saasy's, so this shows nothing", id)
+		}
+	}
+	commit := pushStudio(t, studioRemote, ruledFor("The project's own.", `"architect", "builder"`, ids...))
+	studio := m.withStudio(studioRemote)
+	m.keep(studio, commit)
+	was := m.builderRules()
+	if got := ruleIDsOf(was.Project); was.Commit != commit || !slices.Equal(got, ids) {
+		t.Errorf("a run is given the rules %q of %q, want %q of %s", got, was.Commit, ids, commit)
+	}
+	if got, err := m.open().BuilderRulesAt(t.Context(), m.git("rev-parse", "HEAD"), commit); err != nil || got != was {
+		t.Errorf("the rules of that commit: %v\n%+v\nwant\n%+v", err, got, was)
+	}
+	m.printed(false, "charter", "sync")
+	if got, words := m.projectRulesIn(); !slices.Equal(got, ids) || !strings.Contains(words, "The project's own.") {
+		t.Errorf("the workspace holds the project's rules %q, want %q:\n%s", got, ids, words)
+	}
+}
+
 // The refusal of the project's rules at a commit that cannot be read offers the
 // mend of its cause, and no other: a sync of the studio for a commit that is
 // not here alone, which brings it once the machine that made it has pushed it,

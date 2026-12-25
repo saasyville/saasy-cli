@@ -42,17 +42,16 @@ check the studio against saasy's formats, write %s, %s, and %s from their
 files' front matter, the board %s from %s and the
 tracks' front matter, and %s from the living specs, none
 while the specs' folder holds none, its old specs neither listed nor judged
-(a missing folder is skipped, and so is a missing handbook), commit every
-local change and push. Run it once you have read
-what changed, typically at a review stop; -m sets the commit message.
-Nothing runs it automatically. Its report names each track whose place in
-%s moved since origin's last commit. It then installs the Architect's
-skills, the tool's and the studio's, into the project's workspace, and the
-studio's subagents, the definitions in %s/, into its .claude/agents/, each
-with saasy's safety rules after it. A definition saasy refuses (a field it
-does not take, or the name of saasy's own, of a built-in agent, or of a
-role) is a warning: none is installed then, and every one saasy installed
-before is taken out.
+(a missing folder is skipped), commit every local change and push. Run it
+once you have read what changed, typically at a review stop; -m sets the
+commit message. Nothing runs it automatically. Its report names each track
+whose place in %s moved since origin's last commit. It then
+installs the Architect's skills, the tool's and the studio's, into the
+project's workspace, and the studio's subagents, the definitions in
+%s/, into its .claude/agents/, each with saasy's safety rules after
+it. A definition saasy refuses (a field it does not take, or the name of
+saasy's own, of a built-in agent, or of a role) is a warning: none is
+installed then, and every one saasy installed before is taken out.
 
 A project can have rules of its own, given to its roles beside saasy's. Write
 them as lists in %s, an item a rule:
@@ -91,7 +90,17 @@ naming how to finish it and how to abort it. Where it cannot read the last
 synced commit it stops before writing any index, naming how to mend it.
 
 It refuses a studio whose decisions break their format, or whose tracks,
-handbook, rules, or living specs break theirs. These are the kinds it refuses:
+rules, or living specs break theirs, and one that still keeps its criteria or
+its rules at a place the layout has left. These are the kinds it refuses:
+  - a file anywhere under %s/, where the criteria once were:
+    move the folder to %s/, at the studio's top. Nothing in the old folder
+    is read as criteria, and one that holds no file is refused nothing;
+  - a level-two heading Rules, in any letter case, in the handbook,
+    %s or a .md file directly in
+    %s, where the project's rules once stood:
+    move its rules to %s, each with its table in
+    %s, and take the heading out. Nothing else of the handbook is
+    judged but that each of its files can be read;
   - a decision's file name, a field it lacks or does not know, a status or
     keeps-guarantee value it does not take, a short name another decision
     has, no first heading, or a revises whose two ends do not match, that
@@ -115,18 +124,13 @@ handbook, rules, or living specs break theirs. These are the kinds it refuses:
   - what the last synced commit holds (origin's last commit, or the studio's
     own where it has no remote) and the studio lacks: a decision ID, an ended
     entry, or a track's folder with no ended entry;
-  - a handbook rule ID in a broken form, given twice, one of saasy's own,
-    or opening with saasy-, which only saasy's own rules' do; a rule with no
-    ID, every item of a list under a handbook file's ## Rules heading and
-    its subheadings being a rule; or a handbook kept both as
-    %s and as parts in %s;
   - in %s, an item that does not open as the example above does;
     a name in its parentheses that is not lower-case words joined by
-    hyphens, that runs past %d characters, that another rule has, here or in
-    the handbook, or that opens with saasy-, which is refused in an item
-    inside a rule or a quote as well; an item that would read otherwise once
-    the spaces before it are taken off, as one with a line indented less
-    than its text can; and an item %s has no table for;
+    hyphens, that runs past %d characters, that another rule has, that a
+    rule of saasy's own has or once had, or that opens with saasy-, which is
+    refused in an item inside a rule or a quote as well; an item that would
+    read otherwise once the spaces before it are taken off, as one with a
+    line indented less than its text can; and an item %s has no table for;
   - in %s, text that is not TOML; a table for something that is
     no item of its own there, a second table for one item, or a table
     without its id or its roles; a role written twice, or that saasy does
@@ -169,11 +173,10 @@ or changed or left out by a rule of the studio's .gitattributes or an
 ignore rule. A research report it cannot read is left out of its index with
 a warning, a closed or dropped track's folder waiting for its deletion is
 warned of, and so is each statement whose Test: line names the backlog
-ticket that adds its test, and, once, a handbook none of whose files holds a
-## Rules heading. A plan or an ended list the last synced commit holds that
-does not read as its TOML is warned of, and nothing of it is compared in
-this sync, never as an empty file: the next sync compares against the file
-as it stands.
+ticket that adds its test. A plan or an ended list the last synced commit
+holds that does not read as its TOML is warned of, and nothing of it is
+compared in this sync, never as an empty file: the next sync compares
+against the file as it stands.
 
 It refuses as well, before it writes any index, each file its commit adds or
 changes against the last synced commit (every file, where there is none)
@@ -239,7 +242,8 @@ with its id and its change: added, removed, reworded, or roles.`, path.Join(conf
 			path.Join(config.StudioBlueprintsDir, config.StudioSpecsIndexFile),
 			path.Join(config.StudioTracksDir, config.StudioPlanFile), config.StudioSubagentsDir,
 			config.StudioRulesFile, config.StudioRuleRolesFile, strings.Join(templates.Roles, ", "),
-			config.StudioHandbookFile, config.StudioHandbookDir+"/",
+			config.StudioOldCriteriaDir, config.StudioCriteriaDir,
+			config.StudioHandbookFile, config.StudioHandbookDir+"/", config.StudioRulesFile, config.StudioRuleRolesFile,
 			config.StudioRulesFile, studioindex.MaxName, config.StudioRuleRolesFile, config.StudioRuleRolesFile, studioindex.MaxValueLines, config.StudioRulesDir,
 			path.Join(config.StudioBlueprintsDir, config.StudioRetiredFile), config.StudioRulesFile,
 			config.StudioRulesDir+"/", config.StudioBlueprintsDir+"/", config.StudioDecisionsDir+"/", specsDir+"/", config.StudioTracksDir+"/", vcs.MaxFolderEntries,
@@ -332,10 +336,10 @@ with its id and its change: added, removed, reworded, or roles.`, path.Join(conf
 				}
 				return limits.budgets, limits.err
 			}
-			// saasy's own rules' IDs, which no rule of the handbook takes, as
+			// saasy's own rules' IDs, which no rule of the project's takes, as
 			// this binary holds them: its safety rules', its default rules',
-			// and the ones an older saasy had. The project's rules are held to
-			// saasy's prefix alone, which every one of those has.
+			// and the ones an older saasy had, which may lack the prefix the
+			// others open with.
 			builtinRules, err := readBuiltinRules()
 			if err != nil {
 				return fmt.Errorf("saasy's own rules' IDs could not be read from the texts this saasy carries, so the sync stopped before writing any index: %w", err)
@@ -344,9 +348,8 @@ with its id and its change: added, removed, reworded, or roles.`, path.Join(conf
 			// limits': a check's problem refuses the sync, the research's
 			// warns, and so does the list of commit hashes and pull request
 			// numbers, which refuses nothing.
-			handbook := studioindex.Handbook(dir, builtinRules)
-			checkedRules := studioindex.Rules(dir, handbook)
-			built := []studioindex.Result{studioindex.Decisions(dir, syncedIDs), studioindex.Tracks(dir, tracksAt), handbook, checkedRules,
+			checkedRules := studioindex.Rules(dir, builtinRules)
+			built := []studioindex.Result{studioindex.Decisions(dir, syncedIDs), studioindex.Tracks(dir, tracksAt), studioindex.OldPlaces(dir), checkedRules,
 				studioindex.Specs(dir, form, specsAt), studioindex.Limits(dir, change, budgets), studioindex.Research(dir)}
 			checked, tracks := built[:6], built[1]
 			cited := studioindex.Citations(dir, change)
@@ -569,13 +572,12 @@ func printPull(w io.Writer, c cli.Palette, dir string, res vcs.PullResult) {
 // what refuses the sync before it writes or commits anything and what it
 // warns of: every problem of a checked folder's but a closed or dropped
 // track's folder waiting for its deletion, a statement whose test a backlog
-// ticket owes, a handbook with no Rules heading, and a plan or an ended list
-// of the last synced commit that does not read, and no problem of the
-// others'. A studio whose own folder cannot be opened is every builder's
-// problem, and is said once.
+// ticket owes, and a plan or an ended list of the last synced commit that
+// does not read, and no problem of the others'. A studio whose own folder
+// cannot be opened is every builder's problem, and is said once.
 func sortProblems(checked []studioindex.Result, others ...studioindex.Result) (refused, warned []studioindex.Problem) {
 	seen := map[studioindex.Problem]bool{}
-	warns := []studioindex.Kind{studioindex.WaitingDeletion, studioindex.TestOwed, studioindex.NoRulesSection, studioindex.SyncedUnread}
+	warns := []studioindex.Kind{studioindex.WaitingDeletion, studioindex.TestOwed, studioindex.SyncedUnread}
 	sort := func(results []studioindex.Result, checks bool) {
 		for _, r := range results {
 			for _, p := range r.Problems {
@@ -871,7 +873,7 @@ var afterCheck = func() {}
 var afterCommit, beforePush = func() {}, func() {}
 
 // readBuiltinRules reads saasy's own rules' IDs, which the sync holds the
-// handbook's rules to: charter.BuiltinRules, and a test's seam, to make the
+// project's rules to: charter.BuiltinRules, and a test's seam, to make the
 // read fail.
 var readBuiltinRules = charter.BuiltinRules
 
@@ -879,8 +881,9 @@ var readBuiltinRules = charter.BuiltinRules
 // checked: of each checked result, every file its check judges, staged,
 // read, or written by the sync (each decision and the decisions' index; each
 // track's track.md, the plan, the ended list, the board, and the tracks'
-// index; the handbook's one file or each of its parts; the project's rules
-// and their roles; each living spec, the retired codes' list, and the specs'
+// index; the handbook's one file or each of its parts, and any file that
+// came to stand in the criteria's old folder; the project's rules and their
+// roles; each living spec, the retired codes' list, and the specs'
 // index where the sync writes one; each file the size limits judged, whose
 // Folder is the studio's top, "."), its staged copy compared with the bytes
 // the check read or the sync wrote (studioindex.Result.Compare), each file

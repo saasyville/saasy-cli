@@ -53,11 +53,12 @@ func TestALinesHashesAndPullRequestNumbersAreFoundByTheirForms(t *testing.T) {
 }
 
 // The list reads the new layout's current text: blueprints/index.md, the
-// domain, each living spec, the criteria, the gotchas and their parts, the
-// tracks but a handoff, the skills, the workflows, and the subagents, a
-// Markdown file's text and code spans but never a link's address, a .toml or
-// any other file as plain lines; never the research, the results, a file the
-// sync writes, a copy a pull kept, an old spec, or a link. Each file holding
+// domain, each living spec, the gotchas and their parts, the tracks but a
+// handoff, the rules, the criteria, the skills, the workflows, and the
+// subagents, a Markdown file's text and code spans but never a link's
+// address, a .toml or any other file as plain lines; never the criteria's old
+// folder, the research, the results, a file the sync writes, a copy a pull
+// kept, an old spec, or a link. Each file holding
 // any is one problem with its two counts, which warns.
 func TestTheListReadsTheStudiosCurrentText(t *testing.T) {
 	studio := t.TempDir()
@@ -73,6 +74,8 @@ func TestTheListReadsTheStudiosCurrentText(t *testing.T) {
 		"blueprints/specs/retired.toml":        "# PR 12\n",
 		"blueprints/specs/nested/deeper.md":    cites,
 		"blueprints/criteria/tiers.md":         cites,
+		"criteria/tiers.md":                    cites,
+		"criteria/marks/levels.md":             cites,
 		"blueprints/gotchas.md":                cites,
 		"blueprints/gotchas/git.md":            cites,
 		"tracks/plan.toml":                     "[[stage]]\ntitle = \"After PR 12\"\n",
@@ -112,13 +115,14 @@ func TestTheListReadsTheStudiosCurrentText(t *testing.T) {
 		got = append(got, at{h.File, h.Line, h.Kind})
 	}
 	want := []at{
-		{"blueprints/criteria/tiers.md", 1, CitedHash}, {"blueprints/criteria/tiers.md", 1, CitedPullRequest},
 		{"blueprints/domain/glossary.md", 1, CitedHash},
 		{"blueprints/domain/layers/handbook.md", 1, CitedHash},
 		{"blueprints/gotchas.md", 1, CitedHash}, {"blueprints/gotchas.md", 1, CitedPullRequest},
 		{"blueprints/gotchas/git.md", 1, CitedHash}, {"blueprints/gotchas/git.md", 1, CitedPullRequest},
 		{"blueprints/index.md", 3, CitedHash}, {"blueprints/index.md", 3, CitedPullRequest},
 		{"blueprints/specs/runner.md", 6, CitedHash}, {"blueprints/specs/runner.md", 6, CitedPullRequest},
+		{"criteria/marks/levels.md", 1, CitedHash}, {"criteria/marks/levels.md", 1, CitedPullRequest},
+		{"criteria/tiers.md", 1, CitedHash}, {"criteria/tiers.md", 1, CitedPullRequest},
 		{"rules/project.md", 1, CitedHash},
 		{"rules/roles.toml", 1, CitedPullRequest},
 		{"skills/builder/x/SKILL.md", 1, CitedHash},

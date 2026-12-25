@@ -17,8 +17,8 @@ import (
 // alone; its version against the one charter.toml's [architect]
 // instructions_version records for the charter's own architect/AGENTS.md;
 // the notice written after saasy's rules where an update waits
-// (renderWorkspace); and the IDs saasy's own rules have or had, which no rule
-// of a studio's handbook may take.
+// (renderWorkspace); and the IDs saasy's own rules have or had, which a sync
+// lets no rule of the project's take.
 
 // keptProject is the project's name the built-in instructions' kept texts
 // are rendered for, and the one a change from one of them is shown at: a
@@ -34,13 +34,11 @@ func studioLayout() templates.Layout {
 		Index:      path.Join(config.StudioBlueprintsDir, config.StudioIndexFile),
 		Decisions:  config.StudioDecisionsDir,
 		Gotchas:    config.StudioGotchasFile,
-		Handbook:   config.StudioHandbookFile,
 		Glossary:   config.StudioGlossaryFile,
 		InBlueprints: templates.InBlueprints{
 			Domain:    inBlueprints(config.StudioDomainDir),
 			Specs:     config.StudioSpecsDir,
 			Decisions: inBlueprints(config.StudioDecisionsDir),
-			Criteria:  inBlueprints(config.StudioCriteriaDir),
 			Gotchas:   inBlueprints(config.StudioGotchasFile),
 		},
 		Tracks:         config.StudioTracksDir,
@@ -49,6 +47,10 @@ func studioLayout() templates.Layout {
 		Ended:          path.Join(config.StudioTracksDir, config.StudioEndedFile),
 		Track:          config.StudioTrackFile,
 		Handoff:        config.StudioHandoffFile,
+		Rules:          config.StudioRulesDir,
+		RulesFile:      config.StudioRulesFile,
+		RuleRoles:      config.StudioRuleRolesFile,
+		Criteria:       config.StudioCriteriaDir,
 		Research:       config.StudioResearchDir,
 		Results:        config.StudioResultsDir,
 		Skills:         config.StudioSkillsDir,
@@ -72,8 +74,8 @@ func BuiltinInstructions(project string) ([]byte, error) {
 }
 
 // BuiltinRules are the IDs saasy's own rules have or had: the safety rules'
-// and the default rules', each in its text's order, then those an older saasy
-// had. A studio's handbook takes none of them, an old one among them, since a
+// and the default rules', each in its text's order, then the old ones. A sync
+// refuses a rule of the project's that takes one, an old one too, since a
 // charter or a finding may still name a rule of saasy's by it.
 func BuiltinRules() ([]string, error) {
 	rules, err := templates.ReadRules()

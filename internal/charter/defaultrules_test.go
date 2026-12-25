@@ -404,6 +404,30 @@ func TestAnOldIDsMendIsOneThatChangesSomething(t *testing.T) {
 	}
 }
 
+// The two old IDs that were a project's rules before their words were saasy's
+// open with no saasy-. A charter that names either in off is taken: the ID
+// turns nothing off, and the warning names the rule that holds its words now.
+func TestAnOldIDThatWasAProjectsRuleIsTakenAndToldItsRule(t *testing.T) {
+	for id, now := range map[string]string{"what-it-reverses": "saasy-decisions", "the-codes-way": "saasy-the-codes-way"} {
+		c := parse(t, head+"[rules]\noff = [\""+id+"\"]\n")
+		if !slices.Equal(c.Rules.Off, []string{id}) {
+			t.Errorf("off = %q, want %s", c.Rules.Off, id)
+		}
+		rules, err := defaultRulesOf(c.Rules, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rules.Off) != 0 || !slices.Equal(rules.Old, []OldRule{{ID: id, Now: now}}) {
+			t.Errorf("%s turns off %q, and is told as %+v", id, rules.Off, rules.Old)
+		}
+		notes, warnings := rulesSaid(rules, ProjectRules{}, "")
+		if len(notes) != 0 || len(warnings) != 1 {
+			t.Fatalf("%s: %q, %q; want one warning", id, notes, warnings)
+		}
+		testutil.SaysEach(t, id, warnings[0], "names "+id, "a project's", "turns nothing off", "in "+now+" now")
+	}
+}
+
 // `charter status`, and `init`, `sync`, and `apply` through printWorkspace,
 // say in the same words each default rule turned off, each the charter's own
 // file holds, each of the project's own rules that file holds, each old ID in

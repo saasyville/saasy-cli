@@ -767,7 +767,7 @@ func TestTheTallyReadsTheReadersRowsAtTheirPathsInTheStudio(t *testing.T) {
 			t.Errorf("no sentence of the help holds all of %q:\n%s", together, cmd.Long)
 		}
 	}
-	if help := words(cmd.Long); !holds(help, "the tier criteria in the studio's blueprints/criteria/tiers.md", "never reads", "stay in results/reviewers/ and results/builders/.", "It changes no file") {
+	if help := words(cmd.Long); !holds(help, "the tier criteria in the studio's criteria/tiers.md", "never reads", "stay in results/reviewers/ and results/builders/.", "It changes no file") {
 		t.Errorf("the help names not the tier criteria's page or the rows' folders:\n%s", cmd.Long)
 	}
 }

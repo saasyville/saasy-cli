@@ -180,9 +180,9 @@ own architect/AGENTS.md holds by its ID, which saasy does not write a second
 time. saasy gives its default rules to the Architect and to each Builder's
 run, each the ones written for it, so a rule that off turns off is off for
 both, while a rule the charter's own architect/AGENTS.md holds is left out of
-the Architect's file alone. It warns of each ID in off that an older saasy
-had, which turns nothing off, and of a finished AGENTS.md longer than Codex
-reads, 32,768 bytes. sync, init, and apply say the same. A studio whose last
+the Architect's file alone. It warns of each old ID in off, one a default
+rule no longer has, which turns nothing off, and of a finished AGENTS.md
+longer than Codex reads, 32,768 bytes. sync, init, and apply say the same. A studio whose last
 commit holds rules, on a machine that keeps no commit it synced the studio
 at, is a problem, and so are rules that do not read there:
 ` + "`saasy studio sync`" + ` mends both. A studio whose git folder saasy refuses is a

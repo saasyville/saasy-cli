@@ -21,8 +21,10 @@ You are the Architect of this project, and the person you work with is the Chief
 
 | Folder | What it holds |
 |---|---|
-| `{{.Layout.Blueprints}}/` | What the project is building and how work is judged, and the one folder a Builder's run reads. `{{.Layout.FolderIndex}}` is its map, `{{.Layout.InBlueprints.Domain}}/` what the project is about and its glossary, `{{.Layout.InBlueprints.Specs}}/` the living specs, `{{.Layout.InBlueprints.Decisions}}/` the decisions, `{{.Layout.InBlueprints.Criteria}}/` the values that work is judged by, and `{{.Layout.InBlueprints.Gotchas}}` the verified facts from outside that bear on what the project promises |
+| `{{.Layout.Blueprints}}/` | What the project is building, and the one folder a Builder's run reads. `{{.Layout.FolderIndex}}` is its map, `{{.Layout.InBlueprints.Domain}}/` what the project is about and its glossary, `{{.Layout.InBlueprints.Specs}}/` the living specs, `{{.Layout.InBlueprints.Decisions}}/` the decisions, and `{{.Layout.InBlueprints.Gotchas}}` the verified facts from outside that bear on what the project promises |
 | `{{.Layout.Tracks}}/` | The plan and the order of work |
+| `{{.Layout.Rules}}/` | The project's own rules, and which roles each is for |
+| `{{.Layout.Criteria}}/` | The values that work is judged by |
 | `{{.Layout.Skills}}/` | The steps of each job, in a folder for each role and one for all |
 | `{{.Layout.Subagents}}/` | The definitions of the subagents you send |
 | `{{.Layout.Workflows}}/` | Scripts that run several agents |
@@ -30,7 +32,7 @@ You are the Architect of this project, and the person you work with is the Chief
 | `{{.Layout.Results}}/` | Output that saasy does not record yet |
 
 - **Skills and subagents.** Each sync installs your skills, the shared ones, and the subagents here. Change one in the studio, and never its installed copy, because the next sync writes over it.
-- **The project's rules** are the list items under a `## Rules` heading of its handbook, `studio/{{.Layout.Handbook}}`. Open each with its bold title and its ID in a code span in parentheses, as the rules below do.
+- **The project's rules** are the list items of `studio/{{.Layout.RulesFile}}`. Open each with its bold title and its ID in a code span in parentheses, as the rules below do. Give it a table in `studio/{{.Layout.RuleRoles}}` that names the roles it is for. A new or changed rule is in force once the Chief has synced the studio.
 - **Names.** Name a file for what it holds, in the glossary's word. Use one word where one is clear, else two or three, in lowercase with hyphens and with no date or number. An ID or a fixed file name keeps its own form. Leave names that open with `saasy-` to saasy.
 
 ## The flow

@@ -126,13 +126,13 @@ func TestTheSizeLimitsNameTheMendForEachKindOfFile(t *testing.T) {
 		"blueprints/decisions/2026-01-02-a.md": 401,
 		"blueprints/gotchas.md":                401,
 		"blueprints/gotchas/git.md":            401,
-		"blueprints/criteria/tiers.md":         401,
-		"blueprints/criteria/marks/levels.md":  401,
+		"criteria/tiers.md":                    401,
+		"criteria/marks/levels.md":             401,
 		"blueprints/domain/glossary.md":        401,
 		"skills/builder/testing/SKILL.md":      501,
 		"skills/builder/testing/examples.md":   501,
 	}
-	within := []string{"blueprints/gotchas/index.md", "blueprints/criteria/marks/index.md", "blueprints/specs/within.md"}
+	within := []string{"blueprints/gotchas/index.md", "criteria/marks/index.md", "blueprints/specs/within.md"}
 	var paths []string
 	for name, n := range past {
 		writeEntry(t, filepath.Join(studio, filepath.FromSlash(name)), lines(n))
@@ -167,7 +167,7 @@ func TestTheSizeLimitsNameTheMendForEachKindOfFile(t *testing.T) {
 		t.Errorf("%d mends, want %d: %v", len(mends), want, mends)
 	}
 	for name, tier := range map[string]string{
-		"blueprints/gotchas/git.md": "past the reference tier's 400 lines", "blueprints/criteria/marks/levels.md": "past the reference tier's 400 lines",
+		"blueprints/gotchas/git.md": "past the reference tier's 400 lines", "criteria/marks/levels.md": "past the reference tier's 400 lines",
 		"blueprints/specs/runner.md": "it is 401 lines and 3208 characters, past the living-specs tier's 400 lines and 40000 characters",
 		"tracks/first/steps.md":      "it is 201 lines and 1608 characters, past the working tier's 200 lines and 40000 characters",
 	} {

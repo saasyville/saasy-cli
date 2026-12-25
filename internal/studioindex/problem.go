@@ -43,9 +43,8 @@ const (
 	UnknownField Kind = "unknown-field"
 	// MissingField is a field the format requires, missing or empty: a
 	// living spec's field or level-two heading, a retired entry's part, or a
-	// spec change item's sub-item or the text after its label; a rule's ID,
-	// under a handbook file's Rules heading or among the project's rules; or
-	// the ID or the roles of a rule's table.
+	// spec change item's sub-item or the text after its label; the ID of one
+	// of the project's rules; or the ID or the roles of a rule's table.
 	MissingField Kind = "missing-field"
 	// UnknownValue is a value outside the ones its field takes: a status, an
 	// ending, yes or no, a date that is no real day or no date alone, a
@@ -57,16 +56,15 @@ const (
 	// living spec whose first heading is no title, of level one.
 	NoHeading Kind = "no-heading"
 	// NameTaken is an ID another one has: a decision's short name another
-	// decision's, an ended entry's a live track's, or a rule's one of saasy's
-	// own rules' or in their form, opening with their prefix; or a living
-	// spec's code another spec's, the examples', or a retired one.
+	// decision's, an ended entry's a live track's, or a rule's one that a rule
+	// of saasy's own has or had, or in their form, opening with their prefix;
+	// or a living spec's code another spec's, the examples', or a retired one.
 	NameTaken Kind = "name-taken"
 	// Twice is one thing given twice: a track placed twice in the plan, or
-	// an ID in two ended entries or on two rules, the handbook's and the
-	// project's taken together; a rule's table, or a role in one; a living
-	// spec's heading or a statement's ID, in one spec or across the studio, or
-	// a code in the retired codes' list; or a spec change's ID or an item's
-	// sub-item.
+	// an ID in two ended entries or on two rules; a rule's table, or a role in
+	// one; a living spec's heading or a statement's ID, in one spec or across
+	// the studio, or a code in the retired codes' list; or a spec change's ID
+	// or an item's sub-item.
 	Twice Kind = "twice"
 	// NamesItself is a decision whose revises, or a track whose depends-on,
 	// names its own ID.
@@ -93,13 +91,13 @@ const (
 	SyncedUnread Kind = "synced-unread"
 	// Shape is a file laid out otherwise than its format: a plan or an ended
 	// list that does not read as its TOML, a plan holding releases and
-	// stages at its top at once, a rule item's opening, a handbook kept as
-	// one file and as parts at once; a living spec's level-two heading none
-	// of the template's or out of its order, a block out of place before
-	// it, a retired codes' list that does not read as its TOML, a folder of
-	// the specs' folder no S-number names; a spec change that is no list; a
-	// project's rule that no longer reads as its one item once it is apart
-	// from its file; or the rules' roles that do not read as their TOML.
+	// stages at its top at once, a rule item's opening; a living spec's
+	// level-two heading none of the template's or out of its order, a block
+	// out of place before it, a retired codes' list that does not read as its
+	// TOML, a folder of the specs' folder no S-number names; a spec change
+	// that is no list; a project's rule that no longer reads as its one item
+	// once it is apart from its file; or the rules' roles that do not read as
+	// their TOML.
 	Shape Kind = "shape"
 	// PlacesNothing is a placement in the plan naming no track's folder.
 	PlacesNothing Kind = "places-nothing"
@@ -164,10 +162,10 @@ const (
 	// TestOwed is a statement whose Test: line names the backlog ticket that
 	// adds its test, which the sync warns of.
 	TestOwed Kind = "test-owed"
-	// NoRulesSection is a handbook none of whose files holds a Rules
-	// heading, so that no list item of it is held to need an ID, which the
-	// sync warns of.
-	NoRulesSection Kind = "no-rules-section"
+	// OldPlace is something still kept where the studio's layout no longer has
+	// it: files in the criteria's old folder, or the heading the project's
+	// rules once stood under in the handbook.
+	OldPlace Kind = "old-place"
 	// NoRoles is a rule of the project's with no table in the roles' file, so
 	// that no role is given it.
 	NoRoles Kind = "no-roles"

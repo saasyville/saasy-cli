@@ -15,15 +15,16 @@ import (
 // saasy's own rules, none of them a project may override: SafetyFile, the
 // safety rules, which nothing turns off; DefaultRulesFile, the default rules,
 // each of which a charter may turn off by its ID; and RolesFile, which says
-// which role is given which rule and the IDs an older saasy had. The two texts
-// hold the rules' words, and RolesFile holds none.
+// which role is given which rule and each one's old IDs. The two texts hold
+// the rules' words, and RolesFile holds none.
 const (
 	SafetyFile       = "rules/safety.md.tmpl"
 	DefaultRulesFile = "rules/defaults.md.tmpl"
 	RolesFile        = "rules/roles.toml"
 )
 
-// RulePrefix opens the ID of each of saasy's own rules, and no project's.
+// RulePrefix opens the ID of each of saasy's own rules, and no project's. An
+// old ID that a project's rule had before its words were saasy's lacks it.
 const RulePrefix = "saasy-"
 
 // The roles a rule is written for, as RolesFile names them (config's
@@ -39,8 +40,8 @@ const (
 var Roles = []string{RoleBuilder, RoleArchitect, RoleInspector}
 
 // Rule is one of saasy's own rules, as its table of RolesFile gives it: its
-// ID, the roles it is written for, and the IDs an older saasy had for words it
-// holds now.
+// ID, the roles it is written for, and the IDs that words it holds now once
+// had, in an older saasy or among a project's own rules.
 type Rule struct {
 	ID    string   `toml:"id"`
 	Roles []string `toml:"roles"`
@@ -160,8 +161,8 @@ const (
 	SafetyRule
 	// DefaultRule is a default rule's.
 	DefaultRule
-	// OldDefaultRule is one an older saasy had for a default rule: another
-	// default rule holds its words now, or none does.
+	// OldDefaultRule is an old one: a default rule holds its words now, or
+	// none does.
 	OldDefaultRule
 )
 
