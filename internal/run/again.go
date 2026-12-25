@@ -163,6 +163,33 @@ func blockedRefused(prev *ticket.RunRecord, id string) string {
 	return ""
 }
 
+// OthersGate says a person's two ways on for ticket t where the commit that
+// the run of rec verified is not judged again, since the run was its
+// Builder's and t is another's now: t addressed back to the run's Builder and
+// a gate-again, on machine where the reader is at another ("" for the one
+// they are at), which judges the commit as it stands; or a ready, whose next
+// run is t's own Builder's and starts from what rec says origin holds: the
+// branch with the commit where it was pushed, the branch without it where
+// the run was a round that did not push, and nothing where no run did, the
+// commit then staying in the first Builder's clone alone. The daemon's
+// comments and GateAgain's refusal both say it, so that whichever a person
+// reads names the way that keeps the commit.
+func OthersGate(t *ticket.Ticket, rec *ticket.RunRecord, machine string) string {
+	on, first, now := "", printable(rec.Builder), printable(t.To)
+	if machine != "" {
+		on = " on " + printable(machine)
+	}
+	stays := fmt.Sprintf("commit %s staying in builder %s's clone alone", shortCommit(rec.VerifiedCommit), first)
+	next := "starts anew, since the branch is not at origin, " + stays
+	switch {
+	case rec.Pushed:
+		next = fmt.Sprintf("goes on with the ticket's branch, commit %s on it, where origin still holds it", shortCommit(rec.VerifiedCommit))
+	case rec.ContinuedCommit != "":
+		next = "goes on with the ticket's branch as origin holds it, " + stays
+	}
+	return fmt.Sprintf("`saasy ticket update %s --to %s` and then `saasy run %s --gate-again`%s judge the commit as it stands; or `saasy ticket update %s --status ready` has a run of builder %s's, which %s", t.ID, first, t.ID, on, t.ID, now, next)
+}
+
 // runNamed is a run's ID as a refusal names it, a comment's text made
 // printable, or "no run" for none.
 func runNamed(id string) string {
@@ -451,6 +478,9 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	if entry.Conflict {
 		return res, &ticket.ErrConflict{ID: t.ID}
 	}
+	if err := d.pickedFor(t); err != nil {
+		return res, err
+	}
 	// Held to the same lookup and rule as a run's preflight, its override
 	// among them.
 	studio, err := ClaimStudio(ctx, d.Paths, studioRemote(d.Config, d.Project), ch)
@@ -599,7 +629,14 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	case prev.VerifiedCommit == "" || prev.Branch == "" || prev.BaseCommit == "":
 		return refuse("its last run, %s, verified no commit, so there is nothing to judge again. %s", prev.RunID, anew)
 	case prev.Builder != t.To:
-		return refuse("its last run, %s, was builder %s's, and the ticket is now %s's", prev.RunID, printable(prev.Builder), t.To)
+		// Its commit is judged for the login its session held, from that
+		// Builder's entry: a new session of the ticket's Builder goes on with
+		// the branch instead, or the ticket goes back to the run's.
+		again := ""
+		if !slices.Contains(d.sharing(t.To), prev.Builder) {
+			again = "; " + ticket.RegisterAgain(printable(prev.Builder)) + ", for the first way on"
+		}
+		return refuse("its last run, %s, was builder %s's, and the ticket is now %s's: a gate is judged again for the Builder whose run it was alone%s. %s", prev.RunID, printable(prev.Builder), t.To, again, OthersGate(t, prev, ""))
 	}
 	// The run whose session made the commit: the last run itself where it had
 	// a session, a round's among them, or the one it took up again.
@@ -702,6 +739,20 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 		Clone:    d.Paths.RunClone(d.Project, t.To, first.RunID),
 		Origin:   reach(host, hostRepo, func(c codehost.Credential) { secrets = holding(secrets, c) }),
 		Waiting:  func(line string) { d.say("run %s: %s", runID, redact(line, secrets)) },
+	}
+	// The run judged again is this Builder's own, and the branch it went on
+	// with may be one another Builder of the repository opened: that one name
+	// is taken over again, held to the charter as the run's round held it.
+	if other := takenOver(prev.Branch, t); other != "" {
+		opened, ticketed := vcs.TicketBranchBuilder(other, t.ID)
+		if !ticketed || !slices.Contains(d.sharing(t.To), opened) {
+			mend := anew
+			if ticketed {
+				mend = "The way on: " + ticket.RegisterAgain(printable(opened)) + "; else: " + anew
+			}
+			return refuse("its last run, %s, names the branch %s, which is neither builder %s's branch of the ticket nor that of another builder registered on its repository. %s", prev.RunID, printable(other), t.To, mend)
+		}
+		repo.TakesOver = other
 	}
 	var collected vcs.Collected
 	if round != nil {

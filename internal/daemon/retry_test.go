@@ -1160,7 +1160,7 @@ func TestTheDaemonRetriesAFailedRunOfItsChildTwiceAtMost(t *testing.T) {
 
 	got = start(runs[2], run.StagePush, true, true)
 	args, err := os.ReadFile(filepath.Join(record, "args-"+tk.ID))
-	if want := "run\n" + tk.ID + "\n--gate-again\n--unattended\n--project\np\n--root\n" + p.Root + "\n--json\n--secrets-fd\n3\n"; err != nil || string(args) != want {
+	if want := "run\n" + tk.ID + "\n--gate-again\n--unattended\n--project\np\n--root\n" + p.Root + "\n--picked-for\nb\n--json\n--secrets-fd\n3\n"; err != nil || string(args) != want {
 		t.Errorf("the gate-again's arguments:\n%s\nwant:\n%s", args, want)
 	}
 	if got.Status != ticket.StatusFailed || got.Retries != 2 || got.Comments[len(got.Comments)-1].Text != ticket.NoRetryComment || len(s.owedTickets()) != 0 {

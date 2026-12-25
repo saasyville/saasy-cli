@@ -841,7 +841,9 @@ func TestARoundsFetchedRefIsHeldToTheRunThatFetchedIt(t *testing.T) {
 
 // A new run's clone of the ticket, here under a new title, deletes the
 // continued ref another run of the ticket left, refused between its two
-// calls, under the old slug; another ticket's continued ref stays.
+// calls, under the old slug, and what another Builder of the repository left
+// of the ticket in the checkout they share, the ref it fetched and the commit
+// it verified; another ticket's continued ref stays, whichever Builder's.
 func TestANewRunsCloneClearsAContinuedRefAnotherRunLeft(t *testing.T) {
 	f := newFixture(t)
 	br, earlier := f.pushedRun(t, "the earlier run's work", trailer(fixtureTicket))
@@ -857,6 +859,11 @@ func TestANewRunsCloneClearsAContinuedRefAnotherRunLeft(t *testing.T) {
 	if len(ticketRefs(t, f.repo.Checkout, br.Name)) != 1 {
 		t.Fatalf("fixture: the checkout holds %v of the ticket's branch", ticketRefs(t, f.repo.Checkout, br.Name))
 	}
+	webs := "agent/web/" + fixtureTicket + "-a-title"
+	websOther := verifiedRef + "agent/web/" + otherTicket
+	for _, ref := range []string{continuedRef + "00000000-0000-4000-8000-000000000009/" + webs, incomingRef + webs, verifiedRef + webs, websOther} {
+		testutil.Git(t, f.repo.Checkout, "update-ref", ref, earlier)
+	}
 
 	f.nextRun(t)
 	base, err := f.repo.Base(t.Context())
@@ -870,8 +877,14 @@ func TestANewRunsCloneClearsAContinuedRefAnotherRunLeft(t *testing.T) {
 	if refs := ticketRefs(t, f.repo.Checkout, br.Name); len(refs) != 0 {
 		t.Errorf("after the ticket's next clone the checkout holds %v", refs)
 	}
+	if refs := ticketRefs(t, f.repo.Checkout, webs); len(refs) != 0 {
+		t.Errorf("after the ticket's next clone the checkout holds %v, another Builder's of the ticket", refs)
+	}
 	if !hasRef(f.repo.Checkout, another) {
 		t.Errorf("another ticket's continued ref %s is gone", another)
+	}
+	if !hasRef(f.repo.Checkout, websOther) {
+		t.Errorf("another Builder's verified ref of another ticket %s is gone", websOther)
 	}
 }
 

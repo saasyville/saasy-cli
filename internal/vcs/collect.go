@@ -188,7 +188,7 @@ func (r BuilderRepo) Collect(ctx context.Context, br Branch) (Collected, error) 
 	// The name and the ticket must agree: the trailer is checked against
 	// the ticket, the push goes to the name.
 	if !r.ownsFor(br.Name, br.Ticket) || !commitRe.MatchString(br.Base) || (br.From != "" && !commitRe.MatchString(br.From)) {
-		return Collected{}, fmt.Errorf("refusing to collect %+v: not a branch made by Branch for builder %q and that ticket", br, r.Builder)
+		return Collected{}, fmt.Errorf("refusing to collect %+v: not a branch made for builder %q and that ticket, among its %s", br, r.Builder, r.owned())
 	}
 	from, _ := br.start()
 	git := r.checkout(local)
@@ -442,7 +442,7 @@ func (r BuilderRepo) CollectFromOrigin(ctx context.Context, br Branch, tip strin
 		return Collected{}, err
 	}
 	if !r.ownsFor(br.Name, br.Ticket) || !commitRe.MatchString(br.Base) || !commitRe.MatchString(tip) || (br.From != "" && !commitRe.MatchString(br.From)) {
-		return Collected{}, fmt.Errorf("refusing to verify %+v at %q again: not a branch of builder %q and that ticket, with commit IDs", br, printable(tip, 80), r.Builder)
+		return Collected{}, fmt.Errorf("refusing to verify %+v at %q again: not a branch of builder %q and that ticket, among its %s, with commit IDs", br, printable(tip, 80), r.Builder, r.owned())
 	}
 	git := r.checkout(local)
 	if _, err := git.run(ctx, "update-ref", "-d", verifiedRef+br.Name); err != nil {
@@ -496,8 +496,9 @@ func (r BuilderRepo) CollectFromOrigin(ctx context.Context, br Branch, tip strin
 // Recollect returns, for a branch a run's record names, the Collected that
 // Collect returned for it when it verified the commit tip: for a later run
 // that judges the same commit again with no new session. Nothing of the
-// record is taken at its word: the branch must be this Builder's and the
-// ticket's, the commit must be the one the daemon checkout holds as verified
+// record is taken at its word: the branch must be the ticket's and this
+// Builder's, or the one it takes over (TakesOver), the commit must be the one
+// the daemon checkout holds as verified
 // for the branch, and it must be built on the base the record names, a commit
 // of origin's base branch (verified). The Builder's clone is not read.
 func (r BuilderRepo) Recollect(ctx context.Context, br Branch, tip string) (Collected, error) {
@@ -676,9 +677,12 @@ func (r BuilderRepo) TipsOf(ctx context.Context, run, branch string) (Tips, erro
 		return Tips{}, err
 	}
 	// Of either namespace: the sweep asks of a shadow's clone, by its record's
-	// branch, as of any run's.
-	if !runIDRe.MatchString(run) || !r.ownsIn(branchPrefix, branch) && !r.ownsIn(ShadowPrefix, branch) {
-		return Tips{}, fmt.Errorf("refusing to ask the clone of %q about %q: the first is not a run's ID, or the second not a branch of builder %s", printable(run, 80), printable(branch, 120), r.Builder)
+	// branch, as of any run's. A real run's branch may be another Builder's, one
+	// that run took over: the clone asked is still in this Builder's own folder,
+	// and a refusal here would keep it for good.
+	_, _, ticketed := branchParts(branch)
+	if !runIDRe.MatchString(run) || !ticketed && !r.ownsIn(ShadowPrefix, branch) {
+		return Tips{}, fmt.Errorf("refusing to ask the clone of %q about %q: the first is not a run's ID, or the second not a branch of builder %s's nor another builder's branch of a ticket", printable(run, 80), printable(branch, 120), r.Builder)
 	}
 	asked := r
 	asked.OwnGroup = true

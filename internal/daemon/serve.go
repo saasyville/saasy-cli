@@ -590,7 +590,7 @@ type server struct {
 	// tick's goroutine's alone.
 	standing     map[string]*standing
 	judgedOrder  []string
-	dropped      []*ticket.Ticket
+	dropped      []droppedGate
 	sayFails     int
 	problemSince map[string]time.Time
 	problemFound map[string]time.Time

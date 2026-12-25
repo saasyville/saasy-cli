@@ -1651,12 +1651,14 @@ const settled = "it is left alone until it is set done or failed by hand once it
 // A ticket's latest run, the one the poll acts on, is the run of saasy's last
 // comment on the ticket that carries a run, as Retry finds it, acted on only
 // while it is also the newest of the ticket's records in the run files by
-// started_at. Where the two disagree, or that record names no pull request, or
-// another Builder or project, the ticket is said once by its ID, with the
-// reason and the way out for it, and left alone: the host is asked nothing of
-// it over three polls. Where they agree, its pull request is asked at each. A
-// reason that changes is said again, and forgotten once the two agree; so is
-// one whose ticket left the watched statuses and came back.
+// started_at. Where the two disagree, or that record names no pull request,
+// another project, or a Builder that is neither the ticket's nor another the
+// charter registers on its repository, the ticket is said once by its ID, with
+// the reason and the way out for it, and left alone: the host is asked nothing
+// of it over three polls. Where they agree, under the ticket's Builder or
+// another on its repository, its pull request is asked at each. A reason that
+// changes is said again, and forgotten once the two agree; so is one whose
+// ticket left the watched statuses and came back.
 func TestATicketsLatestRunIsItsCommentsAndItsNewestRecord(t *testing.T) {
 	later := time.Now().Add(time.Hour)
 	for _, c := range []struct {
@@ -1689,6 +1691,14 @@ func TestATicketsLatestRunIsItsCommentsAndItsNewestRecord(t *testing.T) {
 		{"the latest record is another Builder's", func(w *pollWorld, _ *ticket.Ticket) {
 			w.edit(pollRunA, func(r *ticket.RunRecord) { r.Builder = "c" })
 		}, "its latest run " + pollRunA + " is recorded for another builder than the ticket's, b"},
+		{"the latest record is a Builder's of another repository", func(w *pollWorld, _ *ticket.Ticket) {
+			w.shared(nil)
+			w.edit(pollRunA, func(r *ticket.RunRecord) { r.Builder = "ops" })
+		}, "its latest run " + pollRunA + " is recorded for another builder than the ticket's, b"},
+		{"the latest record is another Builder's of the repository", func(w *pollWorld, _ *ticket.Ticket) {
+			w.shared(nil)
+			w.edit(pollRunA, func(r *ticket.RunRecord) { r.Builder = "c" })
+		}, ""},
 		{"the latest record is another project's", func(w *pollWorld, _ *ticket.Ticket) {
 			w.edit(pollRunA, func(r *ticket.RunRecord) { r.Project = "q" })
 		}, "its latest run " + pollRunA + " is recorded for another project than p"},

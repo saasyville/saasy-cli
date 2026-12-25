@@ -90,8 +90,10 @@ func (s *server) endRecord(c *child, runID string) *ticket.RunRecord {
 // retries as the run, below the bound (ticket.Service.Retry), the ticket
 // going back for again where returnTo says; for gate again the daemon owes
 // the ticket a gate-again run, started at the first tick with room
-// (startOwed); for again from the branch it moves the ticket back the same
-// way with no retry counted (fromBranch). A ticket that a person or another
+// (startOwed), and only while the ticket is addressed to the Builder whose
+// run it judges, any other's being owed none and told both ways on
+// (notJudgedAgain); for again from the branch it moves the ticket back the
+// same way with no retry counted (fromBranch). A ticket that a person or another
 // run took up since the run failed is refused there, said, and left as it
 // is; so is any other write refused before anything was written
 // (ticket.RefusedError), said as a refusal and not as a write that failed,
@@ -155,14 +157,23 @@ func (s *server) retry(id, builder, runID string, rec *ticket.RunRecord) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), retryTimeout)
 	defer cancel()
-	to := ""
-	if j.verdict == verdictAgain {
-		to = returnTo(rec)
+	own := s.svc.As(config.ActorSaasy, runID)
+	var t *ticket.Ticket
+	var retried bool
+	var err error
+	to := returnTo(rec)
+	if j.verdict == verdictGateAgain {
+		t, retried, err = own.RetryGate(ctx, id, rec.Failure.Stage, rec.Failure.Reason, rec.Builder, func(t *ticket.Ticket) string {
+			return s.o.Secrets.Redact(fmt.Sprintf("no retry after run %s failed at %s: %s. %s", runID, rec.Failure.Stage, rec.Failure.Reason, s.notJudgedAgain(t, rec)))
+		})
+	} else {
+		t, retried, err = own.Retry(ctx, id, rec.Failure.Stage, rec.Failure.Reason, to)
 	}
-	t, retried, err := s.svc.As(config.ActorSaasy, runID).Retry(ctx, id, rec.Failure.Stage, rec.Failure.Reason, to)
 	switch {
 	case err != nil:
 		s.retryError(err, attrs)
+	case !retried && j.verdict == verdictGateAgain && t.To != rec.Builder:
+		s.log.Info("run failed; its verified commit is not judged again, the ticket being another Builder's now, so no retry is spent, and the ticket waits for the Chief", append(attrs, "now", t.To)...)
 	case !retried:
 		s.log.Warn(ticket.NoRetryComment, attrs...)
 	case j.verdict == verdictGateAgain:
@@ -171,6 +182,16 @@ func (s *server) retry(id, builder, runID string, rec *ticket.RunRecord) {
 	default:
 		s.log.Info("run failed; the ticket is returned to "+to+" for another run", append(attrs, "retries", t.Retries)...)
 	}
+}
+
+// notJudgedAgain says of ticket t, addressed to another Builder than the one
+// whose run rec is, that the commit the run verified is not judged again,
+// why, and both ways on (run.OthersGate): a gate-again judges a commit for
+// the login its session held, the run's Builder's, and is refused for any
+// other, so none is owed and none is promised.
+func (s *server) notJudgedAgain(t *ticket.Ticket, rec *ticket.RunRecord) string {
+	return fmt.Sprintf("Commit %s, which run %s verified, is not judged again: the run was builder %s's, and the ticket is builder %s's now. %s",
+		shortID(rec.VerifiedCommit), rec.RunID, printableBuilder(rec.Builder), printableBuilder(t.To), run.OthersGate(t, rec, s.svc.Machine))
 }
 
 // returnTo is the status a run judged again, or again from the branch,
@@ -287,7 +308,9 @@ func gateAgainTakes(rec *ticket.RunRecord) bool {
 // limit, the allowance, or the charter mended where a check is marked the
 // Chief's; or the ready, which sends the work back for a round on the branch
 // with the gate's report. No mended base is named: the gate's settings are
-// read at the record's own base commit, which a gate-again keeps. Written
+// read at the record's own base commit, which a gate-again keeps. A ticket
+// that is another Builder's by the write is told the ways on that hold for
+// it, the address back before the gate-again (run.OthersGate). Written
 // once, as saasy with the run, bounded as a retry is, only where the ticket
 // still stands failed with the judged run its latest
 // (ticket.Service.JudgedComment); no retry is counted.
@@ -315,9 +338,11 @@ func (s *server) wayOn(id, runID string, rec *ticket.RunRecord, j judgement, att
 	case rec.Pushed:
 		ways = fmt.Sprintf("`saasy run %s --gate-again`%s judges it, at origin already, and opens its pull request, with no new session", id, on)
 	}
+	mended := ""
 	if len(marked) > 0 {
-		ways = "once the limit, the allowance, or the charter is mended, " + ways
+		mended = "once the limit, the allowance, or the charter is mended, "
 	}
+	ways = mended + ways
 	why := j.why
 	var named []string
 	if len(marked) > 0 {
@@ -329,7 +354,12 @@ func (s *server) wayOn(id, runID string, rec *ticket.RunRecord, j judgement, att
 	if len(named) > 0 {
 		why += " (" + strings.Join(named, "; ") + ")"
 	}
-	text := s.o.Secrets.Redact(fmt.Sprintf("no retry after run %s failed at %s: %s. Its commit %s is verified and waits for a person's word: %s", runID, rec.Failure.Stage, why, shortID(rec.VerifiedCommit), ways))
+	text := func(t *ticket.Ticket) string {
+		if t.To != rec.Builder {
+			ways = fmt.Sprintf("%sthe run was builder %s's, and the ticket is builder %s's now, so %s", mended, printableBuilder(rec.Builder), printableBuilder(t.To), run.OthersGate(t, rec, rec.Machine))
+		}
+		return s.o.Secrets.Redact(fmt.Sprintf("no retry after run %s failed at %s: %s. Its commit %s is verified and waits for a person's word: %s", runID, rec.Failure.Stage, why, shortID(rec.VerifiedCommit), ways))
+	}
 	if _, err := s.svc.As(config.ActorSaasy, runID).JudgedComment(ctx, id, text); err != nil {
 		s.unsaid(err, "the ticket does not say that its verified commit waits for a person's word; it waits for the Chief all the same", attrs)
 	}
@@ -367,13 +397,22 @@ func shortID(commit string) string {
 // ways are named, since that machine's own record of the run may have ended
 // blocked, its records write lost, and its gate-again then takes it up only
 // where the run ended at a cap it takes up (run.CapEnds), with its commit
-// verified and pushed, and refuses any other blocked end. Written as saasy
+// verified and pushed, and refuses any other blocked end. For a ticket that is
+// another Builder's by the write none is said to be owed: the address back is
+// named before the gate-again (run.OthersGate). Written as saasy
 // with the run, bounded as a retry is, only where the ticket still stands
 // failed with the judged run its latest (ticket.Service.JudgedComment).
 func (s *server) owedElsewhere(id, runID string, rec *ticket.RunRecord, attrs []any) {
 	ctx, cancel := context.WithTimeout(context.Background(), retryTimeout)
 	defer cancel()
-	text := s.o.Secrets.Redact(fmt.Sprintf("no retry after run %s failed at %s: %s (a gate-again is owed on %s, whose clone holds the verified commit: `saasy run %s --gate-again` there; where %s's own record of the run ended blocked, its gate-again takes it up only where the run ended %s, with its commit verified and pushed, and refuses any other blocked end, and `saasy ticket update %s --status ready` returns the ticket)", runID, rec.Failure.Stage, rec.Failure.Reason, rec.Machine, id, rec.Machine, run.CapEnds(), id))
+	blocked := fmt.Sprintf("where %s's own record of the run ended blocked, its gate-again takes it up only where the run ended %s, with its commit verified and pushed, and refuses any other blocked end", rec.Machine, run.CapEnds())
+	text := func(t *ticket.Ticket) string {
+		ways := fmt.Sprintf("a gate-again is owed on %s, whose clone holds the verified commit: `saasy run %s --gate-again` there; %s, and `saasy ticket update %s --status ready` returns the ticket", rec.Machine, id, blocked, id)
+		if t.To != rec.Builder {
+			ways = fmt.Sprintf("the verified commit is in %s's clone, and is not judged again while the ticket is builder %s's, the run having been builder %s's: %s; %s", rec.Machine, printableBuilder(t.To), printableBuilder(rec.Builder), run.OthersGate(t, rec, rec.Machine), blocked)
+		}
+		return s.o.Secrets.Redact(fmt.Sprintf("no retry after run %s failed at %s: %s (%s)", runID, rec.Failure.Stage, rec.Failure.Reason, ways))
+	}
 	if _, err := s.svc.As(config.ActorSaasy, runID).JudgedComment(ctx, id, text); err != nil {
 		s.unsaid(err, "the ticket does not say that a gate-again is owed on the run's machine; it waits for the Chief all the same", append(attrs, "machine", rec.Machine))
 		return

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
@@ -121,14 +122,20 @@ const (
 	keptPR       = "https://github.com/org/api/pull/7"
 )
 
-// The branch is continued where origin holds one branch of the ticket, its own
-// Builder's, the one its latest record names, at the commit that record says
-// is there: its verified_commit where it says pushed, and else its
-// continued_commit. Every other way is refused as a person's work.
+// The branch is continued where origin holds one branch of the ticket, the one
+// its latest record names, at the commit that record says is there: its
+// verified_commit where it says pushed, and else its continued_commit; the
+// record's Builder and the one the branch is named for each the ticket's, api
+// here, or another on its repository, web. Every other way is refused as a
+// person's work, naming what it held.
 func TestTheBranchIsContinuedWhereTheLatestRecordSaysItIs(t *testing.T) {
 	t.Parallel()
 	tk := task("api", "Do it.")
 	branch := "agent/api/" + tk.ID + "-add-a-thing"
+	webs := "agent/web/" + tk.ID + "-add-a-thing"
+	by := func(builder, branch string) func(*ticket.RunRecord) {
+		return func(r *ticket.RunRecord) { r.Builder, r.Branch = builder, branch }
+	}
 	record := func(change func(r *ticket.RunRecord)) *ticket.RunRecord {
 		r := &ticket.RunRecord{RunID: boundRun, Ticket: tk.ID, BuilderPart: ticket.BuilderPart{Builder: "api", Branch: branch, BaseCommit: strings.Repeat("b", 40), VerifiedCommit: atOrigin, Pushed: true, ContinuedCommit: continued}}
 		change(r)
@@ -148,17 +155,60 @@ func TestTheBranchIsContinuedWhereTheLatestRecordSaysItIs(t *testing.T) {
 		{"origin one commit past", map[string]string{branch: pastIt}, record(func(*ticket.RunRecord) {}), "origin holds " + branch + " at eeeeeeeeee"},
 		{"not pushed and no continued commit", map[string]string{branch: atOrigin}, record(func(r *ticket.RunRecord) { r.Pushed, r.ContinuedCommit = false, "" }), "does not say pushed and names no continued_commit"},
 		{"another branch named by the record", map[string]string{branch: atOrigin}, record(func(r *ticket.RunRecord) { r.Branch = "agent/api/" + tk.ID + "-an-earlier-title" }), "names the branch agent/api/" + tk.ID + "-an-earlier-title"},
-		{"another Builder's branch", map[string]string{"agent/web/" + tk.ID: atOrigin}, record(func(r *ticket.RunRecord) { r.Branch = "agent/web/" + tk.ID }), "which is not builder api's; a branch at origin"},
+		{"another Builder's branch, whose run was the last", map[string]string{webs: atOrigin}, record(by("web", webs)), atOrigin},
+		{"another Builder's branch, not pushed", map[string]string{webs: continued}, record(func(r *ticket.RunRecord) { by("web", webs)(r); r.Pushed = false }), continued},
+		{"another Builder's branch after a run of the ticket's own", map[string]string{webs: atOrigin}, record(by("api", webs)), atOrigin},
+		{"its own branch after another Builder's run", map[string]string{branch: atOrigin}, record(by("web", branch)), atOrigin},
+		{"another Builder's branch the record does not name", map[string]string{webs: atOrigin}, record(func(*ticket.RunRecord) {}), "origin holds " + webs + ", and the ticket's latest run, " + boundRun + ", names the branch " + branch},
+		{"another Builder's branch at another commit", map[string]string{webs: pastIt}, record(by("web", webs)), "origin holds " + webs + " at eeeeeeeeee"},
+		{"the branch of a Builder not on the repository", map[string]string{"agent/ops/" + tk.ID: atOrigin}, record(by("api", "agent/ops/"+tk.ID)), "origin holds the ticket's branch as agent/ops/" + tk.ID + ", which is neither builder api's nor that of another builder registered on its repository"},
+		{"a record of a Builder not on the repository", map[string]string{branch: atOrigin}, record(by("ops", branch)), "is recorded for builder ops, which is neither this ticket's, api, nor another registered on its repository"},
+		{"a branch of another ticket", map[string]string{"agent/web/ex-0000000": atOrigin}, record(by("web", "agent/web/ex-0000000")), "origin holds the ticket's branch as agent/web/ex-0000000, which is neither"},
+		{"a shadow's branch", map[string]string{"shadow/web/" + tk.ID: atOrigin}, record(by("web", "shadow/web/"+tk.ID)), "origin holds the ticket's branch as shadow/web/" + tk.ID + ", which is neither"},
+		{"a shadow's record", map[string]string{webs: atOrigin}, record(func(r *ticket.RunRecord) { by("web", webs)(r); r.Attempt = ticket.AttemptShadow }), "is a shadow of builder web's"},
 		{"two branches", map[string]string{branch: atOrigin, "agent/api/" + tk.ID: atOrigin}, record(func(*ticket.RunRecord) {}), "origin holds 2 branches of ticket " + tk.ID},
+		{"two branches, of two Builders", map[string]string{branch: atOrigin, webs: atOrigin}, record(by("web", webs)), "origin holds 2 branches of ticket " + tk.ID + " (" + branch + ", " + webs + ")"},
 		{"no base", map[string]string{branch: atOrigin}, record(func(r *ticket.RunRecord) { r.BaseCommit = "" }), "names no base commit"},
 		{"a record of another ticket", map[string]string{branch: atOrigin}, record(func(r *ticket.RunRecord) { r.Ticket = "ex-0000000" }), "is recorded for ticket ex-0000000"},
 	} {
-		name, commit, err := continuedAt(c.on, tk, c.rec)
+		name, commit, err := continuedAt(c.on, tk, c.rec, []string{"api", "web"})
 		switch {
-		case len(c.want) == 40 && (err != nil || name != branch || commit != c.want):
+		case len(c.want) == 40 && (err != nil || c.on[name] == "" || name != c.rec.Branch || commit != c.want):
 			t.Errorf("%s: %q at %q, %v; want it continued at %s", c.name, name, commit, err, c.want[:10])
 		case len(c.want) != 40 && (err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "is a person's work")):
 			t.Errorf("%s: %q at %q, %v; want a refusal holding %q", c.name, name, commit, err, c.want)
+		}
+	}
+}
+
+// Where the latest record, or the ticket's branch at origin, is of a Builder
+// that the charter registers on the repository no longer, the refusal says
+// first to register it there again, which makes the true record and the true
+// branch hold as they are, and only then what a person's work asks. A branch
+// that is not the ticket's at all is told no such thing.
+func TestARefusalOverABuilderNoLongerRegisteredSaysToRegisterItFirst(t *testing.T) {
+	t.Parallel()
+	tk := task("api", "Do it.")
+	own, gones := "agent/api/"+tk.ID, "agent/gone/"+tk.ID
+	for _, c := range []struct {
+		name, builder, branch string
+		registers             bool
+	}{
+		{"its run", "gone", own, true},
+		{"its branch", "api", gones, true},
+		{"its run and its branch", "gone", gones, true},
+		{"another ticket's branch", "api", "agent/gone/ex-0000000", false},
+		{"a shadow's branch", "api", "shadow/gone/" + tk.ID, false},
+	} {
+		rec := &ticket.RunRecord{RunID: boundRun, Ticket: tk.ID, BuilderPart: ticket.BuilderPart{Builder: c.builder, Branch: c.branch, BaseCommit: strings.Repeat("b", 40), VerifiedCommit: atOrigin, Pushed: true}}
+		_, _, err := continuedAt(map[string]string{c.branch: atOrigin}, tk, rec, []string{"api", "web"})
+		if err == nil {
+			t.Errorf("%s: continued", c.name)
+			continue
+		}
+		first, work := strings.Index(err.Error(), ticket.RegisterAgain("gone")), strings.Index(err.Error(), "is a person's work")
+		if (first >= 0) != c.registers || work < 0 || first > work {
+			t.Errorf("%s: %v; want it to say to register the Builder again before a person's work: %v", c.name, err, c.registers)
 		}
 	}
 }
@@ -1553,31 +1603,130 @@ func TestASentBackRecordIsToldByItsOwnShape(t *testing.T) {
 	}
 }
 
-// The record a round's input is read from after a sent-back round is held to
-// the ticket and its Builder before the claim, and refused with unread's
-// words, no branch called a person's work for it.
+// apiAndWeb is a charter that registers api and web on one repository,
+// the one a round's pull request is held to, and ops on another.
+func apiAndWeb() *charter.Charter {
+	return &charter.Charter{Builders: config.Builders{
+		"api": {Remote: githubRemote}, "web": {Remote: githubRemote}, "ops": {Remote: "git@github.com:org/ops.git"},
+	}}
+}
+
+// The record a round's input is read from after a sent-back round is held
+// before the claim to the ticket and the Builders on its repository: that of
+// another of them, whose round the machine cut short after it, is read, and
+// one of another ticket, of a Builder on another repository or no longer
+// registered, or of a shadow is refused with unread's words, no branch called
+// a person's work for it.
 func TestTheInputsRecordIsHeldToTheTicket(t *testing.T) {
 	t.Parallel()
-	for name, change := range map[string]func(r *ticket.RunRecord){
-		"another ticket's":  func(r *ticket.RunRecord) { r.Ticket = "ex-0000000" },
-		"another builder's": func(r *ticket.RunRecord) { r.Builder = "web" },
+	for name, c := range map[string]struct {
+		change func(r *ticket.RunRecord)
+		want   string // "" where the round is built from it
+	}{
+		"another Builder's on the repository": {func(r *ticket.RunRecord) { r.Builder = "web" }, ""},
+		"another ticket's":                    {func(r *ticket.RunRecord) { r.Ticket = "ex-0000000" }, "is recorded for ticket ex-0000000 "},
+		"a Builder's of another repository":   {func(r *ticket.RunRecord) { r.Builder = "ops" }, "is recorded for builder ops, which is neither this ticket's, api, nor another registered on its repository"},
+		"a Builder's no longer registered":    {func(r *ticket.RunRecord) { r.Builder = "gone" }, "is recorded for builder gone, which is neither"},
+		"a shadow's": {func(r *ticket.RunRecord) {
+			r.Builder, r.Attempt, r.ShadowOf = "web", ticket.AttemptShadow, sentBackRun
+		}, "is a shadow of builder web's"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d, tk, sent := sentBackWorld(t, func(*ticket.RunRecord) {})
+			d.Charter = apiAndWeb()
 			input, err := d.Service.Store.ReadRun(boundRun)
 			if err != nil {
 				t.Fatal(err)
 			}
-			change(input)
+			c.change(input)
 			if err := d.Service.WriteRun(t.Context(), input); err != nil {
 				t.Fatal(err)
 			}
-			_, err = d.branchRound(t.Context(), tk, map[string]string{sent.Branch: atOrigin}, config.Builder{Remote: githubRemote}, config.Limits{}.WithDefaults(), &pullHost{}, "mayor", roundSecrets().Redact)
-			if err == nil || !strings.Contains(err.Error(), "which the round's input is built from, is recorded for ticket ") || !strings.Contains(err.Error(), "delete no branch of the ticket before then") || strings.Contains(err.Error(), "is a person's work") {
+			r, err := d.branchRound(t.Context(), tk, map[string]string{sent.Branch: atOrigin}, config.Builder{Remote: githubRemote}, config.Limits{}.WithDefaults(), &pullHost{}, "mayor", roundSecrets().Redact)
+			if c.want == "" {
+				if err != nil || r.continued.RunID != sentBackRun || r.input.RunID != boundRun {
+					t.Errorf("%s: %+v, %v", name, r, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "which the round's input is built from, "+c.want) || !strings.Contains(err.Error(), "delete no branch of the ticket before then") || strings.Contains(err.Error(), "is a person's work") {
 				t.Errorf("the input's record of %s: %v", name, err)
 			}
 		})
+	}
+}
+
+// After a settled record, the record it continued is read under whichever
+// Builder of the repository it names, whoever the ticket is addressed to: web
+// here wrote the settle on a run of api's, and the ticket goes on with web, or
+// back with api. One of a Builder on another repository is refused, and so is
+// the latest record of one.
+func TestTheRecordASettledOneContinuedIsReadUnderAnyBuilderOfTheRepository(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, to, latest, earlier, want string }{
+		{"gone on with by the second", "web", "web", "api", ""},
+		{"handed back to the first", "api", "web", "api", ""},
+		{"the run it continued a Builder's of another repository", "web", "web", "ops", "since whose start the round's input gives the Chief's and the Architect's comments, is recorded for builder ops"},
+		{"the settle a Builder's of another repository", "web", "ops", "api", "is recorded for builder ops, which is neither this ticket's, web, nor another registered on its repository"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d, svc, tk, rec := roundWorld(t)
+			d.Charter = apiAndWeb()
+			const settleRun = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e70"
+			base := ticket.RunRecord{RunID: settleRun, Ticket: tk.ID, BuilderPart: ticket.BuilderPart{Builder: c.latest}, RunEntry: claude, Attempt: ticket.AttemptRound, StartedAt: time.Now().Add(time.Minute)}
+			settled := settledRecord(base, &branchRound{continued: rec, branch: rec.Branch, commit: atOrigin, settled: &codehost.PullState{URL: keptPR, State: codehost.PullClosed}})
+			settled.Status, settled.Failure = ticket.StatusFailed, &ticket.RunFailure{Stage: StageReview, Reason: "the pull request was closed without merging"}
+			rec.Builder = c.earlier
+			for _, r := range []*ticket.RunRecord{rec, settled} {
+				if err := svc.WriteRun(t.Context(), r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := svc.As(config.ActorSaasy, settleRun).Comment(t.Context(), tk.ID, "Run failed at review."); err != nil {
+				t.Fatal(err)
+			}
+			read, err := svc.Update(t.Context(), tk.ID, "to "+c.to, func(x *ticket.Ticket) error { x.Status, x.To = ticket.StatusReady, c.to; return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.branchRound(t.Context(), read, map[string]string{rec.Branch: atOrigin}, config.Builder{Remote: githubRemote}, config.Limits{}.WithDefaults(), &pullHost{}, "mayor", roundSecrets().Redact)
+			switch {
+			case c.want == "" && (err != nil || got.continued.RunID != settleRun || got.earlier == nil || got.earlier.RunID != boundRun || got.branch != rec.Branch):
+				t.Errorf("%+v, %v; want the run the settle continued read", got, err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Errorf("%v; want a refusal holding %q", err, c.want)
+			}
+		})
+	}
+}
+
+// A ticket read again after its claim moved, or was approved, or its runs were
+// reset, is still the run's only while it is addressed to the Builder the run
+// was set up for: one addressed to another of the repository since is refused
+// before its claim, naming both, since that Builder's own run goes on with it.
+func TestATicketAddressedElsewhereSinceTheRunReadItIsNotClaimed(t *testing.T) {
+	t.Parallel()
+	d, svc, tk, rec := roundWorld(t)
+	d.Charter = apiAndWeb()
+	tk, err := svc.SetStatus(t.Context(), tk.ID, ticket.StatusReady)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, b, limits, redact := map[string]string{rec.Branch: atOrigin}, config.Builder{Remote: githubRemote}, config.Limits{}.WithDefaults(), roundSecrets().Redact
+	r, err := d.branchRound(t.Context(), tk, on, b, limits, &pullHost{}, "mayor", redact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.roundAgain(t.Context(), &tk, &r, on, b, limits, &pullHost{}, "mayor", redact); err != nil || tk.To != "api" {
+		t.Fatalf("read again as it was: %+v, %v", tk, err)
+	}
+	if _, err := svc.Update(t.Context(), tk.ID, "to web", func(x *ticket.Ticket) error { x.To = "web"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.roundAgain(t.Context(), &tk, &r, on, b, limits, &pullHost{}, "mayor", redact); err == nil || !strings.Contains(err.Error(), "is addressed to builder web now, and this run was set up for builder api") || tk.To != "api" {
+		t.Errorf("read again after it was addressed to web: %+v, %v", tk, err)
 	}
 }
 

@@ -86,41 +86,75 @@ func TestABranchNamesSlugIsCutAtFortyCharacters(t *testing.T) {
 	}
 }
 
+// takenOver is the branch of another Builder's that the rows below have the
+// repository take over: one exact name.
+const takenOver = "agent/web/ex-3f9a1c2-add-thing"
+
+// The repository owns its own Builder's ticket branches, and beside them the
+// one branch of another's it takes over, by its whole name: no other branch
+// of that Builder's, of the same ticket or of another, and none in a shadow's
+// namespace. A name to take over that is no ticket's branch adds nothing.
 func TestOwnsOnlyThisBuildersTicketBranches(t *testing.T) {
 	r := BuilderRepo{Builder: "api"}
-	for name, want := range map[string]bool{
-		"agent/api/ex-3f9a1c2-add-thing": true,
-		"agent/api/ex-3f9a1c2":           true,
-		"main":                           false,
-		"agent/web/ex-3f9a1c2":           false,
-		"agent/api/":                     false,
-		"agent/api/../../main":           false,
-		"agent/api/ex-3f9a1c2/extra":     false,
-		"refs/heads/agent/api/ex-3f9a1c": false,
+	over := BuilderRepo{Builder: "api", TakesOver: takenOver}
+	for name, want := range map[string]struct{ own, over bool }{
+		"agent/api/ex-3f9a1c2-add-thing": {true, true},
+		"agent/api/ex-3f9a1c2":           {true, true},
+		"main":                           {},
+		"agent/web/ex-3f9a1c2":           {},
+		takenOver:                        {false, true},
+		takenOver + "-again":             {},
+		"agent/web/ex-0000001-add-thing": {},
+		"agent/ops/ex-3f9a1c2-add-thing": {},
+		"shadow/web/ex-3f9a1c2":          {},
+		"agent/api/":                     {},
+		"agent/api/../../main":           {},
+		"agent/api/ex-3f9a1c2/extra":     {},
+		"refs/heads/agent/api/ex-3f9a1c": {},
 	} {
-		if got := r.owns(name); got != want {
-			t.Errorf("owns(%q) = %v, want %v", name, got, want)
+		if got := r.owns(name); got != want.own {
+			t.Errorf("owns(%q) = %v, want %v", name, got, want.own)
+		}
+		if got := over.owns(name); got != want.over {
+			t.Errorf("taking over %s, owns(%q) = %v, want %v", takenOver, name, got, want.over)
+		}
+	}
+	for _, r := range []BuilderRepo{
+		{Builder: "api", TakesOver: "main"},
+		{Builder: "api", TakesOver: "agent/web/"},
+		{Builder: "api", TakesOver: "shadow/web/ex-3f9a1c2"},
+		{Builder: "api", TakesOver: takenOver, Prefix: ShadowPrefix},
+	} {
+		if r.owns(r.TakesOver) {
+			t.Errorf("a repository of %s branches owns %q for being told to take it over", r.prefix(), r.TakesOver)
 		}
 	}
 }
 
 func TestOwnsForTiesABranchToItsTicket(t *testing.T) {
 	r := BuilderRepo{Builder: "api"}
+	over := BuilderRepo{Builder: "api", TakesOver: takenOver}
 	cases := []struct {
+		repo         BuilderRepo
 		name, ticket string
 		want         bool
 	}{
-		{"agent/api/ex-3f9a1c2-add-thing", "ex-3f9a1c2", true},
-		{"agent/api/ex-3f9a1c2", "ex-3f9a1c2", true},
-		{"agent/api/ex-3f9a1c2-add-thing", "ex-0000001", false},
-		{"agent/api/ex-3f9a1c2", "ex-3f9a1c", false},
-		{"agent/api/ex-3f9a1c2-add-thing", "ex-3f9a1c2-add", false},
-		{"agent/web/ex-3f9a1c2", "ex-3f9a1c2", false},
-		{"main", "ex-3f9a1c2", false},
+		{r, "agent/api/ex-3f9a1c2-add-thing", "ex-3f9a1c2", true},
+		{r, "agent/api/ex-3f9a1c2", "ex-3f9a1c2", true},
+		{r, "agent/api/ex-3f9a1c2-add-thing", "ex-0000001", false},
+		{r, "agent/api/ex-3f9a1c2", "ex-3f9a1c", false},
+		{r, "agent/api/ex-3f9a1c2-add-thing", "ex-3f9a1c2-add", false},
+		{r, "agent/web/ex-3f9a1c2", "ex-3f9a1c2", false},
+		{r, "main", "ex-3f9a1c2", false},
+		// The branch taken over is its own ticket's and no other's.
+		{over, takenOver, "ex-3f9a1c2", true},
+		{over, takenOver, "ex-0000001", false},
+		{over, takenOver, "ex-3f9a1c2-add", false},
+		{over, "agent/web/ex-3f9a1c2", "ex-3f9a1c2", false},
 	}
 	for _, c := range cases {
-		if got := r.ownsFor(c.name, c.ticket); got != c.want {
-			t.Errorf("ownsFor(%q, %q) = %v, want %v", c.name, c.ticket, got, c.want)
+		if got := c.repo.ownsFor(c.name, c.ticket); got != c.want {
+			t.Errorf("taking over %q, ownsFor(%q, %q) = %v, want %v", c.repo.TakesOver, c.name, c.ticket, got, c.want)
 		}
 	}
 }
@@ -154,13 +188,69 @@ func TestATicketsBranchIsHeldToItsBuilder(t *testing.T) {
 	}
 }
 
+// The Builder a ticket's branch is named for is read from the name whichever
+// Builder it is, and from no name that is not that ticket's branch: another
+// ticket's, a shadow's, and a ticket that is no ticket's ID name none.
+func TestATicketsBranchNamesTheBuilderThatOpenedIt(t *testing.T) {
+	for _, c := range []struct{ name, ticket, want string }{
+		{"agent/api/ex-3f9a1c2-add-thing", "ex-3f9a1c2", "api"},
+		{"agent/web/ex-3f9a1c2", "ex-3f9a1c2", "web"},
+		{"agent/web/ex-0000001", "ex-3f9a1c2", ""},
+		{"shadow/web/ex-3f9a1c2", "ex-3f9a1c2", ""},
+		{"agent/web/ex-3f9a1c2/extra", "ex-3f9a1c2", ""},
+		{"agent/Web/ex-3f9a1c2", "ex-3f9a1c2", ""},
+		{"agent/web/ex-3f9a1c2", "ex", ""},
+		{"main", "ex-3f9a1c2", ""},
+	} {
+		if got, ok := TicketBranchBuilder(c.name, c.ticket); got != c.want || ok != (c.want != "") {
+			t.Errorf("TicketBranchBuilder(%q, %q) = %q, %v; want %q", c.name, c.ticket, got, ok, c.want)
+		}
+	}
+}
+
 // Each of a round's two calls, FetchRound and ContinueAt, takes only a branch
 // the repository owns for the ticket, and a base and a commit that are commit
-// IDs, each refused before any git runs.
+// IDs, each refused before any git runs. A repository that takes over one
+// branch of another Builder's is refused that Builder's others, and the one it
+// takes over for another ticket, the same way, and a branch to take over that
+// is no other Builder's ticket branch, or one named to a shadow's repository,
+// refuses every call.
 func TestContinueAtHoldsTheNameAndTheCommitsWithNoGit(t *testing.T) {
 	r := fakeRepo(t)
 	observe = func(cmd *exec.Cmd) { t.Errorf("git ran: %q", cmd.Args) }
 	t.Cleanup(func() { observe = nil })
+	refused := func(r BuilderRepo, name, ticket, want string) {
+		t.Helper()
+		if got, err := r.FetchRound(t.Context(), ticket, name, fakeBase, fakeTip); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("taking over %q, FetchRound(%q, %q) = %+v, %v; want %q", r.TakesOver, ticket, name, got, err, want)
+		}
+		if got, err := r.ContinueAt(t.Context(), Branch{Name: name, Ticket: ticket, Base: fakeBase, From: fakeTip}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("taking over %q, ContinueAt(%q, %q) = %+v, %v; want %q", r.TakesOver, ticket, name, got, err, want)
+		}
+	}
+	over := r
+	over.TakesOver = takenOver
+	for _, c := range []struct{ name, ticket string }{
+		{"agent/web/ex-3f9a1c2", "ex-3f9a1c2"},
+		{"agent/web/ex-3f9a1c2-another-title", "ex-3f9a1c2"},
+		{takenOver, "ex-0000001"},
+		{"shadow/web/ex-3f9a1c2", "ex-3f9a1c2"},
+	} {
+		refused(over, c.name, c.ticket, "is not builder api's branch of ticket "+c.ticket)
+		refused(over, c.name, c.ticket, takenOver+", the one branch it takes over")
+	}
+	for takes, want := range map[string]string{
+		"main":                  "is not a ticket branch",
+		"shadow/web/ex-3f9a1c2": "is not a ticket branch",
+		"agent/web/":            "is not a ticket branch",
+		fakeBranch:              "is the builder's own",
+	} {
+		over.TakesOver = takes
+		refused(over, takes, "ex-3f9a1c2", want)
+	}
+	shadow := r
+	shadow.Prefix, shadow.TakesOver = ShadowPrefix, takenOver
+	refused(shadow, takenOver, "ex-3f9a1c2", "a shadow goes on under its own builder alone")
 	for _, c := range []struct{ name, ticket, base, commit, want string }{
 		{"agent/web/ex-3f9a1c2", "ex-3f9a1c2", fakeBase, fakeTip, "is not builder api's branch of ticket ex-3f9a1c2"},
 		{"agent/api/ex-0000001-the-title", "ex-3f9a1c2", fakeBase, fakeTip, "is not builder api's branch of ticket ex-3f9a1c2"},
@@ -177,6 +267,39 @@ func TestContinueAtHoldsTheNameAndTheCommitsWithNoGit(t *testing.T) {
 		round := Branch{Name: c.name, Ticket: c.ticket, Base: c.base, From: c.commit}
 		if got, err := r.ContinueAt(t.Context(), round); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("ContinueAt(%+v) = %+v, %v; want %q", round, got, err, c.want)
+		}
+	}
+}
+
+// Every call that refuses a branch by its name, before any git runs, says
+// which branches the repository's Builder holds, the one it takes over named
+// among them, so that the person who reads it sees which branch was expected.
+func TestARefusedBranchIsToldBesideTheOneTakenOver(t *testing.T) {
+	r := fakeRepo(t)
+	r.TakesOver = takenOver
+	observe = func(cmd *exec.Cmd) { t.Errorf("git ran: %q", cmd.Args) }
+	t.Cleanup(func() { observe = nil })
+	br := Branch{Name: "agent/web/ex-3f9a1c2-another-title", Ticket: "ex-3f9a1c2", Base: fakeBase, From: fakeTip}
+	c := Collected{Branch: br, Tip: fakeTip}
+	for name, refused := range map[string]func() error{
+		"collected":              func() error { _, err := r.Collect(t.Context(), br); return err },
+		"verified from origin":   func() error { _, err := r.CollectFromOrigin(t.Context(), br, fakeTip); return err },
+		"collected again":        func() error { _, err := r.Recollect(t.Context(), br, fakeTip); return err },
+		"judged by its changes":  func() error { _, err := r.Changes(t.Context(), c); return err },
+		"pushed":                 func() error { return r.Push(t.Context(), c) },
+		"asked of origin":        func() error { _, err := r.BranchAtOrigin(t.Context(), br.Name); return err },
+		"fetched for a round":    func() error { _, err := r.FetchRound(t.Context(), br.Ticket, br.Name, fakeBase, fakeTip); return err },
+		"cloned on, for a round": func() error { _, err := r.ContinueAt(t.Context(), br); return err },
+	} {
+		err := refused()
+		if err == nil {
+			t.Errorf("%s: a branch that is not taken over was let through", name)
+			continue
+		}
+		for _, want := range []string{br.Name, "agent/api/<ticket>", takenOver} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: refused as %q; want it to name %s", name, err, want)
+			}
 		}
 	}
 }
@@ -322,41 +445,74 @@ func TestARoundsRefIsKeyedOnTheCleanedClonePathWithNoGit(t *testing.T) {
 
 // Through fakeGit, the ticket's next clone deletes, beside its incoming and
 // verified refs, every continued ref of the ticket another run fetched and
-// left, refused between its two calls, under any slug; this run's own is
-// left for dropContinued, and another ticket's, or another Builder's branch
-// of the ticket, is kept.
+// left, refused between its two calls, under any slug and any Builder's name,
+// since the ticket may have gone from one Builder of the repository to
+// another; this run's own is left for dropContinued, and another ticket's is
+// kept, whichever Builder's, and a shadow's. A shadow's clone deletes its own
+// Builder's shadow's refs of the ticket alone.
 func TestAContinuedRefAnotherRunLeftIsClearedWithNoGit(t *testing.T) {
 	const own, other = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	cleared := func(r BuilderRepo, refs []string) (listed, deleted []string) {
+		t.Helper()
+		seen := fakeGit(t, func(args []string) fake {
+			if at := slices.Index(args, "for-each-ref"); at >= 0 {
+				var under []string
+				for _, ref := range refs {
+					if slices.ContainsFunc(args[at+2:], func(prefix string) bool { return strings.HasPrefix(ref, prefix) }) {
+						under = append(under, ref)
+					}
+				}
+				return fake{out: strings.Join(under, "\n") + "\n"}
+			}
+			return fake{}
+		})
+		if err := r.clearTicketRefs(t.Context(), "ex-3f9a1c2"); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range *seen {
+			switch args := call.args[slices.Index(call.args, "-C")+2:]; args[0] {
+			case "for-each-ref":
+				listed = args[2:]
+			case "update-ref":
+				deleted = append(deleted, args[len(args)-1])
+			}
+		}
+		return listed, deleted
+	}
 	refs := []string{
 		incomingRef + fakeBranch + "-a-title",
 		verifiedRef + fakeBranch,
 		continuedRef + other + "/" + fakeBranch,
 		continuedRef + other + "/" + fakeBranch + "-an-older-title",
+		incomingRef + "agent/web/ex-3f9a1c2",
+		verifiedRef + "agent/web/ex-3f9a1c2-a-title",
+		continuedRef + other + "/agent/web/ex-3f9a1c2",
 		continuedRef + own + "/" + fakeBranch,
 		continuedRef + other + "/agent/api/ex-0000001",
-		continuedRef + other + "/agent/web/ex-3f9a1c2",
+		continuedRef + other + "/agent/web/ex-0000001",
+		continuedRef + other + "/shadow/web/ex-3f9a1c2",
 		verifiedRef + "agent/api/ex-0000001",
+		verifiedRef + "agent/web/ex-0000001",
+		verifiedRef + "shadow/api/ex-3f9a1c2",
 	}
-	seen := fakeGit(t, func(args []string) fake {
-		if slices.Contains(args, "for-each-ref") {
-			return fake{out: strings.Join(refs, "\n") + "\n"}
-		}
-		return fake{}
-	})
-	if err := fakeRepo(t).clearTicketRefs(t.Context(), "ex-3f9a1c2"); err != nil {
-		t.Fatal(err)
-	}
-	var listed, deleted []string
-	for _, call := range *seen {
-		switch args := call.args[slices.Index(call.args, "-C")+2:]; args[0] {
-		case "for-each-ref":
-			listed = args[2:]
-		case "update-ref":
-			deleted = append(deleted, args[len(args)-1])
-		}
-	}
-	if want := refs[:4]; !slices.Equal(deleted, want) || !slices.Contains(listed, continuedRef) {
+	listed, deleted := cleared(fakeRepo(t), refs)
+	if want := refs[:7]; !slices.Equal(deleted, want) || !slices.Contains(listed, continuedRef) {
 		t.Errorf("listed %q and deleted %q; want %q deleted", listed, deleted, want)
+	}
+
+	shadow := fakeRepo(t)
+	shadow.Prefix = ShadowPrefix
+	refs = []string{
+		incomingRef + "shadow/api/ex-3f9a1c2",
+		verifiedRef + "shadow/api/ex-3f9a1c2",
+		continuedRef + other + "/shadow/api/ex-3f9a1c2",
+		verifiedRef + "shadow/web/ex-3f9a1c2",
+		continuedRef + other + "/shadow/web/ex-3f9a1c2",
+		verifiedRef + fakeBranch,
+		continuedRef + other + "/" + fakeBranch,
+	}
+	if _, deleted := cleared(shadow, refs); !slices.Equal(deleted, refs[:3]) {
+		t.Errorf("a shadow's clone deleted %q; want %q", deleted, refs[:3])
 	}
 }
 
@@ -581,6 +737,7 @@ func TestValidateRefusesUnusableRepos(t *testing.T) {
 		{"clone not named for a run", func(r *BuilderRepo) { r.Clone = "/b/api/latest" }, "named for the run's ID"},
 		{"no remote", func(r *BuilderRepo) { r.Remote = "" }, "remote"},
 		{"base branch with a refspec", func(r *BuilderRepo) { r.BaseBranch = "main:refs/heads/x" }, "base branch"},
+		{"a branch to take over that is no ticket's", func(r *BuilderRepo) { r.TakesOver = "agent/web/*" }, "not a ticket branch"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

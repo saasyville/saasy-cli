@@ -2,6 +2,7 @@ package ticket
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/saasyville/saasy-cli/internal/codehost"
@@ -12,20 +13,32 @@ import (
 // take a ticket's pull request: the run of saasy's last comment on the
 // ticket that carries a run (Ticket.LatestRun), which must also be the
 // ticket's newest record in the run files (Store.LatestRun), of the ticket's
-// Builder and of the project, naming a pull request of the repository the
-// Builder's remote in the charter names, whose head the host answers as the
-// ticket's own branch, the record's, in the pull request's own repository.
-// The poll asks Unheld before it reads the charter and Elsewhere once it
-// has, so that a host with no adapter costs no read of it; `saasy review`
-// asks both before any read of the host and before gh. Both ask OtherHead
-// once the host has answered the pull request, before anything is done with
-// it.
+// Builder or of another on its repository, and of the project, naming a pull
+// request of the repository the Builder's remote in the charter names, whose
+// head the host answers as the ticket's own branch, the record's, in the pull
+// request's own repository. The poll asks Unheld before it reads the charter,
+// and OtherBuilder where the latest run is another Builder's than the
+// ticket's, before the host's adapter is made, since who shares the
+// repository is the charter's to say; once the adapter is made it asks
+// OtherBuilder of every ticket, by the charter that Elsewhere is then asked
+// by, so that a host with no adapter costs a ticket of its own Builder's run
+// no read of it. `saasy review` asks all three before any read of the host
+// and before gh. Both ask OtherHead once the host has answered the pull
+// request, before anything is done with it.
 type LatestPull struct {
 	Ticket *Ticket
 	// Record is the ticket's newest record in the run files, nil for none.
 	Record *RunRecord
 	// Project is the project whose records they are.
 	Project string
+	// On are the Builders the charter registers on the repository of the
+	// ticket's Builder, itself among them (config.Builders.OnRepository). A
+	// ticket may go from one of them to another with its branch and its pull
+	// request, which keep the name of the Builder that opened them, and its
+	// latest run may be any one's. With none, the ticket's Builder stands
+	// alone: a caller that does not give the list holds more back and lets
+	// nothing further through.
+	On []string
 	// Redact, where set, is the caller's redaction, which a branch's and a
 	// repository's name in OtherBranch's and OtherHead's reasons go through
 	// after the take's filter and before their cut, so that no cut leaves a
@@ -38,11 +51,12 @@ type LatestPull struct {
 
 // Unheld says why the ticket's latest run is not one saasy acts on, with the
 // way out, or "" when it is: the run of the ticket's comments is the
-// record's, which names a pull request and is of the project and of the
-// ticket's Builder. A ticket with neither a run in its comments nor a record
-// is no run's, and "" is said of it too. A run is said through the filter the
-// take says a record's ID through, since the comments and the record are text
-// a person can edit, and nothing else of the record's text is said.
+// record's, which names a pull request and is of the project. Whose run it is
+// takes the charter to tell, and is OtherBuilder's to say. A ticket with
+// neither a run in its comments nor a record is no run's, and "" is said of it
+// too. A run is said through the filter the take says a record's ID through,
+// since the comments and the record are text a person can edit, and nothing
+// else of the record's text is said.
 func (l LatestPull) Unheld() string {
 	t, rec := l.Ticket, l.Record
 	run := t.LatestRun()
@@ -65,10 +79,47 @@ func (l LatestPull) Unheld() string {
 		return fmt.Sprintf("its latest run %s names no pull request in its record; %sthe record's pr_url is mended to name it", id, settle)
 	case rec.Project != l.Project:
 		return fmt.Sprintf("its latest run %s is recorded for another project than %s; %sthe record is mended", id, l.Project, settle)
-	case rec.Builder != t.To:
-		return fmt.Sprintf("its latest run %s is recorded for another builder than the ticket's, %s; %sthe record is mended", id, t.To, settle)
 	}
 	return ""
+}
+
+// saidBuilder bounds a Builder's name in a reason, in runes, past the 32
+// letters one may have.
+const saidBuilder = 40
+
+// builders are the Builders whose run and branch the ticket's may be: those on
+// its Builder's repository, and its Builder whatever the list holds.
+func (l LatestPull) builders() []string {
+	if slices.Contains(l.On, l.Ticket.To) {
+		return l.On
+	}
+	return append([]string{l.Ticket.To}, l.On...)
+}
+
+// OtherBuilder says why the Builder of the ticket's latest run is not one
+// whose run saasy acts on, with the way out, or "" when it is: the ticket's
+// own, or another the charter registers on its repository (On), whose pull
+// request the ticket goes on with once it is addressed to this one. A Builder
+// of another repository, and one no longer registered, is neither; of the
+// latter the record is true, so its mend is the charter's, said first.
+func (l LatestPull) OtherBuilder() string {
+	rec := l.Record
+	if rec == nil || slices.Contains(l.builders(), rec.Builder) {
+		return ""
+	}
+	named := l.say(rec.Builder, saidBuilder)
+	return fmt.Sprintf("its latest run %s is recorded for another builder than the ticket's, %s; %s; else %sthe record, which names %s, no builder registered on the repository of %s, is mended",
+		vcs.Printable(rec.RunID, 80), l.Ticket.To, RegisterAgain(named), l.settle(), named, l.Ticket.To)
+}
+
+// RegisterAgain is the first mend of a refusal over builder, whom a record or
+// a branch of a ticket names and the charter does not register on the
+// ticket's repository: a Builder that was removed there, or renamed, left a
+// true record and a true branch behind, which no hand should change or
+// delete, and which hold again once it is registered. The caller made builder
+// printable, and says any other mend after this one.
+func RegisterAgain(builder string) string {
+	return fmt.Sprintf("where builder %s was removed from the charter, or renamed there, register it on the repository again", builder)
 }
 
 // settle is the way out of a ticket the poll leaves alone, before what is to
@@ -110,24 +161,31 @@ const saidBranch = 120
 // OtherBranch says why head, the branch the host answers as the head of the
 // pull request the record names (codehost.PullState.HeadBranch), is not the
 // ticket's own, with the way out, or "" when it is: agent/<builder>/<ticket>,
-// with or without a slug, under the ticket's own Builder (vcs.TicketBranchOf),
-// and the latest record's branch, which keeps the slug of the title the run
-// had. The head is the host's fact against every writer of the records, so a
-// pull request of another ticket's branch, another Builder's, or another
-// title's moves nothing of this one. It is compared exactly; the reason names
-// it and the record's branch through the take's filter (vcs.Printable) and
-// the caller's redaction, and then cuts them, and the caller says the whole
-// through the one-line filter (run.Printable), which this package cannot
-// import.
+// with or without a slug, under the ticket's own Builder or another on its
+// repository (vcs.TicketBranchBuilder, On), since a branch keeps the name of
+// the Builder that opened it, and the latest record's branch, which keeps the
+// slug of the title that Builder's run had. The head is the host's fact
+// against every writer of the records, so a pull request of another ticket's
+// branch, of a Builder's of another repository, or of any branch of the ticket
+// but the record's moves nothing of this one. It is compared exactly; the
+// reason names it and the record's branch through the take's filter
+// (vcs.Printable) and the caller's redaction, and then cuts them, and the
+// caller says the whole through the one-line filter (run.Printable), which
+// this package cannot import.
 func (l LatestPull) OtherBranch(head string) string {
 	t, rec := l.Ticket, l.Record
 	if rec == nil {
 		return "the ticket has no record in the run files to name its branch"
 	}
 	said := fmt.Sprintf("the host answers the pull request's head as branch %s, and the latest record's branch is %s", l.say(head, saidBranch), l.say(rec.Branch, saidBranch))
+	of, ticketed := vcs.TicketBranchBuilder(head, t.ID)
 	switch {
-	case !vcs.TicketBranchOf(head, t.To, t.ID):
-		return fmt.Sprintf("%s: the head is no branch of ticket %s under its builder %s, agent/%s/%s with or without a slug; %sthe record's pr_url is mended to name the ticket's own pull request", said, t.ID, t.To, t.To, t.ID, l.settle())
+	case !ticketed || !slices.Contains(l.builders(), of):
+		again := ""
+		if ticketed && head == rec.Branch {
+			again = RegisterAgain(l.say(of, saidBuilder)) + "; else "
+		}
+		return fmt.Sprintf("%s: the head is no branch of ticket %s under its builder %s, agent/%s/%s with or without a slug, nor under another builder registered on its repository; %s%sthe record's pr_url is mended to name the ticket's own pull request", said, t.ID, t.To, t.To, t.ID, again, l.settle())
 	case head != rec.Branch:
 		return fmt.Sprintf("%s: the head is a branch of the ticket, and not the one its latest run pushed; %sthe record's pr_url or branch is mended so the two agree", said, l.settle())
 	}

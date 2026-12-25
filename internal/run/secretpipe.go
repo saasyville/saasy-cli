@@ -24,6 +24,11 @@ import (
 // the pipe's descriptor on the run's command line, a number and no secret.
 const SecretsFlag = "secrets-fd"
 
+// PickedForFlag names, on the command line of a run the daemon starts, the
+// Builder it picked the ticket for (Driver.PickedFor), a shadow's run aside,
+// whose Builder --shadow names. The daemon alone gives it.
+const PickedForFlag = "picked-for"
+
 // The pipe's form: one line, pipeMagic, a space, and the body's length in
 // bytes in decimal; then the body, exactly that long, a JSON object of
 // pipeBody; then the pipe's end. The whole is at most MaxSecretsPipe bytes.

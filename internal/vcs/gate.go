@@ -38,7 +38,7 @@ const overlayBatch = 100
 func (r BuilderRepo) verified(ctx context.Context, c Collected) error {
 	name := c.Branch.Name
 	if !r.ownsFor(name, c.Branch.Ticket) || !commitRe.MatchString(c.Tip) || !commitRe.MatchString(c.Branch.Base) {
-		return fmt.Errorf("%+v is not a branch of builder %q that Collect returned", c.Branch, r.Builder)
+		return fmt.Errorf("%+v is not a branch of builder %q and that ticket, among its %s, that Collect returned with commit IDs", c.Branch, r.Builder, r.owned())
 	}
 	verified, err := r.revParse(ctx, verifiedRef+name)
 	if err != nil {

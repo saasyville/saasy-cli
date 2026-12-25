@@ -150,6 +150,17 @@ type BuilderRepo struct {
 	// continued. OriginBranches and TicketBranchOf, the reads of a ticket's own
 	// branch, take agent/ alone whatever it is.
 	Prefix string
+	// TakesOver is the one branch of another Builder that this repository
+	// continues, collects, verifies, and pushes beside its own Builder's: a
+	// ticket's branch keeps the name of the Builder that opened it when the
+	// ticket goes to another Builder of the same repository. It is one exact
+	// name, agent/<other builder>/<ticket> with or without a slug, never a
+	// Builder's name or a pattern, so that a mistake of the caller's reaches one
+	// branch and not another Builder's others; "" for none, as in every run on
+	// a branch of its own Builder's. The caller reads the name from the ticket's
+	// latest record and holds that Builder to the repository first, which this
+	// package cannot know. A shadow's repository takes none (validate).
+	TakesOver string
 }
 
 // prefix is the repository's branch namespace (Prefix).
@@ -290,6 +301,17 @@ func (r BuilderRepo) validate() error {
 	if p := r.prefix(); p != branchPrefix && p != ShadowPrefix {
 		return fmt.Errorf("builder %q: branch namespace %q is neither %s nor %s", r.Builder, p, branchPrefix, ShadowPrefix)
 	}
+	if r.TakesOver == "" {
+		return nil
+	}
+	switch of, _, ok := branchParts(r.TakesOver); {
+	case !ok:
+		return fmt.Errorf("builder %q: the branch to take over, %q, is not a ticket branch, %s<builder>/<ticket> with or without a slug", r.Builder, printable(r.TakesOver, 120), branchPrefix)
+	case of == r.Builder:
+		return fmt.Errorf("builder %q: the branch to take over, %s, is the builder's own", r.Builder, r.TakesOver)
+	case r.prefix() != branchPrefix:
+		return fmt.Errorf("builder %q: a repository of %s branches takes over none, and %s was named; a shadow goes on under its own builder alone", r.Builder, r.prefix(), r.TakesOver)
+	}
 	return nil
 }
 
@@ -300,10 +322,29 @@ func within(path, dir string) bool {
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// owns reports whether name is a ticket branch of this builder. Collect and
-// Push refuse anything else, so a caller's mistake cannot reach main or
-// another builder's branch.
-func (r BuilderRepo) owns(name string) bool { return r.ownsIn(r.prefix(), name) }
+// owns reports whether name is a ticket branch of this builder, or the one
+// branch of another's it takes over. Collect and Push refuse anything else, so
+// a caller's mistake cannot reach main or any other branch of another
+// builder's.
+func (r BuilderRepo) owns(name string) bool { return r.ownsIn(r.prefix(), name) || r.takesOver(name) }
+
+// takesOver reports whether name is the one branch of another builder this
+// repository goes on with (TakesOver), by its whole name. The form is held
+// here as well as in validate, so that a value validate would refuse owns
+// nothing.
+func (r BuilderRepo) takesOver(name string) bool {
+	of, _, ok := branchParts(name)
+	return ok && name == r.TakesOver && of != r.Builder && r.prefix() == branchPrefix
+}
+
+// owned are the names of the branches owns takes, for a refusal.
+func (r BuilderRepo) owned() string {
+	own := r.prefix() + r.Builder + "/<ticket> branches"
+	if r.TakesOver != "" {
+		return own + " and " + printable(r.TakesOver, 120) + ", the one branch it takes over"
+	}
+	return own
+}
 
 // ownsIn is owns in the namespace prefix.
 func (r BuilderRepo) ownsIn(prefix, name string) bool {
@@ -318,8 +359,9 @@ func ShadowBranch(builder, ticket string) (string, error) {
 	return ShadowPrefix + strings.TrimPrefix(name, branchPrefix), err
 }
 
-// ownsFor reports whether name is this builder's branch for that ticket:
-// the ticket ID itself, or the ID and a slug.
+// ownsFor reports whether name is this builder's branch for that ticket, or
+// the one it takes over and that ticket's: the ticket ID itself, or the ID and
+// a slug.
 func (r BuilderRepo) ownsFor(name, ticket string) bool {
 	if !r.owns(name) || !ticketRe.MatchString(ticket) {
 		return false
@@ -536,13 +578,13 @@ func (r BuilderRepo) BranchAt(ctx context.Context, ticket, title, base string) (
 // commit, with no clone made. It decides nothing: the commit is the caller's,
 // read from the latest record, and origin is held to it.
 //
-// A run refused between the two calls leaves its ref until this Builder's
-// next clone of the ticket, which deletes it (clearTicketRefs): that clone
-// drops only this Builder's branches of the ticket, since the daemon checkout
-// is one per repository, shared by its Builders, so no other Builder's clone
-// deletes it. No later run can take it: ContinueAt reads the ref of its own
-// run's ID alone, and a later run has another ID, so a From that run read
-// from a record is refused, though the ref left holds the same commit.
+// A run refused between the two calls leaves its ref until the ticket's next
+// clone, which deletes it (clearTicketRefs), whichever Builder of the
+// repository makes that clone: the daemon checkout is one per repository, and
+// the ticket may have gone to another of its Builders since. No later run can
+// take it: ContinueAt reads the ref of its own run's ID alone, and a later run
+// has another ID, so a From that run read from a record is refused, though the
+// ref left holds the same commit.
 //
 // A caller keeps this order: Base; FetchRound; the checks at the recorded
 // base (its gate settings, its protected files), which is not Base's commit for
@@ -608,9 +650,9 @@ func (r BuilderRepo) continued(name string) string {
 // error of the clone, and once the clone is made, whatever became of ctx
 // (dropContinued); a refusal of the form, or of the repository's own paths
 // (validate), is made before any git and deletes nothing. The clone's branchAt
-// deletes the continued refs other runs left of this Builder's branches of the
-// ticket (clearTicketRefs). It returns the Branch with From set, as FetchRound
-// gave it.
+// deletes the continued refs other runs left of the ticket's branches
+// (clearTicketRefs). It returns the Branch with From set, as FetchRound gave
+// it.
 func (r BuilderRepo) ContinueAt(ctx context.Context, round Branch) (Branch, error) {
 	if err := r.validate(); err != nil {
 		return Branch{}, err
@@ -637,10 +679,11 @@ func (r BuilderRepo) ContinueAt(ctx context.Context, round Branch) (Branch, erro
 }
 
 // roundForm holds a round's names and commits to their form, before any git:
-// name is this Builder's branch of ticket, and base and commit are commit IDs.
+// name is this Builder's branch of ticket, or the one it takes over, and base
+// and commit are commit IDs.
 func (r BuilderRepo) roundForm(ticket, name, base, commit string) error {
 	if !r.ownsFor(name, ticket) {
-		return fmt.Errorf("refusing to continue %q: it is not builder %s's branch of ticket %s, %s%s/<ticket> with or without a slug", printable(name, 120), r.Builder, printable(ticket, 40), r.prefix(), r.Builder)
+		return fmt.Errorf("refusing to continue %q: it is not builder %s's branch of ticket %s; a round of its continues only %s", printable(name, 120), r.Builder, printable(ticket, 40), r.owned())
 	}
 	if !commitRe.MatchString(base) || !commitRe.MatchString(commit) {
 		return fmt.Errorf("refusing to continue %s: its base %q and the commit %q to continue at must be commit IDs", name, printable(base, 80), printable(commit, 80))
@@ -758,29 +801,47 @@ func (r BuilderRepo) branchAt(ctx context.Context, name, ticket, base, from stri
 	return Branch{Name: name, Ticket: ticket, Base: base, From: from}, nil
 }
 
-// clearTicketRefs deletes every incoming and verified ref the checkout
-// holds for a ticket, under any slug, and every continued ref of this
-// Builder's branches of the ticket that another run fetched (FetchRound) and
-// left, refused between its two calls, under any slug; another Builder's,
-// in the checkout the repository's Builders share, is that Builder's to
-// clear. The slug comes from the ticket's title, so a retitled ticket gets a
-// new branch name, and a pass given to the old name must not stay pushable.
-// This run's own continued ref is dropContinued's to delete.
+// clearTicketRefs deletes every incoming and verified ref the checkout holds
+// for a ticket, and every continued ref of its branches that another run
+// fetched (FetchRound) and left, refused between its two calls: under any
+// slug, and under the name of any Builder. The slug comes from the ticket's
+// title, so a retitled ticket gets a new branch name, and a pass given to the
+// old name must not stay pushable; and a ticket that goes to another Builder
+// of the repository keeps its first Builder's branch, so a pass or a fetch of
+// that branch by either is as stale, and either may be the one that clones
+// next. A ticket has one real run going at most, so nothing another run is
+// using is taken. A shadow's clone clears its own Builder's shadow of the
+// ticket alone: another Builder's shadow, and the real run's branch, are other
+// work, which may be going. This run's own continued ref is dropContinued's to
+// delete.
 func (r BuilderRepo) clearTicketRefs(ctx context.Context, ticket string) error {
 	git := r.checkout(local)
-	mine := r.prefix() + r.Builder + "/"
-	out, err := git.run(ctx, "for-each-ref", "--format=%(refname)", incomingRef+mine, verifiedRef+mine, continuedRef)
+	among := r.prefix()
+	if among == ShadowPrefix {
+		among += r.Builder + "/"
+	}
+	out, err := git.run(ctx, "for-each-ref", "--format=%(refname)", incomingRef+among, verifiedRef+among, continuedRef)
 	if err != nil {
 		return fmt.Errorf("listing collected branches of ticket %s: %w", ticket, err)
 	}
 	own := r.continued("")
 	for _, ref := range strings.Fields(out) {
-		if rest, ok := strings.CutPrefix(ref, continuedRef); ok {
-			// refs/saasy/continued/<run>/<branch>, of another run alone.
-			if _, branch, _ := strings.Cut(rest, "/"); strings.HasPrefix(ref, own) || !r.ownsFor(branch, ticket) {
+		// refs/saasy/<namespace>/<branch>, a continued one's behind the ID of the
+		// run that fetched it, this run's own left alone.
+		branch, ok := strings.CutPrefix(ref, continuedRef)
+		if ok {
+			if strings.HasPrefix(ref, own) {
 				continue
 			}
-		} else if leaf := ref[strings.LastIndexByte(ref, '/')+1:]; leaf != ticket && !strings.HasPrefix(leaf, ticket+"-") {
+			_, branch, _ = strings.Cut(branch, "/")
+		} else {
+			branch = strings.TrimPrefix(strings.TrimPrefix(ref, incomingRef), verifiedRef)
+		}
+		of := ticketBranch(branch, ticket)
+		if r.prefix() == ShadowPrefix {
+			of = r.ownsFor(branch, ticket)
+		}
+		if !of {
 			continue
 		}
 		if _, err := git.run(ctx, "update-ref", "-d", ref); err != nil {
@@ -917,26 +978,47 @@ func ticketBranch(name, ticket string) bool {
 
 // TicketBranchOf reports whether name is builder's branch of ticket:
 // agent/<builder>/<ticket>, with or without a slug, under that builder's name
-// alone. The daemon's poll and `saasy review` hold a pull request's head to
-// it, where OriginBranches takes a branch of the ticket under any builder's
+// alone, where OriginBranches takes a branch of the ticket under any builder's
 // name.
 func TicketBranchOf(name, builder, ticket string) bool {
+	of, ok := TicketBranchBuilder(name, ticket)
+	return ok && of == builder
+}
+
+// TicketBranchBuilder is the builder that name, a branch of ticket, is named
+// for: the one in agent/<builder>/<ticket>, with or without a slug; ok is
+// false for any other name, a shadow's among them. A caller that takes a
+// ticket's branch from more than one builder (a run, the daemon's poll, and
+// `saasy review`, which take it from any builder of the repository) holds the
+// name to that list itself.
+func TicketBranchBuilder(name, ticket string) (builder string, ok bool) {
 	of, ok := branchBuilder(name, ticket)
-	return ok && of == builder && ticketRe.MatchString(ticket)
+	if !ok || !ticketRe.MatchString(ticket) {
+		return "", false
+	}
+	return of, true
 }
 
 // branchBuilder is the builder's name in name when name is
 // agent/<builder>/<ticket>, with or without a slug.
 func branchBuilder(name, ticket string) (string, bool) {
+	builder, leaf, ok := branchParts(name)
+	return builder, ok && (leaf == ticket || strings.HasPrefix(leaf, ticket+"-"))
+}
+
+// branchParts are the builder's name and the last component, a ticket's ID
+// with or without a slug, of name, a real run's ticket branch of any builder
+// and ticket; ok is false for a name of any other form.
+func branchParts(name string) (builder, leaf string, ok bool) {
 	rest, ok := strings.CutPrefix(name, branchPrefix)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	builder, leaf, ok := strings.Cut(rest, "/")
+	builder, leaf, ok = strings.Cut(rest, "/")
 	if !ok || !builderRe.MatchString(builder) || !branchLeafRe.MatchString(leaf) {
-		return "", false
+		return "", "", false
 	}
-	return builder, leaf == ticket || strings.HasPrefix(leaf, ticket+"-")
+	return builder, leaf, true
 }
 
 // provision makes this run's clone from the daemon checkout, on branch, after
@@ -997,9 +1079,12 @@ func (r BuilderRepo) RemoveClone() error {
 // (safefs.RemoveTree).
 func discard(dir string) error { return safefs.RemoveTree(dir) }
 
-// Push sends a collected branch to origin from the daemon checkout. It
-// pushes the commit by ID, and only when it is the one Collect last
-// verified for that branch, so nothing unchecked can ride along. No force:
+// Push sends a collected branch to origin from the daemon checkout: one of
+// this Builder's, or the one of another Builder's it takes over (TakesOver),
+// which it only ever continues, so one with no commit it was continued from is
+// refused, and one of another ticket than the branch's. It pushes the commit
+// by ID, and only when it is the one Collect last verified for that branch, so
+// nothing unchecked can ride along. No force:
 // a new run's branch that already exists on origin with other commits is
 // refused by the remote, and a shadow's new branch that exists at all, under a
 // lease on its absence. A round's branch, a shadow's continued one among
@@ -1022,7 +1107,10 @@ func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 	}
 	name := c.Branch.Name
 	if !r.owns(name) {
-		return fmt.Errorf("refusing to push %q: the daemon pushes only %s%s/<ticket> branches, and everything else reaches origin through a pull request", name, r.prefix(), r.Builder)
+		return fmt.Errorf("refusing to push %q: the daemon pushes only %s, and everything else reaches origin through a pull request", printable(name, 120), r.owned())
+	}
+	if r.takesOver(name) && (c.Branch.From == "" || !r.ownsFor(name, c.Branch.Ticket)) {
+		return fmt.Errorf("refusing to push %s for ticket %q from commit %q: it is another builder's branch, which builder %s pushes only as a branch of the ticket it was opened for and from the commit it continued", name, printable(c.Branch.Ticket, 40), printable(c.Branch.From, 80), r.Builder)
 	}
 	// A shadow's new branch: one its run started at its base, continuing no
 	// commit, which origin must not hold at all.
@@ -1104,8 +1192,8 @@ func (r BuilderRepo) Push(ctx context.Context, c Collected) error {
 // (LeaseRefusedError), and nothing is pushed.
 var ErrBranchAtOrigin = errors.New("origin holds the branch already")
 
-// BranchAtOrigin is the commit origin holds name at, one of this Builder's
-// branches in its namespace (owns), asked by name alone, "" where origin
+// BranchAtOrigin is the commit origin holds name at, one of the branches this
+// repository goes on with (owns), asked by name alone, "" where origin
 // holds no such branch: a run that judges a shadow's verified commit again
 // asks it before its push and before its gate, as a real run's reads its
 // ticket's branches (OriginBranches), whose namespace is agent/ alone.
@@ -1114,7 +1202,7 @@ func (r BuilderRepo) BranchAtOrigin(ctx context.Context, name string) (string, e
 		return "", err
 	}
 	if !r.owns(name) {
-		return "", fmt.Errorf("refusing to ask origin for %q: not a %s%s/<ticket> branch", printable(name, 80), r.prefix(), r.Builder)
+		return "", fmt.Errorf("refusing to ask origin for %q: not one of builder %s's %s", printable(name, 80), r.Builder, r.owned())
 	}
 	ls, addr, err := r.toOrigin(ctx)
 	if err != nil {

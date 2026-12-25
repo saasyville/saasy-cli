@@ -33,7 +33,7 @@ func RegisterCommands(root *cobra.Command, out *cli.Output, version string) {
 }
 
 func newRunCmd(out *cli.Output, version string) *cobra.Command {
-	var projectName, shadow string
+	var projectName, shadow, pickedFor string
 	var quiet, again, unattended bool
 	var secretsFD int
 	cmd := &cobra.Command{
@@ -41,18 +41,24 @@ func newRunCmd(out *cli.Output, version string) *cobra.Command {
 		Annotations: map[string]string{cli.OwnSecrets: "read at its start"},
 		Short:       "Run one ticket: a Builder session, the gate, and a pull request",
 		Long: `Take one ready ticket to an open pull request: check it (preflight), make the
-Builder's clone on a branch of its own, run one headless session in it inside
-the sandbox, verify what the session committed, run the gate on it, push the
-branch, and open the pull request. The ticket moves through claimed,
-in_progress, and verifying to in_review, and the run's record is written at
-each step.
+Builder's clone, on a new branch or on the one the ticket has already, run one
+headless session in it inside the sandbox, verify what the session committed,
+push the branch, run the gate on it, and open the pull request where the
+branch has none open. The ticket moves through claimed, in_progress, and
+verifying to in_review, and the run's record is written at each step.
 
 A ticket whose branch origin holds at the commit its latest run's record says
 is there is continued on that branch, from ready or changes_requested, and the
 run says so, naming the commit and the round: the session is given the
 round's input after the ticket (the review the ticket's mark names, the gate's
 report, or how the last run ended, with what the Chief or the Architect wrote
-since). A branch of the ticket anywhere else is refused.
+since). A branch of the ticket anywhere else is refused. The branch keeps the
+name of the builder that opened it: a ticket addressed since to another
+builder of the same repository goes on there, with the pull request open for
+it, under that builder's own model, account, limits, and rounds_before_approval.
+A branch opened by a builder of another repository is refused, and so is one
+opened by a builder no longer registered, until it is registered on the
+repository again.
 
 A ticket's round is 1 for its opening pull request and one more at each
 request for changes the daemon's poll acts on. The rounds of a Builder that
@@ -189,15 +195,23 @@ that run's commit is taken up, verified again from origin, where each such
 round's clone, if it is still there, holds nothing past it. It is a run of its
 own, with its own record, and it needs the same secrets and the same account:
 the branch is searched for the account's key its session held, where it held
-one, before it is pushed.
+one, before it is pushed. A ticket addressed since to another builder than the
+one whose run that was is refused, naming both ways on: the ticket addressed
+back to that builder, whose commit is then judged as it stands; or a person's
+ready, which has a new session of the new builder's go on with the branch where
+origin holds it, and start anew where it does not.
 
 With --unattended, the form the daemon starts, the claim is pushed expecting
 the records at origin where the last pull left them, and a push that loses,
 because another machine claimed first, undoes the claim and refuses the run;
 the output is --quiet's, and one line "run <id>" on standard output once the
 ticket is claimed. With --gate-again too, the claim is the move of the failed
-or blocked ticket to verifying. An unattended run goes on when what reads its output has
-gone, a daemon that was killed: what it says from then on is dropped.
+or blocked ticket to verifying. The daemon names the builder it picked the
+ticket for (--picked-for), whose account and holds it weighed, and a run that
+reads its ticket addressed to another by then is refused before its claim, with
+nothing written, for the daemon to judge the ticket afresh at its next tick.
+An unattended run goes on when what reads its output has gone, a daemon that
+was killed: what it says from then on is dropped.
 
 With --shadow <builder>, the form the daemon starts once a ticket marked to be
 shadowed has its real run's claim in the records, that Builder builds the
@@ -305,7 +319,7 @@ its ticket again once the repository frees.`,
 				Say:     func(format string, args ...any) { fmt.Fprintf(out.Stderr, out.Color.Dim(format)+"\n", args...) },
 				Warn:    out.Warnf,
 				Quiet:   quietRun(quiet, unattended),
-				Started: started,
+				Started: started, PickedFor: pickedFor,
 			}
 			// A Codex Builder's run: the pinned Codex, its account's key
 			// handed to the run's broker alone.
@@ -335,6 +349,7 @@ its ticket again once the repository frees.`,
 	cmd.Flags().BoolVar(&unattended, "unattended", false, "the daemon's form: the claim is a claim once pushed, the output is --quiet's plus the run ID line")
 	cmd.Flags().StringVar(&shadow, "shadow", "", "run the ticket's shadow as this Builder, the one its shadow mark names: its first run from its real run's base under that run's limits, a later one continuing its own branch where its last run left it at origin, else anew from that base, under the ticket's limits, through the same gate, its branch pushed as shadow/<builder>/<ticket>, no pull request opened and nothing of the ticket moved")
 	cmd.Flags().IntVar(&secretsFD, SecretsFlag, -1, "the daemon's form: the descriptor of the pipe the run's secrets come on, read once at start")
+	cmd.Flags().StringVar(&pickedFor, PickedForFlag, "", "the daemon's form: the builder it picked the ticket for; the run is refused before its claim, nothing written, where the ticket is addressed to another by then")
 	return cmd
 }
 

@@ -258,7 +258,13 @@ func NewService(ctx context.Context, out *cli.Output, p config.Paths, proj confi
 // write, seen as the records' commit moving, wakes the daemon on this
 // machine, so the ticket reaches a run at once and not at the next tick.
 func withService(out *cli.Output, project *string, cmd *cobra.Command, fn func(*Service) error) error {
-	svc, err := OpenService(cmd.Context(), out, *project)
+	return withProject(out, project, cmd, func(svc *Service, _ *charter.Charter) error { return fn(svc) })
+}
+
+// withProject is withService that also hands fn the charter the service was
+// built from.
+func withProject(out *cli.Output, project *string, cmd *cobra.Command, fn func(*Service, *charter.Charter) error) error {
+	svc, ch, err := OpenProject(cmd.Context(), out, *project)
 	if err != nil {
 		return err
 	}
@@ -267,7 +273,7 @@ func withService(out *cli.Output, project *string, cmd *cobra.Command, fn func(*
 		return err
 	}
 	before, _ := svc.head(cmd.Context())
-	if err := fn(svc); err != nil {
+	if err := fn(svc, ch); err != nil {
 		return err
 	}
 	if after, known := svc.head(cmd.Context()); known && after != before && svc.Wake != nil {
@@ -830,11 +836,11 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 			if err := readBodyFromStdin(&body); err != nil {
 				return err
 			}
-			return withService(out, project, cmd, func(svc *Service) error {
+			return withProject(out, project, cmd, func(svc *Service, ch *charter.Charter) error {
 				flags := cmd.Flags()
 				var what []string
 				var said func()
-				var cleared bool
+				var cleared, elsewhere bool
 				t, err := svc.Update(cmd.Context(), args[0], "update", func(t *Ticket) error {
 					if flags.Changed("title") {
 						t.Title = title
@@ -851,6 +857,7 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 						what = append(what, "status "+status)
 					}
 					if flags.Changed("to") {
+						elsewhere = t.To != to
 						if err := svc.readdress(t, to); err != nil {
 							return err
 						}
@@ -1077,6 +1084,11 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 				if cleared && svc.Say != nil {
 					svc.Say(fmt.Sprintf("ticket %s's public line is cleared: its Builder %s's repository is not one the charter's [mirror] publishes, so none is required", t.ID, vcs.Printable(t.To, 80)))
 				}
+				if elsewhere && svc.Say != nil {
+					if with := svc.goesOn(t, ch.Builders); with != "" {
+						svc.Say(with)
+					}
+				}
 				// A ready task, readdressed or moved there, warned of no track
 				// (WarnNoTrack asks the rest).
 				if flags.Changed("status") && status == StatusReady || flags.Changed("to") {
@@ -1106,7 +1118,7 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 	f.StringVar(&title, "title", "", "new title")
 	f.StringVar(&body, "body", "", "new body; '-' reads stdin")
 	f.StringVar(&status, "status", "", "new status (must be legal for the ticket's type); ready also clears the daemon's retries, the run that sent the ticket back, and the round's runs, and leaves the ticket's round (rounds), which only a request for changes the daemon acts on raises; backlog parks a ready or failed task, which leaves the backlog for ready only; a task blocked at a round past its Builder's rounds_before_approval waits for the Chief, and is refused any move: `saasy ticket approve` or `saasy ticket close` is its way on")
-	f.StringVar(&to, "to", "", "readdress it: to this builder, never for a task one kept for shadowing (shadow = true in its table), or for a note also architect or chief; a task waiting for the Chief's approval keeps its builder until `saasy ticket approve`")
+	f.StringVar(&to, "to", "", "readdress it: to this builder, never for a task one kept for shadowing (shadow = true in its table), or for a note also architect or chief; a task addressed to another builder of its repository goes on with the branch it has, where origin still holds it, and its open pull request, from its next run on, with that builder's model, account, limits, and rounds_before_approval but for what the task sets itself, and a run already going ends as it would have; a task waiting for the Chief's approval keeps its builder until `saasy ticket approve`")
 	f.IntVar(&priority, "priority", PriorityNormal, "1 high, 2 normal, 3 low")
 	f.BoolVar(&urgent, "urgent", false, "set the urgent flag")
 	f.BoolVar(&notUrgent, "not-urgent", false, "clear the urgent flag")

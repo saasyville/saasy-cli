@@ -381,7 +381,7 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 		t.Fatalf("the first pick: b %v, e %v, c %v, f %v", d.started(tb.ID), d.started(te.ID), d.started(tc.ID), d.started(tf1.ID))
 	}
 	args, _ := os.ReadFile(filepath.Join(d.record, "args-"+te.ID))
-	want := "run\n" + te.ID + "\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--json\n--secrets-fd\n3\n"
+	want := "run\n" + te.ID + "\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--picked-for\n" + te.To + "\n--json\n--secrets-fd\n3\n"
 	if string(args) != want {
 		t.Errorf("the child's arguments:\n%s\nwant:\n%s", args, want)
 	}
@@ -556,7 +556,7 @@ func TestTheDaemonPicksAChangesRequestedTaskFirst(t *testing.T) {
 		t.Fatalf("the first pick: the older ready task %v, the round waiting on its dependency %v", d.started(older.ID), d.started(waiting.ID))
 	}
 	args, _ := os.ReadFile(filepath.Join(d.record, "args-"+round.ID))
-	if want := "run\n" + round.ID + "\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--json\n--secrets-fd\n3\n"; string(args) != want {
+	if want := "run\n" + round.ID + "\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--picked-for\n" + round.To + "\n--json\n--secrets-fd\n3\n"; string(args) != want {
 		t.Errorf("the round's arguments:\n%s\nwant:\n%s", args, want)
 	}
 	d.finish(round.ID)
@@ -574,7 +574,8 @@ func TestTheDaemonPicksAChangesRequestedTaskFirst(t *testing.T) {
 
 // Two Builders alike but for their kind, a code one and a contracts one, are
 // picked alike: each one's ready task starts at the first tick, started with
-// the same arguments but its ticket. What else a kind leaves alone is run's
+// the same arguments but its ticket and its own name, the Builder it was picked
+// for. What else a kind leaves alone is run's
 // TestABuildersKindChangesItsProtocolAndItsEntryAlone.
 func TestTwoBuildersAlikeButForTheirKindArePickedAlike(t *testing.T) {
 	d := newDispatcher(t, []string{"api", "schemas"}, 2)
@@ -587,7 +588,10 @@ func TestTwoBuildersAlikeButForTheirKindArePickedAlike(t *testing.T) {
 	d.mode(contracts.ID, "claim")
 	d.start()
 	d.await("both tasks' starts", func() bool { return d.started(code.ID) && d.started(contracts.ID) })
-	if a, b := strings.ReplaceAll(argsOf(d.record, code.ID), code.ID, "<ticket>"), strings.ReplaceAll(argsOf(d.record, contracts.ID), contracts.ID, "<ticket>"); a != b {
+	args := func(tk *ticket.Ticket) string {
+		return strings.NewReplacer(tk.ID, "<ticket>", "--picked-for\n"+tk.To+"\n", "--picked-for\n<builder>\n").Replace(argsOf(d.record, tk.ID))
+	}
+	if a, b := args(code), args(contracts); a != b || !strings.Contains(a, "--picked-for\n<builder>\n") {
 		t.Errorf("the code task was started with\n%s\nand the contracts task with\n%s", a, b)
 	}
 	d.finish(code.ID)

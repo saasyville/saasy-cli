@@ -43,11 +43,12 @@ import (
 // The comments are the tick's own, written after every start of it (sayWaits):
 // one a tick at most, on a reason judged in the tick and not said, one whose
 // write failed after the others, and beside it each gate-again dropped in the
-// tick, which nothing remembers after; on the ticket as the pick judged it,
-// pushed to origin, its commit undone where it did not land, where its bound
-// came before its push, or where whether it landed cannot be found out, which
-// last counts as said (ticket.Service.SayAtOrigin); a write that fails
-// leaving the reason unsaid
+// tick, for a Builder the charter does not register or a ticket addressed to
+// another Builder than the run's, which nothing remembers after; on the
+// ticket as the pick judged it, pushed to origin, its commit undone where it
+// did not land, where its bound came before its push, or where whether it
+// landed cannot be found out, which last counts as said
+// (ticket.Service.SayAtOrigin); a write that fails leaving the reason unsaid
 // for a later tick; a shadow's not while its real run is another machine's
 // and goes (heldBack). A stop begins no write and waits for the one in hand
 // within a retry's bound.
@@ -373,9 +374,9 @@ var sayOnTicket = (*ticket.Service).SayAtOrigin
 // hand finishes within its bound (say), and a dropped gate-again not said is
 // said in the log.
 func (s *server) sayWaits(ctx context.Context) {
-	for _, t := range s.dropped {
-		if ctx.Err() != nil || !s.say(ctx, t.ID, t.Version, s.droppedComment(t), "ticket", t.ID, "builder", t.To, "dropped", true) {
-			s.log.Warn("the ticket does not say that its gate-again was dropped; it waits for the Chief, who runs it by hand", "ticket", t.ID, "builder", t.To)
+	for _, d := range s.dropped {
+		if ctx.Err() != nil || !s.say(ctx, d.t.ID, d.t.Version, d.said, "ticket", d.t.ID, "builder", d.t.To, "dropped", true) {
+			s.log.Warn("the ticket does not say that its gate-again was dropped; it waits for the Chief, who runs it by hand", "ticket", d.t.ID, "builder", d.t.To)
 		}
 	}
 	s.dropped = s.dropped[:0]
@@ -452,9 +453,17 @@ func (s *server) comment(w *standing) string {
 	return text + fmt.Sprintf(" `saasy serve status` on %s and the daemon's log there say more.", machine)
 }
 
-// droppedComment is the words of the comment on ticket t, whose gate-again
-// this tick dropped since the charter does not register its Builder.
-func (s *server) droppedComment(t *ticket.Ticket) string {
+// droppedGate is a gate-again this tick dropped: its ticket, as the tick read
+// it, and the words of its comment there.
+type droppedGate struct {
+	t    *ticket.Ticket
+	said string
+}
+
+// unregisteredComment is the words of the comment on ticket t, whose
+// gate-again this tick dropped since the charter does not register its
+// Builder.
+func (s *server) unregisteredComment(t *ticket.Ticket) string {
 	machine := s.svc.Machine
 	return fmt.Sprintf("%s drops the gate-again this ticket was owed: its Builder %s is not registered in the charter, and the gate-again was owed in the daemon's memory alone. Run it by hand now, `saasy run %s --gate-again` on %s, once its Builder is registered. `saasy serve status` on %s and the daemon's log there say more.", machine, printableBuilder(t.To), t.ID, machine, machine)
 }

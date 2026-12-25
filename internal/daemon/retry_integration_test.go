@@ -83,7 +83,7 @@ func TestARunFailedAtItsPullRequestIsRetriedAsAGateAgain(t *testing.T) {
 	d.tick()
 	d.await("the gate-again to start", func() bool { return d.started(tb.ID) })
 	args, _ := os.ReadFile(filepath.Join(d.record, "args-"+tb.ID))
-	if want := "run\n" + tb.ID + "\n--gate-again\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--json\n--secrets-fd\n3\n"; string(args) != want {
+	if want := "run\n" + tb.ID + "\n--gate-again\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--picked-for\nb\n--json\n--secrets-fd\n3\n"; string(args) != want {
 		t.Errorf("the gate-again's arguments:\n%s\nwant:\n%s", args, want)
 	}
 	d.await("its run ID", func() bool {
@@ -161,7 +161,7 @@ func TestARunFailedAtCollectWithAVerifiedCommitIsRetriedAsAGateAgain(t *testing.
 	d.tick()
 	d.await("the gate-again to start", func() bool { return d.started(tb.ID) })
 	args, _ := os.ReadFile(filepath.Join(d.record, "args-"+tb.ID))
-	if want := "run\n" + tb.ID + "\n--gate-again\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--json\n--secrets-fd\n3\n"; string(args) != want {
+	if want := "run\n" + tb.ID + "\n--gate-again\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--picked-for\nb\n--json\n--secrets-fd\n3\n"; string(args) != want {
 		t.Errorf("the gate-again's arguments:\n%s\nwant:\n%s", args, want)
 	}
 	d.await("its claim's run ID", func() bool {

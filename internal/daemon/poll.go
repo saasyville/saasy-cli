@@ -119,11 +119,19 @@ type keptHost struct {
 }
 
 // latestKept is a ticket's newest record as the records' run files said it,
-// nil for none, with the ticket's version and the time they were read.
+// nil for none, with the ticket's version and the time they were read. Where
+// the record is another Builder's than the ticket's, other is why its run is
+// not one the poll acts on, by the charter as it read last
+// (ticket.LatestPull.OtherBuilder), "" where it is one; and unjudged is true
+// until the charter has read, so that nothing is known of it yet: the record
+// is kept its five minutes all the same, and the charter alone asked again at
+// the next tick.
 type latestKept struct {
-	version int
-	rec     *ticket.RunRecord
-	read    time.Time
+	version  int
+	rec      *ticket.RunRecord
+	read     time.Time
+	other    string
+	unjudged bool
 }
 
 // watch is a ticket the poll asks about, as the index has it, and the
@@ -164,12 +172,14 @@ func (s *server) poll(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, pollBound)
 	defer cancel()
 	hosts := s.readHosts()
-	watched := s.watched(ctx, tick)
-	// What is remembered of a pull request no ticket waits on any more goes.
-	live := map[string]bool{}
-	for _, w := range watched {
-		live[w.rec.PRURL] = true
+	watched, live, ok := s.watched(ctx, tick)
+	if !ok {
+		return
 	}
+	// What is remembered of a pull request no ticket waits on any more goes;
+	// what is remembered of one whose ticket is not asked for in this tick
+	// alone stays, so that it is asked once in five minutes whatever kept its
+	// ticket back.
 	for url := range p.polled {
 		if !live[url] {
 			delete(p.polled, url)
@@ -263,34 +273,53 @@ func (s *server) readHosts() map[string]config.Host {
 // (ticket.Ticket.LatestRun, as Retry finds it, which no clock decides), while
 // it is also the newest of the ticket's records in the records' run files by
 // started_at (ticket.Store.LatestRun), names a pull request, and is of the
-// project and of the ticket's Builder (ticket.LatestPull.Unheld). The records
-// are the truth across machines: a pull request a run opened on any machine is
-// watched, and an earlier run's is not once a later run of its ticket is in
-// the records. A ticket whose two answers disagree, or whose latest record
-// names no pull request or another Builder or project, is said once by ticket
-// until the reason changes, with the way out, and left alone. The run files
-// are read once, for every ticket whose five minutes are up or whose version
-// moved, and what they said is kept till then (poller.latest), so that a tick
-// with nothing due reads none of them. What was said of a ticket, its latest
-// run or a write of the poll's, is forgotten once it leaves the watched
-// statuses, so that it is said again if it comes back as it was. A waiting
+// project (ticket.LatestPull.Unheld) and of the ticket's Builder or of another
+// on its repository, which the ticket was addressed to when that run built it
+// (OtherBuilder). The records are the truth across machines: a pull request a
+// run opened on any machine is watched, and an earlier run's is not once a
+// later run of its ticket is in the records. A ticket whose two answers
+// disagree, or whose latest record names no pull request, another project, or
+// a Builder of no such repository, is said once by ticket until the reason
+// changes, with the way out, and left alone. The run files are read once, for
+// every ticket whose five minutes are up or whose version moved, and what they
+// said is kept till then (poller.latest), so that a tick with nothing due
+// reads none of them; and only for a ticket whose record is another Builder's
+// is the charter read with them, which says who shares the repository. Where
+// it does not read, which is said of the charter, that ticket's record is kept
+// as read and the charter's judgement of it made again at the next tick. What
+// was said of a ticket, its latest run or a write of the poll's, is forgotten
+// once it leaves the watched statuses, so that it is said again if it comes
+// back as it was. A waiting
 // ticket whose latest record names no pull request, a hold's write in a
 // claim's place, is left alone with nothing said, as the poll leaves every
-// other blocked ticket.
-func (s *server) watched(ctx context.Context, tick *pollTick) []watch {
+// other blocked ticket. Beside them it returns live, the pull requests that
+// the watched statuses' tickets name, by URL, those left alone in this tick
+// among them, whose memory the poll keeps; and whether the records could be
+// read at all, without which nothing is known and nothing forgotten.
+func (s *server) watched(ctx context.Context, tick *pollTick) (out []watch, live map[string]bool, ok bool) {
 	p := &s.polls
 	entries, err := s.svc.Index.List(ticket.Filter{Project: s.o.Project, Type: ticket.TypeTask})
 	if err != nil {
 		s.pollSay("records", "the records could not be read; no pull request is asked until they can", err.Error())
-		return nil
+		return nil, nil, false
 	}
 	delete(p.said, "records")
 	now := s.now()
+	kept := map[string]bool{}
 	var open, due []*ticket.Ticket
 	for _, e := range entries {
 		t := e.Ticket
-		if e.Conflict || !slices.Contains(watchedStatuses, t.Status) || t.Status == ticket.StatusBlocked && !s.waits(ctx, tick, t) {
+		if e.Conflict || !slices.Contains(watchedStatuses, t.Status) {
 			continue
+		}
+		if t.Status == ticket.StatusBlocked {
+			waits, known := s.waits(ctx, tick, t)
+			// One the charter does not say it of is asked nothing in this tick,
+			// and what is remembered of it stays for the next.
+			kept[t.ID] = !known
+			if !waits {
+				continue
+			}
 		}
 		open = append(open, t)
 		if k, ok := p.latest[t.ID]; !ok || k.version != t.Version || !now.Before(k.read.Add(pollEvery)) {
@@ -304,19 +333,34 @@ func (s *server) watched(ctx context.Context, tick *pollTick) []watch {
 		}
 		newest := s.latestRuns(ids)
 		for _, t := range due {
-			p.latest[t.ID] = latestKept{version: t.Version, rec: newest[t.ID], read: now}
+			rec := newest[t.ID]
+			p.latest[t.ID] = latestKept{version: t.Version, rec: rec, read: now, unjudged: rec != nil && rec.Builder != t.To}
 		}
 	}
-	kept := map[string]bool{}
-	var out []watch
 	for _, t := range open {
 		kept[t.ID] = true
-		rec, subject := p.latest[t.ID].rec, "latest run of ticket "+t.ID
+		latest, subject := p.latest[t.ID], "latest run of ticket "+t.ID
+		rec := latest.rec
 		if t.Status == ticket.StatusBlocked && (rec == nil || rec.PRURL == "") {
 			continue
 		}
-		if why := (ticket.LatestPull{Ticket: t, Record: rec, Project: s.o.Project}).Unheld(); why != "" {
-			s.pollSay(subject, "a ticket's latest run is not one the poll acts on; the ticket is left as it stands, and nothing is asked of its pull request", why, "ticket", t.ID)
+		held := ticket.LatestPull{Ticket: t, Record: rec, Project: s.o.Project}
+		why := held.Unheld()
+		if why == "" && latest.unjudged {
+			if ch := s.tickCharter(ctx, tick); ch != nil {
+				held.On = ch.Builders.OnRepository(t.To)
+				latest.other, latest.unjudged = held.OtherBuilder(), false
+				p.latest[t.ID] = latest
+			}
+		}
+		if why == "" {
+			why = latest.other
+		}
+		if why != "" {
+			s.sayNotActedOn(t.ID, why)
+			continue
+		}
+		if latest.unjudged {
 			continue
 		}
 		delete(p.said, subject)
@@ -324,7 +368,11 @@ func (s *server) watched(ctx context.Context, tick *pollTick) []watch {
 			out = append(out, watch{t: t, rec: rec})
 		}
 	}
-	for id := range p.latest {
+	live = map[string]bool{}
+	for id, k := range p.latest {
+		if kept[id] && k.rec != nil {
+			live[k.rec.PRURL] = true
+		}
 		if !kept[id] {
 			delete(p.latest, id)
 			delete(p.said, "latest run of ticket "+id)
@@ -337,7 +385,13 @@ func (s *server) watched(ctx context.Context, tick *pollTick) []watch {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].t.ID < out[j].t.ID })
-	return out
+	return out, live, true
+}
+
+// sayNotActedOn says once of ticket id, until it changes, why its latest run
+// is not one the poll acts on (ticket.LatestPull.Unheld, OtherBuilder).
+func (s *server) sayNotActedOn(id, why string) {
+	s.pollSay("latest run of ticket "+id, "a ticket's latest run is not one the poll acts on; the ticket is left as it stands, and nothing is asked of its pull request", why, "ticket", id)
 }
 
 // latestRuns is the newest record of each ticket of ids in the records' run
@@ -363,16 +417,20 @@ type asker struct {
 // names (byPull) when it is due, and its host is not held, and moves the one
 // ticket it is of by the answer: PullRequest, then, while it is open, Reviews
 // after that ticket's mark. The pull request is asked once for the group, and
-// only when one of its tickets may ask of it, the pull request being on its
-// Builder's repository, which the charter names, read only once the host's
-// adapter is made; each other ticket is said once by ticket and left as it
-// stands. The answer is judged for each ticket that may ask on its own, and
-// acted on only for the one whose head it is, the ticket's own branch, the
-// latest record's, in the pull request's own repository
-// (ticket.LatestPull.OtherHead): a branch's name carries its ticket's ID, so
-// at most one is. Each other is said once by ticket, and left as it stands,
-// its mark with it. What is said of the pull request is said once until it
-// changes, and forgotten only once it was read whole.
+// only when one of its tickets may ask of it, its latest run being its
+// Builder's or another's on the repository, and the pull request on that
+// repository, each by the charter as the tick read it, which a ticket of its
+// own Builder's run has read only once the host's adapter is made; each other
+// ticket is said once by ticket and left as it stands. Where the charter does
+// not read, nothing is asked, and the pull request stays due for the next
+// tick. The answer is judged for each ticket that may ask on its own, and
+// acted on only for the one whose head it is, the ticket's own branch under
+// its Builder's name or another's on its repository, the latest record's, in
+// the pull request's own repository (ticket.LatestPull.OtherHead): a branch's
+// name carries its ticket's ID, so at most one is. Each other is said once by
+// ticket, and left as it stands, its mark with it. What is said of the pull
+// request is said once until it changes, and forgotten only once it was read
+// whole.
 func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]config.Host, tick *pollTick) {
 	p := &s.polls
 	url := group[0].rec.PRURL
@@ -402,14 +460,21 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 	if last, ok := p.polled[url]; tick.held[repo.Host] || now.Before(p.throttled[repo.Host]) || (ok && now.Before(last.Add(pollEvery))) {
 		return
 	}
-	// A pull request whose host has no adapter, whose charter does not say,
-	// or that is on none of its tickets' Builders' repositories is looked at
-	// again in five minutes, as one asked is.
+	// A pull request whose host has no adapter, or that is on none of its
+	// tickets' Builders' repositories, is looked at again in five minutes, as
+	// one asked is.
 	p.polled[url] = now
-	// The adapter first, so that a host it cannot be made for costs no read
-	// of the charter.
+	// The adapter first, so that a host it cannot be made for costs the
+	// tickets of their own Builders' runs no read of the charter: one whose
+	// latest run is another Builder's had it read before, to be watched at all.
 	host := s.adapter(repo.Host, entry)
 	if host == nil {
+		return
+	}
+	// Where the charter alone does not read, the pull request was not asked,
+	// and is due still at the next tick.
+	if s.tickCharter(ctx, tick) == nil {
+		delete(p.polled, url)
 		return
 	}
 	// The host is asked of no repository but a Builder's on a record's
@@ -418,7 +483,18 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 	for _, w := range group {
 		a := asker{watch: w, held: ticket.LatestPull{Ticket: w.t, Record: w.rec, Project: s.o.Project}, attrs: []any{"ticket", w.t.ID, "run", vcs.Printable(w.rec.RunID, 80), "pr", url}}
 		var ok bool
-		if a.b, ok = s.builderOf(ctx, w, tick, a.attrs); !ok {
+		if a.b, ok = s.builderOf(w, tick.charter, a.attrs); !ok {
+			continue
+		}
+		a.held.On = tick.charter.Builders.OnRepository(w.t.To)
+		// The Builder of the latest run by this same charter, as the repository
+		// and the head are held: what is kept of it may be an older charter's
+		// answer, and the Builder moved off the repository since.
+		if why := a.held.OtherBuilder(); why != "" {
+			k := p.latest[w.t.ID]
+			k.other = why
+			p.latest[w.t.ID] = k
+			s.sayNotActedOn(w.t.ID, why)
 			continue
 		}
 		elsewhere := "repository of ticket " + w.t.ID
@@ -884,18 +960,13 @@ func (s *server) ownLogin(ctx context.Context, repo codehost.Repo, host codehost
 	return id.Login, true
 }
 
-// builderOf is the charter's entry of w's Builder, whose remote names the one
-// repository its pull requests are asked of and whose reviewers, when it
-// names any, the only logins that may send it back. False when the charter
-// does not read, said once until it changes, or does not register the
-// Builder, said once by ticket, as a pull request of another repository is
-// (pollOne): the pull request is then not asked for the ticket. The charter
-// is read once a tick, as the pick reads it.
-func (s *server) builderOf(ctx context.Context, w watch, tick *pollTick, attrs []any) (config.Builder, bool) {
-	ch := s.tickCharter(ctx, tick)
-	if ch == nil {
-		return config.Builder{}, false
-	}
+// builderOf is the entry in ch, the tick's charter, of w's Builder, whose
+// remote names the one repository its pull requests are asked of and whose
+// reviewers, when it names any, the only logins that may send it back. False
+// when it does not register the Builder, said once by ticket, as a pull
+// request of another repository is (pollOne): the pull request is then not
+// asked for the ticket.
+func (s *server) builderOf(w watch, ch *charter.Charter, attrs []any) (config.Builder, bool) {
 	b, ok := ch.Builders[w.t.To]
 	if !ok {
 		s.pollSay("repository of ticket "+w.t.ID, "the ticket's builder is not registered in the charter, so its pull request is not asked for it", "builder "+w.t.To, attrs...)
@@ -924,16 +995,17 @@ func (s *server) tickCharter(ctx context.Context, tick *pollTick) *charter.Chart
 }
 
 // waits reports whether t, a blocked task, waits for the Chief's approval by
-// its Builder's threshold in the tick's charter (ticket.WaitsForApproval);
-// false where the charter does not read or does not register the Builder,
-// which the poll leaves alone as it leaves every other blocked ticket.
-func (s *server) waits(ctx context.Context, tick *pollTick, t *ticket.Ticket) bool {
+// its Builder's threshold in the tick's charter (ticket.WaitsForApproval),
+// and whether that is known: neither where the charter does not read. A
+// ticket whose Builder it does not register does not wait, and the poll
+// leaves it alone as it leaves every other blocked ticket.
+func (s *server) waits(ctx context.Context, tick *pollTick, t *ticket.Ticket) (waits, known bool) {
 	ch := s.tickCharter(ctx, tick)
 	if ch == nil {
-		return false
+		return false, false
 	}
 	b, ok := ch.Builders[t.To]
-	return ok && t.WaitsForApproval(b.Threshold())
+	return ok && t.WaitsForApproval(b.Threshold()), true
 }
 
 // openCharter reads the charter as the pick reads it, at origin's commit.

@@ -34,8 +34,8 @@ type pull struct {
 	number           int
 	host             config.Host
 	// unheld is why the daemon's poll leaves the ticket alone: the ticket in
-	// conflict, which the poll passes over, and ticket.LatestPull.Unheld; ""
-	// when it does not. The pull request is shown with it said on standard
+	// conflict, which the poll passes over, and ticket.LatestPull's Unheld or
+	// OtherBuilder; "" when it does not. The pull request is shown with it said on standard
 	// error, and no request for changes is posted on it.
 	unheld string
 	// held is the rule unheld was found by, which holds the pull request's
@@ -112,7 +112,7 @@ func (w world) pullOf(ctx context.Context, out *cli.Output, project, ref string)
 	if !ok {
 		return pull{}, fmt.Errorf("%s is not read: ticket %s's builder, %s, is not registered in the project's charter, whose remote for it names the one repository its pull requests are read of", what, t.ID, t.To)
 	}
-	held := ticket.LatestPull{Ticket: t, Record: rec, Project: svc.Project}
+	held := ticket.LatestPull{Ticket: t, Record: rec, Project: svc.Project, On: ch.Builders.OnRepository(t.To)}
 	if why := held.Elsewhere(b.Remote); why != "" {
 		return pull{}, fmt.Errorf("%s is not on builder %s's repository, which the charter names, and is neither read nor posted on: the host is asked of no other repository on a record's say-so, as the daemon's poll asks it of none (%s). The charter is this machine's clone of it at commit %s, read without a fetch, where the poll reads origin's: `saasy charter sync` brings the clone level", what, t.To, why, shortCommit(ch.Commit))
 	}
@@ -122,7 +122,11 @@ func (w world) pullOf(ctx context.Context, out *cli.Output, project, ref string)
 	if e.Conflict {
 		unheld = append(unheld, fmt.Sprintf("it is in conflict, %s, and is passed over until `saasy ticket resolve %s --keep local|remote` settles it", svc.ConflictOf(ctx, t.ID).Cause(), t.ID))
 	}
-	if why := held.Unheld(); why != "" {
+	why := held.Unheld()
+	if why == "" {
+		why = held.OtherBuilder()
+	}
+	if why != "" {
 		unheld = append(unheld, why)
 	}
 	cfg, err := w.config()

@@ -1,5 +1,5 @@
 // Package run drives one ticket from ready to an open pull request:
-// preflight, the Builder's clone on a branch of its own, one
+// preflight, the Builder's clone on a new branch or the ticket's, one
 // headless session with the bridge's broker beside it, Collect, the gate, the
 // secret scan, the push, and the pull request, with the ticket moved through
 // its states and the run's record written at each (Driver). Whatever stops a

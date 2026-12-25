@@ -140,7 +140,8 @@ and the server's passing trouble with the holds, right before the launch. So
 a held account is said by its hold, and its token is not renewed by the
 pick; the first pick after the hold lifts renews it, waiting up to a minute.
 A gate-again asks, after the cap, whether its ticket is still failed and
-whether the charter registers its Builder, then the rest in the same order.
+still addressed to the Builder whose run it judges, and whether the charter
+registers that Builder, then the rest in the same order.
 A shadow asks the same, its Builder busy too where the Builder's own ticket
 waits on a busy repository or Builder, with its batch, its ticket's own
 entry and its Builder's, and the shadow rule after the pause flag, and its
@@ -166,8 +167,12 @@ before its push, is undone, and its ticket judged again at a later tick,
 said then only where its reason still stands; one whose landing cannot be
 found out is undone and counted as said; and one that cannot undo itself
 stays in the records here, counted as said, and the log says so.
-A gate-again dropped for an unregistered Builder is said in its tick beside
-it. A wait for a pause, a busy repository or Builder, the cap, a dependency
+A gate-again dropped for an unregistered Builder, or since its ticket is
+addressed to another Builder than the one whose run it judges, is said in
+its tick beside it, the latter with both ways on. A run is told the Builder
+it was picked for, and one whose ticket is another's by the time it reads it
+is refused before its claim, for the next pick to take it for that one.
+A wait for a pause, a busy repository or Builder, the cap, a dependency
 not done, a batch full or not begun, a shadow's share of the usage, a
 sign-in or a removal going or its lock held, a renewal not answered or still
 going, or a server's passing trouble; a run refused before its claim or a

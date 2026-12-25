@@ -272,11 +272,18 @@ func RealPullSettled(t *Ticket, runs []*RunRecord) bool {
 		if r.IsShadow() || r.Ticket != t.ID || r.Project != t.Project {
 			continue
 		}
-		if r.MergedCommit != "" || r.Status == StatusFailed && r.Failure != nil && r.Failure.Stage == StageReview {
+		if r.pullSettled() {
 			return true
 		}
 	}
 	return false
+}
+
+// pullSettled reports whether the record says that its pull request settled:
+// its merge (merged_commit), or the poll's write of a close without merging
+// (StageReview), which leaves the pull request's URL on the record.
+func (r *RunRecord) pullSettled() bool {
+	return r.MergedCommit != "" || r.Status == StatusFailed && r.Failure != nil && r.Failure.Stage == StageReview
 }
 
 // LatestRun is the ticket's newest record in the records' run files: of the

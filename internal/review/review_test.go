@@ -107,6 +107,9 @@ type reviewWorld struct {
 	architect bool
 	// threshold is b's rounds_before_approval in the charter.
 	threshold int
+	// others are the Builders the charter registers beside b, each with its
+	// remote.
+	others map[string]string
 	// head is the branch the host answers pull request 7's head as where an
 	// answer names openedHead: the branch the run that opened it pushed
 	// (inReview).
@@ -212,6 +215,9 @@ func (w *reviewWorld) world() world {
 			builders := config.Builders{}
 			if w.remote != "" {
 				builders["b"] = config.Builder{Remote: w.remote, RoundsBeforeApproval: w.threshold}
+			}
+			for name, remote := range w.others {
+				builders[name] = config.Builder{Remote: remote}
 			}
 			return w.service(), &charter.Charter{Project: "p", Commit: charterSHA, Builders: builders}, nil
 		},
@@ -1018,13 +1024,27 @@ func TestNoProgramSaasyStartsHoldsAnAccountsSecret(t *testing.T) {
 
 // `saasy review` takes a ticket's pull request by the rule the daemon's poll
 // takes it by (ticket.LatestPull), before any read and before gh. A ticket
-// whose comments name another run than its newest record, whose record is
-// another Builder's, or that is in conflict, is shown as its newest record
-// names it, with the poll's own reason on standard error, --json included,
-// and a request for changes on it is refused with that reason, gh not run. (A
-// newer record naming another repository is refused whole: the refusals of
+// whose comments name another run than its newest record, whose record is of a
+// Builder that is neither the ticket's nor another the charter registers on
+// its repository, or that is in conflict, is shown as its newest record names
+// it, with the poll's own reason on standard error, --json included, and a
+// request for changes on it is refused with that reason, gh not run. (A newer
+// record naming another repository is refused whole: the refusals of
 // TestReviewShowsAndRequestsAsThePerson.)
 func TestReviewHoldsThePullRequestAsThePollDoes(t *testing.T) {
+	recordedFor := func(builder string) func(w *reviewWorld, id string) {
+		return func(w *reviewWorld, _ string) {
+			w.others = map[string]string{"web": w.remote, "ops": "git@github.com:o/ops.git"}
+			rec, err := w.svc.Store.ReadRun(reviewRun)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			rec.Builder = builder
+			if err := w.svc.Store.WriteRun(rec); err != nil {
+				w.t.Fatal(err)
+			}
+		}
+	}
 	for _, c := range []struct {
 		name string
 		set  func(w *reviewWorld, id string)
@@ -1033,16 +1053,10 @@ func TestReviewHoldsThePullRequestAsThePollDoes(t *testing.T) {
 		{"comments naming another run than the newest record", func(w *reviewWorld, id string) {
 			w.record(&ticket.RunRecord{RunID: otherRun, Ticket: id, StartedAt: time.Now().Add(time.Hour), BuilderPart: ticket.BuilderPart{VerifiedCommit: headSHA, PRURL: pullURL}})
 		}, "its comments name run " + reviewRun + " as its latest, and its newest record in the run files is run " + otherRun + "; it is left alone until"},
-		{"a record of another Builder", func(w *reviewWorld, _ string) {
-			rec, err := w.svc.Store.ReadRun(reviewRun)
-			if err != nil {
-				w.t.Fatal(err)
-			}
-			rec.Builder = "c"
-			if err := w.svc.Store.WriteRun(rec); err != nil {
-				w.t.Fatal(err)
-			}
-		}, "its latest run " + reviewRun + " is recorded for another builder than the ticket's, b; it is left alone until"},
+		{"a record of a Builder not registered", recordedFor("c"),
+			"its latest run " + reviewRun + " is recorded for another builder than the ticket's, b; " + ticket.RegisterAgain("c") + "; else it is left alone until"},
+		{"a record of a Builder of another repository", recordedFor("ops"),
+			"its latest run " + reviewRun + " is recorded for another builder than the ticket's, b; " + ticket.RegisterAgain("ops") + "; else it is left alone until"},
 		// The poll passes over a ticket in conflict (watched).
 		{"a ticket in conflict", func(w *reviewWorld, id string) {
 			raw, err := os.ReadFile(w.svc.Store.TicketPath(id))

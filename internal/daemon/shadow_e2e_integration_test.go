@@ -30,23 +30,34 @@ import (
 )
 
 // asDriver stands in for `saasy run <ticket> [--gate-again] [--shadow
-// <builder>] [--unattended]` as the run command builds it, over the machine
-// root the daemon serves: the real run.Driver, its claim, clone, gate, push,
-// and pull request, with the fake harness in the vendor CLI's place
-// (harnessStandIn) and a code host of record files (recordedHost); the run
-// the flags name started, and a refusal made, by the command's own Start (its
-// form and its refusal), and its error said and its status given as main
-// gives them (cli.Fail). What it says and prints is what the daemon reads of
-// a run (TestARealRunAndItsShadowThroughTheDaemon).
+// <builder>] [--unattended] [--picked-for <builder>]` as the run command
+// builds it, over the machine root the daemon serves: the real run.Driver, its
+// claim, clone, gate, push, and pull request, with the fake harness in the
+// vendor CLI's place (harnessStandIn) and a code host of record files
+// (recordedHost); the run the flags name started, and a refusal made, by the
+// command's own Start (its form and its refusal), and its error said and its
+// status given as main gives them (cli.Fail). What it says and prints is what
+// the daemon reads of a run (TestARealRunAndItsShadowThroughTheDaemon). While
+// record/hold is there it waits, a minute at most, before it reads anything,
+// so that a test may change the ticket between the daemon's pick and the
+// run's read of it.
 func asDriver() int {
-	record, ref, root, shadow := os.Getenv(recordVar), os.Args[2], "", ""
+	record, ref, root, shadow, pickedFor := os.Getenv(recordVar), os.Args[2], "", "", ""
 	for i, a := range os.Args[:len(os.Args)-1] {
 		switch a {
 		case "--root":
 			root = os.Args[i+1]
 		case "--shadow":
 			shadow = os.Args[i+1]
+		case "--" + run.PickedForFlag:
+			pickedFor = os.Args[i+1]
 		}
+	}
+	for range 3000 {
+		if _, err := os.Stat(filepath.Join(record, "hold")); err != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	out := &cli.Output{Stdout: io.Discard, Stderr: os.Stderr}
 	refused := func(err error) int { return cli.Fail(out, err) }
@@ -80,6 +91,7 @@ func asDriver() int {
 		Say:        func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) },
 		Quiet:      true,
 		Unattended: true,
+		PickedFor:  pickedFor,
 		Announce:   func(runID string) { fmt.Printf("run %s\n", runID) },
 	}
 	res, err := d.Start(ctx, ref, slices.Contains(os.Args, "--gate-again"), shadow)

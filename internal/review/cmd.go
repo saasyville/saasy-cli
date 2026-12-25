@@ -112,15 +112,17 @@ after the facts, and the command exits non-zero.
 
 The ticket's pull request is the one the daemon's poll watches: the run of
 saasy's last comment on the ticket that carries a run, which must also be the
-ticket's newest record, of its builder and of the project, naming a pull
-request of the builder's remote in the charter. The charter is the one this
-machine's clone holds, read without a fetch, where the poll reads origin's:
-saasy charter sync brings the clone level. A record naming another
-repository is refused before the host is asked, the refusal naming the
-charter's commit. A ticket whose comments and newest record disagree, whose
-record is another builder's or project's, or that is in conflict (saasy
-ticket resolve settles it), is shown with the poll's reason on standard
-error, and --request-changes is refused on it, since the poll leaves it alone.
+ticket's newest record, of the project and of the ticket's builder, or of
+another the charter registers on its repository, whose branch and pull request
+the ticket went on with, naming a pull request of the builder's remote in the
+charter. The charter is the one this machine's clone holds, read without a
+fetch, where the poll reads origin's: saasy charter sync brings the clone
+level. A record naming another repository is refused before the host is
+asked, the refusal naming the charter's commit. A ticket whose comments and
+newest record disagree, whose record is of another project or of a builder of
+no such repository, or that is in conflict (saasy ticket resolve settles it),
+is shown with the poll's reason on standard error, and --request-changes is
+refused on it, since the poll leaves it alone.
 The full view and --json hold the pull request's head, its branch and the
 repository the branch lives in, as the poll does once the host has answered:
 a head on another branch than the ticket's own, the latest record's, or on a
@@ -195,12 +197,13 @@ review is a minute old by the host's clock.`,
 // review is the command: the pull request of ref's latest run shown, or a
 // request for changes on it posted when post is set. A pull request the
 // daemon's poll would leave alone for what the records say of its ticket, the
-// ticket in conflict or its latest run one the poll does not act on
-// (ticket.LatestPull.Unheld), is shown with the poll's reason, and no request
-// for changes is posted on it, since none would move the ticket. Those are the
-// reasons a post is refused on; the head is not among them: a post reads no
-// pull request state, and a head the poll would leave alone (OtherHead) is
-// warned of by a show alone.
+// ticket in conflict or its latest run one the poll does not act on, by its
+// comments and its record (ticket.LatestPull.Unheld) or by its Builder, neither
+// the ticket's nor another on its repository (OtherBuilder), is shown with the
+// poll's reason, and no request for changes is posted on it, since none would
+// move the ticket. Those are the reasons a post is refused on; the head is not
+// among them: a post reads no pull request state, and a head the poll would
+// leave alone (OtherHead) is warned of by a show alone.
 func (w world) review(ctx context.Context, out *cli.Output, secrets run.Secrets, project, ref string, post bool, file string, diffOnly bool) error {
 	switch {
 	case diffOnly && out.JSON:

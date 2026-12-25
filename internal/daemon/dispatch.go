@@ -375,12 +375,14 @@ func (s *server) builderPaused(builder string) bool {
 // (readyToStart); one that must wait stays owed, and one passed over because
 // its Builder cannot start here or its account is held is said on its ticket
 // (waits.go). One whose Builder the charter does not register, asked before
-// anything else, is dropped at once, and its comment, that it is dropped and
-// to be run by hand, written in this tick (sayWaits). A ticket that is no
+// anything else but the cap, is dropped at once, and its comment, that it is
+// dropped and to be run by hand, written in this tick (sayWaits); one whose
+// ticket is another Builder's than the run it judges is dropped and said the
+// same way, before any of the tick's starts (stillItsRuns). A ticket that is no
 // longer failed, since a person or another machine moved it, is owed nothing
 // any more.
 func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]bool) {
-	for _, id := range owed {
+	for _, id := range s.stillItsRuns(owed) {
 		if s.running() >= s.cap {
 			return
 		}
@@ -396,7 +398,7 @@ func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]b
 		if !ok {
 			s.paid(id)
 			s.judgedWithout(id)
-			s.dropped = append(s.dropped, t)
+			s.dropped = append(s.dropped, droppedGate{t, s.unregisteredComment(t)})
 			s.log.Warn("the gate-again run owed is not started: its builder is not registered in the charter", "ticket", id, "builder", t.To)
 			continue
 		}
@@ -418,6 +420,36 @@ func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]b
 		s.paid(id)
 		s.launch(t, secrets, t.LimitsOver(builder.Limits).RunTimeout.Std(), true)
 	}
+}
+
+// stillItsRuns are the tickets of owed whose gate-again may still be started:
+// all but one that was addressed, since it was owed, to another Builder than
+// the one whose run it judges, by this machine's copy of the ticket's latest
+// run, since the gate-again would be refused. That one is dropped in this
+// tick, whatever room its starts then take, and its ticket told why and both
+// ways on (notJudgedAgain), so that it promises no gate-again nobody
+// starts. A ticket addressed back by now is its Builder's, and stays owed. A
+// copy that does not read drops nothing: the gate-again's own checks decide.
+func (s *server) stillItsRuns(owed []string) []string {
+	var still []string
+	for _, id := range owed {
+		e, err := s.svc.Index.Get(s.o.Project, id)
+		if err != nil || e.Conflict || e.Ticket.Status != ticket.StatusFailed {
+			still = append(still, id)
+			continue
+		}
+		t := e.Ticket
+		rec, err := run.Kept(s.o.Paths, t.LatestRun())
+		if err != nil || rec.Ticket != t.ID || rec.IsShadow() || rec.Builder == t.To {
+			still = append(still, id)
+			continue
+		}
+		s.paid(id)
+		s.judgedWithout(id)
+		s.dropped = append(s.dropped, droppedGate{t, fmt.Sprintf("%s drops the gate-again this ticket was owed. %s", s.svc.Machine, s.notJudgedAgain(t, rec))})
+		s.log.Info("the gate-again run owed is not started: its ticket was addressed to another Builder than the one whose run it judges", "ticket", id, "run", rec.RunID, "builder", rec.Builder, "now", t.To)
+	}
+	return still
 }
 
 // takeArchitectRecords takes the Architect's records clone into the
@@ -590,7 +622,10 @@ func (s *server) dependenciesDone(t *ticket.Ticket) bool {
 // --gate-again --unattended`, with the daemon's config root and its
 // environment (childEnv), and the run's secrets, those startable gave for its
 // Builder, and the credentials folder's key, where serve opened it, on an
-// inherited pipe, held to bound (backstop). A pipe that cannot be written
+// inherited pipe, held to bound (backstop), and told the Builder it was
+// picked for (run.PickedForFlag), whose account, holds, secret, and bound
+// were weighed: a child that reads its ticket addressed to another refuses it
+// before its claim. A pipe that cannot be written
 // starts no child, and the log says so. What the child says and how it ends
 // go to the log (ended).
 func (s *server) launch(t *ticket.Ticket, given run.Secrets, bound time.Duration, gateAgain bool) {
@@ -602,7 +637,11 @@ func (s *server) launch(t *ticket.Ticket, given run.Secrets, bound time.Duration
 // whether it started; a child that cannot be started holds its own key
 // alone, so that a shadow's holds no real run.
 func (s *server) start(c *child, given run.Secrets) bool {
-	args := append(childForm(c), "--unattended", "--project", s.o.Project, "--root", s.o.Paths.Root, "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
+	args := append(childForm(c), "--unattended", "--project", s.o.Project, "--root", s.o.Paths.Root)
+	if !c.Shadow {
+		args = append(args, "--"+run.PickedForFlag, c.Builder)
+	}
+	args = append(args, "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
 	env := childEnv(os.Environ())
 	secrets, err := given.Pipe(s.o.Credentials.Key)
 	if err == nil {
@@ -664,7 +703,10 @@ func childEnv(environ []string) []string {
 // charter moves, the studio is synced to another commit (lookAtRules), or the
 // daemon restarts, and nothing is written to the
 // ticket, since a comment would change its version and start the loop
-// again; a gate-again refused so leaves its failed ticket for the Chief. A
+// again, and a ticket addressed to another Builder since the pick has moved
+// its version already, so the next pick takes it for that one; a gate-again
+// refused so leaves its failed ticket for the Chief, but stays owed for the
+// next tick to judge where the ticket changed since it was started. A
 // child that printed its result ended itself, whatever the backstop did in
 // the same moment. A child the backstop killed after its claim could not
 // record its failure, and the daemon records it (failKilled). A child
@@ -701,6 +743,15 @@ func (s *server) ended(c *child) {
 		}
 		return
 	case runID == "" && c.GateAgain:
+		// A ticket changed between the start and the child's read of it,
+		// addressed to another Builder say, still says that a gate-again is
+		// owed: the next tick drops it with a word, or starts it where the
+		// ticket is its Builder's again. One not changed was refused for good.
+		if t, err := s.svc.Store.ReadTicket(c.Ticket); err == nil && t.Status == ticket.StatusFailed && t.Version != c.Version {
+			s.log.Info("gate-again refused before it took the ticket up, which changed since it was started; the next tick judges whether it is still owed", "ticket", c.Ticket, "builder", c.Builder, "exit", c.exitCode(), "reason", last)
+			s.owe(c.Ticket)
+			return
+		}
 		s.log.Warn("gate-again refused before it took the ticket up; the ticket waits for the Chief", "ticket", c.Ticket, "builder", c.Builder, "exit", c.exitCode(), "reason", last)
 		return
 	case runID == "":

@@ -101,6 +101,26 @@ func refusal(t *testing.T, a Answer, want string) {
 	}
 }
 
+// A run whose ticket a person addresses to another Builder while it goes still
+// comments on that ticket, its summary among them, and on no other of that
+// Builder's; and the ticket stays addressed as the person left it.
+func TestARunCommentsOnItsTicketAfterItIsAddressedToAnotherBuilder(t *testing.T) {
+	b, tk := fixture(t)
+	own := tk["own"].ID
+	if _, err := b.Service.Update(t.Context(), own, "to web", func(x *ticket.Ticket) error {
+		x.To = "web"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got ticket.Ticket
+	result(t, b.Handle(t.Context(), call(ToolTicketComment, `{"id":"`+own+`","text":"the run's summary"}`)), &got)
+	if n := len(got.Comments); got.To != "web" || n == 0 || got.Comments[n-1].Text != "the run's summary" || got.Comments[n-1].Author != ticket.BuilderAuthor("api") {
+		t.Errorf("the run's comment on its own ticket: to %s, %+v", got.To, got.Comments)
+	}
+	refusal(t, b.Handle(t.Context(), call(ToolTicketComment, `{"id":"`+tk["webs"].ID+`","text":"x"}`)), "is web's ticket; a Builder may comment on only tickets addressed to it")
+}
+
 // A call with a missing or unknown token is refused before any store access.
 func TestBrokerRefusesABadTokenBeforeTheStore(t *testing.T) {
 	b, tk := fixture(t)

@@ -93,30 +93,43 @@ func TestElsewhereParsesTheRecordsURL(t *testing.T) {
 }
 
 // The head's branch: OtherBranch holds the head the host answers to the
-// ticket's own branch, with or without a slug, under the ticket's own
-// Builder, and to the latest record's branch, comparing it exactly; each
-// reason names the head and the record's branch through the take's filter.
+// ticket's own branch, with or without a slug, under the ticket's own Builder
+// or another registered on its repository, and to the latest record's branch,
+// comparing it exactly; each reason names the head and the record's branch
+// through the take's filter. Here b, the ticket's Builder, and web share a
+// repository, and c is on none of theirs.
 func TestTheHeadIsHeldToTheTicketsOwnBranch(t *testing.T) {
 	t.Parallel()
 	const own = "agent/b/ex-3f9a1c2-the-title-it-had"
+	const webs = "agent/web/ex-3f9a1c2-the-title-it-had"
 	for _, c := range []struct {
 		name, head, branch, want string
 	}{
 		{"the record's branch", own, own, ""},
 		{"the record's branch, with no slug", "agent/b/ex-3f9a1c2", "agent/b/ex-3f9a1c2", ""},
+		{"the record's branch, opened by another Builder of the repository", webs, webs, ""},
+		{"another Builder's branch of the ticket that the record does not name", webs, own, "the head is a branch of the ticket, and not the one its latest run pushed"},
+		{"the ticket's own where the record names another Builder's", own, webs, "the head is a branch of the ticket, and not the one its latest run pushed"},
+		{"another Builder's branch of another ticket", "agent/web/ex-0000001", "agent/web/ex-0000001", "is no branch of ticket ex-3f9a1c2 under its builder b"},
+		{"a shadow's branch", "shadow/web/ex-3f9a1c2", "shadow/web/ex-3f9a1c2", "is no branch of ticket ex-3f9a1c2 under its builder b"},
 		{"another ticket's branch", "agent/b/ex-0000001-the-title-it-had", own, "is no branch of ticket ex-3f9a1c2 under its builder b"},
-		{"another Builder's branch of the ticket", "agent/c/ex-3f9a1c2-the-title-it-had", "agent/c/ex-3f9a1c2-the-title-it-had", "is no branch of ticket ex-3f9a1c2 under its builder b"},
+		{"a branch of the ticket of a Builder not on the repository", "agent/c/ex-3f9a1c2-the-title-it-had", "agent/c/ex-3f9a1c2-the-title-it-had", "is no branch of ticket ex-3f9a1c2 under its builder b"},
 		{"a branch of no ticket", "main", own, "is no branch of ticket ex-3f9a1c2 under its builder b"},
 		{"a slug of another title", "agent/b/ex-3f9a1c2-its-new-title", own, "the head is a branch of the ticket, and not the one its latest run pushed"},
 		{"the ticket's ID alone", "agent/b/ex-3f9a1c2", own, "the head is a branch of the ticket, and not the one its latest run pushed"},
 		{"a record with no branch", own, "", "the latest record's branch is none"},
 		{"the same name in another case", "agent/b/ex-3f9a1c2-The-Title-It-Had", own, "is no branch of ticket ex-3f9a1c2"},
 	} {
-		held := LatestPull{Ticket: &Ticket{ID: "ex-3f9a1c2", To: "b"}, Record: &RunRecord{BuilderPart: BuilderPart{Branch: c.branch}}, Project: "p"}
+		held := LatestPull{Ticket: &Ticket{ID: "ex-3f9a1c2", To: "b"}, Record: &RunRecord{BuilderPart: BuilderPart{Branch: c.branch}}, Project: "p", On: []string{"b", "web"}}
 		got := held.OtherBranch(c.head)
 		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q; want %q", c.name, got, c.want)
 			continue
+		}
+		// With no Builder given on the repository, the ticket's own alone.
+		held.On = nil
+		if alone := held.OtherBranch(c.head); c.want == "" && (alone == "") != strings.HasPrefix(c.head, "agent/b/") {
+			t.Errorf("%s, with no other Builder given: %q", c.name, alone)
 		}
 		if got != "" && (!strings.Contains(got, "as branch "+c.head+",") || !strings.Contains(got, "the latest record's branch is ") || !strings.Contains(got, "it is left alone until")) {
 			t.Errorf("%s: the reason does not name the head, the record's branch, and the way out: %q", c.name, got)
@@ -125,6 +138,38 @@ func TestTheHeadIsHeldToTheTicketsOwnBranch(t *testing.T) {
 	escaped := LatestPull{Ticket: &Ticket{ID: "ex-3f9a1c2", To: "b"}, Record: &RunRecord{BuilderPart: BuilderPart{Branch: own + "\x1b[2J"}}, Project: "p"}.OtherBranch(own + "-\x1b]0;x\x07")
 	if escaped == "" || strings.ContainsAny(escaped, "\x1b\x07") {
 		t.Errorf("a head and a branch with escapes: %q", escaped)
+	}
+}
+
+// The Builder of a ticket's latest run is the ticket's, or another registered
+// on its repository; one on another repository, or no longer registered, is
+// said by its name, made printable, with the way out. With no Builder given on
+// the repository, the ticket's own alone is held.
+func TestTheLatestRunsBuilderIsTheTicketsOrAnotherOnItsRepository(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, builder, said string
+		on                  []string
+	}{
+		{"the ticket's own", "b", "", []string{"b", "web"}},
+		{"another on its repository", "web", "", []string{"b", "web"}},
+		{"one that is not", "ops", "names ops, ", []string{"b", "web"}},
+		{"another, with none given on the repository", "web", "names web, ", nil},
+		{"the ticket's own, with none given", "b", "", nil},
+		{"the ticket's own, no longer registered", "b", "", []string{"web"}},
+		{"a name with escapes", "o\x1bps", "names o", []string{"b", "web"}},
+	} {
+		held := LatestPull{Ticket: &Ticket{ID: "ex-3f9a1c2", To: "b"}, Record: &RunRecord{RunID: "run-a", BuilderPart: BuilderPart{Builder: c.builder}}, Project: "p", On: c.on}
+		got := held.OtherBuilder()
+		if (c.said == "") != (got == "") || !strings.Contains(got, c.said) || strings.Contains(got, "\x1b") {
+			t.Errorf("%s: %q; want %q in it", c.name, got, c.said)
+		}
+		if got != "" && (!strings.Contains(got, "run-a is recorded for another builder than the ticket's, b") || !strings.Contains(got, "it is left alone until")) {
+			t.Errorf("%s: the reason does not name the run and the way out: %q", c.name, got)
+		}
+	}
+	if got := (LatestPull{Ticket: &Ticket{ID: "ex-3f9a1c2", To: "b"}}).OtherBuilder(); got != "" {
+		t.Errorf("a ticket with no record: %q", got)
 	}
 }
 

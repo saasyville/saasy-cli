@@ -1333,6 +1333,56 @@ func (s *Service) readdress(t *Ticket, to string) error {
 	return nil
 }
 
+// goesOn says what the next run of t, a task just addressed to its Builder
+// from another, goes on with: the branch that its latest run's record says
+// origin had, and may have lost since, which the record cannot tell, with the
+// pull request it has, under the Builder it is addressed to now, since both
+// stay with the ticket from one Builder of a repository to another; and that
+// Builder's model, account, limits, and threshold, under those of the model,
+// the effort, and the limits that the ticket sets itself. The pull request is
+// named only where the poll would take it for this ticket, on the Builder's
+// repository, since a record is text a person can edit; and not where the
+// record says that it merged or was closed, since the next run opens another.
+// builders are the charter's. "" where the next run goes on with no branch: a
+// ticket that is done, one with no run, a record that does not read or names
+// no branch at origin, and one whose run or branch is of a Builder that is not
+// on that repository.
+func (s *Service) goesOn(t *Ticket, builders config.Builders) string {
+	on := builders.OnRepository(t.To)
+	run := t.LatestRun()
+	if t.Type != TypeTask || t.Status == StatusDone || run == "" {
+		return ""
+	}
+	rec, err := s.Store.ReadRun(run)
+	if err != nil || rec.IsShadow() || rec.Ticket != t.ID || !rec.Pushed && rec.ContinuedCommit == "" {
+		return ""
+	}
+	opened, ticketed := vcs.TicketBranchBuilder(rec.Branch, t.ID)
+	if !ticketed || !slices.Contains(on, opened) || !slices.Contains(on, rec.Builder) {
+		return ""
+	}
+	with := "its branch " + vcs.Printable(rec.Branch, 120) + ", where origin still holds it,"
+	pull := LatestPull{Ticket: t, Record: rec, Project: s.Project, On: on}
+	if !rec.pullSettled() && pull.Unheld() == "" && pull.Elsewhere(builders[t.To].Remote) == "" {
+		with += " and its pull request " + vcs.Printable(rec.PRURL, 200) + ","
+	}
+	var own []string
+	if t.Model != "" {
+		own = append(own, "model")
+	}
+	if t.Effort != "" {
+		own = append(own, "effort")
+	}
+	if t.Limits != nil {
+		own = append(own, "limits")
+	}
+	under := ""
+	if len(own) > 0 {
+		under = ", under the " + strings.Join(own, " and ") + " the ticket sets itself"
+	}
+	return fmt.Sprintf("ticket %s's next run goes on with %s under builder %s, with that Builder's model, account, limits, and rounds_before_approval%s", t.ID, with, t.To, under)
+}
+
 // Schedule moves a task from the backlog to ready, a person's move, with the
 // comment "scheduled", in one commit, pushed. A ticket that is not a task in
 // the backlog is refused, naming its status, and so is one addressed to a
@@ -1446,12 +1496,38 @@ func (e *RetryRefusedError) Error() string {
 // run judged (latestRun), since somebody moved it or a hand run took it up
 // after the run failed, is refused with a RetryRefusedError and left as it is.
 func (s *Service) Retry(ctx context.Context, id, stage, reason, to string) (t *Ticket, retried bool, err error) {
+	return s.retry(ctx, id, stage, reason, to, func(*Ticket) string { return "" })
+}
+
+// RetryGate is Retry for a gate-again, which judges the run's commit for
+// builder, the run's own, and for no other: where the ticket, as the records
+// lock finds it, is addressed to another Builder, no retry is counted and
+// none is owed, retried is false, and the ticket stays failed with the
+// comment elsewhere says of it, written before the retries are looked at. A
+// ticket addressed to another and back again is its Builder's, and is
+// retried.
+func (s *Service) RetryGate(ctx context.Context, id, stage, reason, builder string, elsewhere func(*Ticket) string) (t *Ticket, retried bool, err error) {
+	return s.retry(ctx, id, stage, reason, "", func(t *Ticket) string {
+		if t.To == builder {
+			return ""
+		}
+		return elsewhere(t)
+	})
+}
+
+// retry is Retry and RetryGate: none says, of the ticket under the records
+// lock, the comment that stands in a retry's place, "" for a retry.
+func (s *Service) retry(ctx context.Context, id, stage, reason, to string, none func(*Ticket) string) (t *Ticket, retried bool, err error) {
 	if to != "" && !contains(roundFrom, to) {
 		return nil, false, fmt.Errorf("a retry returns its ticket to %s, or leaves it failed for a gate-again, and not to %q", strings.Join(roundFrom, " or "), to)
 	}
 	t, err = s.Update(ctx, id, "retry after run "+s.Run, func(t *Ticket) error {
 		if err := s.judgedLatest(t); err != nil {
 			return err
+		}
+		if said := none(t); said != "" {
+			t.Comments = append(t.Comments, s.newComment(said))
+			return nil
 		}
 		if t.Retries >= MaxRetries {
 			t.Comments = append(t.Comments, s.newComment(NoRetryComment))
@@ -1501,13 +1577,15 @@ func (s *Service) AgainFromBranch(ctx context.Context, id, stage, reason, to str
 // (Ticket.LatestRun), so one written after a newer run's claim would make the
 // judged run the latest again. It is refused as Retry is, with a
 // RetryRefusedError and nothing written, where the ticket is no longer failed
-// or its latest run is not the run judged.
-func (s *Service) JudgedComment(ctx context.Context, id, text string) (*Ticket, error) {
+// or its latest run is not the run judged. text says the comment of the
+// ticket as the records lock finds it, since its ways on differ with the
+// Builder it is addressed to by then.
+func (s *Service) JudgedComment(ctx context.Context, id string, text func(*Ticket) string) (*Ticket, error) {
 	return s.Update(ctx, id, "comment after run "+s.Run, func(t *Ticket) error {
 		if err := s.judgedLatest(t); err != nil {
 			return err
 		}
-		t.Comments = append(t.Comments, s.newComment(text))
+		t.Comments = append(t.Comments, s.newComment(text(t)))
 		return nil
 	})
 }
@@ -2185,6 +2263,12 @@ func (s *Service) transitionLocked(ctx context.Context, id string, from []string
 	}
 	if to == StatusDone && t.Status != StatusInReview && t.Status != StatusChangesRequested && t.Status != StatusBlocked {
 		return nil, fmt.Errorf("ticket %s is %s: a run's ticket is done when its pull request merged, from in_review, changes_requested, or blocked waiting for the Chief's approval", t.ID, t.Status)
+	}
+	// A run takes up a ticket for the Builder it is addressed to alone: a
+	// person may have addressed it to another since the run read it, and the
+	// run holds the first one's entry, account, and clone.
+	if claims(from, to) && rec.Builder != t.To {
+		return nil, fmt.Errorf("ticket %s is addressed to builder %s now, and run %s is builder %s's, so the run takes up nothing: the ticket's next run is %s's", t.ID, vcs.Printable(t.To, 80), rec.RunID, vcs.Printable(rec.Builder, 80), vcs.Printable(t.To, 80))
 	}
 	if to == StatusClaimed {
 		statuses := []string{StatusReady}

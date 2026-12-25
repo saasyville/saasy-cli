@@ -126,7 +126,10 @@ func (s *server) failDeadPulled(ctx context.Context) {
 		if rec == nil || rec.Machine != s.svc.Machine || s.children.Running(t.ID) || s.going(rec.Builder, rec.RunID) {
 			continue
 		}
-		s.failGone(t.ID, t.To, rec.RunID)
+		// Its record's Builder, not the ticket's: the ticket may have been
+		// addressed to another Builder of the repository while the run went, and
+		// the run is still the one it was.
+		s.failGone(t.ID, rec.Builder, rec.RunID)
 	}
 }
 

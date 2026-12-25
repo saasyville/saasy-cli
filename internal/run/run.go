@@ -180,6 +180,12 @@ type Driver struct {
 	// standard output, before the result the command prints there.
 	Unattended bool
 	Announce   func(runID string)
+	// PickedFor is the Builder the daemon picked the ticket for (PickedForFlag),
+	// whose account, holds, secret, and time bound it weighed and whose end it
+	// judges: Run and GateAgain refuse a ticket that is another's as they read
+	// it, before anything is written (pickedFor). "" for a run started by
+	// hand, which is the ticket's Builder's, whoever that is.
+	PickedFor string
 	// Started is when the command started, which the run's bound is counted
 	// from; the moment Run or GateAgain is called when zero.
 	Started time.Time
@@ -304,6 +310,19 @@ func (d *Driver) charter() (*charter.Charter, error) {
 	return d.Charter, nil
 }
 
+// pickedFor refuses a run the daemon started for one Builder (PickedFor)
+// where ticket t, as the run reads it, is addressed to another: a person
+// readdressed it between the daemon's pick and that read, and a run of the
+// other Builder would go past what the daemon weighs of a Builder before it
+// starts one. Asked before anything is written, so that the ticket stands as
+// it was for the daemon's next tick, which reads whose it is now.
+func (d *Driver) pickedFor(t *ticket.Ticket) error {
+	if d.PickedFor == "" || t.To == d.PickedFor {
+		return nil
+	}
+	return fmt.Errorf("ticket %s is addressed to builder %s, and the daemon started this run for builder %s, whom it was addressed to until just now: nothing is written, and the daemon judges the ticket afresh, for builder %s, at its next tick", t.ID, printable(t.To), printable(d.PickedFor), printable(t.To))
+}
+
 func (d *Driver) say(format string, args ...any) {
 	if d.Say != nil {
 		d.Say(format, args...)
@@ -353,6 +372,9 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	res.Ticket = t.ID
 	if entry.Conflict {
 		return res, &ticket.ErrConflict{ID: t.ID}
+	}
+	if err := d.pickedFor(t); err != nil {
+		return res, err
 	}
 	// The ticket's override held to the roster, as at filing, and its level
 	// to its entry's tier.
@@ -630,12 +652,11 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		// The round was approved since the run read it: the claim is made, on
 		// the ticket as it reads now.
 		d.say("run %s: %v", runID, approved)
-		if t, err = svc.Store.ReadTicket(t.ID); err != nil {
+		again, err := d.readAgain(t)
+		if err != nil {
 			return refuse(err)
 		}
-		if err := claimable(svc, t); err != nil {
-			return refuse(err)
-		}
+		t = again
 	}
 	// The write in place of the claim at the runs of the ticket's round, a new
 	// run's or a round's, after the hold's and in the same way: once, here or
@@ -656,18 +677,20 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 			return refuse(err)
 		}
 		d.say("run %s: %v", runID, below)
-		if t, err = svc.Store.ReadTicket(t.ID); err != nil {
+		again, err := d.readAgain(t)
+		if err != nil {
 			return refuse(err)
 		}
-		if err := claimable(svc, t); err != nil {
-			return refuse(err)
-		}
+		t = again
 	}
 	// A round's first call fetches the branch, held to the commit, and its
-	// base is the one its record names, the base the gate judges it from.
+	// base is the one its record names, the base the gate judges it from. A
+	// branch another Builder of the repository opened is this run's to fetch,
+	// collect, and push by its one name alone.
 	checked := base
 	var fetched vcs.Branch
 	if round != nil {
+		repo.TakesOver = takenOver(round.branch, t)
 		d.say("%s", continuing(runID, round, t, redactor))
 		if fetched, err = repo.FetchRound(ctx, t.ID, round.branch, round.continued.BaseCommit, round.commit); err != nil {
 			return refuse(err)
@@ -2101,8 +2124,7 @@ func (d *Driver) openPull(ctx context.Context, a *attempt, j judged) (*codehost.
 	if pr.Number == 0 {
 		return nil, nil
 	}
-	held := ticket.LatestPull{Ticket: j.ticket, Record: a.rec, Project: d.Project, Redact: heldNames(a.redact)}
-	if why := held.OtherHead(pr); why != "" {
+	if why := d.heldPull(j.ticket, a.rec, a.redact).OtherHead(pr); why != "" {
 		return nil, fmt.Errorf("the pull request %s is open for %s, and %w: %s", printable(pr.URL), branch, errPullNotHeld, printable(why))
 	}
 	return &pr, nil
@@ -2136,8 +2158,7 @@ func (d *Driver) pullAgain(a *attempt, j judged, number int, url string) (*codeh
 	if err != nil {
 		return nil, fmt.Errorf("the code host was not asked whole for the pull request %s again after the gate: %v", said, err)
 	}
-	held := ticket.LatestPull{Ticket: j.ticket, Record: a.rec, Project: d.Project, Redact: heldNames(a.redact)}
-	if why := held.OtherHead(pr); why != "" {
+	if why := d.heldPull(j.ticket, a.rec, a.redact).OtherHead(pr); why != "" {
 		return nil, fmt.Errorf("the pull request %s, asked for again after the gate, answers another head, and %w: %s", said, errPullNotHeld, printable(why))
 	}
 	pr.URL = url
@@ -2160,7 +2181,7 @@ func (d *Driver) settledFor(a *attempt, j judged) (*codehost.PullState, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the code host was not asked whole for the pull requests of %s in any state after the gate: %v", branch, err)
 	}
-	held := ticket.LatestPull{Ticket: j.ticket, Record: a.rec, Project: d.Project, Redact: heldNames(a.redact)}
+	held := d.heldPull(j.ticket, a.rec, a.redact)
 	var found *codehost.PullState
 	for _, pr := range all {
 		if pr.Head != j.collected.Tip || (pr.State != codehost.PullMerged && pr.State != codehost.PullClosed) || held.OtherHead(pr) != "" {

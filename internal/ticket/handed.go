@@ -8,12 +8,18 @@ import (
 	"slices"
 )
 
-// unhanded are the fields of a ticket a run is not handed, or that move under
-// a run without a person's revision: its status, its comments, its version
-// and the time, machine, and author of its last write, the daemon's counts
-// and marks, and the shadow mark and the urgency, which schedule work and
-// change none of it. Every other field is what a run works from.
-var unhanded = []string{"schema_version", "status", "comments", "version", "updated_at", "machine", "author", "run", "retries", "rounds", "returned_by", "round_runs", "last_review", "request", "shadow", "priority", "urgent"}
+// unhanded are the fields of a ticket that are none of the text a run is
+// handed, so that a change of them alone revises nothing: its status, its
+// comments, its version and the time, machine, and author of its last write;
+// the daemon's counts and marks; who builds it, its Builder and its shadow's,
+// since the work is the same whoever does it; what a person approved, the
+// round, which lets the work go on and says nothing of it; the review a
+// person asked saasy to post and its post, which a round reads from the code
+// host; a request for access; and the priority and the urgency, which
+// schedule the work. Every other field counts as its text: the title and the
+// body, and what is set beside them, the model, the limits, and the
+// allowances among them, and those no prompt holds too, such as its track.
+var unhanded = []string{"schema_version", "status", "comments", "version", "updated_at", "machine", "author", "run", "retries", "rounds", "returned_by", "round_runs", "last_review", "to", "shadow", "approved", "review_request", "review_post", "request", "priority", "urgent"}
 
 // Revised reports whether ticket b holds otherwise than ticket a anything a
 // run is handed of it: a person's revision between the two, as a run's own

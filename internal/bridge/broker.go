@@ -693,13 +693,17 @@ func (b *Broker) ticketOfProject(ref string) (*ticket.Ticket, error) {
 	return e.Ticket, nil
 }
 
-// ownTicket returns a ticket the Builder may act on: one addressed to it.
+// ownTicket returns a ticket the Builder may act on: one addressed to it, or
+// the run's own, whoever that is addressed to. A shadow's own is another
+// Builder's; and a person may address a real run's to another Builder while
+// it goes, and the run still ends as it would have, with its summary on its
+// ticket.
 func (b *Broker) ownTicket(ref, what string) (*ticket.Ticket, error) {
 	t, err := b.ticketOfProject(ref)
 	if err != nil {
 		return nil, err
 	}
-	if t.To != b.Run.Builder && !(b.Shadow && t.ID == b.Run.Ticket) {
+	if t.To != b.Run.Builder && t.ID != b.Run.Ticket {
 		return nil, fmt.Errorf("%s is %s's ticket; a Builder may %s only tickets addressed to it. To tell %s something, send it a note", t.ID, t.To, what, t.To)
 	}
 	return t, nil

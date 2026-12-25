@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -76,23 +77,73 @@ func claimable(svc *ticket.Service, t *ticket.Ticket) error {
 	return svc.Claimable(t)
 }
 
+// readAgain reads ticket t again where it changed since the run read it, and
+// holds it to what the run may still claim: claimable, and still addressed to
+// the Builder whose entry, account, and clone the run was set up with. One
+// addressed to another since is that Builder's to run.
+func (d *Driver) readAgain(t *ticket.Ticket) (*ticket.Ticket, error) {
+	read, err := d.Service.Store.ReadTicket(t.ID)
+	if err != nil {
+		return nil, err
+	}
+	if read.To != t.To {
+		return nil, fmt.Errorf("it is addressed to builder %s now, and this run was set up for builder %s: its next run is %s's", printable(read.To), t.To, printable(read.To))
+	}
+	return read, claimable(d.Service, read)
+}
+
 // personsWork ends a refusal to continue a branch: what is at origin that no
 // record says is there is a person's to settle.
 const personsWork = "; a branch at origin that the ticket's latest record does not say is there is a person's work: look at it on the code host, and delete it there if it is not wanted, after which the ticket runs anew"
 
+// sharing are the Builders whose run and branch of a ticket a run of builder
+// may go on with: builder itself, and each other the charter registers on its
+// repository, since a person may address a ticket to another of them, and the
+// ticket goes on with the branch and the pull request it has. builder alone
+// where the charter registers it nowhere.
+func (d *Driver) sharing(builder string) []string {
+	if d.Charter != nil {
+		if on := d.Charter.Builders.OnRepository(builder); len(on) > 0 {
+			return on
+		}
+	}
+	return []string{builder}
+}
+
+// takenOver is branch, which a run of ticket t goes on with, where it is under
+// the name of another Builder, which opened it: the one branch besides its own
+// Builder's that the run's repository may take over
+// (vcs.BuilderRepo.TakesOver). "" where the ticket's Builder opened it.
+func takenOver(branch string, t *ticket.Ticket) string {
+	if vcs.TicketBranchOf(branch, t.To, t.ID) {
+		return ""
+	}
+	return branch
+}
+
+// heldPull is the rule by which a pull request is held to ticket t, whose
+// latest record is rec: the poll's, over the Builders whose branch t may be on
+// (sharing), the names its reasons say redacted with redact (heldNames).
+func (d *Driver) heldPull(t *ticket.Ticket, rec *ticket.RunRecord, redact func(string) string) ticket.LatestPull {
+	return ticket.LatestPull{Ticket: t, Record: rec, Project: d.Project, On: d.sharing(t.To), Redact: heldNames(redact)}
+}
+
 // continuedAt decides whether a run continues ticket t's branch, from what
 // origin holds of the ticket's branches (on, each by name with its commit, as
-// OriginBranches answers under any Builder's name) and the ticket's latest
-// record, rec: one
-// branch, the ticket's own Builder's, the one rec names, at the commit rec
-// says is there, its verified_commit where it says pushed and else its
-// continued_commit. It returns the branch and that commit, or why not, in
-// words a refusal before the claim says: more than one branch, or one under
-// another Builder's name or another title,
-// a record of another ticket or Builder, one that names no base, one that
-// names no commit by the rule, and the branch at any other commit. The
-// record's text is a person's to edit, and is said through the filter.
-func continuedAt(on map[string]string, t *ticket.Ticket, rec *ticket.RunRecord) (branch, commit string, err error) {
+// OriginBranches answers under any Builder's name), the ticket's latest
+// record, rec, and the Builders on the repository (sharing): one branch, the
+// one rec names, at the commit rec says is there, its verified_commit where it
+// says pushed and else its continued_commit; rec's Builder and the one the
+// branch is named for, which opened it, each the ticket's or another on its
+// repository, the two not always one, since a branch keeps its name from one
+// Builder's run to another's. It returns the branch and that commit, or why
+// not, naming what it held, in words a refusal before the claim says: more
+// than one branch, a shadow's record, a record of another ticket, a record or
+// a branch of a Builder that is not on the repository, or no longer
+// registered, a branch the record does not name, a record that names no base,
+// one that names no commit by the rule, and the branch at any other commit.
+// The record's text is a person's to edit, and is said through the filter.
+func continuedAt(on map[string]string, t *ticket.Ticket, rec *ticket.RunRecord, sharing []string) (branch, commit string, err error) {
 	names := make([]string, 0, len(on))
 	for name := range on {
 		names = append(names, printable(name))
@@ -102,17 +153,24 @@ func continuedAt(on map[string]string, t *ticket.Ticket, rec *ticket.RunRecord) 
 	switch {
 	case len(on) != 1:
 		return "", "", fmt.Errorf("origin holds %d branches of ticket %s (%s), and a run continues one, the ticket's own%s", len(on), t.ID, strings.Join(names, ", "), personsWork)
-	case rec.Ticket != t.ID || rec.Builder != t.To:
+	case rec.IsShadow():
+		return "", "", fmt.Errorf("the ticket's latest run, %s, is a shadow of builder %s's, whose branch is its own, so it says nothing of where the branch %s is%s", run, printable(rec.Builder), names[0], personsWork)
+	case rec.Ticket != t.ID:
 		return "", "", fmt.Errorf("the ticket's latest run, %s, is recorded for ticket %s of builder %s, not for this ticket of builder %s, so it says nothing of where the branch %s is%s", run, printable(rec.Ticket), printable(rec.Builder), t.To, names[0], personsWork)
+	case !slices.Contains(sharing, rec.Builder):
+		return "", "", fmt.Errorf("the ticket's latest run, %s, is recorded for builder %s, which is neither this ticket's, %s, nor another registered on its repository, so it says nothing of where the branch %s is; %s%s", run, printable(rec.Builder), t.To, names[0], ticket.RegisterAgain(printable(rec.Builder)), personsWork)
 	}
 	for name, at := range on {
 		branch, commit = name, at
 	}
+	opened, ticketed := vcs.TicketBranchBuilder(branch, t.ID)
 	switch {
-	case !vcs.TicketBranchOf(branch, t.To, t.ID):
-		return "", "", fmt.Errorf("origin holds the ticket's branch as %s, which is not builder %s's%s", names[0], t.To, personsWork)
+	case !ticketed:
+		return "", "", fmt.Errorf("origin holds the ticket's branch as %s, which is neither builder %s's nor that of another builder registered on its repository%s", names[0], t.To, personsWork)
+	case !slices.Contains(sharing, opened):
+		return "", "", fmt.Errorf("origin holds the ticket's branch as %s, which is neither builder %s's nor that of another builder registered on its repository; %s%s", names[0], t.To, ticket.RegisterAgain(printable(opened)), personsWork)
 	case rec.Branch != branch:
-		return "", "", fmt.Errorf("origin holds %s, and the ticket's latest run, %s, names the branch %s: a branch of the ticket under another title is not continued%s", names[0], run, printable(rec.Branch), personsWork)
+		return "", "", fmt.Errorf("origin holds %s, and the ticket's latest run, %s, names the branch %s: a branch of the ticket that its latest run does not name is not continued%s", names[0], run, printable(rec.Branch), personsWork)
 	case rec.BaseCommit == "":
 		return "", "", fmt.Errorf("the ticket's latest run, %s, names no base commit for %s, so the branch cannot be judged from its base%s", run, names[0], personsWork)
 	}
@@ -162,8 +220,9 @@ const unread = "; read it again once it is mended, and delete no branch of the t
 // and that run's record from the records (Store.ReadRun), judged by
 // continuedAt; after a round the machine cut short (SentBackRecord), at
 // either status, the record that round continued, read once by name and
-// never followed further, and held to the ticket and its Builder as the
-// latest is, which the input is built from, so that a gate's report the
+// never followed further, and held to the ticket and the Builders on its
+// repository as the latest is, whichever of them ran it, which the input is
+// built from, so that a gate's report the
 // cut-off round answered beside a review is shown again; after a settled
 // record (settledAt), the record that one continued, read and held the same
 // way, whose start the comments shown count from, so that what a person
@@ -211,20 +270,25 @@ func (d *Driver) readRound(ctx context.Context, t *ticket.Ticket, on map[string]
 		return nil, fmt.Errorf("the record of the ticket's latest run, %s, cannot be read, so whether origin's branch is where it says cannot be told: %s%s", printable(latest), printable(err.Error()), unread)
 	}
 	r := &branchRound{continued: rec, input: rec}
-	if r.branch, r.commit, err = continuedAt(on, t, rec); err != nil {
+	sharing := d.sharing(t.To)
+	if r.branch, r.commit, err = continuedAt(on, t, rec, sharing); err != nil {
 		return nil, err
 	}
 	// The record the latest continued, read beside it once by name and held
-	// to the ticket and its Builder: after a sent-back round the one the
-	// input is built from, after a settled record the one whose start the
-	// comments given count from.
+	// to the ticket and the Builders on its repository, any one of which may
+	// have run it: after a sent-back round the one the input is built from,
+	// after a settled record the one whose start the comments given count from.
 	beside := func(as string) (*ticket.RunRecord, error) {
 		read, err := d.Service.Store.ReadRun(rec.Continues)
 		switch {
 		case err != nil:
 			return nil, fmt.Errorf("the record of run %s, which the ticket's latest run %s continued and %s, cannot be read: %s%s", printable(rec.Continues), printable(rec.RunID), as, printable(err.Error()), unread)
-		case read.Ticket != t.ID || read.Builder != t.To:
+		case read.IsShadow():
+			return nil, fmt.Errorf("the record of run %s, which the ticket's latest run %s continued and %s, is a shadow of builder %s's, and no real run continues a shadow%s", printable(rec.Continues), printable(rec.RunID), as, printable(read.Builder), unread)
+		case read.Ticket != t.ID:
 			return nil, fmt.Errorf("the record of run %s, which the ticket's latest run %s continued and %s, is recorded for ticket %s of builder %s, not for this ticket of builder %s%s", printable(rec.Continues), printable(rec.RunID), as, printable(read.Ticket), printable(read.Builder), t.To, unread)
+		case !slices.Contains(sharing, read.Builder):
+			return nil, fmt.Errorf("the record of run %s, which the ticket's latest run %s continued and %s, is recorded for builder %s, which is neither this ticket's, %s, nor another registered on its repository; %s%s", printable(rec.Continues), printable(rec.RunID), as, printable(read.Builder), t.To, ticket.RegisterAgain(printable(read.Builder)), unread)
 		}
 		return read, nil
 	}
@@ -335,8 +399,7 @@ func (d *Driver) claimOpen(ctx context.Context, t *ticket.Ticket, rec *ticket.Ru
 	if err != nil || pr.Number == 0 {
 		return repo, codehost.PullState{}, err
 	}
-	held := ticket.LatestPull{Ticket: t, Record: rec, Project: d.Project, Redact: heldNames(redact)}
-	if why := held.OtherHead(pr); why != "" {
+	if why := d.heldPull(t, rec, redact).OtherHead(pr); why != "" {
 		return repo, codehost.PullState{}, errors.New(why)
 	}
 	return repo, pr, nil
@@ -360,7 +423,7 @@ var errNotAnswered = errors.New("the code host was not asked whole for it by its
 // host's answer not had, wrapping errNotAnswered; and an answer that fails
 // the hold, wrapping errPullNotHeld.
 func (d *Driver) claimNumbered(ctx context.Context, t *ticket.Ticket, rec *ticket.RunRecord, b config.Builder, host codehost.Host, redact func(string) string) (codehost.PullState, error) {
-	held := ticket.LatestPull{Ticket: t, Record: rec, Project: d.Project, Redact: heldNames(redact)}
+	held := d.heldPull(t, rec, redact)
 	if why := held.Elsewhere(b.Remote); why != "" {
 		return codehost.PullState{}, errors.New(why)
 	}
@@ -664,11 +727,8 @@ func (d *Driver) continued(ctx context.Context, repo vcs.BuilderRepo, round vcs.
 // on the host, whose write the next run makes with no clone (settleAtClaim).
 // Each refusal is the run's before its claim.
 func (d *Driver) roundAgain(ctx context.Context, t **ticket.Ticket, r **branchRound, on map[string]string, b config.Builder, limits config.Limits, host codehost.Host, login string, redact func(string) string) error {
-	read, err := d.Service.Store.ReadTicket((*t).ID)
+	read, err := d.readAgain(*t)
 	if err != nil {
-		return err
-	}
-	if err := claimable(d.Service, read); err != nil {
 		return err
 	}
 	again, err := d.branchRound(ctx, read, on, b, limits, host, login, redact)
