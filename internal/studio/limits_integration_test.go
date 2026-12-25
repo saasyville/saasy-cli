@@ -13,6 +13,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/studioindex"
 	"github.com/saasyville/saasy-cli/internal/testutil"
+	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
 // lines is n lines of text, eight characters each.
@@ -49,6 +50,304 @@ func unmoved(t *testing.T, dir, remote, head, pushed string) {
 	if now := testutil.GitOut(t, remote, "rev-parse", "main"); now != pushed {
 		t.Errorf("the refused sync pushed %s", now)
 	}
+}
+
+const planSkill = "---\nname: plan\ndescription: Read the plan\n---\n"
+
+func TestTwoBadSkillsKeepThePullButStopIndexesCommitPushAndInstall(t *testing.T) {
+	dir, seed, remote := indexSyncStudio(t)
+	write(t, filepath.Join(seed, "pulled.md"), "from origin\n")
+	pushFromSeed(t, seed)
+	pushed := testutil.GitOut(t, remote, "rev-parse", "main")
+	writeEntry(t, dir, syncIndexEntries[0])
+	write(t, filepath.Join(dir, "skills/architect/plan/SKILL.md"), planSkill)
+	write(t, filepath.Join(dir, "subagents/reader.md"), "---\nname: reader\ndescription: Reads a brief\ntools: [Read]\n---\nRead.\n")
+	const first, second = "skills/builder/plan/SKILL.md", "skills/builder/read/SKILL.md"
+	write(t, filepath.Join(dir, first), planSkill+"!`date`")
+	write(t, filepath.Join(dir, second), "no front matter")
+	got := refusedBy(t, "two bad Builder skills")
+	if len(got) != 2 || got[0].File != first || got[1].File != second || got[0].Kind != studioindex.NotPlain || got[1].Kind != studioindex.NotPlain {
+		t.Errorf("refused %+v", got)
+	}
+	unmoved(t, dir, remote, pushed, pushed)
+	p := paths(t)
+	for _, file := range []string{filepath.Join(dir, "blueprints/decisions/index.md"),
+		filepath.Join(p.WorkspaceSkills("town"), "plan/SKILL.md"), filepath.Join(p.WorkspaceAgents("town"), "reader.md")} {
+		if _, err := os.Lstat(file); !os.IsNotExist(err) {
+			t.Errorf("expected no %s, got %v", file, err)
+		}
+	}
+}
+
+func TestOnlyChangingTheSkillItselfTurnsAnInstallWarningIntoARefusal(t *testing.T) {
+	const file = "skills/architect/plan/SKILL.md"
+	for _, row := range []string{"from the pull", "already synced", "template changed", "same bytes restored"} {
+		t.Run(row, func(t *testing.T) {
+			dir, seed, _ := indexSyncStudio(t)
+			write(t, filepath.Join(seed, file), "no front matter")
+			write(t, filepath.Join(seed, "skills/builder/read/SKILL.md"), "bad too")
+			pushFromSeed(t, seed)
+			if row != "from the pull" {
+				runSync(t, false)
+			}
+			switch row {
+			case "template changed":
+				write(t, filepath.Join(dir, "skills/architect/plan/template.md"), "new template")
+			case "same bytes restored":
+				write(t, filepath.Join(dir, file), planSkill)
+				testutil.Git(t, dir, "add", file)
+				write(t, filepath.Join(dir, file), "no front matter")
+			default:
+				write(t, filepath.Join(dir, "notes.md"), "notes")
+			}
+			out, _ := runSync(t, true)
+			var report syncReport
+			if err := json.Unmarshal([]byte(out), &report); err != nil || len(report.Warnings) != 1 || len(report.Warned) != 0 {
+				t.Fatalf("expected only the install warning: %v\n%s", err, out)
+			}
+			testutil.SaysEach(t, "install warning", report.Warnings[0], "Architect", "not installed", file, "frontmatter")
+			write(t, filepath.Join(dir, file), planSkill+"!`date`")
+			if got := refusedBy(t, "changed skill"); len(got) != 1 || got[0].File != file || got[0].Kind != studioindex.NotPlain {
+				t.Errorf("refused %+v", got)
+			}
+		})
+	}
+}
+
+func TestCharterBudgetsCannotLiftTheSkillByteLimitOrBypassStaging(t *testing.T) {
+	for _, pattern := range []string{"skills/**", "notes/**"} {
+		t.Run(pattern, func(t *testing.T) {
+			dir, _, _ := indexSyncStudio(t)
+			testutil.CharterWith(t, paths(t).Charter("town"), testutil.CharterHead("tw"), map[string]string{
+				"templates/budgets.toml": "[[tier]]\nname = \"large\"\nlines = 1000\ncharacters = 40000\npaths = [\"" + pattern + "\"]\n",
+			})
+			const file = "skills/shared/plan/SKILL.md"
+			src := filepath.Join(dir, file)
+			write(t, src, planSkill+strings.Repeat("x", 21000))
+			got := refusedBy(t, "larger or missing tier")
+			if len(got) != 1 || got[0].File != file || got[0].Kind != studioindex.PastLimit {
+				t.Fatalf("refused %+v", got)
+			}
+			testutil.SaysEach(t, file, got[0].Text, "16384", "bytes")
+			write(t, src, planSkill)
+			afterCheck = func() { write(t, src, "edited") }
+			t.Cleanup(func() { afterCheck = func() {} })
+			if got := refusedBy(t, "changed before staging"); len(got) != 1 || got[0].File != file || got[0].Kind != studioindex.ChangedSince {
+				t.Errorf("refused %+v", got)
+			}
+		})
+	}
+}
+
+func TestTheSyncDistinguishesARestoredSkillLinkFromAFileWithTheSameBytes(t *testing.T) {
+	dir, seed, _ := indexSyncStudio(t)
+	const file = "skills/architect/plan/SKILL.md"
+	link := func(root, target string) {
+		t.Helper()
+		name := filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func() {
+		t.Helper()
+		if err := os.Remove(filepath.Join(dir, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(seed, "target")
+	pushFromSeed(t, seed)
+	runSync(t, false)
+	remove()
+	link(dir, "elsewhere")
+	testutil.Git(t, dir, "add", file)
+	remove()
+	link(dir, "target")
+	_, warning := runSync(t, false)
+	testutil.SaysEach(t, "restored link", warning, "not installed", file, "link")
+	remove()
+	write(t, filepath.Join(dir, file), "target")
+	if got := refusedBy(t, "a new plain file"); len(got) != 1 || got[0].File != file || got[0].Kind != studioindex.NotPlain {
+		t.Errorf("refused %+v", got)
+	}
+}
+
+func TestALinkReplacingASyncedSkillFolderIsOneProblemAtTheLink(t *testing.T) {
+	for _, folder := range []string{"skills/shared", "skills/shared/plan"} {
+		t.Run(folder, func(t *testing.T) {
+			dir, seed, _ := indexSyncStudio(t)
+			write(t, filepath.Join(seed, "skills/shared/plan/SKILL.md"), planSkill)
+			pushFromSeed(t, seed)
+			runSync(t, false)
+			link := filepath.Join(dir, folder)
+			if err := os.RemoveAll(link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), link); err != nil {
+				t.Fatal(err)
+			}
+			if got := refusedBy(t, "a link replacing a folder"); len(got) != 1 || got[0].File != folder || got[0].Kind != studioindex.Link {
+				t.Errorf("refused %+v", got)
+			}
+		})
+	}
+}
+
+// A skill the change leaves alone is read to see whether it has a changed
+// one's name. Mended between the check and the staging it would be committed
+// beside it, and the role handed both refused, so the sync is. One that git
+// does not stage is in no commit, and refuses nothing.
+func TestTheSyncRefusesWhereASkillReadForItsNameIsMendedBeforeTheCommit(t *testing.T) {
+	const peer, added = "skills/shared/plan/SKILL.md", "skills/builder/plan/SKILL.md"
+	for _, row := range []string{"mended", "ignored", "deleted"} {
+		t.Run(row, func(t *testing.T) {
+			dir, seed, remote := indexSyncStudio(t)
+			if row == "ignored" {
+				write(t, filepath.Join(seed, ".gitignore"), "skills/shared/\n")
+			} else {
+				write(t, filepath.Join(seed, peer), "no front matter")
+			}
+			pushFromSeed(t, seed)
+			runSync(t, false)
+			at := filepath.Join(dir, peer)
+			write(t, at, "no front matter")
+			write(t, filepath.Join(dir, added), planSkill)
+			head, pushed := testutil.GitOut(t, dir, "rev-parse", "HEAD"), testutil.GitOut(t, remote, "rev-parse", "main")
+			afterCheck = func() {
+				if row != "deleted" {
+					write(t, at, planSkill)
+				} else if err := os.Remove(at); err != nil {
+					t.Error(err)
+				}
+			}
+			t.Cleanup(func() { afterCheck = func() {} })
+			if row == "mended" {
+				if got := refusedBy(t, "a peer mended since the check"); len(got) != 1 || got[0].File != peer || got[0].Kind != studioindex.ChangedSince {
+					t.Errorf("refused %+v", got)
+				}
+				unmoved(t, dir, remote, head, pushed)
+				return
+			}
+			runSync(t, false)
+			if got := testutil.GitOut(t, remote, "ls-tree", "-r", "--name-only", "main", "skills"); got != added {
+				t.Errorf("the skills pushed: %q, want %q", got, added)
+			}
+		})
+	}
+}
+
+func TestAFirstSyncRefusesABadSkill(t *testing.T) {
+	testutil.RequireGit(t)
+	p := config.Paths{Root: testutil.TempHome(t)}
+	remote := testutil.BareRemote(t)
+	cfg := config.Default()
+	cfg.Projects["town"] = config.Project{StudioRemote: remote}
+	if err := config.Save(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	dir := p.Studio("town")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := vcs.Clone(t.Context(), remote, dir); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Git(t, dir, "checkout", "-q", "-B", "main")
+	const committed, untracked = "skills/builder/plan/SKILL.md", "skills/shared/read/SKILL.md"
+	write(t, filepath.Join(dir, committed), "no front matter")
+	testutil.Git(t, dir, "add", "-A")
+	testutil.Git(t, dir, "commit", "-q", "-m", "by hand")
+	write(t, filepath.Join(dir, untracked), planSkill)
+	got := refusedBy(t, "a first sync")
+	if len(got) != 2 || got[0].File != committed || got[0].Kind != studioindex.NotPlain || got[1].File != untracked || got[1].Kind != studioindex.Shape {
+		t.Errorf("refused %+v", got)
+	}
+	if refs := testutil.GitOut(t, remote, "for-each-ref"); refs != "" {
+		t.Errorf("the refused sync pushed: %s", refs)
+	}
+}
+
+// What git lists where a folder and a file change places: the files a folder
+// held are removed, and judged by nothing, and a SKILL.md made a folder is
+// one problem.
+func TestTheSyncJudgesWhatStandsWhereAFolderAndAFileChangedPlaces(t *testing.T) {
+	dir, seed, remote := indexSyncStudio(t)
+	const file = "skills/builder/plan/SKILL.md"
+	write(t, filepath.Join(seed, file), planSkill)
+	write(t, filepath.Join(seed, "skills/builder/plan/parts/one.md"), "a part\n")
+	write(t, filepath.Join(seed, "blueprints/notes/deep/one.md"), "a note\n")
+	pushFromSeed(t, seed)
+	runSync(t, false)
+	replace := func(name string, put func(at string)) {
+		t.Helper()
+		at := filepath.Join(dir, name)
+		if err := os.RemoveAll(at); err != nil {
+			t.Fatal(err)
+		}
+		put(at)
+	}
+
+	replace(file, func(at string) { write(t, filepath.Join(at, "notes.md"), "notes\n") })
+	if got := refusedBy(t, "a SKILL.md made a folder"); len(got) != 1 || got[0].File != file || got[0].Kind != studioindex.Unreadable {
+		t.Errorf("refused %+v", got)
+	}
+
+	replace("skills/builder/plan", func(at string) { write(t, at, "a plain file\n") })
+	elsewhere := t.TempDir()
+	write(t, filepath.Join(elsewhere, "deep/one.md"), lines(500))
+	replace("blueprints/notes", func(at string) {
+		if err := os.Symlink(elsewhere, at); err != nil {
+			t.Fatal(err)
+		}
+	})
+	runSync(t, false)
+	if got := testutil.GitOut(t, remote, "ls-tree", "-r", "--name-only", "main", "skills", "blueprints/notes"); got != "blueprints/notes\nskills/builder/plan" {
+		t.Errorf("pushed %q", got)
+	}
+}
+
+// On a disk that folds letter case the loader opens a skill whatever letters
+// its path is in. The problem names the letters git keeps, and a valid one is
+// committed.
+func TestTheSyncJudgesASkillInOtherLettersThanTheLoaders(t *testing.T) {
+	testutil.RequireFoldingDisk(t)
+	dir, seed, remote := indexSyncStudio(t)
+	write(t, filepath.Join(seed, "skills/builder/read/SKILL.md"), strings.ReplaceAll(planSkill, "plan", "read"))
+	pushFromSeed(t, seed)
+	runSync(t, false)
+	const file = "skills/builder/plan/skill.md"
+	write(t, filepath.Join(dir, file), "no front matter")
+	if got := refusedBy(t, "a skill in other letters"); len(got) != 1 || got[0].File != file || got[0].Kind != studioindex.NotPlain {
+		t.Errorf("refused %+v", got)
+	}
+	write(t, filepath.Join(dir, file), planSkill)
+	runSync(t, false)
+	if got := testutil.GitOut(t, remote, "show", "main:"+file) + "\n"; got != planSkill {
+		t.Errorf("pushed %q", got)
+	}
+
+	// The folder of a role in other letters than the ones git keeps it by.
+	for _, step := range [][2]string{{"builder", "moving"}, {"moving", "Builder"}} {
+		if err := os.Rename(filepath.Join(dir, "skills", step[0]), filepath.Join(dir, "skills", step[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(dir, "skills/Builder/check/SKILL.md"), "no front matter")
+	if got := refusedBy(t, "a skill in a folder in other letters"); len(got) != 1 || !strings.EqualFold(got[0].File, "skills/builder/check/SKILL.md") || got[0].Kind != studioindex.NotPlain {
+		t.Errorf("refused %+v", got)
+	}
+	valid := strings.ReplaceAll(planSkill, "plan", "check")
+	write(t, filepath.Join(dir, "skills/Builder/check/SKILL.md"), valid)
+	afterCheck = func() { write(t, filepath.Join(dir, "skills/Builder/check/SKILL.md"), valid+"More.\n") }
+	t.Cleanup(func() { afterCheck = func() {} })
+	if got := refusedBy(t, "changed since the check"); len(got) != 1 || !strings.EqualFold(got[0].File, "skills/builder/check/SKILL.md") || got[0].Kind != studioindex.ChangedSince {
+		t.Errorf("refused %+v", got)
+	}
+	afterCheck = func() {}
+	runSync(t, false)
 }
 
 // The sync refuses a file its commit adds or changes past its tier's lines,

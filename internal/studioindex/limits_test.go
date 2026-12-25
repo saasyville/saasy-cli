@@ -11,6 +11,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/templates"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
@@ -26,14 +27,138 @@ func builtinBudgets() (templates.Budgets, error) {
 // lines is n lines of text.
 func lines(n int) string { return strings.Repeat("A line.\n", n) }
 
+func skillHeader(name string) string {
+	return "---\nname: " + name + "\ndescription: Check the plan\n---\n"
+}
+
+func TestChangedSkillsAreHeldToTheParsersBytesFormAndFolder(t *testing.T) {
+	head := skillHeader("plan")
+	sized := func(n int) string { return head + strings.Repeat("a", n-len(head)) }
+	for _, tc := range []struct {
+		row, role, text string
+		kind            Kind
+		facts           []string
+		mend            string
+	}{
+		{"at the byte limit", "builder", sized(16384), "", nil, ""},
+		{"one byte over", "builder", sized(16385), PastLimit, []string{"16385", "bytes", "16384"}, "shorten"},
+		{"fewer characters but more bytes", "shared", head + strings.Repeat("é", 8200), PastLimit, []string{"bytes", "16384"}, "shorten"},
+		{"past both sizes", "architect", sized(20001), PastLimit, []string{"20001", "bytes", "16384"}, "files beside"},
+		{"past the read bound too", "builder", sized(maxJudged + 1), PastLimit, []string{"bytes", "16384"}, "shorten"},
+		{"shell block", "builder", head + "Read !`date`", NotPlain, []string{"shell block"}, "shell"},
+		{"unknown key", "architect", strings.Replace(head, "name:", "hooks: a\nname:", 1), NotPlain, []string{"hooks", "not allowed"}, "description"},
+		{"another name", "shared", skillHeader("read"), Shape, []string{"plan", "read"}, "match"},
+		{"no session", "unused", "no front matter", "", nil, ""},
+	} {
+		t.Run(tc.row, func(t *testing.T) {
+			studio := t.TempDir()
+			file := "skills/" + tc.role + "/plan/SKILL.md"
+			writeEntry(t, filepath.Join(studio, file), tc.text)
+			res := Limits(studio, Change{Paths: []string{file}}, builtinBudgets)
+			if tc.kind == "" {
+				if len(res.Problems) != 0 || len(res.Read) != 1 || res.Read[0].Path != file {
+					t.Errorf("expected the tier to take %s, got %+v", file, res)
+				}
+				return
+			}
+			if len(res.Problems) != 1 || res.Problems[0].File != file || res.Problems[0].Kind != tc.kind {
+				t.Fatalf("want one %s for %s, got %+v", tc.kind, file, res.Problems)
+			}
+			p := res.Problems[0]
+			testutil.SaysEach(t, file, p.Text, tc.facts...)
+			testutil.SaysEach(t, file, p.Mend, tc.mend)
+			if tc.kind == PastLimit && tc.role != "architect" {
+				testutil.SaysEach(t, file, p.Mend, "two")
+				if strings.Contains(p.Mend, "beside") {
+					t.Errorf("a Builder only gets SKILL.md: %s", p.Mend)
+				}
+			}
+		})
+	}
+}
+
+func TestChangedLinksInPlaceOfSkillsAreRefusedAtEveryDepth(t *testing.T) {
+	for _, file := range []string{"skills", "skills/architect", "skills/shared/plan", "skills/builder/plan/SKILL.md"} {
+		t.Run(file, func(t *testing.T) {
+			studio := t.TempDir()
+			link := filepath.Join(studio, file)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("missing", link); err != nil {
+				t.Fatal(err)
+			}
+			res := Limits(studio, Change{Paths: []string{file}}, builtinBudgets)
+			if len(res.Problems) != 1 || res.Problems[0].File != file || res.Problems[0].Kind != Link {
+				t.Fatalf("link: %+v", res.Problems)
+			}
+			testutil.SaysEach(t, file, res.Problems[0].Text, "link")
+			testutil.SaysEach(t, file, res.Problems[0].Mend, "plain")
+		})
+	}
+}
+
+func TestSkillNamesMustBeUniqueWithinEachRolesFoldersIncludingBuiltIns(t *testing.T) {
+	const (
+		architect = "skills/architect/plan/SKILL.md"
+		builder   = "skills/builder/plan/SKILL.md"
+		shared    = "skills/shared/plan/SKILL.md"
+		builtin   = "skills/shared/saasy-ticket/SKILL.md"
+	)
+	for _, tc := range []struct {
+		row, changed, other string
+		both, conflict      bool
+	}{
+		{"architect changed", architect, shared, false, true},
+		{"shared changed", shared, architect, false, true},
+		{"both changed", builder, shared, true, true},
+		{"separate roles", architect, builder, true, false},
+		{"built-in", builtin, "", false, true},
+	} {
+		t.Run(tc.row, func(t *testing.T) {
+			studio := t.TempDir()
+			change := Change{Paths: []string{tc.changed}}
+			writeEntry(t, filepath.Join(studio, tc.changed), skillHeader(filepath.Base(filepath.Dir(tc.changed))))
+			if tc.other != "" {
+				writeEntry(t, filepath.Join(studio, tc.other), skillHeader("plan"))
+			}
+			if tc.both {
+				change.Paths = append(change.Paths, tc.other)
+			}
+			res := Limits(studio, change, builtinBudgets)
+			if !tc.conflict {
+				if len(res.Problems) != 0 {
+					t.Errorf("separate roles: %+v", res.Problems)
+				}
+				return
+			}
+			if len(res.Problems) != 1 || res.Problems[0].Kind != NameTaken {
+				t.Fatalf("want one name conflict, got %+v", res.Problems)
+			}
+			p := res.Problems[0]
+			if tc.other == "" {
+				tc.other = "built-in " + builtin
+			}
+			// The built-in skill's path holds the studio's, so each is looked
+			// for apart from the other.
+			testutil.SaysEach(t, tc.row, p.Text, tc.other)
+			testutil.SaysEach(t, tc.row, strings.Replace(p.Text, tc.other, "", 1), tc.changed)
+			if p.File != tc.changed {
+				t.Errorf("the problem is at %s, want %s", p.File, tc.changed)
+			}
+			testutil.SaysEach(t, tc.row, p.Mend, "rename")
+		})
+	}
+}
+
 // The size limits refuse a file the change adds or changes past its tier's
 // lines, or past its characters, each a Unicode code point, naming its size,
 // its tier and the tier's two limits, and the mend for the file's kind; one
 // line of 41,000 characters in a living spec of 30 lines is past its
 // characters. A file past its limit that the change leaves alone, a path no
 // tier matches, an index the sync writes, a copy a pull kept, and a file
-// removed are not judged; Read holds each file judged by its size and no
-// other.
+// removed are not judged; Read holds each file judged by its size or as a
+// skill and no other.
 func TestTheSizeLimitsRefuseAFileChangedPastItsLinesOrItsCharacters(t *testing.T) {
 	studio := t.TempDir()
 	oneLong := lines(29) + strings.Repeat("x", 41000) + "\n"
@@ -48,7 +173,7 @@ func TestTheSizeLimitsRefuseAFileChangedPastItsLinesOrItsCharacters(t *testing.T
 		"blueprints/specs/index.md":            lines(500),
 		"tracks/index.md":                      lines(500),
 		"blueprints/index.md.remote":           lines(500),
-		"skills/architect/plan/SKILL.md":       lines(500),
+		"skills/architect/plan/SKILL.md":       skillHeader("plan") + lines(496),
 	}
 	for name, text := range files {
 		writeEntry(t, filepath.Join(studio, filepath.FromSlash(name)), text)
@@ -135,7 +260,11 @@ func TestTheSizeLimitsNameTheMendForEachKindOfFile(t *testing.T) {
 	within := []string{"blueprints/gotchas/index.md", "criteria/marks/index.md", "blueprints/specs/within.md"}
 	var paths []string
 	for name, n := range past {
-		writeEntry(t, filepath.Join(studio, filepath.FromSlash(name)), lines(n))
+		text := lines(n)
+		if name == "skills/builder/testing/SKILL.md" {
+			text = skillHeader("testing") + lines(n-4)
+		}
+		writeEntry(t, filepath.Join(studio, filepath.FromSlash(name)), text)
 		paths = append(paths, name)
 	}
 	for _, name := range within {

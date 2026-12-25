@@ -1512,6 +1512,7 @@ func TestSyncNamesEachTrackWhosePlaceInThePlanMoved(t *testing.T) {
 func TestTheSkillsWarningWritesEachNameOut(t *testing.T) {
 	dir, _, _ := indexSyncStudio(t)
 	write(t, filepath.Join(dir, config.StudioSkillsDir, config.RoleArchitect, "bad\x1bskill", "SKILL.md"), "no front matter\n")
+	pushFromSeed(t, dir)
 	_, warned := runSync(t, false)
 	if !strings.Contains(warned, "the Architect's skills were not installed") || strings.ContainsRune(warned, 0x1b) || !strings.Contains(warned, `bad\u{001b}skill`) {
 		t.Errorf("the skills' warning: %q", warned)

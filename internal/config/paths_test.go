@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -108,6 +109,31 @@ func TestPathsDeriveFromRoot(t *testing.T) {
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("SkillDirs = %v, want %v", got, want)
+	}
+}
+
+// The folders a role is handed, the roles handed a folder, and the folders any
+// role is handed are one list seen three ways, and the paths a session is given
+// follow it: a role the list leaves out is handed nothing at either tier.
+func TestTheFoldersOfSkillsARoleIsHandedAreSaidOnce(t *testing.T) {
+	p := Paths{Root: "/r"}
+	if got, want := HandedSkillFolders(), []string{"architect", "builder", "shared"}; !slices.Equal(got, want) {
+		t.Errorf("the folders handed to some role: %v, want %v", got, want)
+	}
+	for folder, want := range map[string][]string{
+		"architect": {RoleArchitect}, "builder": {RoleBuilder}, "shared": {RoleArchitect, RoleBuilder}, "inspector": nil, "": nil,
+	} {
+		if got := SkillRoles(folder); !slices.Equal(got, want) {
+			t.Errorf("the roles handed %q: %v, want %v", folder, got, want)
+		}
+	}
+	for role, want := range map[string][]string{RoleArchitect: {"architect", "shared"}, RoleBuilder: {"builder", "shared"}, RoleInspector: nil} {
+		if got := SkillFolders(role); !slices.Equal(got, want) {
+			t.Errorf("the folders of the %s: %v, want %v", role, got, want)
+		}
+		if n := len(p.SkillDirs("/run/skills", "p", role)); n != 2*len(want) {
+			t.Errorf("the %s is given %d folders, want %d at each of two tiers", role, n, len(want))
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
@@ -110,19 +111,74 @@ func (p Paths) StudioSkills(project string) string {
 	return filepath.Join(p.Studio(project), StudioSkillsDir)
 }
 
-// SkillDirs are the folders a session of the given role is handed: its own
-// role's and the shared one, the built-in ones first and then the project's.
-// builtin is the folder the built-in skills were written into from the
-// binary for this session (templates.WriteSkills); nothing under the config
-// root is read for them. A folder that does not exist holds no skills.
+// skillsHanded is each role whose sessions are handed skills, with the
+// folders they are filed under, at each tier. It is the one place that says
+// so: a role it leaves out is handed none, so that no role's sessions can come
+// to read a folder the studio's sync does not check.
+var skillsHanded = []struct {
+	role    string
+	folders []string
+}{
+	{RoleArchitect, []string{RoleArchitect, SkillsShared}},
+	{RoleBuilder, []string{RoleBuilder, SkillsShared}},
+}
+
+// SkillFolders are the folders of skills, each by its name in a skills folder,
+// that a session of role is handed: its own role's and the shared one.
+func SkillFolders(role string) []string {
+	for _, h := range skillsHanded {
+		if h.role == role {
+			return slices.Clone(h.folders)
+		}
+	}
+	return nil
+}
+
+// SkillRoles are the roles whose sessions are handed folder, one of the
+// folders of skills by its name.
+func SkillRoles(folder string) []string {
+	var roles []string
+	for _, h := range skillsHanded {
+		if slices.Contains(h.folders, folder) {
+			roles = append(roles, h.role)
+		}
+	}
+	return roles
+}
+
+// HandedSkillFolders are the folders of skills that some role's sessions are
+// handed, sorted, each once.
+func HandedSkillFolders() []string {
+	var folders []string
+	for _, h := range skillsHanded {
+		folders = append(folders, h.folders...)
+	}
+	slices.Sort(folders)
+	return slices.Compact(folders)
+}
+
+// SkillDirs are the folders a session of the given role is handed
+// (SkillFolders), the built-in ones first and then the project's. builtin is
+// the folder the built-in skills were written into from the binary for this
+// session (templates.WriteSkills); nothing under the config root is read for
+// them. A folder that does not exist holds no skills.
 func (p Paths) SkillDirs(builtin, project, role string) []string {
-	return append([]string{filepath.Join(builtin, role), filepath.Join(builtin, SkillsShared)}, p.StudioSkillDirs(project, role)...)
+	return append(foldersIn(builtin, SkillFolders(role)), p.StudioSkillDirs(project, role)...)
 }
 
 // StudioSkillDirs are the folders of SkillDirs that hold the project's own
 // skills.
 func (p Paths) StudioSkillDirs(project, role string) []string {
-	return []string{filepath.Join(p.StudioSkills(project), role), filepath.Join(p.StudioSkills(project), SkillsShared)}
+	return foldersIn(p.StudioSkills(project), SkillFolders(role))
+}
+
+// foldersIn is each of names as a path in dir.
+func foldersIn(dir string, names []string) []string {
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = filepath.Join(dir, name)
+	}
+	return paths
 }
 
 // WorkspaceSkillsDir is where, inside a workspace, the Architect's skills

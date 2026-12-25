@@ -51,6 +51,20 @@ func SaysEach(t *testing.T, what, text string, facts ...string) {
 	}
 }
 
+// RequireFoldingDisk skips the test where the disk its temporary folder is on
+// minds the case of a name, as a Linux one does and a Mac's as it comes does
+// not.
+func RequireFoldingDisk(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "letters"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "LETTERS")); err != nil {
+		t.Skip("the disk minds letter case")
+	}
+}
+
 // RequireGit skips the test when git is not on PATH.
 func RequireGit(t *testing.T) {
 	t.Helper()

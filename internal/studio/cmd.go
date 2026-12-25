@@ -178,6 +178,17 @@ holds that does not read as its TOML is warned of, and nothing of it is
 compared in this sync, never as an empty file: the next sync compares
 against the file as it stands.
 
+Before writing any index, it refuses a skill saasy would refuse at install
+or launch if the change adds or changes its SKILL.md under one of the folders
+whose skills a session is given: %s.
+The file must fit in %d bytes whatever the budgets allow. Give it only a
+name matching its folder, of at most %d characters, and a one-line
+description in front matter, then text with no shell block. Use plain files
+and folders. A link in their place, a folder in a SKILL.md's, or a name the
+same role gets twice, including a built-in skill's name, stops the sync. A
+change beside SKILL.md leaves the skill unchecked. A skill already synced can
+still cause an install warning after the push.
+
 It refuses as well, before it writes any index, each file its commit adds or
 changes against the last synced commit (every file, where there is none)
 past the lines or the characters of the tier its path matches in the
@@ -202,14 +213,18 @@ split into a folder of the same name, its %s and its parts. A file the change
 leaves alone is not judged, however large, nor one no tier matches or an
 index the sync writes; nor, by its size or its name, any file whose name
 ends in .remote, the <file>.remote copy a pull keeps among them, which the
-pull's merge commits. The board, %s, is judged once written: past its tier, the refusal
+pull's merge commits. A SKILL.md past the byte limit above is named by that
+limit alone, and by no tier's, and a changed skill is checked as one whether
+or not a tier matches it. The board, %s, is judged once written: past its tier, the refusal
 names %s, to shrink by ending, dropping, or merging tracks,
 and the indexes the sync wrote stay in the folder uncommitted. It refuses a name the
 last synced commit does not hold, a new file's or folder's or the new path of
 a renamed one, anywhere in the studio, longer than %d characters, a file's
 counted without its extension: rename it within %d. A name that commit holds
 is not judged, however long. Each file the size limits judged is held at its
-staging to the bytes they read, as the checked folders' files are.
+staging to the bytes they read, as the checked folders' files are, and so is
+each skill checked, and each one read to see whether it has a changed skill's
+name, where git stages it.
 
 It warns, and never refuses, of each commit hash and pull request number in
 the studio's current text: %s, every file under %s/
@@ -247,6 +262,7 @@ with its id and its change: added, removed, reworded, or roles.`, path.Join(conf
 			config.StudioRulesFile, studioindex.MaxName, config.StudioRuleRolesFile, config.StudioRuleRolesFile, studioindex.MaxValueLines, config.StudioRulesDir,
 			path.Join(config.StudioBlueprintsDir, config.StudioRetiredFile), config.StudioRulesFile,
 			config.StudioRulesDir+"/", config.StudioBlueprintsDir+"/", config.StudioDecisionsDir+"/", specsDir+"/", config.StudioTracksDir+"/", vcs.MaxFolderEntries,
+			handedSkillFolders(), skill.Max, skill.MaxName,
 			templates.BudgetsFile, path.Join(config.StudioBlueprintsDir, config.StudioIndexFile), config.StudioRulesFile, path.Join(config.StudioTracksDir, config.StudioPlanFile),
 			path.Join(config.StudioBlueprintsDir, config.StudioRetiredFile),
 			config.StudioGotchasFile, config.StudioCriteriaDir, config.StudioDomainDir, config.StudioIndexFile, path.Join(config.StudioTracksDir, config.StudioBoardFile),
@@ -344,8 +360,8 @@ with its id and its change: added, removed, reworded, or roles.`, path.Join(conf
 			if err != nil {
 				return fmt.Errorf("saasy's own rules' IDs could not be read from the texts this saasy carries, so the sync stopped before writing any index: %w", err)
 			}
-			// The checked folders' results first, then the size and name
-			// limits': a check's problem refuses the sync, the research's
+			// The checked folders' results first, then the skill, size and
+			// name checks. A check's problem refuses the sync, the research's
 			// warns, and so does the list of commit hashes and pull request
 			// numbers, which refuses nothing.
 			checkedRules := studioindex.Rules(dir, builtinRules)
@@ -533,6 +549,16 @@ with its id and its change: added, removed, reworded, or roles.`, path.Join(conf
 	studio := &cobra.Command{Use: "studio", Short: "Work with the project's studio repo"}
 	studio.AddCommand(sync, newStatusCmd(out))
 	root.AddCommand(studio)
+}
+
+// handedSkillFolders lists, for the help, the studio's folders whose skills
+// some role's sessions are handed.
+func handedSkillFolders() string {
+	folders := config.HandedSkillFolders()
+	for i, folder := range folders {
+		folders[i] = path.Join(config.StudioSkillsDir, folder) + "/"
+	}
+	return strings.Join(folders, ", ")
 }
 
 // open names the project's studio as a repository saasy runs git in. The
@@ -884,8 +910,9 @@ var readBuiltinRules = charter.BuiltinRules
 // index; the handbook's one file or each of its parts, and any file that
 // came to stand in the criteria's old folder; the project's rules and their
 // roles; each living spec, the retired codes' list, and the specs'
-// index where the sync writes one; each file the size limits judged, whose
-// Folder is the studio's top, "."), its staged copy compared with the bytes
+// index where the sync writes one; each file Limits judged, whose
+// Folder is the studio's top, ".", and each skill it read for its name
+// alone, where git stages that), its staged copy compared with the bytes
 // the check read or the sync wrote (studioindex.Result.Compare), each file
 // named once. A file written after the check, or one git stages otherwise
 // than it stands, would otherwise be committed unchecked. git commits what is

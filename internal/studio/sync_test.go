@@ -17,6 +17,29 @@ import (
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
+func TestTheSyncsHelpNamesTheChangedSkillsItRefuses(t *testing.T) {
+	var help bytes.Buffer
+	root := &cobra.Command{Use: "saasy"}
+	root.SetOut(&help)
+	RegisterCommands(root, &cli.Output{})
+	root.SetArgs([]string{"studio", "sync", "--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	said := strings.Join(strings.Fields(help.String()), " ")
+	testutil.SaysEach(t, "sync help", said,
+		"refuses a skill", "SKILL.md", "adds or changes", "skills/architect/", "skills/builder/", "skills/shared/",
+		"16384 bytes", "shell block", "link", "built-in skill", "budgets")
+	_, skills, _ := strings.Cut(said, "refuses a skill")
+	skills, tiers, _ := strings.Cut(skills, "It refuses as well")
+	testutil.SaysEach(t, "the help on skills", skills, "64 characters", "a folder in a SKILL.md's")
+	// What the tiers' text says of every file is not so of a skill.
+	_, apart, _ := strings.Cut(tiers, "A SKILL.md past the byte limit")
+	testutil.SaysEach(t, "the help on a skill beside the tiers", apart, "that limit alone", "whether or not a tier matches")
+	_, held, _ := strings.Cut(tiers, "held at its staging")
+	testutil.SaysEach(t, "the help on the staging", held, "each skill checked", "read to see whether it has a changed skill's name")
+}
+
 func TestSyncHelpNamesItsGeneratedIndexes(t *testing.T) {
 	var help bytes.Buffer
 	root := &cobra.Command{Use: "saasy"}

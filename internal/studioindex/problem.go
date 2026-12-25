@@ -14,10 +14,11 @@ type Kind string
 
 const (
 	// Unreadable is a file or folder that could not be read or opened as a
-	// plain one: gone, special, over the size read, or a folder that is a
-	// link, the studio's own folder among them.
+	// plain one: gone, special, over the size read, a SKILL.md that is a
+	// folder, or a folder that is a link, the studio's own among them.
 	Unreadable Kind = "unreadable"
-	// Link is a link where an entry, a plain file or folder, belongs.
+	// Link is a link where an entry, a plain file or folder, belongs, a skill,
+	// its SKILL.md, or a folder of skills among them.
 	Link Kind = "link"
 	// UnprintableName is an entry whose name holds a character that draws
 	// nothing (cli.Unseen).
@@ -32,8 +33,9 @@ const (
 	// not UTF-8, a control character, front matter missing, not closed, or not
 	// plain key: value lines, a key given twice, a value written in YAML's
 	// syntax for anything but one plain scalar, a list that is not one line of
-	// plain values, a living spec's naming its line; or a text of the plan or
-	// the ended list that is not one line.
+	// plain values, a living spec's naming its line; a text of the plan or
+	// the ended list that is not one line; or a SKILL.md the skill parser
+	// refuses for its form, a key it does not take or a shell block among it.
 	NotPlain Kind = "not-plain"
 	// UnknownField is a field or a key the format does not have, a key of a
 	// TOML file in capitals among them, a living spec's field or a retired
@@ -58,7 +60,9 @@ const (
 	// NameTaken is an ID another one has: a decision's short name another
 	// decision's, an ended entry's a live track's, or a rule's one that a rule
 	// of saasy's own has or had, or in their form, opening with their prefix;
-	// or a living spec's code another spec's, the examples', or a retired one.
+	// a living spec's code another spec's, the examples', or a retired one; or
+	// a skill's name another skill handed to the same role has, a built-in one
+	// among them.
 	NameTaken Kind = "name-taken"
 	// Twice is one thing given twice: a track placed twice in the plan, or
 	// an ID in two ended entries or on two rules; a rule's table, or a role in
@@ -96,8 +100,8 @@ const (
 	// out of place before it, a retired codes' list that does not read as its
 	// TOML, a folder of the specs' folder no S-number names; a spec change
 	// that is no list; a project's rule that no longer reads as its one item
-	// once it is apart from its file; or the rules' roles that do not read as
-	// their TOML.
+	// once it is apart from its file; the rules' roles that do not read as
+	// their TOML; or a skill whose name is not its folder's.
 	Shape Kind = "shape"
 	// PlacesNothing is a placement in the plan naming no track's folder.
 	PlacesNothing Kind = "places-nothing"
@@ -129,12 +133,13 @@ const (
 	Removed Kind = "removed"
 	// WriteFailed is an index or the board that could not be written.
 	WriteFailed Kind = "write-failed"
-	// StagedOtherwise is a file a check judged that git stages otherwise than
+	// StagedOtherwise is a file a check read that git stages otherwise than
 	// it stands, the file still holding the bytes the check read: a rule of
 	// .gitattributes changed them, or an ignore rule left the file out.
 	StagedOtherwise Kind = "staged-otherwise"
 	// ChangedSince is a file a check judges added, removed, or changed
-	// between the check and the staging.
+	// between the check and the staging, or a skill it read for its name
+	// alone changed there.
 	ChangedSince Kind = "changed-since"
 	// TooManyEntries is a folder holding more entries than a read of it from
 	// a commit takes: committed so, it could not be read back.
@@ -173,8 +178,9 @@ const (
 	// has.
 	NoRule Kind = "no-rule"
 	// PastLimit is a file a sync's commit adds or changes that is past its
-	// tier's lines or characters in the budgets, or the board the sync wrote
-	// past its tier, named by the plan it is made from.
+	// tier's lines or characters in the budgets, a SKILL.md it adds or changes
+	// past the bytes saasy reads of one, or the board the sync wrote past its
+	// tier, named by the plan it is made from.
 	PastLimit Kind = "past-limit"
 	// LongName is a file's or a folder's name the last synced commit does not
 	// hold that is longer than a name new to the studio may be.

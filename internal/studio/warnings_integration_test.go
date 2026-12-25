@@ -42,10 +42,11 @@ func TestTheSyncsJSONReportHoldsEveryWarning(t *testing.T) {
 		t.Fatalf("the text form's warning of the list: %s", warned)
 	}
 
+	write(t, filepath.Join(dir, config.StudioSkillsDir, config.RoleArchitect, "bad\x1bskill", "SKILL.md"), "no front matter\n")
+	pushFromSeed(t, dir)
 	write(t, filepath.Join(dir, "research/bad.md"), "no front matter")
 	write(t, filepath.Join(dir, "tracks/old/track.md"), "---\ntitle: Old\nstatus: dropped\nowner: person\ncreated: 2026-01-02\n---\n")
 	write(t, filepath.Join(dir, "tracks/ended.toml"), "[[track]]\nid = \"old\"\ntitle = \"Old\"\nhow = \"dropped\"\ndate = 2026-01-05\nnote = \"too early\"\n")
-	write(t, filepath.Join(dir, config.StudioSkillsDir, config.RoleArchitect, "bad\x1bskill", "SKILL.md"), "no front matter\n")
 	write(t, filepath.Join(dir, config.StudioSubagentsDir, "hooked.md"), "---\nname: hooked\ndescription: Hooks\nhooks: x\n---\n")
 	if err := os.Rename(remote, remote+".gone"); err != nil {
 		t.Fatal(err)

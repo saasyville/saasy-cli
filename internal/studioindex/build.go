@@ -48,6 +48,11 @@ type Result struct {
 	// files the builder judges, where the studio holds one: the ones it
 	// reads and the ones it writes.
 	judges func(p string) bool
+	// peers is each skill that is no part of the change and was read to see
+	// whether it has a changed skill's name, by its path as the disk spells
+	// it, mapped to the object ID of the bytes read, "" where it could not be
+	// read as a plain file.
+	peers map[string]string
 	// written is each file Write put in place, by its path, mapped to the
 	// git object ID of its bytes.
 	written map[string]string
@@ -123,7 +128,9 @@ func (u Unchecked) String() string { return fmt.Sprintf("%q was %s", u.Path, u.H
 // or write, each it read or wrote that is not staged, and each staged with
 // other bytes, sorted by path; none where they agree. Other files under
 // Folder are not its to judge. A file Write did not put in place is none the
-// builder wrote, so one staged there is named as added.
+// builder wrote, so one staged there is named as added. A skill read for its
+// name alone (peers) is named where it is staged with other bytes, and never
+// where it is not staged: the commit then holds no such skill.
 func (r Result) Unchecked(staged map[string]string) []Unchecked {
 	want := r.checked()
 	var found []Unchecked
@@ -141,6 +148,11 @@ func (r Result) Unchecked(staged map[string]string) []Unchecked {
 	for p := range want {
 		if _, ok := staged[p]; !ok {
 			found = append(found, Unchecked{Path: p, How: "removed"})
+		}
+	}
+	for p, read := range r.peers {
+		if id, ok := staged[p]; ok && id != read {
+			found = append(found, Unchecked{Path: p, How: "changed"})
 		}
 	}
 	slices.SortFunc(found, func(a, b Unchecked) int { return strings.Compare(a.Path, b.Path) })
@@ -162,11 +174,19 @@ func (r Result) checked() map[string]string {
 // studio as it stands: one that still holds the bytes the check read, or the
 // file the sync wrote, is one git stages otherwise than it stands, its mend
 // the rule that does so, to remove; any other changed since the check, its
-// mend to sync again.
+// mend to sync again. A skill read for its name that could not be read then is
+// a problem only once it can be.
 func (r Result) Compare(studio string, staged map[string]string) []Problem {
 	want := r.checked()
+	maps.Copy(want, r.peers)
+	staged, kept := r.asRead(studio, staged)
 	var found []Problem
 	for _, u := range r.Unchecked(staged) {
+		if read, peer := r.peers[u.Path]; peer && read == "" {
+			if _, p, missing := readFile(studio, u.Path); p != nil || missing {
+				continue
+			}
+		}
 		p := Problem{Kind: ChangedSince, File: u.Path, Text: fmt.Sprintf("it was %s since the check", u.How), Mend: "sync again, so that it is checked as it stands"}
 		switch read, ok := want[u.Path]; {
 		case !ok || !holds(studio, u.Path, read):
@@ -179,9 +199,55 @@ func (r Result) Compare(studio string, staged map[string]string) []Problem {
 				Text: "git stages it otherwise than it stands, with other bytes than the ones the check read and it holds: a rule of the studio's .gitattributes changes them",
 				Mend: "remove the rule that matches it from the studio's .gitattributes files (a text, eol, ident, working-tree-encoding, or filter attribute), then sync again"}
 		}
+		if git, ok := kept[u.Path]; ok {
+			p.File = git
+		}
 		found = append(found, p)
 	}
 	return found
+}
+
+// asRead is staged with each file the builder read in the letters it was read
+// by, and those files mapped to the letters git stages them by, where the two
+// differ: on a disk that folds letter case, git keeps a folder in the letters
+// it first had, whatever the disk lists it by since. Only a path the disk
+// leads to the same file is taken for one in other letters.
+func (r Result) asRead(studio string, staged map[string]string) (as, kept map[string]string) {
+	var unstaged []string
+	for _, f := range r.Read {
+		if _, ok := staged[f.Path]; !ok {
+			unstaged = append(unstaged, f.Path)
+		}
+	}
+	for p := range r.peers {
+		if _, ok := staged[p]; !ok {
+			unstaged = append(unstaged, p)
+		}
+	}
+	if len(unstaged) == 0 {
+		return staged, nil
+	}
+	root, err := openStudio(studio)
+	if err != nil {
+		return staged, nil
+	}
+	defer root.Close()
+	disk := onDisk{root: root, folders: map[string]error{}}
+	as, kept = maps.Clone(staged), map[string]string{}
+	read := r.checked()
+	for _, p := range unstaged {
+		for q, id := range staged {
+			if strings.EqualFold(p, q) && disk.same(p, q) {
+				// Read in both letters, it is held to the staging in both.
+				if _, both := read[q]; !both {
+					delete(as, q)
+				}
+				as[p], kept[p] = id, q
+				break
+			}
+		}
+	}
+	return as, kept
 }
 
 // judgesMarkdown is the files a builder of a folder of .md files judges: each

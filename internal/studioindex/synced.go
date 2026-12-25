@@ -49,7 +49,7 @@ func LastSynced(ctx context.Context, repo vcs.Repo) (Synced, error) {
 const MaxSynced = 1 << 20
 
 // Change is what a sync's commit may change of the last synced commit, for
-// the size and name checks (Limits). Paths are each path from the studio's
+// the size, name and skill checks (Limits). Paths are each path from the studio's
 // top that the commits made here since it, or the work tree, change: an
 // untracked file git does not ignore among them, and one removed, which is no
 // longer on disk. Held is what the last synced commit holds in each folder on
@@ -60,6 +60,9 @@ type Change struct {
 	Paths   []string
 	Held    map[string]string
 	Folders map[string]bool
+	// A link and a plain file holding its target have the same object ID.
+	// Replacing one with the other changes what a skill loader reads.
+	links map[string]bool
 }
 
 // ChangeSince lists the paths a sync's commit may change of the last synced
@@ -73,7 +76,7 @@ type Change struct {
 // (vcs.Repo.FolderAt), each folder once, each held to its ID and refused past
 // vcs.MaxFolderEntries entries, as the decisions' IDs are.
 func ChangeSince(ctx context.Context, repo vcs.Repo, s Synced) (Change, error) {
-	c := Change{Held: map[string]string{}, Folders: map[string]bool{}}
+	c := Change{Held: map[string]string{}, Folders: map[string]bool{}, links: map[string]bool{}}
 	paths := map[string]bool{}
 	head, err := repo.Head(ctx)
 	if err != nil {
@@ -121,6 +124,9 @@ func ChangeSince(ctx context.Context, repo vcs.Repo, s Synced) (Change, error) {
 					c.Held[e.Path] = e.Object
 					if e.Type == "tree" {
 						c.Folders[e.Path] = true
+					}
+					if e.Mode == "120000" {
+						c.links[e.Path] = true
 					}
 				}
 			}

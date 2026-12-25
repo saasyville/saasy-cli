@@ -346,6 +346,50 @@ func TestASkillFileIsTakenToItsCapAndWithOneNameAlone(t *testing.T) {
 	}
 }
 
+// CheckPlain, by the mode a look finds, refuses what Load refuses of what
+// stands in a SKILL.md's place, and nothing Load takes.
+func TestWhatASkillFileMustBeOnTheDiskIsWhatLoadTakes(t *testing.T) {
+	for _, tc := range []struct {
+		row   string
+		put   func(at string) error
+		taken bool
+		cause Cause
+	}{
+		{"a plain file", func(at string) error { return os.WriteFile(at, []byte("---\n"+plain("kind")+"---\n"), 0o644) }, true, 0},
+		{"a link to a valid one", func(at string) error {
+			target := filepath.Join(t.TempDir(), FileName)
+			if err := os.WriteFile(target, []byte("---\n"+plain("kind")+"---\n"), 0o644); err != nil {
+				return err
+			}
+			return os.Symlink(target, at)
+		}, false, LinkedFile},
+		{"a folder", func(at string) error { return os.Mkdir(at, 0o755) }, false, NotAFile},
+		{"a pipe", func(at string) error { return syscall.Mkfifo(at, 0o644) }, false, NotAFile},
+	} {
+		t.Run(tc.row, func(t *testing.T) {
+			dir := t.TempDir()
+			at := filepath.Join(dir, "kind", FileName)
+			if err := os.Mkdir(filepath.Dir(at), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.put(at); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			why := CheckPlain(info.Mode())
+			if _, err := Load([]string{dir}); (err == nil) != tc.taken || (why == nil) != tc.taken {
+				t.Fatalf("Load says %v, CheckPlain %+v; want both to take it: %v", err, why, tc.taken)
+			}
+			if !tc.taken && why.Cause != tc.cause {
+				t.Errorf("the cause is %d, want %d", why.Cause, tc.cause)
+			}
+		})
+	}
+}
+
 // A SKILL.md with no opening "---", with front matter never closed, with a
 // front matter line holding no colon, or with a paragraph separator in its
 // text is refused.

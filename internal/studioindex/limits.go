@@ -11,14 +11,17 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/safefs"
+	"github.com/saasyville/saasy-cli/internal/skill"
 	"github.com/saasyville/saasy-cli/internal/templates"
 )
 
-// The size and name limits a sync's commit is held to: each file it adds or
-// changes within its tier's lines and characters in the budgets, and each
-// name new to the studio within MaxName characters. What the last synced
-// commit holds is not judged, so a file pushed past its limit, or a limit
-// lowered, is judged at the file's next change.
+// The size and name limits a sync's commit is held to, and the skills' check:
+// each file it adds or changes within its tier's lines and characters in the
+// budgets, each name new to the studio within MaxName characters, and each
+// skill whose SKILL.md it adds or changes one the skill loader takes. What the
+// last synced commit holds is not judged, so a file pushed past its limit, a
+// limit lowered, or a skill pushed that the loader refuses, is judged at the
+// file's next change.
 
 // MaxName is the most characters a name new to the studio holds: a file's
 // counted without its extension, a folder's whole.
@@ -45,14 +48,26 @@ var syncWrites = map[string]bool{
 }
 
 // Limits judges each path of change still on disk, but one ending in
-// remoteCopy: its name, and each folder's on its way, where the last synced
-// commit does not hold them, a LongName problem past MaxName; and, a regular
-// file the sync does not write whose path a tier of the budgets matches and
-// whose bytes the last synced commit does not hold, its lines and
-// characters, a PastLimit problem past either, its mend by the file's kind
+// remoteCopy, in three ways: its name; its size, by its tier; and, where the
+// skill loader would open it, as a skill.
+//
+// Its name, and each folder's on its way, where the last synced commit does
+// not hold them, is a LongName problem past MaxName.
+//
+// A regular file the sync does not write whose path a tier of the budgets
+// matches and whose bytes the last synced commit does not hold is a PastLimit
+// problem past the tier's lines or characters, its mend by the file's kind
 // (config.SizeMend). budgets is read once, at the first file to judge; one
-// that cannot be read refuses the sync. Read is each file judged by its
-// size, which the staging is held to (Unchecked); Folder is the studio's top.
+// that cannot be read refuses the sync.
+//
+// A SKILL.md whose bytes that commit does not hold is checked by the loader's
+// own code, on the same bytes, whether or not a tier matches it, and so is a
+// link or a folder in a skill's place. One past the loader's bytes is that
+// problem alone, whatever its tier says. The name of a skill that passes is
+// held to those of the skills handed to a role beside it (checkSkillNames).
+//
+// Read is each file judged by its size or as a skill, which the staging is
+// held to (Unchecked), and Folder the studio's top.
 func Limits(studio string, change Change, budgets func() (templates.Budgets, error)) Result {
 	judged := map[string]bool{}
 	res := Result{Folder: ".", judges: func(p string) bool { return judged[p] }}
@@ -67,18 +82,43 @@ func Limits(studio string, change Change, budgets func() (templates.Budgets, err
 		budgetsErr error
 		read       bool
 		named      = map[string]bool{}
+		disk       = onDisk{root: root, folders: map[string]error{}}
+		skills     = map[string]changedSkill{}
+		// The places of skills refused for what stands there, so that a
+		// SKILL.md made a folder is one problem, whatever git lists of it: the
+		// file it was, and each file in the folder.
+		notSkills = map[string]bool{}
 	)
+	refusePlace := func(p string, why *skill.Refusal) {
+		if !notSkills[p] {
+			notSkills[p] = true
+			res.skip(p, skillProblem("", why))
+		}
+	}
 	for _, p := range change.Paths {
 		if strings.HasSuffix(p, remoteCopy) {
 			continue
 		}
-		info, err := root.Lstat(p)
+		info, err := disk.lstat(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		res.Problems = append(res.Problems, change.longNames(p, named)...)
 		if err != nil {
 			res.skip(p, unreadable(err))
+			continue
+		}
+		if above, why := disk.skillFolderAbove(p); why != nil && !change.Folders[above] {
+			refusePlace(above, why)
+			continue
+		}
+		sk, why := disk.skillAt(p, info.Mode())
+		if why != nil {
+			// What the last synced commit holds there, put back after a commit
+			// or a staging that changed it, is left alone.
+			if !change.heldLink(root, p) && !(info.IsDir() && change.Folders[p]) {
+				refusePlace(p, why)
+			}
 			continue
 		}
 		if syncWrites[p] || !info.Mode().IsRegular() {
@@ -91,14 +131,24 @@ func Limits(studio string, change Change, budgets func() (templates.Budgets, err
 				res.skip(p, problem(Unreadable, "make the project's charter open (`saasy charter status` says why it does not), then sync again", "the size limits it is held to could not be read: %s", budgetsErr))
 			}
 		}
-		if budgetsErr != nil {
+		var tier *templates.Tier
+		if budgetsErr == nil {
+			tier = b.TierFor(p)
+		}
+		if tier == nil && sk == nil {
 			continue
 		}
-		tier := b.TierFor(p)
-		if tier == nil {
-			continue
+		// A skill past the loader's bytes is refused by its size alone where
+		// the last synced commit holds nothing at its path. Where it holds a
+		// file, that may be this one, put back after a staged edit, so the
+		// bytes are read and compared first, but never past maxJudged.
+		if sk != nil && (change.Held[p] == "" || info.Size() > maxJudged) {
+			if why := skill.CheckSize(info.Size()); why != nil {
+				res.skip(p, skillProblem(sk.folder, why))
+				continue
+			}
 		}
-		if info.Size() > maxJudged {
+		if info.Size() > maxJudged && tier != nil {
 			res.skip(p, problem(PastLimit, sizeMend(p), "it is %d bytes, more than the %d the sync reads of a file, and so past the %s tier's limits", info.Size(), maxJudged, tier.Name))
 			continue
 		}
@@ -108,15 +158,36 @@ func Limits(studio string, change Change, budgets func() (templates.Budgets, err
 			continue
 		}
 		object := blobID(raw)
-		if held, ok := change.Held[p]; ok && held == object && !change.Folders[p] {
+		if held, ok := change.Held[p]; ok && held == object && !change.Folders[p] && (sk == nil || !change.links[p]) {
 			continue
 		}
 		judged[p] = true
 		res.Read = append(res.Read, File{Path: p, Object: object})
+		kind := p
+		if sk != nil {
+			// By the name the loader opens it by, a SKILL.md in other letters
+			// is still told a SKILL.md's mend.
+			kind = sk.at
+			s, _, why := skill.CheckFile(sk.at, raw)
+			if why == nil {
+				// The parsed name can otherwise retain the whole skill.
+				sk.name = strings.Clone(s.Name)
+				skills[sk.at] = *sk
+			} else {
+				res.skip(p, skillProblem(sk.folder, why))
+				if why.Cause == skill.TooLarge {
+					continue
+				}
+			}
+		}
+		if tier == nil {
+			continue
+		}
 		if lines, chars, past := pastTier(raw, tier); past {
-			res.skip(p, problem(PastLimit, sizeMend(p), "it is %s, past %s", size(lines, chars), limits(tier)))
+			res.skip(p, problem(PastLimit, sizeMend(kind), "it is %s, past %s", size(lines, chars), limits(tier)))
 		}
 	}
+	res.checkSkillNames(disk, studio, skills)
 	return res
 }
 
