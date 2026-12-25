@@ -27,6 +27,23 @@ func defaultRuleIDs(t *testing.T) []string {
 	return rules.DefaultIDs()
 }
 
+// defaultRulesFor are the IDs of the default rules written for role, in their
+// text's order.
+func defaultRulesFor(t *testing.T, role string) []string {
+	t.Helper()
+	rules, err := templates.ReadRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, rule := range rules.Default {
+		if slices.Contains(rule.Roles, role) {
+			ids = append(ids, rule.ID)
+		}
+	}
+	return ids
+}
+
 // headings are a text's headings at its top level, in their order, as the
 // Markdown parser reads them.
 func headings(text string) []string {
@@ -85,7 +102,7 @@ func TestTheRulesTableTakesTheDefaultRulesItTurnsOff(t *testing.T) {
 		}
 	}
 	all := parse(t, head+"[rules]\noff = [\""+strings.Join(defaultRuleIDs(t), "\", \"")+"\"]\n")
-	if len(all.Rules.Off) != 13 {
+	if len(all.Rules.Off) != 14 || !slices.Contains(all.Rules.Off, "saasy-the-codes-way") {
 		t.Errorf("every default rule turned off: %q", all.Rules.Off)
 	}
 	const key = "[rules] off"
@@ -99,6 +116,7 @@ func TestTheRulesTableTakesTheDefaultRulesItTurnsOff(t *testing.T) {
 		names, unknown bool
 	}{
 		{"a safety rule", `off = ["saasy-no-credentials"]`, []string{key, `"saasy-no-credentials"`, "a safety rule", "no charter turns off"}, true, false},
+		{"the Builders' safety rule", `off = ["saasy-keep-the-tests"]`, []string{key, `"saasy-keep-the-tests"`, "a safety rule", "no charter turns off"}, true, false},
 		{"a name that never was a rule's", `off = ["saasy-steps", "saasy-nothing"]`, unknown(`"saasy-nothing"`), true, true},
 		{"a project's own rule", `off = ["plain-words"]`, unknown(`"plain-words"`), true, true},
 		{"an empty name", `off = [""]`, unknown(`""`), true, true},
@@ -171,9 +189,11 @@ func rulesWorkspaceWith(t *testing.T, own string, project []studioindex.Rule, of
 // neither does an old ID. A safety rule is written whatever the file holds,
 // and an old ID in off turns nothing off and is told with the rule that holds
 // its words now. With every default rule off or held, their heading and its
-// sentence go with them.
+// sentence go with them. The Architect is given neither of the Builders' own
+// rules; the default one of them is told where off names it, which turns it
+// off for the runs, and never as held, which leaves nothing out there.
 func TestADefaultRuleTurnedOffOrHeldIsLeftOut(t *testing.T) {
-	all := defaultRuleIDs(t)
+	all := defaultRulesFor(t, templates.RoleArchitect)
 	safety := []string{"saasy-within-the-boundary", "saasy-no-credentials", "saasy-no-record-writes", "saasy-draft-the-charter", "saasy-chiefs-fields", "saasy-chiefs-acts"}
 	but := func(ids ...string) []string {
 		return slices.DeleteFunc(slices.Clone(all), func(id string) bool { return slices.Contains(ids, id) })
@@ -202,6 +222,9 @@ func TestADefaultRuleTurnedOffOrHeldIsLeftOut(t *testing.T) {
 		{"old IDs in off", "", []string{"saasy-tracks", "saasy-contents-lists", "saasy-gotchas"}, all, DefaultRules{Old: []OldRule{{ID: "saasy-tracks"}, {ID: "saasy-contents-lists", Now: "saasy-indexes"}, {ID: "saasy-gotchas", Now: "saasy-current-text"}}}},
 		{"every one off", "", all, nil, DefaultRules{Off: all}},
 		{"every one off or held", "# Town\n\n" + held.String(), all[:3], nil, DefaultRules{Off: all[:3], Held: all[3:]}},
+		{"the Builders' own off", "", []string{"saasy-the-codes-way"}, all, DefaultRules{Off: []string{"saasy-the-codes-way"}}},
+		{"the Builders' own two held", "# Town\n\n" + rule("saasy-the-codes-way") + rule("saasy-keep-the-tests"), nil, all, DefaultRules{}},
+		{"every role's off", "", defaultRuleIDs(t), nil, DefaultRules{Off: defaultRuleIDs(t)}},
 	} {
 		out, written := rulesWorkspace(t, c.own, c.off...)
 		if want := slices.Concat(c.written, safety); !slices.Equal(written, want) {
@@ -222,6 +245,15 @@ func TestADefaultRuleTurnedOffOrHeldIsLeftOut(t *testing.T) {
 			t.Errorf("%s: the safety rules a subagent is given are not those the file ends with", c.row)
 		}
 	}
+}
+
+// The help of `charter status` says that the default rules go to the Architect
+// and to each Builder's run, that one off names is off for both, and that one
+// the charter's own file holds is left out for the Architect alone.
+func TestTheStatusHelpSaysWhomTheDefaultRulesAreGivenTo(t *testing.T) {
+	help := strings.Join(strings.Fields(newStatusCmd(&cli.Output{}).Long), " ")
+	testutil.SaysEach(t, "the help", help, "gives its default rules to the Architect", "and to each Builder's run", "the ones written for it", "off turns off is off for both",
+		"left out of the Architect's file alone")
 }
 
 // A finished AGENTS.md of 32,768 bytes, which Codex reads whole, is warned of
@@ -264,9 +296,11 @@ func TestAFinishedInstructionsFilePastWhatCodexReadsIsWarnedOf(t *testing.T) {
 // one of them is written, and not where the charter's file holds each or none
 // is the Architect's; turning a default rule off where saasy still writes one,
 // and not where every one is off or held; and, where the charter's file holds
-// one, taking it out of there, by its ID, since turning it off leaves it.
+// one, taking it out of there, by its ID, since turning it off leaves it. The
+// rules are the Architect's: a Builders' own is in no workspace, so turning it
+// off is never offered.
 func TestTheSizeWarningOffersOnlyWhatShortensTheFile(t *testing.T) {
-	all := defaultRuleIDs(t)
+	all := defaultRulesFor(t, templates.RoleArchitect)
 	long := "# Town\n\n" + strings.Repeat("A line of the project's own words.\n", 1000)
 	// ours is a rule of the project's for role, long enough to pass the limit
 	// where the instructions are saasy's own.
@@ -302,6 +336,7 @@ func TestTheSizeWarningOffersOnlyWhatShortensTheFile(t *testing.T) {
 		{"a rule of the project's for another role", long, nil, ours(templates.RoleBuilder), true, nil, false},
 		{"a rule of the project's and no own file", "", nil, ours(templates.RoleArchitect), true, nil, true},
 		{"a rule of the project's alone", "", all, ours(templates.RoleArchitect), false, nil, true},
+		{"a Builders' rule in the charter's own file", long + "\n" + rules("saasy-the-codes-way"), all, nil, false, nil, false},
 	} {
 		out, _ := rulesWorkspaceWith(t, c.own, c.project, c.off...)
 		testutil.SaysEach(t, c.row, out.sizeWarning, "past 32768")
@@ -319,6 +354,13 @@ func TestTheSizeWarningOffersOnlyWhatShortensTheFile(t *testing.T) {
 		if got := strings.Contains(out.sizeWarning, "turn off a default rule that saasy still writes"); got != c.turnOff {
 			t.Errorf("%s: turning a rule off is offered: %v\n%s", c.row, got, out.sizeWarning)
 		}
+		// Each offer to turn one off says that the runs lose it too.
+		if got := strings.Contains(out.sizeWarning, "turns it off for each Builder's run too"); got != c.turnOff {
+			t.Errorf("%s: turning a rule off is said to reach each Builder's run: %v\n%s", c.row, got, out.sizeWarning)
+		}
+		if got := strings.Contains(out.sizeWarning, "then off for each Builder's run as well"); got != (len(c.held) > 0) {
+			t.Errorf("%s: turning off a rule taken out of the file is said to reach each Builder's run: %v\n%s", c.row, got, out.sizeWarning)
+		}
 		if got := strings.Contains(out.sizeWarning, "taking the rule out of the file"); got != (len(c.held) > 0) {
 			t.Errorf("%s: taking a rule out of the file is offered: %v\n%s", c.row, got, out.sizeWarning)
 		}
@@ -327,7 +369,7 @@ func TestTheSizeWarningOffersOnlyWhatShortensTheFile(t *testing.T) {
 		if len(c.held) > 0 {
 			testutil.SaysEach(t, c.row, out.sizeWarning, "charter's "+ArchitectInstructions+" holds "+c.held[0])
 		}
-		for _, id := range all {
+		for _, id := range defaultRuleIDs(t) {
 			if strings.Contains(out.sizeWarning, id) != slices.Contains(c.held, id) {
 				t.Errorf("%s: the warning names the rules the file holds, %q, and no other:\n%s", c.row, c.held, out.sizeWarning)
 				break
@@ -379,6 +421,8 @@ func TestTheCommandsSayWhichDefaultRulesAreLeftOut(t *testing.T) {
 		printWorkspace(&wrote, col, &WorkspaceResult{Written: []string{"/w/AGENTS.md"}, DefaultRules: rules, ProjectRules: ours, SizeWarning: size})
 		return map[string]string{"status": status.String(), "a writing command": wrote.String()}
 	}
+	// A rule held is left out of the workspace's file and of no run.
+	alone := []string{"the workspace's AGENTS.md", "in that file alone", "each Builder's run is still given its own"}
 	for name, text := range shown(cli.Palette{}, rules, ours, size) {
 		var said []string
 		for _, line := range strings.Split(text, "\n") {
@@ -393,9 +437,9 @@ func TestTheCommandsSayWhichDefaultRulesAreLeftOut(t *testing.T) {
 			mark string
 			says []string
 		}{
-			{"note:", []string{File, "[rules] off", "turns off 2", "does not write them", "saasy-steps", "saasy-lessons"}},
-			{"note:", []string{ArchitectInstructions, "holds 1", "by ID", "a second time", "saasy-decisions"}},
-			{"note:", []string{ArchitectInstructions, "holds 2", "the project's own rules", "rules/project.md", "by ID", "a second time", "town-words", "town-hours"}},
+			{"note:", []string{File, "[rules] off", "turns off 2", "does not write them", "for the Architect or for a Builder's run", "saasy-steps", "saasy-lessons"}},
+			{"note:", append([]string{ArchitectInstructions, "holds 1", "by ID", "a second time", "saasy-decisions"}, alone...)},
+			{"note:", append([]string{ArchitectInstructions, "holds 2", "the project's own rules", "rules/project.md", "by ID", "a second time", "town-words", "town-hours"}, alone...)},
 			{"warning:", []string{File, "[rules] off", "saasy-gotchas", "an older saasy's", "turns nothing off", "saasy-current-text"}},
 			{"warning:", []string{File, "[rules] off", "saasy-tracks", "an older saasy's", "turns nothing off", "no rule any more"}},
 			{"warning:", []string{size}},

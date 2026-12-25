@@ -316,7 +316,7 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 		Level: shadowed.Level, Tier: first.Tier, Tags: shadowed.Tags, Status: ticket.StatusInProgress,
 		Unattended: d.Unattended, CharterCommit: ch.Commit, StartedAt: now(), Limits: &limits,
 		Sources: &files.sources, Versions: versions, Account: first.Account, Server: first.Server,
-		TicketVersion: first.TicketVersion, StudioCommit: first.StudioCommit, InputsDigest: first.InputsDigest,
+		TicketVersion: first.TicketVersion, StudioCommit: first.StudioCommit, RulesCommit: first.RulesCommit, InputsDigest: first.InputsDigest,
 		BuilderPart: ticket.BuilderPart{
 			Builder: name, ShadowOf: shadowed.RunID, ShadowContinues: state.Last.RunID, Continues: first.RunID, Rule: rule.record(),
 			Branch: prev.Branch, BaseCommit: prev.BaseCommit, VerifiedCommit: prev.VerifiedCommit, Pushed: atOrigin, ContinuedCommit: prev.ContinuedCommit,

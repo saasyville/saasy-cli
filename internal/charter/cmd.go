@@ -177,14 +177,19 @@ Architect, from the studio's commit this machine last synced, and then its
 safety rules. It names each default rule that charter.toml's [rules] off
 turns off, and each default rule and each of the project's that the charter's
 own architect/AGENTS.md holds by its ID, which saasy does not write a second
-time. It warns of each ID in off that an older saasy had, which turns nothing
-off, and of a finished AGENTS.md longer than Codex reads, 32,768 bytes. sync,
-init, and apply say the same. A studio whose last commit holds rules, on a
-machine that keeps no commit it synced the studio at, is a problem, and so are
-rules that do not read there: ` + "`saasy studio sync`" + ` mends both. A studio
-whose git folder saasy refuses is a problem too, for a project with no rules
-as well: no sync goes through there either, and the problem says what to mend
-by hand. Until each is mended, sync, init, and apply write no workspace.
+time. saasy gives its default rules to the Architect and to each Builder's
+run, each the ones written for it, so a rule that off turns off is off for
+both, while a rule the charter's own architect/AGENTS.md holds is left out of
+the Architect's file alone. It warns of each ID in off that an older saasy
+had, which turns nothing off, and of a finished AGENTS.md longer than Codex
+reads, 32,768 bytes. sync, init, and apply say the same. A studio whose last
+commit holds rules, on a machine that keeps no commit it synced the studio
+at, is a problem, and so are rules that do not read there:
+` + "`saasy studio sync`" + ` mends both. A studio whose git folder saasy refuses is a
+problem too, for a project with no rules as well: no sync goes through there
+either, and the problem says what to mend by hand. Until each is mended, sync,
+init, and apply write no workspace, and no Builder's run starts on this
+machine: each is refused before it claims its ticket.
 
 It compares the subagents saasy installed in the workspace's .claude/agents/
 with what it recorded writing them from, never with the studio: one that is

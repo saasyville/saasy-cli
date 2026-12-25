@@ -79,7 +79,7 @@ func TestSaasysOwnRuleIDsAreReadFromBothTexts(t *testing.T) {
 		}
 	}
 	old := []string{"saasy-gotchas", "saasy-contents-lists", "saasy-tracks", "saasy-plan", "saasy-bugs-and-upkeep", "saasy-by-kind", "saasy-project-rules", "saasy-names", "saasy-ticket-body", "saasy-size-limits"}
-	if len(written) != 19 || !slices.Equal(ids, slices.Concat(written, old)) {
+	if len(written) != 21 || !slices.Equal(ids, slices.Concat(written, old)) {
 		t.Errorf("saasy's rules are %q; the templates' own text writes %q, and an older saasy had %q", ids, written, old)
 	}
 	seen := map[string]bool{}
@@ -89,9 +89,11 @@ func TestSaasysOwnRuleIDsAreReadFromBothTexts(t *testing.T) {
 		}
 		seen[id] = true
 	}
-	// A handbook takes none of them.
-	if !slices.Contains(ids, "saasy-within-the-boundary") || !slices.Contains(ids, "saasy-check-the-studio") {
-		t.Errorf("saasy's rules lack the safety rules' or the default rules': %q", ids)
+	// A handbook takes none of them, the Builders' own two among them.
+	for _, id := range []string{"saasy-within-the-boundary", "saasy-check-the-studio", "saasy-keep-the-tests", "saasy-the-codes-way"} {
+		if !slices.Contains(ids, id) {
+			t.Errorf("saasy's rules lack %s: %q", id, ids)
+		}
 	}
 }
 
@@ -111,7 +113,7 @@ func TestTheBuiltInSpellsNoStudioFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaults, err := templates.DefaultRules(studioLayout(), nil)
+	defaults, err := templates.DefaultRules(templates.RoleArchitect, studioLayout(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,11 +178,11 @@ func TestTheSafetyPartAndTheNoticeFollowTheInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	safety, err := templates.Safety(data)
+	safety, err := templates.Safety(templates.RoleArchitect, data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defaults, err := templates.DefaultRules(studioLayout(), nil)
+	defaults, err := templates.DefaultRules(templates.RoleArchitect, studioLayout(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +371,7 @@ func TestTheInstructionsVersionIsReadFromTheArchitectsTable(t *testing.T) {
 		}
 	}
 	testutil.SaysEach(t, "the header", strings.Join(strings.Fields(strings.ReplaceAll(text, "#", " ")), " "),
-		"[rules] optional", "saasy's default rules", "writes into the Architect's AGENTS.md", `off = ["saasy-steps"] the default rules turned off`, "each by its ID", "each once", "a safety rule is never turned off",
+		"[rules] optional", "saasy's default rules", "gives to the Architect, in its AGENTS.md", "and to each Builder's run", `off = ["saasy-steps"] the default rules turned off`, "for both", "each by its ID", "each once", "a safety rule is never turned off",
 		"replaces saasy's built-in instructions whole", "After the charter's own instructions saasy writes its default rules", "but those that off above names", "those the file itself holds by their IDs",
 		"then its safety rules", "whatever the charter says", "then a notice", "where the built-in's version is above instructions_version", "`saasy charter status --instructions` prints saasy's change since")
 }

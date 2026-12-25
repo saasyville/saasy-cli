@@ -120,7 +120,7 @@ func grantedFolders(grants []config.Grant, readOnly bool) []string {
 // render the workspace's AGENTS.md and every subagent saasy installs carry,
 // so that the texts are the same.
 func safetyRules(where place) ([]byte, error) {
-	return templates.Safety(machineData(where))
+	return templates.Safety(templates.RoleArchitect, machineData(where))
 }
 
 // workspaceFiles are the three files as they would be written on this
@@ -184,7 +184,7 @@ func renderWithRules(where place, prefix string, arch Architect, rules Rules, pr
 	if out.defaultRules, err = defaultRulesOf(rules, raw); err != nil {
 		problems = append(problems, fmt.Sprintf("saasy's own rules cannot be read: %v", err))
 	}
-	defaults, err := templates.DefaultRules(studioLayout(), out.defaultRules.leftOut())
+	defaults, err := templates.DefaultRules(templates.RoleArchitect, studioLayout(), out.defaultRules.leftOut())
 	if err != nil {
 		problems = append(problems, fmt.Sprintf("the default rules of %s do not render: %v", policy.WorkspaceInstructions, err))
 	}
@@ -198,7 +198,7 @@ func renderWithRules(where place, prefix string, arch Architect, rules Rules, pr
 		problems = append(problems, fmt.Sprintf("the version of saasy's built-in instructions cannot be read: %v", err))
 	}
 	out.projectRules = projectRulesOf(project, heldRules(raw))
-	ours := projectRulesPart(project, out.projectRules.Held)
+	ours := projectRulesPart(project, templates.RoleArchitect, architectOpening, out.projectRules.Held)
 	out.instructions = instructionsFile(out.instructions, defaults, ours, safety, []byte(standing.notice()))
 	out.sizeWarning = sizeWarning(len(out.instructions), shortens{own: own, project: len(ours) > 0, defaults: len(defaults) > 0}, out.defaultRules.Held)
 	raw, own = files[ArchitectSettings]
@@ -252,7 +252,7 @@ func checkInstructions(raw []byte) error {
 // one: from the charter's commit, with the project's rules in force here
 // (projectRules), without which there is none to write or to compare.
 func (ch *Charter) render(ctx context.Context) (workspaceFiles, []string, error) {
-	project, err := ch.where.projectRules(ctx)
+	project, _, err := ch.where.projectRules(ctx)
 	if err != nil {
 		return workspaceFiles{}, nil, err
 	}

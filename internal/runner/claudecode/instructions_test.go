@@ -10,13 +10,14 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/runner"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
 // The Claude launcher passes the run's instructions as runner.Instructions
 // builds them for either harness, the run's bounds last, where it passed its
 // own text before, naming each path its boundary opens to writing; the skills'
 // list the run carried from before its claim, a launch whose skills it would
-// list otherwise refused; and instructions past ProtocolMax refuse the run
+// list otherwise refused; and instructions past InstructionsMax refuse the run
 // before the vendor CLI starts, never cut. The text itself is runner's test
 // of this name, the list made and carried before the claim run's.
 func TestOneInstructionsTextForEitherHarness(t *testing.T) {
@@ -28,20 +29,20 @@ func TestOneInstructionsTextForEitherHarness(t *testing.T) {
 	// What the run says of the launch before its claim, the run directory's
 	// paths the bounds name, which the bounds below are written with.
 	var err error
-	if _, spec.RunWrites, err = l.Instructed(spec); err != nil {
+	if spec, err = l.Instructed(spec); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := l.Launch(t.Context(), spec); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
-	got := readFile(t, filepath.Join(spec.RunDir, protocolFile))
-	if !strings.Contains(recorded(t, record, "args"), "--append-system-prompt-file\n"+filepath.Join(spec.RunDir, protocolFile)+"\n") {
+	got := readFile(t, filepath.Join(spec.RunDir, instructionsFile))
+	if !strings.Contains(recorded(t, record, "args"), "--append-system-prompt-file\n"+filepath.Join(spec.RunDir, instructionsFile)+"\n") {
 		t.Error("the instructions' file is not passed")
 	}
-	rules := strings.Index(got, "## This repository's own instruction files")
-	bounds := strings.Index(got, runner.Bounds(spec))
-	if !strings.HasPrefix(got, strings.TrimRight(testProtocol, "\n")) || rules < 0 || bounds < rules || !strings.HasSuffix(got, runner.Bounds(spec)+"\n") {
-		t.Errorf("the system prompt file is not the run's instructions, the bounds last:\n%s", got)
+	repo := strings.Index(got, "## This repository's own instruction files")
+	closing := "\n\n" + strings.TrimRight(testSafety, "\n") + runner.Bounds(spec) + "\n"
+	if !strings.HasPrefix(got, strings.TrimRight(testInstructions, "\n")) || repo < 0 || strings.Index(got, closing) < repo || !strings.HasSuffix(got, closing) {
+		t.Errorf("the system prompt file is not the run's instructions, the safety rules and the bounds last:\n%s", got)
 	}
 	if !strings.Contains(got, "`internal/x_test.go`") || !strings.Contains(got, "`"+spec.Clone+"`") {
 		t.Errorf("the bounds are not the run's:\n%s", got)
@@ -88,31 +89,31 @@ func TestOneInstructionsTextForEitherHarness(t *testing.T) {
 	}
 
 	// A repository's own large instruction file is passed whole and never
-	// refuses the run, the whole past ProtocolMax.
+	// refuses the run, the whole past InstructionsMax.
 	l, spec, record = fixture(t, stream(t), 0)
-	spec.Protocol = strings.Repeat("A line of the protocol.\n", 512)
+	spec.Instructions = strings.Repeat("A line of the instructions.\n", 512)
 	large := strings.Repeat("a line of the owners' rules\n", 60<<10/28)
 	spec.RepoFiles = []runner.RepoFile{{Name: "AGENTS.md", Text: []byte(large)}}
 	if _, err := l.Launch(t.Context(), spec); err != nil {
 		t.Fatalf("a repository's 60 KiB AGENTS.md: %v", err)
 	}
-	if got := readFile(t, filepath.Join(spec.RunDir, protocolFile)); !strings.Contains(got, large) || len(got) <= runner.ProtocolMax {
+	if got := readFile(t, filepath.Join(spec.RunDir, instructionsFile)); !strings.Contains(got, large) || len(got) <= runner.InstructionsMax {
 		t.Errorf("the repository's 60 KiB AGENTS.md is not passed whole: %d bytes", len(got))
 	}
 
-	// saasy's own parts past ProtocolMax: the launch is refused and nothing
-	// is cut. The run refuses them before its claim (run's test of this
-	// name); the launch holds them again with the skills' list.
+	// The parts but the repository's past InstructionsMax: the launch is
+	// refused and nothing is cut. The run refuses them before its claim (run's
+	// test of this name); the launch holds them again with the skills' list.
 	l, spec, record = fixture(t, stream(t), 0)
-	spec.Protocol = strings.Repeat("p", runner.ProtocolMax-10)
+	spec.Instructions = strings.Repeat("p", runner.InstructionsMax-10)
 	if _, err := l.Launch(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "the run is refused") {
-		t.Fatalf("saasy's own parts past ProtocolMax: %v", err)
+		t.Fatalf("instructions past InstructionsMax: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(record, "started-as")); err == nil {
 		t.Error("the vendor CLI was started")
 	}
-	if _, err := os.Stat(filepath.Join(spec.RunDir, protocolFile)); err == nil {
-		t.Error("instructions past ProtocolMax were written, cut or whole")
+	if _, err := os.Stat(filepath.Join(spec.RunDir, instructionsFile)); err == nil {
+		t.Error("instructions past InstructionsMax were written, cut or whole")
 	}
 
 	// The skills' list is the one the run checked before its claim and
@@ -130,9 +131,76 @@ func TestOneInstructionsTextForEitherHarness(t *testing.T) {
 			t.Errorf("%s: the vendor CLI was started", name)
 		}
 	}
-	if list, _, err := l.Instructed(spec); err != nil || list != "\n\n## Skills\n\nThese skills are available in this session. Each is a short pointer to a document or a procedure. To use one, call the Skill tool with the skill's name exactly as written here.\n\n- `saasy:saasy-ticket`: Writing a saasy ticket.\n" {
-		t.Errorf("Instructed's list: %q, %v", list, err)
+	said, err := l.Instructed(spec)
+	if err != nil || !strings.HasPrefix(said.SkillList, "\n\n## Skills\n\n") || !strings.HasSuffix(said.SkillList, "\n\n- `saasy:saasy-ticket`: Writing a saasy ticket.\n") {
+		t.Errorf("Instructed's list: %q, %v", said.SkillList, err)
 	}
+	testutil.SaysEach(t, "Instructed's list", said.SkillList, "available in this session", "call the Skill tool", "exactly as written here")
+}
+
+// What the launcher says of a run before its claim is what its launch writes,
+// to the byte, with every folder the bounds name given through a link and a
+// subscription account's folder and the bridge's calls among them: the longest
+// instructions the check takes are launched, in a file of InstructionsMax
+// bytes, and one byte more is refused by the check. A check that was not told
+// what the launch adds would take a run that then fails after its claim.
+func TestTheCheckBeforeTheClaimCountsWhatTheLaunchWrites(t *testing.T) {
+	for name, setUp := range map[string]func(*testing.T) (*Launcher, runner.RunSpec){
+		"an API key": func(t *testing.T) (*Launcher, runner.RunSpec) {
+			l, spec, _ := fixture(t, stream(t), 0)
+			return l, spec
+		},
+		"a subscription account": func(t *testing.T) (*Launcher, runner.RunSpec) {
+			l, spec, _, _ := subscriptionFixture(t, historyBody)
+			// The folder by a name shorter than the one it leads to.
+			spec.LoginDir = linked(t, spec.LoginDir)
+			return l, spec
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, spec := setUp(t)
+			spec.BridgeToken = "token-9f2c1d"
+			spec.Clone, spec.Cache, spec.RunDir = linked(t, spec.Clone), linked(t, spec.Cache), filepath.Join(linked(t, filepath.Dir(spec.RunDir)), testRun)
+			checked, err := l.Instructed(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := runner.Instructions(checked, checked.SkillList)
+			if err != nil {
+				t.Fatal(err)
+			}
+			full := strings.TrimRight(spec.Instructions, "\n") + strings.Repeat("p", runner.InstructionsMax-len(text))
+			checked.Instructions = full + "p"
+			if err := runner.CheckInstructions(checked, checked.SkillList); err == nil {
+				t.Error("the check before the claim takes a byte past the most the instructions may be")
+			}
+			checked.Instructions = full
+			if err := runner.CheckInstructions(checked, checked.SkillList); err != nil {
+				t.Fatalf("the check before the claim refuses instructions of the most bytes they may be: %v", err)
+			}
+			spec.Instructions = full
+			if _, err := launchBounded(t, l, spec); err != nil {
+				t.Fatalf("a run the check took does not launch: %v", err)
+			}
+			if got := readFile(t, filepath.Join(spec.RunDir, instructionsFile)); len(got) != runner.InstructionsMax {
+				t.Errorf("the check counted %d bytes and the launch wrote %d", runner.InstructionsMax, len(got))
+			}
+		})
+	}
+}
+
+// linked is a link to dir, which it makes where it is not there, at a path of
+// another length.
+func linked(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "l")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
 }
 
 // The repository's own files a Claude session is handed are the ones the run
@@ -155,7 +223,7 @@ func TestTheReposFilesPassedAreTheBasesAndNeverTheClones(t *testing.T) {
 		if _, err := l.Launch(t.Context(), spec); err != nil {
 			t.Fatalf("Launch: %v", err)
 		}
-		got := readFile(t, filepath.Join(spec.RunDir, protocolFile))
+		got := readFile(t, filepath.Join(spec.RunDir, instructionsFile))
 		passed := strings.Contains(got, " path=\"AGENTS.md\">\nThe base's rules.\n</repo-file-")
 		section := strings.Contains(got, "## This repository's own instruction files")
 		if strings.Contains(got, "branch's") || strings.Contains(got, "CLAUDE.md") || passed != (base != nil) || section != (base != nil) {
@@ -168,11 +236,11 @@ func TestTheReposFilesPassedAreTheBasesAndNeverTheClones(t *testing.T) {
 // it before its claim (Launcher.Instructed).
 func listed(t *testing.T, l *Launcher, spec *runner.RunSpec) {
 	t.Helper()
-	list, _, err := l.Instructed(*spec)
+	said, err := l.Instructed(*spec)
 	if err != nil {
 		t.Fatal(shown("%v", err))
 	}
-	spec.SkillList = list
+	spec.SkillList = said.SkillList
 }
 
 // Of the run's secrets, an api_key account's key alone reaches its session's

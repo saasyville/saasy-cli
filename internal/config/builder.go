@@ -18,15 +18,20 @@ const (
 	VendorCodex      = "codex"
 )
 
-// Builder kinds. The kind selects the protocol template the builder runs with
-// and the dispatch rules that apply to it; nothing else.
+// Builder kinds. The kind picks two things of saasy's own: the words of the
+// Builder's instructions written for it, and, with the harness, the model, and
+// the effort, the roster entry the Builder runs as. A project's own templates
+// are rendered with it too, and may read it for more.
 const (
-	// KindCode is an ordinary builder: it owns a code repo.
+	// KindCode is an ordinary builder, whose instructions have no section of
+	// their own.
 	KindCode = "code"
-	// KindIntegration owns the project's integration suite and receives a
-	// run ticket after every merge in the repos it covers.
+	// KindIntegration builds the project's integration suite. No merge sends it
+	// anything by itself: it works the tickets it is given, as any other does.
 	KindIntegration = "integration"
-	// KindContracts owns a contracts repo; its changes notify every consumer.
+	// KindContracts keeps the contracts other repos depend on. What notifies
+	// their Builders is the table's contract_paths and consumers, which a
+	// Builder of any kind may have.
 	KindContracts = "contracts"
 )
 
@@ -248,7 +253,7 @@ func (bs Builders) Validate() error {
 			return fmt.Errorf("%q is the name the run command writes its own records under and cannot be a builder's", bname)
 		}
 		if Reserved(bname) {
-			return fmt.Errorf("%q is a role name (%s) and cannot be a builder's; a note addressed to it goes to the role", bname, strings.Join(ReservedNames, ", "))
+			return fmt.Errorf("%q is a role name (%s) and cannot be a builder's: of those names, a note reaches the role at %s alone", bname, strings.Join(ReservedNames, ", "), strings.Join(NoteAddressees, " or "))
 		}
 		if b.Remote == "" {
 			return fmt.Errorf("%s: remote must be the git URL the daemon clones and pushes to", who)

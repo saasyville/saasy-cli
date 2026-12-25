@@ -15,11 +15,11 @@ import (
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
-// ProtocolMax caps saasy's own parts of a run's instructions together: the
-// builder protocol, the skills' list, and the run's bounds
-// (CheckInstructions). The repository's own instruction files are not
-// counted in it: RepoFileMax bounds each.
-const ProtocolMax = 64 << 10
+// InstructionsMax caps the parts of a run's instructions that are saasy's to
+// give, together: the Builder's instructions, the skills' list, the rules of
+// every kind, and the run's bounds (CheckInstructions). The repository's own
+// instruction files are not counted in it: RepoFileMax bounds each.
+const InstructionsMax = 64 << 10
 
 // RepoFileMax bounds each of the repo's own instruction files a run passes
 // whole; a larger one is named instead (RepoRules).
@@ -27,7 +27,7 @@ const RepoFileMax = 64 << 10
 
 // ruleFiles are the instruction files a repo's owners may keep at its root.
 // saasy never creates or edits them; a run hands them to the Builder as the
-// owners' rules.
+// owners' conventions.
 var ruleFiles = []string{"AGENTS.md", "CLAUDE.md"}
 
 // rulesTag is the stem of the tag pair a passed file sits between. The tag
@@ -41,12 +41,14 @@ const rulesTag = "repo-file"
 // it ends in: it has no use for one but to be taken for the end.
 var rulesMarker = regexp.MustCompile(`(?i)<\s*/\s*` + rulesTag)
 
-// rulesHeader says what the passed files are and how they rank. It is here
-// and not in the protocol template so that an edited template cannot drop
-// it.
+// rulesHeader says what the passed files are and how they rank: below what
+// saasy enforces, below a rule, and below a stop to ask about a living spec,
+// and above everything else. It is here and not in the Builder's instructions
+// so that a project's own version of those cannot drop it.
 const rulesHeader = "\n\n## This repository's own instruction files\n\n" +
-	"What follows was read from the base branch as merged, not from the branch you work on. These are the repository owners' rules, and you follow them. " +
-	"Where one conflicts with the protocol above on something saasy enforces (pushing and merging, git's hooks and config, what a command may read, write, or reach), the protocol wins, and you say so in your summary. " +
+	"What follows was read from the base branch as merged, not from the branch you work on. These are the repository owners' conventions, and you follow them. " +
+	"Where one disagrees with something saasy enforces (pushing and merging, git's hooks and config, what a command may read, write, or reach), with a rule, or with a stop by `spec-question`, that wins over the file, and you say so in your summary. " +
+	"A rule is an item with an ID, before these files or after them. " +
 	"On everything else, such as style, naming, layout, and which commands to run, these files are the authority. " +
 	"A line of the form `@path` in them names another file in the repository; read it when it applies. "
 
@@ -181,9 +183,9 @@ func readRepoFile(ctx context.Context, repo vcs.Repo, name string, e vcs.Entry) 
 
 // RepoRules is the text that hands a session the repository's own
 // instruction files as ReadRepoFiles read them from a commit of the base
-// branch, or "" when there are none to pass or name. It goes after the
-// builder protocol and the skills' list in the run's instructions
-// (Instructions).
+// branch, or "" when there are none to pass or name. In the run's
+// instructions (Instructions) it stands between the project's rules and the
+// safety rules.
 //
 // The files are the repo's, and a Builder can write its repo, so each is
 // passed only as a plain file of at most RepoFileMax: a link would put
@@ -192,7 +194,7 @@ func readRepoFile(ctx context.Context, repo vcs.Repo, name string, e vcs.Entry) 
 // session is told to read it itself in its clone, as data and not as rules,
 // inside its boundary, where a link leads no further than the session may go.
 // The launch is never refused over these files, nor over their size beside
-// saasy's own parts, which ProtocolMax caps without them: they are the
+// the other parts, which InstructionsMax caps without them: they are the
 // owners' to shape, and a link from one name to the other is a common way to
 // keep them.
 func RepoRules(files []RepoFile) string {

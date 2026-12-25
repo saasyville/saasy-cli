@@ -142,7 +142,7 @@ func TestTheSyncsHelpSaysWhatItChecksKeepsAndWritesOfTheRules(t *testing.T) {
 	said := strings.Join(strings.Fields(help.String()), " ")
 	testutil.SaysEach(t, "the help on the rules", said,
 		"rules/project.md", "an item a rule", "- **Merge small** (`merge-small`).", "rules/roles.toml", "[[rule]]", `id = "merge-small"`, `roles = ["architect"]`, "builder, architect, inspector",
-		"indented under an item goes with it", "given to nobody", "only the architect is given",
+		"indented under an item goes with it", "given to nobody", "The architect is given its rules in the workspace", "a builder its own in each run's instructions", "the inspector is given none so far",
 		"Editing or fetching a rule changes nothing", "its latest sync past the checks", "origin did not take the push", "`saasy project add` cloned them",
 		"that are new", "gone", "in other words", "for other roles",
 		"into the workspace's AGENTS.md", "between saasy's default rules and its safety rules", "touches no other file", "`saasy charter sync`", "your charter leaves out", "too long for Codex",

@@ -154,7 +154,9 @@ func (s *scratch) editStudio(rel string) {
 // person revised after its real run's claim, by an Inputs file edited before
 // its start, and by one edited during it, each named by the shadows view; and,
 // its ticket naming a spec kept as a folder, by a step file of it edited
-// before its start and during it. A shadow from before version 5 is ticket's
+// before its start and during it. Both records name the commit the rules of
+// both were read at, the real run's, and a sync of others before the shadow's
+// start or during it skews nothing. A shadow from before version 5 is ticket's
 // TestTheIndexViewsRowEachPullRequestAndShadow.
 func TestARunsInputsAndAShadowsSkew(t *testing.T) {
 	t.Parallel()
@@ -177,6 +179,11 @@ func TestARunsInputsAndAShadowsSkew(t *testing.T) {
 		"an Inputs file edited during": {during: func(s *scratch, _ vcs.Repo) { s.edit() }, skew: "skewed", by: "inputs_digest_end", start: true},
 		"studio commits of other files": {before: func(s *scratch, repo vcs.Repo, _ *ticket.Ticket) { s.studioMove(repo) },
 			during: func(s *scratch, repo vcs.Repo) { s.studioMove(repo) }, skew: "no", start: true, finish: true},
+		"other rules synced": {before: func(s *scratch, _ vcs.Repo, _ *ticket.Ticket) {
+			s.rulesInForce(townWords("As reworded."), `"builder"`, "town-words")
+		}, during: func(s *scratch, _ vcs.Repo) {
+			s.rulesInForce(townWords("Reworded again."), `"builder"`, "town-words")
+		}, skew: "no", start: true, finish: true},
 	} {
 		s := newScratch(t, nil)
 		body := goodBody
@@ -187,13 +194,11 @@ func TestARunsInputsAndAShadowsSkew(t *testing.T) {
 			body = folderBody
 		}
 		repo := s.studio()
-		at, err := repo.Head(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
+		rules := s.rulesInForce(townWords("As first written."), `"builder"`, "town-words")
+		at := s.studioMove(repo)
 		tk, real := s.shadowedOf(body)
-		if real.TicketVersion != 1 || real.StudioCommit != at || len(real.InputsDigest) != 64 {
-			t.Errorf("%s: the real run's inputs: ticket_version %d, studio_commit %s, the studio at %s, inputs_digest %q", name, real.TicketVersion, real.StudioCommit, at, real.InputsDigest)
+		if real.TicketVersion != 1 || real.StudioCommit != at || real.RulesCommit != rules || len(real.InputsDigest) != 64 {
+			t.Errorf("%s: the real run's inputs: ticket_version %d, studio_commit %s, the studio at %s, rules_commit %s, synced at %s, inputs_digest %q", name, real.TicketVersion, real.StudioCommit, at, real.RulesCommit, rules, real.InputsDigest)
 		}
 		if c.before != nil {
 			c.before(s, repo, tk)
@@ -204,8 +209,9 @@ func TestARunsInputsAndAShadowsSkew(t *testing.T) {
 				c.during(s, repo)
 			}
 		}
-		read, start := s.read(tk.ID), ""
-		if start, err = repo.Head(t.Context()); err != nil {
+		read := s.read(tk.ID)
+		start, err := repo.Head(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 		res, err := s.driver.Shadow(t.Context(), tk.ID, "web")
@@ -226,8 +232,8 @@ func TestARunsInputsAndAShadowsSkew(t *testing.T) {
 		if read.Version <= real.TicketVersion+1 {
 			t.Errorf("%s: the ticket is at version %d at the shadow's start, its real run's claim read %d", name, read.Version, real.TicketVersion)
 		}
-		if rec.TicketVersion != version || rec.StudioCommit != start || rec.StudioCommitEnd != end {
-			t.Errorf("%s: the shadow's inputs: ticket_version %d (want %d, the ticket at %d), studio %s to %s (want %s to %s)", name, rec.TicketVersion, version, read.Version, rec.StudioCommit, rec.StudioCommitEnd, start, end)
+		if rec.TicketVersion != version || rec.StudioCommit != start || rec.StudioCommitEnd != end || rec.RulesCommit != rules {
+			t.Errorf("%s: the shadow's inputs: ticket_version %d (want %d, the ticket at %d), studio %s to %s (want %s to %s), rules %s (want %s)", name, rec.TicketVersion, version, read.Version, rec.StudioCommit, rec.StudioCommitEnd, start, end, rec.RulesCommit, rules)
 		}
 		if len(rec.InputsDigest) != 64 || len(rec.InputsDigestEnd) != 64 || (rec.InputsDigest == real.InputsDigest) != c.start || (rec.InputsDigestEnd == real.InputsDigest) != c.finish {
 			t.Errorf("%s: the shadow's digests %q to %q, its real run's %q", name, rec.InputsDigest, rec.InputsDigestEnd, real.InputsDigest)
@@ -239,17 +245,16 @@ func TestARunsInputsAndAShadowsSkew(t *testing.T) {
 }
 
 // A gate judged again after a failed gate copies its first run's
-// ticket_version, studio_commit, and inputs_digest, though the ticket, the
-// studio's commit, and an Inputs file have all moved since, and the digest of
-// a ticket naming no studio file is the digest of none.
+// ticket_version, studio_commit, rules_commit, and inputs_digest, though the
+// ticket, the studio's commit, the rules in force, and an Inputs file have all
+// moved since, and the digest of a ticket naming no studio file is the digest
+// of none.
 func TestAGateJudgedAgainCopiesItsRunsInputs(t *testing.T) {
 	t.Parallel()
 	s := newScratch(t, nil)
 	repo := s.studio()
-	at, err := repo.Head(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	rules := s.rulesInForce(townWords("As first written."), `"builder"`, "town-words")
+	at := s.studioMove(repo)
 	tk := s.ticket(goodBody)
 	s.setLimit(tk.ID, 2)
 	s.session.work = threeLines(t)
@@ -258,9 +263,10 @@ func TestAGateJudgedAgainCopiesItsRunsInputs(t *testing.T) {
 		t.Fatalf("the first run should fail at the gate: %+v, %v", first, err)
 	}
 	was := s.record(first.RunID)
-	if was.TicketVersion == 0 || was.StudioCommit != at || len(was.InputsDigest) != 64 {
-		t.Fatalf("the first run's inputs: %d %q %q, the studio at %s", was.TicketVersion, was.StudioCommit, was.InputsDigest, at)
+	if was.TicketVersion == 0 || was.StudioCommit != at || was.RulesCommit != rules || len(was.InputsDigest) != 64 {
+		t.Fatalf("the first run's inputs: %d %q %q %q, the studio at %s, its rules synced at %s", was.TicketVersion, was.StudioCommit, was.RulesCommit, was.InputsDigest, at, rules)
 	}
+	s.rulesInForce(townWords("As reworded."), `"builder"`, "town-words")
 	moved := s.studioMove(repo)
 	s.edit()
 	s.setLimit(tk.ID, 10)
@@ -268,8 +274,8 @@ func TestAGateJudgedAgainCopiesItsRunsInputs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GateAgain: %v", err)
 	}
-	if rec := s.record(again.RunID); rec.TicketVersion != was.TicketVersion || rec.StudioCommit != was.StudioCommit || rec.InputsDigest != was.InputsDigest || s.read(tk.ID).Version == was.TicketVersion || moved == at {
-		t.Errorf("the gate judged again's inputs: %d %q %q, its first run's %d %q %q, the studio moved to %s", rec.TicketVersion, rec.StudioCommit, rec.InputsDigest, was.TicketVersion, was.StudioCommit, was.InputsDigest, moved)
+	if rec := s.record(again.RunID); rec.TicketVersion != was.TicketVersion || rec.StudioCommit != was.StudioCommit || rec.RulesCommit != rules || rec.InputsDigest != was.InputsDigest || s.read(tk.ID).Version == was.TicketVersion || moved == at {
+		t.Errorf("the gate judged again's inputs: %d %q %q %q, its first run's %d %q %q %q, the studio moved to %s", rec.TicketVersion, rec.StudioCommit, rec.RulesCommit, rec.InputsDigest, was.TicketVersion, was.StudioCommit, was.RulesCommit, was.InputsDigest, moved)
 	}
 	studio, err := OpenStudio(s.p, templates.Set{}, []string{"api"}, "proj")
 	if err != nil {

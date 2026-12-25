@@ -27,6 +27,30 @@ func TestThePullRequestIsRatedByTheRiskLevels(t *testing.T) {
 	}
 }
 
+// A project's own Builder's instructions are
+// templates/instructions/builder.md.tmpl, and an override under their old name
+// is refused, naming the new and that the file moves there. The files
+// templates/ may hold are listed with the new name first and the old nowhere,
+// and the Architect's instructions beside it are no override.
+func TestTheBuildersInstructionsOldNameIsRefusedNamingTheNew(t *testing.T) {
+	text := charterOf("api", "git@example.invalid:town/api.git", "")
+	own := []byte("You are {{.Builder.Name}}.\n")
+	if problems := checkLaid(t, text, map[string][]byte{"templates/instructions/builder.md.tmpl": own}); len(problems) > 0 {
+		t.Errorf("the project's own Builder's instructions: %q", problems)
+	}
+	problems := checkLaid(t, text, map[string][]byte{"templates/protocol.md.tmpl": own})
+	if len(problems) == 0 {
+		t.Fatal("an override under the old name is taken")
+	}
+	testutil.SaysEach(t, "the refusal of the old name", problems[0], "templates/protocol.md.tmpl", "old name", "templates/instructions/builder.md.tmpl", "Move the file there")
+	for _, name := range []string{"templates/other.md", "templates/instructions/architect.md.tmpl"} {
+		p := checkLaid(t, text, map[string][]byte{name: []byte("x\n")})
+		if len(p) == 0 || !strings.Contains(p[0], "instructions/builder.md.tmpl, ticket.md.tmpl, spec.md.tmpl") || strings.Contains(p[0], "protocol") {
+			t.Errorf("%s: the files templates/ may hold: %q", name, p)
+		}
+	}
+}
+
 // Place returns a ticket's entry with its tier, its Builder's table with any
 // --model or --effort laid over it, whether or not the ticket overrides
 // anything; the Builder table's tags each as its word; and the highest tier

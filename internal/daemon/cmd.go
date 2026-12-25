@@ -72,9 +72,10 @@ turns are taken in the order of the tasks they go to. A run is a child
 ` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started
 from the program file this daemon started from: after a make install, no run
 starts until the daemon is restarted. A run that is refused before it claims
-holds its ticket until the ticket changes, the charter moves, or the daemon
-restarts; the reason is in the log. A charter with uncommitted changes, or
-one that has diverged from or is ahead of its origin, holds every run. A run
+holds its ticket until the ticket changes, the charter moves, a saasy studio
+sync changes the commit this machine reads the project's rules at, or the
+daemon restarts; the reason is in the log. A charter with uncommitted changes,
+or one that has diverged from or is ahead of its origin, holds every run. A run
 whose code host does not hold the rule that keeps the run's identity from
 merging into the base branch, the weaker mode, is refused so unless the
 Builder's entry in the charter says unattended_in_weaker_mode = true.

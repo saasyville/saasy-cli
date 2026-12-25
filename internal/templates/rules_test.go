@@ -18,9 +18,11 @@ func TestARulesRolesAreTheConfigs(t *testing.T) {
 	}
 }
 
-// The binary's own rules: six safety rules and thirteen default ones, each in
-// its text's order and each the Architect's; the two old IDs whose words
-// another rule holds now, and the eight that are no rule any more. An ID is a
+// The binary's own rules: seven safety rules and fourteen default ones, each in
+// its text's order, the last of each the Builders' alone, two of the default
+// ones the Architect's and the Builders', and the rest the Architect's; the
+// two old IDs whose words another rule holds now, and the eight that are no
+// rule any more, none of them for a Builders' rule. An ID is a
 // safety rule's, a default rule's, an old one's with the rule that holds its
 // words, or no rule's at all; and the IDs saasy takes are all of them.
 func TestSaasysOwnRulesAndTheirOldIDsAreReadFromTheBinary(t *testing.T) {
@@ -28,9 +30,9 @@ func TestSaasysOwnRulesAndTheirOldIDsAreReadFromTheBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	safety := []string{"saasy-within-the-boundary", "saasy-no-credentials", "saasy-no-record-writes", "saasy-draft-the-charter", "saasy-chiefs-fields", "saasy-chiefs-acts"}
+	safety := []string{"saasy-within-the-boundary", "saasy-no-credentials", "saasy-no-record-writes", "saasy-draft-the-charter", "saasy-chiefs-fields", "saasy-chiefs-acts", "saasy-keep-the-tests"}
 	defaults := []string{"saasy-steps", "saasy-decisions", "saasy-one-home", "saasy-current-text", "saasy-self-contained", "saasy-model-and-effort", "saasy-research-first",
-		"saasy-one-handoff", "saasy-check-the-studio", "saasy-no-internal-reference", "saasy-indexes", "saasy-blueprints-hold", "saasy-lessons"}
+		"saasy-one-handoff", "saasy-check-the-studio", "saasy-no-internal-reference", "saasy-indexes", "saasy-blueprints-hold", "saasy-lessons", "saasy-the-codes-way"}
 	retired := []string{"saasy-tracks", "saasy-plan", "saasy-bugs-and-upkeep", "saasy-by-kind", "saasy-project-rules", "saasy-names", "saasy-ticket-body", "saasy-size-limits"}
 	moved := map[string]string{"saasy-gotchas": "saasy-current-text", "saasy-contents-lists": "saasy-indexes"}
 	if got := ids(rules.Safety); !slices.Equal(got, safety) {
@@ -42,9 +44,20 @@ func TestSaasysOwnRulesAndTheirOldIDsAreReadFromTheBinary(t *testing.T) {
 	if !slices.Equal(rules.Retired, retired) {
 		t.Errorf("the IDs that are no rule any more are %q, want %q", rules.Retired, retired)
 	}
+	roles := map[string][]string{
+		"saasy-one-home": {RoleArchitect, RoleBuilder}, "saasy-no-internal-reference": {RoleArchitect, RoleBuilder},
+		"saasy-keep-the-tests": {RoleBuilder}, "saasy-the-codes-way": {RoleBuilder},
+	}
 	for _, rule := range slices.Concat(rules.Safety, rules.Default) {
-		if !slices.Equal(rule.Roles, []string{RoleArchitect}) {
-			t.Errorf("%s is for %q, and every rule here is the Architect's", rule.ID, rule.Roles)
+		want := roles[rule.ID]
+		if want == nil {
+			want = []string{RoleArchitect}
+		}
+		if !slices.Equal(rule.Roles, want) {
+			t.Errorf("%s is for %q, want %q", rule.ID, rule.Roles, want)
+		}
+		if slices.Equal(want, []string{RoleBuilder}) && len(rule.Was) != 0 {
+			t.Errorf("%s, which no older saasy had, has the old IDs %q", rule.ID, rule.Was)
 		}
 	}
 	kinds := map[string]RuleKind{"saasy-nothing": NoRule, "": NoRule}
@@ -203,19 +216,21 @@ func TestTheRolesFileHoldsNoRulesText(t *testing.T) {
 			}
 		}
 	}
-	if n != 19 {
-		t.Errorf("%d rules were read, and the two texts hold 19", n)
+	if n != 21 {
+		t.Errorf("%d rules were read, and the two texts hold 21", n)
 	}
 }
 
 // The default rules are rendered from the studio's layout alone, under one
 // heading and an opening that names the key that turns one off and says what
-// to do where a rule named is not there. A rule left out takes its own text
-// with it, the points under it too, and leaves every other byte as it was, so
-// that the opening stays while any rule is written; with every rule left out
-// nothing is written, the heading and the opening neither.
+// to do where a rule named is not there. A role is given its own, and the
+// Builders' last one leaves the Architect's text at the bytes before it. A rule
+// left out takes its own text with it, the points under it too, and leaves
+// every other byte as it was, so that the opening stays while any rule is
+// written; with every rule left out nothing is written, the heading and the
+// opening neither.
 func TestTheDefaultRulesAreRenderedFromTheLayoutAndLeaveOutWhatTheyAreToldTo(t *testing.T) {
-	whole, err := DefaultRules(sampleLayout(), nil)
+	whole, err := DefaultRules(RoleArchitect, sampleLayout(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,19 +250,23 @@ func TestTheDefaultRulesAreRenderedFromTheLayoutAndLeaveOutWhatTheyAreToldTo(t *
 	full := sample()
 	full.Layout = sampleLayout()
 	full.Home, full.Charter, full.Records, full.DaemonRecords = "/home/x", "/r/charter", "/r/architect/records", "/r/records"
-	if all, err := RenderText(DefaultRulesFile, raw, full); err != nil || string(all) != string(whole) {
-		t.Errorf("the default rules read more than the layout: %v", err)
+	text, err := RenderText(DefaultRulesFile, raw, full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before, _, last := strings.Cut(string(text), "- **The code's way** (`saasy-the-codes-way`)"); !last || before != string(whole) {
+		t.Errorf("the default rules read more than the layout, or the Architect's are not the text up to the Builders' last one:\n%s", whole)
 	}
 	other := sampleLayout()
 	other.Decisions = "blueprints/choices"
-	if got, err := DefaultRules(other, nil); err != nil || !strings.Contains(string(got), "`studio/blueprints/choices/`") {
+	if got, err := DefaultRules(RoleArchitect, other, nil); err != nil || !strings.Contains(string(got), "`studio/blueprints/choices/`") {
 		t.Errorf("a name changed in the layout is not changed in the rules: %v", err)
 	}
 	rules, err := ReadRules()
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := rules.DefaultIDs()
+	all := idsFor(rules.Default, RoleArchitect, nil)
 	written := writtenRules(t, whole)
 	if len(written) != len(all) {
 		t.Fatalf("%d default rules are written, want %d", len(written), len(all))
@@ -255,19 +274,87 @@ func TestTheDefaultRulesAreRenderedFromTheLayoutAndLeaveOutWhatTheyAreToldTo(t *
 	lines := strings.SplitAfter(string(whole), "\n")
 	for i, id := range all {
 		want := strings.Join(lines[:written[i].line-1], "") + strings.Join(lines[written[i].end-1:], "")
-		got, err := DefaultRules(sampleLayout(), []string{id})
+		got, err := DefaultRules(RoleArchitect, sampleLayout(), []string{id})
 		if err != nil || string(got) != want || slices.ContainsFunc(writtenRules(t, got), func(r writtenRule) bool { return r.id == id }) {
 			t.Errorf("without %s: %v\n%s", id, err, got)
 		}
 	}
-	if got, err := DefaultRules(sampleLayout(), []string{"saasy-within-the-boundary", "saasy-gotchas", "nothing"}); err != nil || string(got) != string(whole) {
-		t.Errorf("IDs of no default rule leave something out: %v", err)
+	if got, err := DefaultRules(RoleArchitect, sampleLayout(), []string{"saasy-within-the-boundary", "saasy-gotchas", "saasy-the-codes-way", "nothing"}); err != nil || string(got) != string(whole) {
+		t.Errorf("IDs of no default rule of the Architect's leave something out: %v", err)
 	}
-	if got, err := DefaultRules(sampleLayout(), all); err != nil || got != nil {
+	if got, err := DefaultRules(RoleArchitect, sampleLayout(), all); err != nil || got != nil {
 		t.Errorf("with every rule left out: %q, %v", got, err)
 	}
-	if got, err := DefaultRules(sampleLayout(), all[1:]); err != nil || len(writtenRules(t, got)) != 1 || rulesOpening(t, got, "Default rules") != opening {
+	if got, err := DefaultRules(RoleArchitect, sampleLayout(), all[1:]); err != nil || len(writtenRules(t, got)) != 1 || rulesOpening(t, got, "Default rules") != opening {
 		t.Errorf("with one rule left: %q, %v", got, err)
+	}
+}
+
+// A Builder is given three default rules, under the heading and the opening
+// the Architect's stand under: the one home, no internal reference, and the
+// code's way, in that order, the first two in the Architect's own bytes. One
+// turned off is left out; with the three left out nothing is written.
+func TestABuildersDefaultRulesAreItsOwnThreeInTheirOrder(t *testing.T) {
+	want := []string{"saasy-one-home", "saasy-no-internal-reference", "saasy-the-codes-way"}
+	text, err := DefaultRules(RoleBuilder, sampleLayout(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architects, err := DefaultRules(RoleArchitect, sampleLayout(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rulesOpening(t, text, "Default rules") != rulesOpening(t, architects, "Default rules") {
+		t.Errorf("a Builder's default rules open in other words than the Architect's:\n%s", text)
+	}
+	var given []string
+	for _, rule := range writtenRules(t, text) {
+		given = append(given, rule.id)
+		if shared := rule.id != "saasy-the-codes-way"; strings.Contains(string(architects), rule.text) != shared {
+			t.Errorf("%s in the Architect's text: %v, want %v", rule.id, !shared, shared)
+		}
+	}
+	if !slices.Equal(given, want) {
+		t.Errorf("a Builder is given %q, want %q", given, want)
+	}
+	if got, err := DefaultRules(RoleBuilder, sampleLayout(), []string{"saasy-the-codes-way", "saasy-steps"}); err != nil || strings.Contains(string(got), "saasy-the-codes-way") || len(writtenRules(t, got)) != 2 {
+		t.Errorf("with the code's way turned off: %v\n%s", err, got)
+	}
+	if got, err := DefaultRules(RoleBuilder, sampleLayout(), want); err != nil || got != nil {
+		t.Errorf("with a Builder's three left out: %q, %v", got, err)
+	}
+}
+
+// Each rule that a rule of a Builder's text names by its ID is one a Builder
+// is given, so that no run is sent to a rule it does not have.
+func TestEachRuleABuildersRulesNameIsOneBuildersAreGiven(t *testing.T) {
+	rules, err := ReadRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := append(idsFor(rules.Safety, RoleBuilder, nil), idsFor(rules.Default, RoleBuilder, nil)...)
+	safety, err := Safety(RoleBuilder, Data{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, err := DefaultRules(RoleBuilder, sampleLayout(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := 0
+	for _, rule := range slices.Concat(writtenRules(t, safety), writtenRules(t, defaults)) {
+		for _, word := range strings.Split(rule.text, "`") {
+			if !strings.HasPrefix(word, RulePrefix) || word == rule.id {
+				continue
+			}
+			named++
+			if !slices.Contains(given, word) {
+				t.Errorf("%s names %s, which no Builder is given", rule.id, word)
+			}
+		}
+	}
+	if named == 0 {
+		t.Error("no rule names another, and one home names no internal reference")
 	}
 }
 
@@ -275,11 +362,19 @@ func TestTheDefaultRulesAreRenderedFromTheLayoutAndLeaveOutWhatTheyAreToldTo(t *
 // another rule's, what it asks: a rule that kept its ID and lost an order
 // would still be counted.
 func TestEachDefaultRuleSaysWhatItAsks(t *testing.T) {
-	whole, err := DefaultRules(sampleLayout(), nil)
-	if err != nil {
-		t.Fatal(err)
+	var whole []writtenRule
+	for _, role := range []string{RoleArchitect, RoleBuilder} {
+		text, err := DefaultRules(role, sampleLayout(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rule := range writtenRules(t, text) {
+			if !slices.ContainsFunc(whole, func(r writtenRule) bool { return r.id == rule.id }) {
+				whole = append(whole, rule)
+			}
+		}
 	}
-	eachRuleSays(t, writtenRules(t, whole), map[string][]string{
+	eachRuleSays(t, whole, map[string][]string{
 		"saasy-steps":                 {"Steps", "tell the Chief what each step covers", "stop for the Chief's review", "only on the Chief's go-ahead"},
 		"saasy-decisions":             {"Decisions", "Write it when its track opens", "search the decisions for its subject", "what was rejected", "change only its status and its status line"},
 		"saasy-one-home":              {"One home", "Write each fact in one place", "point to it by its ID or name", "goes in its decision", "goes in its living spec", "Open questions", "Cut a repeat only when"},
@@ -293,6 +388,9 @@ func TestEachDefaultRuleSaysWhatItAsks(t *testing.T) {
 		"saasy-indexes":               {"Indexes", "give each entry one line", "Put no rules and no content in it", "with a table of contents"},
 		"saasy-blueprints-hold":       {"What the blueprints hold", "only what reading the code cannot tell", "only in the file where saasy reads it", "in a session's memory alone"},
 		"saasy-lessons":               {"Lessons", "into the file that the work loads", "a rule, a line of the instructions, or a step of a skill", "turn it into a check", "with how it was verified", "by a ticket", "Split a fact that does both"},
+		"saasy-the-codes-way": {"The code's way", "follow the code", "unless your ticket asks for the change", "Name the disagreement in your summary", "a living spec's statement that your work relies on", "ask with `spec-question`", "never build around it",
+			"that your ticket's Spec change adds or changes", "as the change has it", "never a question", "Update every comment, doc, message, and help text", "that your change makes untrue",
+			"keeps out of scope", "that you may not change", "name it in your summary"},
 	})
 }
 
@@ -309,17 +407,20 @@ func TestARuleGoesToTheRolesItsTableNames(t *testing.T) {
 	}
 }
 
-// The ticket skill carries the two orders for whoever writes a ticket, on its
-// model and effort and on what its texts cite, and says that a project's own
-// templates are its charter's; both built-in skills say whose project they are
-// for in plain words.
+// The ticket skill sends a Builder's run to the bridge, with no model or effort
+// to set, and any other session to the commands that check and file; it carries
+// the two orders for whoever writes a ticket, on its model and effort and on
+// what its texts cite, and says that a project's own templates are its
+// charter's; both built-in skills say whose project they are for in plain
+// words.
 func TestTheTicketSkillSaysWhatATicketAsksForAndWhereItsTemplatesAre(t *testing.T) {
 	raw, _, err := Read(Set{}, "skills/shared/"+TicketSkill+"/SKILL.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	testutil.SaysEach(t, "the ticket skill", string(raw),
-		"Set a ticket's own model or effort only where", "its work differs from its repository's usual", "the project's criteria say so", "give the reason in the body",
+		"In a Builder's run, file through the bridge", "set no model and no effort", "In any other session, check first", "`saasy spec check <spec>`", "`saasy ticket create`", "with `--to`",
+		"set a ticket's own model or effort only where", "its work differs from its repository's usual", "the project's criteria say so", "give the reason in the body",
 		"Ask for no message, help text, or code comment", "cites a decision, a spec, a ticket, or a step",
 		"a project's own ticket and spec templates", "in its charter's `templates/`")
 	for _, gone := range []string{"plan has no built-in template", "studio's `templates/`"} {

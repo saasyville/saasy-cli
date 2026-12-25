@@ -20,7 +20,9 @@ import (
 // `saasy studio sync` say which are left out and why, with the project's own
 // rules that file holds (projectrules.go) and what is said of its size;
 // `saasy architect`, which compares it, does not. The safety rules, which
-// stand after them, are left out by neither.
+// stand after them, are left out by neither. A Builder's run is given the
+// Builders' default rules, which [rules] off alone leaves out
+// (builderrules.go).
 
 // Rules is charter.toml's [rules]: Off, the IDs of saasy's default rules the
 // project turns off, each once. An ID an older saasy had for a default rule is
@@ -56,13 +58,18 @@ func (r Rules) check() error {
 	return nil
 }
 
-// DefaultRules is which of saasy's default rules the workspace's AGENTS.md is
-// written without, and why. A rule turned off that the charter's own file also
-// holds is in both lists, since each is true of it.
+// DefaultRules is which of saasy's default rules are left out, and why: those
+// turned off, of the workspace's AGENTS.md and of each Builder's run, and those
+// held, of the workspace's alone. A rule of the Architect's that is turned off
+// and held is in both lists, since each is true of it; one written for the
+// Builders alone is never in the second.
 type DefaultRules struct {
-	// Off are the rules charter.toml's [rules] off names, and Held those the
-	// charter's own architect/AGENTS.md holds by their IDs, each in the order
-	// saasy writes the rules.
+	// Off are the rules charter.toml's [rules] off names, whichever role each is
+	// written for, since the key turns a rule off for every role and nothing
+	// else says so of a Builders' one. Held are those of the Architect's that
+	// the charter's own architect/AGENTS.md holds by their IDs: another role's
+	// there leaves nothing out of the file. Each is in the order saasy writes
+	// the rules.
 	Off  []string `json:"off"`
 	Held []string `json:"held"`
 	// Old are the IDs in [rules] off that turn nothing off, as it names them.
@@ -86,12 +93,12 @@ func defaultRulesOf(rules Rules, own []byte) (DefaultRules, error) {
 		return out, err
 	}
 	held := heldRules(own)
-	for _, id := range builtin.DefaultIDs() {
-		if slices.Contains(rules.Off, id) {
-			out.Off = append(out.Off, id)
+	for _, rule := range builtin.Default {
+		if slices.Contains(rules.Off, rule.ID) {
+			out.Off = append(out.Off, rule.ID)
 		}
-		if slices.Contains(held, id) {
-			out.Held = append(out.Held, id)
+		if slices.Contains(held, rule.ID) && slices.Contains(rule.Roles, templates.RoleArchitect) {
+			out.Held = append(out.Held, rule.ID)
 		}
 	}
 	for _, id := range rules.Off {
@@ -149,13 +156,13 @@ func sizeWarning(n int, there shortens, held []string) string {
 		ways = append(ways, "shorten the studio's "+config.StudioRulesFile+" and sync the studio")
 	}
 	if there.defaults {
-		ways = append(ways, fmt.Sprintf("turn off a default rule that saasy still writes, in %s's [rules] off", File))
+		ways = append(ways, fmt.Sprintf("turn off a default rule that saasy still writes, in %s's [rules] off, which turns it off for each Builder's run too", File))
 	}
 	if way := strings.Join(ways, ", or "); way != "" {
 		said += ". " + strings.ToUpper(way[:1]) + way[1:]
 	}
 	if len(held) > 0 {
-		said += fmt.Sprintf(". The charter's %s holds %s by ID, which turning off leaves there: taking the rule out of the file is what shortens it, its ID in [rules] off too, since saasy writes its own in its place otherwise", ArchitectInstructions, strings.Join(held, ", "))
+		said += fmt.Sprintf(". The charter's %s holds %s by ID, which turning off leaves there: taking the rule out of the file is what shortens it, its ID in [rules] off too, since saasy writes its own in its place otherwise, and the rule is then off for each Builder's run as well", ArchitectInstructions, strings.Join(held, ", "))
 	}
 	return said
 }
@@ -175,6 +182,11 @@ func (d DefaultRules) mend(old OldRule) string {
 	return fmt.Sprintf("its words are in %s now. Name that one to turn them off, or take this one out", old.Now)
 }
 
+// heldSaid is what follows of a rule the charter's own architect/AGENTS.md
+// holds, saasy's or the project's: that file is the Architect's, so what it
+// holds leaves nothing out of a Builder's run.
+const heldSaid = "saasy does not write them a second time in the workspace's " + policy.WorkspaceInstructions + ", and in that file alone: each Builder's run is still given its own rules whole"
+
 // rulesSaid is what every command that writes the workspace's AGENTS.md, and
 // `saasy charter status`, says of it: notes, the default rules and the
 // project's own rules it is written without, and why; and warnings, each old
@@ -182,13 +194,13 @@ func (d DefaultRules) mend(old OldRule) string {
 // one.
 func rulesSaid(d DefaultRules, p ProjectRules, size string) (notes, warnings []string) {
 	if len(d.Off) > 0 {
-		notes = append(notes, fmt.Sprintf("%s's [rules] off turns off %d of saasy's default rules, and saasy does not write them: %s", File, len(d.Off), strings.Join(d.Off, ", ")))
+		notes = append(notes, fmt.Sprintf("%s's [rules] off turns off %d of saasy's default rules, and saasy does not write them, for the Architect or for a Builder's run: %s", File, len(d.Off), strings.Join(d.Off, ", ")))
 	}
 	if len(d.Held) > 0 {
-		notes = append(notes, fmt.Sprintf("the charter's %s holds %d of saasy's default rules by ID, and saasy does not write them a second time: %s", ArchitectInstructions, len(d.Held), strings.Join(d.Held, ", ")))
+		notes = append(notes, fmt.Sprintf("the charter's %s holds %d of saasy's default rules by ID, %s, and %s", ArchitectInstructions, len(d.Held), strings.Join(d.Held, ", "), heldSaid))
 	}
 	if len(p.Held) > 0 {
-		notes = append(notes, fmt.Sprintf("the charter's %s holds %d of the project's own rules, of the studio's %s, by ID, and saasy does not write them a second time: %s", ArchitectInstructions, len(p.Held), config.StudioRulesFile, strings.Join(p.Held, ", ")))
+		notes = append(notes, fmt.Sprintf("the charter's %s holds %d of the project's own rules, of the studio's %s, by ID, %s, and %s", ArchitectInstructions, len(p.Held), config.StudioRulesFile, strings.Join(p.Held, ", "), heldSaid))
 	}
 	for _, old := range d.Old {
 		warnings = append(warnings, fmt.Sprintf("%s's [rules] off names %s, an older saasy's default rule, which turns nothing off: %s", File, old.ID, d.mend(old)))

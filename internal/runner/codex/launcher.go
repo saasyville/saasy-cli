@@ -162,19 +162,38 @@ func (l *Launcher) Ready() error {
 	return nil
 }
 
-// Instructed is runner.Instructor's: the run's skills' list as Codex's
-// instructions hold it, and the run directory's paths its boundary opens to
-// writing.
-func (l *Launcher) Instructed(spec runner.RunSpec) (string, []string, error) {
+// Instructed is runner.Instructor's, for a run before its claim: spec with the
+// run's skills' list as Codex's instructions hold it, and with what its bounds
+// name as the launch would name it (bounded).
+func (l *Launcher) Instructed(spec runner.RunSpec) (runner.RunSpec, error) {
 	files, err := skill.Load(spec.SkillDirs)
 	if err != nil {
-		return "", nil, fmt.Errorf("codex launch: %w", err)
+		return spec, fmt.Errorf("codex launch: %w", err)
 	}
 	skills := make([]skill.Skill, 0, len(files))
 	for _, f := range files {
 		skills = append(skills, f.Skill)
 	}
-	return skillList(skills), runWrites(spec.RunDir, spec.BridgeToken != ""), nil
+	spec.SkillList = skillList(skills)
+	return bounded(spec)
+}
+
+// bounded is spec with what the run's bounds take from the launcher, for the
+// launch and for the run's check before its claim alike, so that the two count
+// the same bytes: each folder the bounds name at its true location, as the
+// sandbox sees it, the run directory's paths the boundary opens to writing,
+// and the Codex folder's names it closes again.
+func bounded(spec runner.RunSpec) (runner.RunSpec, error) {
+	for _, path := range []*string{&spec.RunDir, &spec.Clone, &spec.Cache} {
+		real, err := policy.TrueLocation(*path)
+		if err != nil {
+			return spec, fmt.Errorf("codex launch: %w", err)
+		}
+		*path = real
+	}
+	files, dirs := closedIn(filepath.Join(spec.RunDir, homeName))
+	spec.RunWrites, spec.RunClosed = runWrites(spec.RunDir, spec.BridgeToken != ""), append(files, dirs...)
+	return spec, nil
 }
 
 // runWrites are the paths in the run directory a Codex session's boundary
@@ -284,10 +303,13 @@ func (l *Launcher) prepare(ctx context.Context, spec *runner.RunSpec) (w *work, 
 		return w, fmt.Errorf("codex launch: %w", err)
 	}
 	// Every path a rule names at its true location, as the sandbox sees it.
-	for _, p := range []*string{&home, &saasy, &spec.Root, &spec.RunDir, &spec.Clone, &spec.Cache} {
+	for _, p := range []*string{&home, &saasy, &spec.Root} {
 		if *p, err = policy.TrueLocation(*p); err != nil {
 			return w, fmt.Errorf("codex launch: %w", err)
 		}
+	}
+	if *spec, err = bounded(*spec); err != nil {
+		return w, err
 	}
 	if spec.Credentials != "" {
 		if spec.Credentials, err = policy.TrueLocation(spec.Credentials); err != nil {
@@ -380,9 +402,8 @@ func (l *Launcher) prepare(ctx context.Context, spec *runner.RunSpec) (w *work, 
 	}
 	// AGENTS.md, the run's instructions as runner.Instructions builds them for
 	// Codex, its bounds naming the Codex folder writable but for its closed
-	// names.
+	// names (bounded).
 	files, dirs := closedIn(w.codexHome)
-	spec.RunWrites, spec.RunClosed = runWrites(run, spec.BridgeToken != ""), append(append([]string{}, files...), dirs...)
 	if w.agents, err = runner.Instructions(*spec, spec.SkillList); err != nil {
 		return w, err
 	}

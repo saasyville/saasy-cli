@@ -19,10 +19,14 @@ import (
 // default rules and before its safety rules, but those the charter's own
 // architect/AGENTS.md already holds. They are those of the commit this
 // machine last synced the studio at (studioindex.RulesInForce), which the
-// commands that write the file and those that compare it read alike, so a
-// rule edited and not synced is in none of them. The check a charter is
-// opened with reads none: a studio with no such commit stops no run, no
-// dispatch, and no sync that would mend it.
+// commands that write the file, those that compare it, and a Builder's run
+// (builderrules.go) read alike, so a rule edited and not synced is in none of
+// them. The check a charter is opened with reads none, so that a studio with
+// no such commit stops no command that opens one, the sync that would mend it
+// among them. A run asks for the rules itself and is refused before its claim
+// where they are not known: the studio's last commit holds some and this
+// machine keeps no commit it synced the studio at, those of the commit it keeps
+// cannot be read, or saasy refuses the studio's git folder or git fails in it.
 
 // ProjectRules is which of the project's own rules for the Architect the
 // workspace's AGENTS.md is written without: Held, those the charter's own
@@ -43,24 +47,33 @@ func projectRulesOf(rules []studioindex.Rule, held []string) ProjectRules {
 	return out
 }
 
-// projectRulesPart is the part of the workspace's AGENTS.md that holds the
-// Architect's rules of rules, the project's, but those leaveOut names, whole
-// and as they stand in their file; nil where none is left.
-func projectRulesPart(rules []studioindex.Rule, leaveOut []string) []byte {
-	said := studioindex.RulesFor(rules, templates.RoleArchitect, leaveOut)
+// The words that open the project's rules, for each reader. The Architect
+// writes their file in the studio, so it is told where that is and when a
+// change counts; a Builder has no studio to write, so it is told whom to ask.
+const (
+	architectOpening = "These are this project's own rules, from `studio/" + config.StudioRulesFile + "`. A change there is in force once the Chief has synced the studio."
+	builderOpening   = "These are this project's own rules, and they hold in each of its repositories. To propose a change to one, send a note to the Architect."
+)
+
+// projectRulesPart is the part of a role's instructions that holds its rules
+// of rules, the project's, but those leaveOut names, whole and as they stand
+// in their file, after opening; nil where none is left.
+func projectRulesPart(rules []studioindex.Rule, role, opening string, leaveOut []string) []byte {
+	said := studioindex.RulesFor(rules, role, leaveOut)
 	if said == "" {
 		return nil
 	}
-	return []byte("## Project rules\n\nThese are this project's own rules, from `studio/" + config.StudioRulesFile + "`. A change there is in force once the Chief has synced the studio.\n\n" + said)
+	return []byte("## Project rules\n\n" + opening + "\n\n" + said)
 }
 
 // projectRules reads the project's rules in force on this machine, for every
-// role; an error is a studioindex.UnknownRulesError, on which a workspace is
-// neither written nor compared. A project whose studio is no repository here
-// has none.
-func (where place) projectRules(ctx context.Context) ([]studioindex.Rule, error) {
+// role, and the studio's commit they are of, "" where this machine keeps none;
+// an error is a studioindex.UnknownRulesError, on which a workspace is neither
+// written nor compared and no run starts. A project whose studio is no
+// repository here has none.
+func (where place) projectRules(ctx context.Context) (rules []studioindex.Rule, commit string, err error) {
 	if where.noStudio() {
-		return nil, nil
+		return nil, "", nil
 	}
 	return studioindex.RulesInForce(ctx, where.studio)
 }

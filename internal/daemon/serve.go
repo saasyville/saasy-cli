@@ -529,6 +529,11 @@ type server struct {
 	// judge a marked ticket not owed at the next tick's shadowsOwed.
 	charterCommit string
 	lastCharter   *charter.Charter
+	// rulesCommit is the commit this machine kept for the project's rules at
+	// the last look that could read them, a change of which lets every hold go
+	// too, and rulesSaid why the look since could not, "" where it could
+	// (lookAtRules).
+	rulesCommit, rulesSaid string
 	// polls is the poll's memory of the open pull requests (poll.go), the
 	// tick's goroutine's alone; charterOf reads the charter for it,
 	// OpenForRun at origin's commit when nil, and latestOf the newest record

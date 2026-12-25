@@ -1,6 +1,7 @@
-// Package templates owns the embedded template tree: the Builder and architect
-// protocols, ticket and spec shapes, the files a Builder's repo carries under
-// .saasy/ (tree/repo), presets, hooks, and skills. Each template, a file
+// Package templates owns the embedded template tree: the Builder's and the
+// Architect's instructions, saasy's own rules, ticket and spec shapes, the
+// files a Builder's repo carries under .saasy/ (tree/repo), presets, hooks,
+// and skills. Each template, a file
 // Render executes, carries a .tmpl suffix in the tree so nothing there is ever
 // read as live instructions; the budgets, the presets, the risk levels, and
 // the skills are plain files, which Render returns as they are. A project may
@@ -52,9 +53,6 @@ const RepoDecisionsDir = RepoDir + "/blueprints/decisions"
 
 // repoTree is where the files of RepoDir sit in the template tree.
 const repoTree = "repo/"
-
-// protocolTemplate is the Builder protocol.
-const protocolTemplate = "protocol.md.tmpl"
 
 //go:embed all:tree
 var tree embed.FS
@@ -197,9 +195,9 @@ type Builder struct {
 	Remote  string
 	Harness string
 	Policy  string
-	// MaxDiffLines is the diff limit of the run the protocol is rendered for:
-	// the ticket's when it sets one, else the Builder's. Zero when it is not
-	// known; the protocol then says only that there is one.
+	// MaxDiffLines is the diff limit of the run the Builder's instructions are
+	// rendered for: the ticket's when it sets one, else the Builder's. Zero when
+	// it is not known; the instructions then say only that there is one.
 	MaxDiffLines int
 }
 
@@ -244,9 +242,12 @@ const (
 	PresetSuffix = ".toml"
 )
 
-// The templates a project may override besides its presets.
+// The templates a project may override besides its presets. BuilderFile is the
+// Builder's instructions, which hold no rule of saasy's: a project's own
+// version replaces them whole, and the rules reach a run beside them
+// (rules.go), so an override cannot take one away.
 const (
-	ProtocolFile   = protocolTemplate
+	BuilderFile    = "instructions/builder.md.tmpl"
 	TicketFile     = "ticket.md.tmpl"
 	SpecFile       = "spec.md.tmpl"
 	RiskLevelsFile = "risk-levels.md"
@@ -254,12 +255,16 @@ const (
 	BudgetsFile    = "budgets.toml"
 )
 
-// OldLevelsFile is the risk levels' old name, the review levels', which a
-// charter's override is refused under, naming the new.
-const OldLevelsFile = "review-levels.md"
+// The old names of two of them, no template any more, which a charter's
+// override is refused under, naming the new: OldBuilderFile the Builder's
+// instructions', and OldLevelsFile the risk levels', the review levels.
+const (
+	OldBuilderFile = "protocol.md.tmpl"
+	OldLevelsFile  = "review-levels.md"
+)
 
 var overridable = map[string]bool{
-	ProtocolFile: true, TicketFile: true, SpecFile: true,
+	BuilderFile: true, TicketFile: true, SpecFile: true,
 	RiskLevelsFile: true, HooksFile: true, BudgetsFile: true,
 }
 
@@ -342,8 +347,8 @@ func KeptInstructions(v int) ([]byte, error) {
 }
 
 // Overridable reports whether a project's charter may hold its own version
-// of the template with this tree name: the Builder protocol, the ticket and
-// spec templates, the risk levels, the hooks file, the budgets, and any
+// of the template with this tree name: the Builder's instructions, the ticket
+// and spec templates, the risk levels, the hooks file, the budgets, and any
 // preset, one the binary carries or not. The files a Builder's repo is
 // scaffolded with, the bootstrap ticket, the workspace files, the
 // Architect's instructions, saasy's own rules and which role is given which,
@@ -383,8 +388,8 @@ const (
 )
 
 // Read returns the raw bytes of a template by its tree name (for example
-// "protocol.md.tmpl" or "presets/go.toml"): the Set's override when it has
-// one, the embedded text otherwise.
+// "ticket.md.tmpl" or "presets/go.toml"): the Set's override when it has one,
+// the embedded text otherwise.
 func Read(s Set, name string) ([]byte, Source, error) {
 	if raw, ok := s.overrides[name]; ok {
 		return raw, SourceCharter, nil
@@ -603,27 +608,27 @@ func sortedKeys(m map[string][]string) []string {
 	return keys
 }
 
-// Protocol renders the Builder protocol for one builder: the direct
-// instructions of its sessions. It is rendered for every run, from the
-// project's own template when its charter has one, and passed at launch
-// (runner.RunSpec.Protocol); it is never written into the builder's repo,
-// where the Builder could edit its own instructions. It is rendered for the
-// Builder's harness (data.Builder.Harness), each block's part for that
-// harness alone. A template that names no harness at all, a project's own
-// written before the blocks among them, is claudecode's alone: rendered as
-// it always was for a Claude Builder, and refused for any other harness,
-// which never inherits Claude Code's rules.
-func Protocol(s Set, data Data) (string, error) {
-	raw, _, err := Read(s, protocolTemplate)
+// BuilderInstructions renders the Builder's instructions for one builder: how
+// its sessions work, with no rule of saasy's among them. They are rendered for
+// every run, from the project's own template when its charter has one, and
+// passed at launch (runner.RunSpec.Instructions); they are never written into
+// the builder's repo, where the Builder could edit its own instructions. They
+// are rendered for the Builder's harness (data.Builder.Harness), each block's
+// part for that harness alone. A template that names no harness at all, a
+// project's own written before the blocks among them, is claudecode's alone:
+// rendered as it always was for a Claude Builder, and refused for any other
+// harness, which never inherits what holds for Claude Code.
+func BuilderInstructions(s Set, data Data) (string, error) {
+	raw, _, err := Read(s, BuilderFile)
 	if err != nil {
 		return "", err
 	}
-	out, blocks, err := render(protocolTemplate, raw, data)
+	out, blocks, err := render(BuilderFile, raw, data)
 	if err != nil {
 		return "", err
 	}
 	if h := data.Builder.Harness; len(blocks) == 0 && h != "" && h != HarnessClaudeCode {
-		return "", fmt.Errorf("template %s names no harness, so it is %s's alone: a protocol written before the blocks per harness holds Claude Code's rules, and a %s Builder is refused rather than handed them. Write a block per harness where the harnesses differ, as the built-in protocol does (`saasy templates show %s`)", protocolTemplate, HarnessClaudeCode, h, protocolTemplate)
+		return "", fmt.Errorf("template %s names no harness, so it is %s's alone: a text written before the blocks per harness says what holds for Claude Code, and a %s Builder is refused rather than handed it. Write a block per harness where the harnesses differ, as the built-in text does (`saasy templates show %s`)", BuilderFile, HarnessClaudeCode, h, BuilderFile)
 	}
 	return string(out), nil
 }

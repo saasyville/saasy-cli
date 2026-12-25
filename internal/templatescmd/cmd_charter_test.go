@@ -253,12 +253,12 @@ func TestShowPrintsWhatTheProjectUses(t *testing.T) {
 	if err != nil || got == own {
 		t.Errorf("show without --project prints what saasy carries: %q, %v", got, err)
 	}
-	got, err = runCommand(t, "templates", "show", "protocol.md.tmpl", "--project", "town")
-	if err != nil || got != string(carried(t, "protocol.md.tmpl")) {
+	got, err = runCommand(t, "templates", "show", "instructions/builder.md.tmpl", "--project", "town")
+	if err != nil || got != string(carried(t, "instructions/builder.md.tmpl")) {
 		t.Errorf("show --project of a template the charter does not override prints the built-in: %v", err)
 	}
 	got, err = runCommand(t, "templates", "list", "--project", "town")
-	if err != nil || !strings.Contains(got, "charter   risk-levels.md") || !strings.Contains(got, "embedded  protocol.md.tmpl") {
+	if err != nil || !strings.Contains(got, "charter   risk-levels.md") || !strings.Contains(got, "embedded  instructions/builder.md.tmpl") {
 		t.Errorf("list --project = %q, %v", got, err)
 	}
 

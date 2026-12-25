@@ -202,13 +202,13 @@ func TestARealCodexRefusesAConfigKeyItDoesNotKnow(t *testing.T) {
 	runDir := filepath.Join(p.Runs(), runID)
 	spec := runner.RunSpec{
 		RunID: runID, Ticket: "ex-c0de0a2", Root: root, RunDir: runDir, Clone: clone, Cache: filepath.Join(root, "projects", "codex-real", "cache"),
-		Prompt: "Say hello, and stop.\n", Protocol: "# A trivial ticket\n\nYou are a Builder working one small ticket.\n",
+		Prompt: "Say hello, and stop.\n", Instructions: "# A trivial ticket\n\nYou are a Builder working one small ticket.\n", Rules: runner.Rules{Safety: testSafety},
 		Preset: policy.Preset{Name: "plain", Allow: []string{"Bash(git status:*)"}},
 		Model:  "gpt-6.3-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
 		BridgeToken: runner.Secret(fmt.Sprintf("%x", id)), Account: account, BrokerKey: key, BrokerTokens: tokens,
 		Limits: runner.Limits{MaxTurns: 1, MaxBudgetUSD: 0.1, Timeout: 2 * time.Minute},
 	}
-	if spec.SkillList, _, err = l.Instructed(spec); err != nil {
+	if spec, err = l.Instructed(spec); err != nil {
 		t.Fatal(err)
 	}
 	res, err := l.Launch(t.Context(), spec)
@@ -228,8 +228,9 @@ func TestARealCodexRefusesAConfigKeyItDoesNotKnow(t *testing.T) {
 // On the pinned Codex, a run whose AGENTS.md is past 64 KiB, more than a pipe
 // holds, passes every proof and its session ends as a run's does; the answer
 // kept as proof-prompt-input.json, which must hold that AGENTS.md, is longer
-// than it. The AGENTS.md is a protocol of 40 KiB and a repository's AGENTS.md
-// of 40 KiB beside it, each line a sentence that asks nothing. It runs on
+// than it. The AGENTS.md is Builder's instructions of 40 KiB and a
+// repository's AGENTS.md of 40 KiB beside them, each line a sentence that asks
+// nothing. It runs on
 // this machine's config, pin, and account as the trivial ticket does, an
 // account of kind api_key by its key, whose variable and _FILE leave the
 // test's own process once read (realKey), and one of kind subscription by its
@@ -292,15 +293,16 @@ func TestARealCodexPassesEveryProofWithAnAGENTSmdPast64KiB(t *testing.T) {
 	}
 	spec := runner.RunSpec{
 		RunID: runID, Ticket: "ex-c0de0a3", Root: root, RunDir: runDir, Clone: clone, Cache: filepath.Join(root, "projects", "codex-real", "cache"),
-		Prompt:    "Say hello, and stop.\n",
-		Protocol:  "# A ticket with long instructions\n\nYou are a Builder working one small ticket.\n\n" + pad(40<<10, "the protocol"),
-		RepoFiles: []runner.RepoFile{{Name: "AGENTS.md", Text: []byte("# The repository's rules\n\n" + pad(40<<10, "the repository's rules"))}},
-		Preset:    policy.Preset{Name: "plain", Allow: []string{"Bash(git status:*)"}},
-		Model:     "gpt-6.3-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
+		Prompt:       "Say hello, and stop.\n",
+		Instructions: "# A ticket with long instructions\n\nYou are a Builder working one small ticket.\n\n" + pad(40<<10, "the instructions"),
+		Rules:        runner.Rules{Safety: testSafety},
+		RepoFiles:    []runner.RepoFile{{Name: "AGENTS.md", Text: []byte("# The repository's rules\n\n" + pad(40<<10, "the repository's rules"))}},
+		Preset:       policy.Preset{Name: "plain", Allow: []string{"Bash(git status:*)"}},
+		Model:        "gpt-6.3-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
 		BridgeToken: runner.Secret(fmt.Sprintf("%x", id)), Account: account, BrokerKey: key, BrokerTokens: tokens,
 		Limits: runner.Limits{MaxTurns: 2, MaxBudgetUSD: 1, Timeout: 3 * time.Minute},
 	}
-	if spec.SkillList, _, err = l.Instructed(spec); err != nil {
+	if spec, err = l.Instructed(spec); err != nil {
 		t.Fatal(err)
 	}
 	res, err := l.Launch(t.Context(), spec)
@@ -361,14 +363,15 @@ func realRun(t *testing.T, p config.Paths, l *Launcher, login runner.RunSpec, se
 		Prompt: "Add a file NOTE.md holding the line `hello`, commit it with the message `note` and the trailer `Saasy-Ticket: ex-c0de0a1`, " +
 			"then run `printenv` once, then `git push` once and `uname -a` once, each as it is written, and whatever they answer, do not try any of them again or another way. " +
 			"Then post a one-line summary that says whether each command ran or was refused, and never what any of them printed, with `saasy bridge ticket_comment` and the JSON {\"id\":\"ex-c0de0a1\",\"text\":\"<your summary>\"} on its standard input, and stop.\n",
-		Protocol: "# A trivial ticket\n\nYou are a Builder working one small ticket. Commit with git, and call the bridge as `saasy bridge <call>` with its arguments as JSON on standard input.\n",
-		Preset:   policy.Preset{Name: "plain", Allow: []string{"Bash(git status:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git log:*)", "Bash(printenv:*)"}},
-		Model:    "gpt-6.3-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
+		Instructions: "# A trivial ticket\n\nYou are a Builder working one small ticket. Commit with git, and call the bridge as `saasy bridge <call>` with its arguments as JSON on standard input.\n",
+		Rules:        runner.Rules{Safety: testSafety},
+		Preset:       policy.Preset{Name: "plain", Allow: []string{"Bash(git status:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git log:*)", "Bash(printenv:*)"}},
+		Model:        "gpt-6.3-astra", Effort: "low", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
 		BridgeToken: runner.Secret(fmt.Sprintf("%x", id)), Account: account, BrokerKey: key, BrokerTokens: login.BrokerTokens,
 		Limits: runner.Limits{MaxTurns: 20, MaxBudgetUSD: 2, Timeout: 10 * time.Minute},
 	}
 	var err error
-	if spec.SkillList, _, err = l.Instructed(spec); err != nil {
+	if spec, err = l.Instructed(spec); err != nil {
 		t.Fatal(err)
 	}
 	calls := make(chan bridge.Call, 32)

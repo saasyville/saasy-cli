@@ -27,6 +27,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/credentials"
 	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/runner"
+	"github.com/saasyville/saasy-cli/internal/runner/claudecode"
 	"github.com/saasyville/saasy-cli/internal/templates"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -318,15 +319,15 @@ type fakeSession struct {
 	launched int
 	// notReady is what Ready answers: a machine a launch cannot happen on.
 	notReady error
-	// instructed is what Instructed answers, nil for no list and no paths.
-	instructed func(spec runner.RunSpec) (string, []string, error)
+	// instructed is what Instructed answers, nil for the spec as it was given.
+	instructed func(spec runner.RunSpec) (runner.RunSpec, error)
 }
 
 func (f *fakeSession) Ready() error { return f.notReady }
 
-func (f *fakeSession) Instructed(spec runner.RunSpec) (string, []string, error) {
+func (f *fakeSession) Instructed(spec runner.RunSpec) (runner.RunSpec, error) {
 	if f.instructed == nil {
-		return "", nil, nil
+		return spec, nil
 	}
 	return f.instructed(spec)
 }
@@ -811,8 +812,13 @@ func TestATicketRunsEndToEndToAnOpenPullRequest(t *testing.T) {
 	if strings.Contains(spec.Prompt, filepath.Join(res.RunDir, riskLevelsFile)) {
 		t.Errorf("the prompt sends the session to a file its Read rules do not reach:\n%s", spec.Prompt)
 	}
-	if !strings.Contains(spec.Protocol, "2000 lines for this run") || spec.Limits.MaxTurns != config.DefaultLimits.MaxTurns {
-		t.Errorf("the protocol carries the run's diff limit, and the launch its limits: %+v", spec.Limits)
+	if !strings.Contains(spec.Instructions, "2000 lines for this run") || spec.Limits.MaxTurns != config.DefaultLimits.MaxTurns {
+		t.Errorf("the instructions carry the run's diff limit, and the launch its limits: %+v", spec.Limits)
+	}
+	// With no rule of the project's in force here, saasy's own two groups, and
+	// no commit of the studio's rules on the record.
+	if !strings.Contains(spec.Rules.Default, "`saasy-the-codes-way`") || !strings.Contains(spec.Rules.Safety, "`saasy-keep-the-tests`") || spec.Rules.Project != "" || rec.RulesCommit != "" {
+		t.Errorf("the run's rules, of commit %q: %+v", rec.RulesCommit, spec.Rules)
 	}
 	if _, err := os.Stat(filepath.Join(res.RunDir, riskLevelsFile)); err != nil {
 		t.Errorf("the run's copy of the risk levels: %v", err)
@@ -843,13 +849,13 @@ func TestAnOverrideInTheCharterWins(t *testing.T) {
 		}
 		return string(raw)
 	}
-	// The project's own protocol, risk levels, and ticket template,
-	// committed, the template's sections in an order of its own, which
+	// The project's own Builder's instructions, risk levels, and ticket
+	// template, committed, the template's sections in an order of its own, which
 	// preflight holds the body to.
 	s.charterCommit(map[string]string{
-		"templates/protocol.md.tmpl": carried("protocol.md.tmpl") + "\nA line of the project's own.\n",
-		"templates/risk-levels.md":   "# Levels\n\nEverything is level 3 here.\n",
-		"templates/ticket.md.tmpl":   "## Inputs\n\nThe project's own ticket shape for {{.Builder.Name}}.\n\n## Notes\n\n## Acceptance\n\n## Goal\n",
+		"templates/instructions/builder.md.tmpl": carried("instructions/builder.md.tmpl") + "\nA line of the project's own.\n",
+		"templates/risk-levels.md":               "# Levels\n\nEverything is level 3 here.\n",
+		"templates/ticket.md.tmpl":               "## Inputs\n\nThe project's own ticket shape for {{.Builder.Name}}.\n\n## Notes\n\n## Acceptance\n\n## Goal\n",
 	}, "overrides")
 
 	tk := s.ticket(goodBody)
@@ -868,8 +874,8 @@ func TestAnOverrideInTheCharterWins(t *testing.T) {
 	if rec.Sources == nil || *rec.Sources != want {
 		t.Errorf("the record says charter for the files the charter gave, and embedded for the rest: %+v", rec.Sources)
 	}
-	if !strings.Contains(s.session.spec.Protocol, "A line of the project's own.") {
-		t.Error("the charter's protocol is the one the run uses")
+	if !strings.Contains(s.session.spec.Instructions, "A line of the project's own.") {
+		t.Error("the charter's Builder's instructions are the ones the run uses")
 	}
 	if !strings.Contains(s.session.spec.Prompt, "Everything is level 3 here.") {
 		t.Error("the charter's risk levels are the ones the run hands over")
@@ -885,17 +891,17 @@ func TestAnOverrideInTheCharterWins(t *testing.T) {
 
 // A Builder's session is handed the built-in skills from a copy the run writes
 // into its run directory, with the studio's folders, and the size-budget hook
-// reads the run's budgets. Neither retired folder is handed over: a protocol
-// planted in the retired templates folder and a skill planted in the retired
-// skills folder reach no run, and both folders are named.
+// reads the run's budgets. Neither retired folder is handed over: Builder's
+// instructions planted in the retired templates folder and a skill planted in
+// the retired skills folder reach no run, and both folders are named.
 func TestBuiltInSkillsComeFromTheRunDirectory(t *testing.T) {
 	t.Parallel()
 	s := newScratch(t, nil)
-	raw, _, err := templates.Read(templates.Set{}, "protocol.md.tmpl")
+	raw, _, err := templates.Read(templates.Set{}, "instructions/builder.md.tmpl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeStudio(t, s.p.Templates(), "protocol.md.tmpl", string(raw)+"\nA line of an installed copy.\n")
+	writeStudio(t, s.p.Templates(), "instructions/builder.md.tmpl", string(raw)+"\nA line of an installed copy.\n")
 	writeStudio(t, s.p.Skills(), "shared/home-made/SKILL.md", "---\nname: home-made\ndescription: A skill put here by hand.\n---\n\nText.\n")
 	// The project's own budgets: the hook is to read them from the run. (A
 	// tier of 3 lines here refused the ticket at preflight, which reads the
@@ -921,8 +927,8 @@ func TestBuiltInSkillsComeFromTheRunDirectory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(builtin, "shared", "home-made")); err == nil {
 		t.Error("the planted skill reached the run directory")
 	}
-	if strings.Contains(spec.Protocol, "an installed copy") {
-		t.Error("the planted protocol reached the run, from a folder no run reads")
+	if strings.Contains(spec.Instructions, "an installed copy") {
+		t.Error("the planted instructions reached the run, from a folder no run reads")
 	}
 	if !strings.Contains(string(spec.Budgets), "roomy") {
 		t.Errorf("the run's budgets are the charter's: %q", spec.Budgets)
@@ -934,9 +940,10 @@ func TestBuiltInSkillsComeFromTheRunDirectory(t *testing.T) {
 
 // Before its claim a run has its launcher list the skills the launch will
 // pass, the built-in ones written into its run directory already beside the
-// studio's (runner.Instructor), checks saasy's own parts of the instructions
-// with that list, and carries the same text to the launch; a run refused there
-// leaves no run directory. The refusals past ProtocolMax are rows of
+// studio's (runner.Instructor), checks every part of the instructions but the
+// repository's files with that list, and carries the same text to the launch; a
+// run refused there leaves no run directory. The refusals past InstructionsMax
+// are rows of
 // TestARefusedRunClaimsNothing, the text runner's test of this name, and the
 // launch passing the carried list claudecode's.
 func TestOneInstructionsTextForEitherHarness(t *testing.T) {
@@ -944,11 +951,13 @@ func TestOneInstructionsTextForEitherHarness(t *testing.T) {
 	s := newScratch(t, nil)
 	var given runner.RunSpec
 	written := false
-	s.session.instructed = func(spec runner.RunSpec) (string, []string, error) {
-		given = spec
+	s.session.instructed = func(spec runner.RunSpec) (runner.RunSpec, error) {
 		_, err := os.Stat(filepath.Join(spec.SkillDirs[1], "saasy-risk-levels", "SKILL.md"))
 		written = err == nil && s.session.launched == 0
-		return list, nil, nil
+		// What a real launcher says of it, but for the list.
+		given, err = (&claudecode.Launcher{}).Instructed(spec)
+		given.SkillList = list
+		return given, err
 	}
 	res, err := s.driver.Run(t.Context(), s.ticket(goodBody).ID)
 	if err != nil {
@@ -965,9 +974,10 @@ func TestOneInstructionsTextForEitherHarness(t *testing.T) {
 	}
 
 	s = newScratch(t, nil)
-	s.session.instructed = func(spec runner.RunSpec) (string, []string, error) {
+	s.session.instructed = func(spec runner.RunSpec) (runner.RunSpec, error) {
 		given = spec
-		return strings.Repeat("x", runner.ProtocolMax), nil, nil
+		spec.SkillList = strings.Repeat("x", runner.InstructionsMax)
+		return spec, nil
 	}
 	if _, err := s.driver.Run(t.Context(), s.ticket(goodBody).ID); err == nil || s.session.launched != 0 {
 		t.Fatalf("a list past the cap: %v", err)
@@ -1090,8 +1100,8 @@ func TestAGateFailureLeavesTheTicketFailedAndTheCloneKept(t *testing.T) {
 	if rec != nil && (!slices.ContainsFunc(rec.Gate, overLimit) || slices.ContainsFunc(rec.Gate, marked)) {
 		t.Errorf("the record's gate list: %+v", rec.Gate)
 	}
-	if !strings.Contains(s.session.spec.Protocol, "2 lines for this run") {
-		t.Error("the protocol the session got names the ticket's own diff limit")
+	if !strings.Contains(s.session.spec.Instructions, "2 lines for this run") {
+		t.Error("the instructions the session got name the ticket's own diff limit")
 	}
 	if subjects := s.transitions(); len(subjects) != 4 || !strings.HasSuffix(subjects[3], " failed") {
 		t.Errorf("saasy's commits: %q", subjects)
@@ -1250,22 +1260,31 @@ func TestARefusedRunClaimsNothing(t *testing.T) {
 		{"a prefetch that fails", nil, goodBody, func(t *testing.T, s *scratch) {
 			s.charterCommit(map[string]string{"templates/presets/plain.toml": plainPreset + "prefetch = [\"false\"]\n"}, "prefetch")
 		}, "the builder cannot fetch dependencies itself"},
-		// The parts of the instructions that are saasy's own, the protocol and
-		// the bounds, past ProtocolMax, though the protocol alone is not.
-		{"saasy's own instructions past their cap", nil, goodBody, func(t *testing.T, s *scratch) {
-			line := "A line of the project's own protocol.\n"
-			s.charterCommit(map[string]string{"templates/protocol.md.tmpl": strings.Repeat(line, (runner.ProtocolMax-200)/len(line))}, "a long protocol")
-		}, "saasy's own parts of the run's instructions, the protocol, the skills' list, and the run's bounds, are"},
-		// And a protocol and bounds that fit, with a skills' list, as the
-		// launcher writes it before the claim, that takes them past it.
+		// The parts of the instructions but the repository's files past
+		// InstructionsMax, though the Builder's instructions alone are not.
+		{"instructions past their cap", nil, goodBody, func(t *testing.T, s *scratch) {
+			line := "A line of the project's own instructions.\n"
+			s.charterCommit(map[string]string{"templates/instructions/builder.md.tmpl": strings.Repeat(line, (runner.InstructionsMax-200)/len(line))}, "long instructions")
+		}, "Nothing of them is cut"},
+		// And instructions, rules, and bounds that fit, with a skills' list, as
+		// the launcher writes it before the claim, that takes them past it.
 		{"a skills' list past their cap", nil, goodBody, func(t *testing.T, s *scratch) {
-			s.session.instructed = func(runner.RunSpec) (string, []string, error) {
-				return "\n\n## Skills\n\n" + strings.Repeat("- `saasy:x`: A skill.\n", runner.ProtocolMax/20), nil, nil
+			s.session.instructed = func(spec runner.RunSpec) (runner.RunSpec, error) {
+				spec.SkillList = "\n\n## Skills\n\n" + strings.Repeat("- `saasy:x`: A skill.\n", runner.InstructionsMax/20)
+				return spec, nil
 			}
-		}, "saasy's own parts of the run's instructions, the protocol, the skills' list, and the run's bounds, are"},
+		}, "Nothing of them is cut"},
+		// The project's rules alone past it, counted in the same check.
+		{"the project's rules past their cap", nil, goodBody, func(t *testing.T, s *scratch) {
+			s.rulesInForce("- **Words** (`town-words`). Plain ones.\n"+strings.Repeat("  A line of the rule's.\n", runner.InstructionsMax/20), `"builder"`, "town-words")
+		}, "rules/project.md"},
+		// Which of the project's rules are in force is not known here.
+		{"rules of the project's not known", nil, goodBody, func(t *testing.T, s *scratch) {
+			s.studioCommit(ruledStudio("- **Words** (`town-words`). Plain ones.\n", `"builder"`, "town-words"))
+		}, "keeps no commit it last synced the studio at"},
 		{"skills the launcher cannot list", nil, goodBody, func(t *testing.T, s *scratch) {
-			s.session.instructed = func(runner.RunSpec) (string, []string, error) {
-				return "", nil, errors.New("skill x is named \"y\" but sits in the folder \"x\"")
+			s.session.instructed = func(spec runner.RunSpec) (runner.RunSpec, error) {
+				return spec, errors.New("skill x is named \"y\" but sits in the folder \"x\"")
 			}
 		}, "but sits in the folder"},
 		{"an interrupt before the claim", nil, goodBody, func(t *testing.T, s *scratch) {

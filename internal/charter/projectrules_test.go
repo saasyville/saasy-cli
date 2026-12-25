@@ -22,7 +22,7 @@ func TestTheStatusHelpGivesEachCauseOfRulesNotKnown(t *testing.T) {
 	testutil.SaysEach(t, "the help", help,
 		"keeps no commit it synced the studio at, is a problem", "rules that do not read there", "`saasy studio sync` mends both",
 		"A studio whose git folder saasy refuses is a problem too", "a project with no rules", "no sync goes through there either", "mend by hand",
-		"sync, init, and apply write no workspace")
+		"sync, init, and apply write no workspace", "no Builder's run starts", "refused before it claims its ticket")
 }
 
 // The Architect's rules among the project's stand under a heading of their

@@ -67,7 +67,6 @@ Each holds its package's own testing detail: a real-CLI test's command and what 
 
 ## The code and its words
 
-- Where this file, `.saasy/`, a comment, or the studio's `blueprints/` describes how the code works and disagrees with it, follow the code's way unless the ticket asks for the change, and name each disagreement in the pull request's summary.
 - The rules this file sets for new work, the Conventions and this section, hold for every change even where older code does not follow them yet: older names, citations, and patterns are not a model.
 - A change updates every comment, doc, help text, and message of this repo's that it makes untrue. Where the ticket keeps such text out of scope, or the text is the studio's, leave it and name it in the summary; a change to the studio's is proposed by a note ticket to the Architect.
 - A comment gives its reason in its own words and may name this repo's files by path. The code is published with its comments, messages, help text, tests' names, and `.saasy/` folder: none of these cites a decision, spec, spec section, spec statement, foundation by its number, stop, step, ticket, pull request, or commit hash, which a reader of the code cannot open. It is written in sentences of this repository's own that tell what the code does and keep every fact, and none of it is lifted from a ticket's Spec change or from the studio's text.
@@ -78,7 +77,7 @@ Each holds its package's own testing detail: a real-CLI test's command and what 
 ## Boundaries
 
 - Never push, never merge, never touch `.git/hooks` or `.git/config`. Commit and stop; the daemon pushes.
-- A refused command is a stop or an access request, never a reroute through another tool. The shell rules a session runs under are its protocol's, rendered for its harness; this file does not repeat them.
+- The shell rules a session runs under are the Builder's instructions', rendered for its harness; this file does not repeat them.
 - Dependencies cannot be fetched from inside the sandbox. To add one, edit `go.mod` and ask for `go mod tidy` in a ticket comment or, in a manual session, ask the Chief to run it. Do not work around a failed download.
 - The studio's decision log and architecture are not edited from here; a note ticket to the Architect proposes a change.
-- `.saasy/` holds at its top the settings saasy reads from the base commit, `gate.toml`, what the gate runs, and `risk-areas.toml`, the paths whose changes are boundary or core; `.saasy/blueprints/` holds only code-specific material. `.saasy/` is the one folder that is saasy's in this repo, named for the tool so that anyone working here sees which files are saasy's, the rest being the repo's own; this file and `CLAUDE.md` are the repo's own rules, which a Builder run is handed after its protocol.
+- `.saasy/` holds at its top the settings saasy reads from the base commit, `gate.toml`, what the gate runs, and `risk-areas.toml`, the paths whose changes are boundary or core; `.saasy/blueprints/` holds only code-specific material. `.saasy/` is the one folder that is saasy's in this repo, named for the tool so that anyone working here sees which files are saasy's, the rest being the repo's own; this file and `CLAUDE.md` are the repo's own rules, which a Builder's run is handed after the Builder's instructions.

@@ -20,6 +20,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/servelock"
+	"github.com/saasyville/saasy-cli/internal/studioindex"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
@@ -647,6 +648,99 @@ func TestAnUncommittedCharterHoldsDispatch(t *testing.T) {
 	if !strings.Contains(d.logged.String(), "the charter moved; every held ticket is tried again") {
 		t.Errorf("the release of the holds:\n%s", d.logged.String())
 	}
+	if err := d.stop(); err != nil {
+		t.Errorf("serve ended with: %v", err)
+	}
+}
+
+// A ticket whose run was refused before its claim is let go once the commit
+// this machine keeps for the project's rules changes, as a sync of the studio
+// changes it, and tried at the next pick. While the rules cannot be read,
+// nothing is let go, the reason is said once, and other tickets are still
+// started; once they read again the ticket is tried again, though the commit is
+// the one it was. A pick with the commit unmoved lets nothing go.
+func TestASyncOfTheProjectsRulesLetsHeldTicketsGo(t *testing.T) {
+	d := newDispatcher(t, []string{"b", "c"}, 2)
+	studio := d.p.Studio("p")
+	if err := os.MkdirAll(filepath.Join(studio, config.StudioRulesDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Git(t, studio, "init", "-q", "-b", "main")
+	rules := func(words string) (commit string) {
+		for name, text := range map[string]string{
+			config.StudioRulesFile:     "- **Words** (`town-words`). " + words + "\n",
+			config.StudioRuleRolesFile: "[[rule]]\nid = \"town-words\"\nroles = [\"builder\"]\n",
+		} {
+			if err := os.WriteFile(filepath.Join(studio, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		testutil.Git(t, studio, "add", "-A")
+		testutil.Git(t, studio, "commit", "-q", "-m", "rules")
+		return testutil.GitOut(t, studio, "rev-parse", "HEAD")
+	}
+	// What a sync does last: it keeps the commit it leaves.
+	sync := func(commit string) { testutil.Git(t, studio, "update-ref", studioindex.SyncedRef, commit) }
+	first := rules("Plain ones.")
+
+	d.start()
+	held := d.file("b", "refused", false, ticket.PriorityNormal)
+	args := filepath.Join(d.record, "args-"+held.ID)
+	refusedAgain := func(when string) {
+		t.Helper()
+		d.await("the ticket to be tried "+when, func() bool { return d.started(held.ID) })
+		d.await("the refusal "+when, func() bool { return d.server.isHeld(held.ID, held.Version) })
+		if err := os.Remove(args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staysHeld := func(when string) {
+		t.Helper()
+		for range 2 {
+			d.tick()
+			if !d.server.isHeld(held.ID, held.Version) || d.started(held.ID) {
+				t.Fatalf("the held ticket was let go %s:\n%s", when, d.logged.String())
+			}
+		}
+	}
+
+	// The studio holds rules this machine never synced, so a run is refused.
+	d.tick()
+	refusedAgain("with the rules not known")
+	staysHeld("with the rules still not known")
+	const unknown = "which of the project's rules are in force here cannot be told"
+	if n := strings.Count(d.logged.String(), unknown); n != 1 {
+		t.Errorf("the rules not known were said %d times, want once:\n%s", n, d.logged.String())
+	}
+	other := d.file("c", "claims", false, ticket.PriorityNormal)
+	d.mode(other.ID, "claim")
+	d.tick()
+	d.await("another ticket to start with the rules not known", func() bool { return d.started(other.ID) })
+	d.finish(other.ID)
+
+	sync(first)
+	d.tick()
+	refusedAgain("after the sync")
+	staysHeld("with the commit unmoved")
+
+	// A commit that is not here, and then the one it was.
+	ref := filepath.Join(studio, ".git", filepath.FromSlash(studioindex.SyncedRef))
+	if err := os.WriteFile(ref, []byte(strings.Repeat("b", 40)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	staysHeld("by a commit that cannot be read")
+	if n := strings.Count(d.logged.String(), unknown); n != 2 {
+		t.Errorf("the rules not known were said %d times, want once for each time:\n%s", n, d.logged.String())
+	}
+	if err := os.WriteFile(ref, []byte(first+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.tick()
+	refusedAgain("once the rules read again")
+
+	sync(rules("Plainer ones."))
+	d.tick()
+	refusedAgain("after a sync of other rules")
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)
 	}

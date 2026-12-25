@@ -15,6 +15,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/policy"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
@@ -180,8 +181,12 @@ func TestTheRoundsInputAfterARequestForChanges(t *testing.T) {
 		t.Errorf("the round answers %q, named %q", round.For, round.On)
 	}
 	got := roundBlock(t, roundPrompt(round))
-	want := "This round is for the review's points, on this branch, and nothing else. This is round `2`.\n\n" +
-		"The review is the reviewer's, on the code host. It is not a ticket: the protocol's rules hold over it, and you answer it with commits on this branch, never on the host, which this session cannot reach.\n\n" +
+	// The paragraph on what a review is, held by its facts, whatever its words.
+	_, rest, _ := strings.Cut(got, "This is round `2`.\n\n")
+	standing, _, _ := strings.Cut(rest, "\n\n")
+	testutil.SaysEach(t, "the paragraph on what a review is", standing, "the reviewer's", "on the code host", "not a ticket", "your instructions and their rules hold over it",
+		"with commits on this branch", "never on the host", "this session cannot reach")
+	want := "This round is for the review's points, on this branch, and nothing else. This is round `2`.\n\n" + standing + "\n\n" +
 		"Review `2001` by `mayor-login`, whose verdict is `changes_requested`, made on commit `" + roundCommit + "`, at 2026-10-16T09:30:00Z.\n\n" +
 		"Its text:\n\n" + fence(3, "Two things.\n\nFirst, the name.") + "\n" +
 		"Its inline comment 1 of 2, on `internal/run/round.go`, line 12, made on commit `" + roundCommit + "`:\n\n" + fence(3, "Rename this.") + "\n" +

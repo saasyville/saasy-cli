@@ -74,13 +74,18 @@ type RunSpec struct {
 	Credentials string
 	// Prompt is the ticket prompt.
 	Prompt string
-	// Protocol is the builder protocol, rendered for this builder from the
-	// installed template (templates.Protocol). It is the session's direct
-	// instructions and is passed as system prompt text; it never comes from
-	// the repo, which the Builder can write.
-	Protocol string
+	// Instructions is the Builder's instructions, rendered for this builder
+	// from saasy's own template or the project's (templates.BuilderInstructions).
+	// They open what the session is given as its instructions; they never come
+	// from the repo, which the Builder can write.
+	Instructions string
+	// Rules are the rules the run is given, for this run's role alone.
+	Rules Rules
+	// Shortens is which parts of the instructions the project can shorten, for
+	// the refusal of ones past InstructionsMax.
+	Shortens Shortens
 	// RepoFiles are the repository's own instruction files, which the
-	// instructions pass after the protocol (RepoRules), as the base branch's
+	// instructions pass before the safety rules (RepoRules), as the base branch's
 	// commit the run fetched holds them, or a shadow's real run fetched, read
 	// through the daemon's checkout before the clone is made (ReadRepoFiles):
 	// never the clone's, whose branch a round's earlier session wrote.
@@ -103,17 +108,18 @@ type RunSpec struct {
 	SkillDirs []string
 	// SkillList is the list of the run's skills as its instructions hold it,
 	// written for the harness by the launcher (Instructor) before the run's
-	// claim and checked with saasy's other parts of them there: the launch
+	// claim and checked with the other parts of them there: the launch
 	// passes this text, and refuses one whose skills it would list otherwise.
 	SkillList string
 	// RunWrites are the paths in RunDir the harness's boundary opens to
 	// writing for the harness's own state and the bridge's calls, which the
-	// instructions' bounds name (Bounds): the launcher's own, said before the
-	// claim (Instructor) and set again at the launch. Foundation's home, opened
-	// beside them with Apple's build tools on, is not among them: the bounds
-	// name it with the tools' folders.
+	// instructions' bounds name (Bounds). Foundation's home, opened beside them
+	// with Apple's build tools on, is not among them: the bounds name it with
+	// the tools' folders.
 	// RunClosed are the paths in them the boundary closes again, which the
-	// bounds name too: a Codex run's closed names of its Codex folder.
+	// bounds name too: a Codex run's closed names of its Codex folder. Both are
+	// the launcher's own, said before the claim (Instructor) and set again at
+	// the launch.
 	RunWrites []string
 	RunClosed []string
 	// Account is the Builder's named account (config.Builder.Account): a
@@ -167,6 +173,10 @@ type RunSpec struct {
 	// OutsideTests are the Builder's outside_test_paths, the folders of the
 	// tests of the repository's outside, which the run's bounds name.
 	OutsideTests []string
+	// ContractPaths are the Builder's contract_paths, whose files the gate
+	// lets a branch change only by the ticket's allowance; the run's bounds
+	// name them.
+	ContractPaths []string
 	// Apple is the user's temp folder, resolved before the claim, for a
 	// Claude Builder whose charter turns on Apple's build tools: the launch
 	// opens the folders of their five patterns (policy.AppleTools) and gives
@@ -463,12 +473,14 @@ func (s RunSpec) Validate() error {
 		return fmt.Errorf("the run has no prompt")
 	}
 	switch {
-	case strings.TrimSpace(s.Protocol) == "":
-		return fmt.Errorf("the run has no builder protocol; it is rendered from the installed template for every run, and a session is not started without its instructions")
-	case len(s.Protocol) > ProtocolMax:
-		return fmt.Errorf("the builder protocol is %d bytes, over the %d it may be", len(s.Protocol), ProtocolMax)
-	case !utf8.ValidString(s.Protocol) || strings.ContainsRune(s.Protocol, 0):
-		return fmt.Errorf("the builder protocol is not plain text")
+	case strings.TrimSpace(s.Instructions) == "":
+		return fmt.Errorf("the run has no Builder's instructions; they are rendered for every run, from saasy's own template or the project's, and a session is not started without them")
+	case len(s.Instructions) > InstructionsMax:
+		return fmt.Errorf("the Builder's instructions are %d bytes, over the %d they may be", len(s.Instructions), InstructionsMax)
+	case !utf8.ValidString(s.Instructions) || strings.ContainsRune(s.Instructions, 0):
+		return fmt.Errorf("the Builder's instructions are not plain text")
+	case strings.TrimSpace(s.Rules.Safety) == "":
+		return fmt.Errorf("the run has no safety rules; saasy gives them to every run, nothing turns them off, and a session is not started without them")
 	}
 	if !config.ValidModel(s.Model) {
 		return fmt.Errorf("model %q is not a model alias or ID; Resolve picks one, a run never takes the account's default", s.Model)

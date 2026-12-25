@@ -232,9 +232,10 @@ func TestAnOverrideThatCannotBeUsedIsRefused(t *testing.T) {
 	bad := map[string]struct {
 		path, content, want string
 	}{
-		"a protocol that does not parse":             {"templates/protocol.md.tmpl", "You are {{.Builder.Name\n", "templates/protocol.md.tmpl cannot be used"},
-		"a protocol with an unknown field":           {"templates/protocol.md.tmpl", "You are {{.Builder.Nmae}}.\n", "templates/protocol.md.tmpl cannot be used"},
-		"a protocol that renders to nothing":         {"templates/protocol.md.tmpl", "{{if false}}x{{end}}\n", "renders to nothing"},
+		"Builder's instructions that do not parse":   {"templates/instructions/builder.md.tmpl", "You are {{.Builder.Name\n", "templates/instructions/builder.md.tmpl cannot be used"},
+		"Builder's instructions, an unknown field":   {"templates/instructions/builder.md.tmpl", "You are {{.Builder.Nmae}}.\n", "templates/instructions/builder.md.tmpl cannot be used"},
+		"Builder's instructions that render nothing": {"templates/instructions/builder.md.tmpl", "{{if false}}x{{end}}\n", "renders to nothing"},
+		"Builder's instructions at their old name":   {"templates/protocol.md.tmpl", "You are {{.Builder.Name}}.\n", "templates/instructions/builder.md.tmpl"},
 		"hooks without the guard":                    {"templates/hooks.json.tmpl", hooksWithoutGuard, "hook guard"},
 		"hooks that are not JSON":                    {"templates/hooks.json.tmpl", "{not json\n", "templates/hooks.json.tmpl cannot be used"},
 		"a preset under the wrong name":              {"templates/presets/go.toml", "name = \"python\"\n", "names itself"},
@@ -317,14 +318,14 @@ func TestAnOverrideThatCannotBeUsedIsRefused(t *testing.T) {
 	t.Run("overrides that can be used are read, and from the commit", func(t *testing.T) {
 		m, _ := seeded(t, base+api)
 		m.write("templates/risk-levels.md", "# The town's levels\n")
-		m.write("templates/protocol.md.tmpl", "You are {{.Builder.Name}} of {{.Project}}. Town rules.\n")
+		m.write("templates/instructions/builder.md.tmpl", "You are {{.Builder.Name}} of {{.Project}}. Town ways.\n")
 		m.commit("overrides")
 		ch := m.open()
-		if got := ch.Templates.Overrides(); strings.Join(got, " ") != "protocol.md.tmpl risk-levels.md" {
+		if got := ch.Templates.Overrides(); strings.Join(got, " ") != "instructions/builder.md.tmpl risk-levels.md" {
 			t.Errorf("Overrides = %v", got)
 		}
-		if out, err := templates.Protocol(ch.Templates, templates.Data{Project: "town", Builder: templates.Builder{Name: "api"}}); err != nil || out != "You are api of town. Town rules.\n" {
-			t.Errorf("the protocol from the charter: %q, %v", out, err)
+		if out, err := templates.BuilderInstructions(ch.Templates, templates.Data{Project: "town", Builder: templates.Builder{Name: "api"}}); err != nil || out != "You are api of town. Town ways.\n" {
+			t.Errorf("the Builder's instructions from the charter: %q, %v", out, err)
 		}
 		// Edited on disk since: the commit's text is what is read, and the
 		// folder is said to differ.

@@ -139,6 +139,15 @@ func (e *WrongTypeError) Error() string {
 	return fmt.Sprintf("the object %s is a %s, not a %s", short(e.ID), e.Got, e.Want)
 }
 
+// MissingError is an object the repository does not hold, as git answers for
+// it: a commit made elsewhere and not fetched here, or one that was lost. Its
+// ID is said whole, since a person looks for it in another clone.
+type MissingError struct{ Type, ID string }
+
+func (e *MissingError) Error() string {
+	return fmt.Sprintf("the %s %s is not in the repository", e.Type, e.ID)
+}
+
 // object reads one object of the repository and holds its bytes to its ID.
 // Its type and size are asked first, of the object itself: `cat-file
 // <type>` given an object of another type reads through it (a tag to what
@@ -155,6 +164,9 @@ func (r Repo) object(ctx context.Context, typ, id string, max int64) ([]byte, er
 	}
 	// "<id> <type> <size>", or "<id> missing".
 	fields := strings.Fields(out)
+	if len(fields) == 2 && fields[0] == id && fields[1] == "missing" {
+		return nil, &MissingError{Type: typ, ID: id}
+	}
 	if len(fields) != 3 || fields[0] != id {
 		return nil, fmt.Errorf("the %s %s is not in the repository: %s", typ, short(id), printable(strings.TrimSpace(out), 120))
 	}

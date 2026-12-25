@@ -147,20 +147,22 @@ func TestTheBuiltInInstructionsTakeTheProjectsNameAndTheLayoutAlone(t *testing.T
 	if got, err := Instructions("town", sampleLayout()); err != nil || string(got) != string(stated) {
 		t.Errorf("the instructions took a Set's text: %v", err)
 	}
-	if got, err := Safety(sample()); err != nil || !strings.Contains(string(got), "saasy-within-the-boundary") {
+	if got, err := Safety(RoleArchitect, sample()); err != nil || !strings.Contains(string(got), "saasy-within-the-boundary") {
 		t.Errorf("the safety rules: %q, %v", got, err)
 	}
 }
 
-// The safety rules stand under one heading and one sentence, within their
-// bound of lines, with the machine's paths in them; every one is in the
-// rule's form with an ID opening with saasy-, and they are the boundary's,
-// the credentials', the records', the charter's, the Chief's fields', and the
-// Chief's acts', each saying what it holds.
+// The Architect's safety rules stand under one heading and one sentence,
+// within their bound of lines, with the machine's paths in them; every one is
+// in the rule's form with an ID opening with saasy-, and they are the
+// boundary's, the credentials', the records', the charter's, the Chief's
+// fields', and the Chief's acts', each saying what it holds. A Builder's stand
+// under the same heading and sentence, and are the one that keeps the tests:
+// none of the Architect's, and no path of the machine.
 func TestTheSafetyPartIsBoundedAndHoldsSaasysRules(t *testing.T) {
 	data := sample()
 	data.Charter, data.Records, data.DaemonRecords = "/r/projects/town/charter", "/r/projects/town/architect/records", "/r/projects/town/records"
-	safety, err := Safety(data)
+	safety, err := Safety(RoleArchitect, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,5 +195,39 @@ func TestTheSafetyPartIsBoundedAndHoldsSaasysRules(t *testing.T) {
 		if strings.Contains(string(safety), gone) {
 			t.Errorf("the safety rules say %q:\n%s", gone, safety)
 		}
+	}
+
+	builders, err := Safety(RoleBuilder, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rulesOpening(t, builders, "Safety rules") != rulesOpening(t, safety, "Safety rules") {
+		t.Errorf("a Builder's safety rules open in other words than the Architect's:\n%s", builders)
+	}
+	eachRuleSays(t, writtenRules(t, builders), map[string][]string{
+		"saasy-keep-the-tests": {"Keep the tests", "Never change an existing test", "a test that a living spec's statement names", "so that your code passes", "the gate's pass then proves nothing", "Fix the code",
+			"the test itself is wrong", "stop and ask", "`spec-question` for a living spec's statement", "`cannot-complete` otherwise", "Where your ticket changes what a test checks", "change the test to match the ticket"},
+	})
+	for _, path := range []string{data.Studio, data.Charter, data.Records, data.DaemonRecords} {
+		if strings.Contains(string(builders), path) {
+			t.Errorf("a Builder's safety rules name %s:\n%s", path, builders)
+		}
+	}
+	// The Architect's are the file's own text up to the Builders' item, which
+	// stands last, so that none of the Architect's bytes changes with it.
+	raw, _, err := Read(Set{}, SafetyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := RenderText(SafetyFile, raw, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before, _, last := strings.Cut(string(whole), "- **Keep the tests** (`saasy-keep-the-tests`)"); !last || before != string(safety) {
+		t.Errorf("the Architect's safety rules are not the text up to the Builders' last one:\n%s", safety)
+	}
+	// They need no data at all, so a run gives none.
+	if bare, err := Safety(RoleBuilder, Data{}); err != nil || string(bare) != string(builders) {
+		t.Errorf("a Builder's safety rules read what a run does not give: %v\n%s", err, bare)
 	}
 }

@@ -103,9 +103,9 @@ runs, risk-areas.toml, the paths whose changes are boundary or core, and
 blueprints/, the Builder's knowledge of the repository. The commands and the
 risk areas start empty, for the Builder's first ticket to fill. Nothing else
 in the repository is created or changed, and its root AGENTS.md and CLAUDE.md
-stay its owners'. The Builder's own protocol is not written into the
-repository: it is passed to each session at launch. Existing files are left
-alone unless --force is given.`,
+stay its owners'. The Builder's instructions and its rules are not written
+into the repository: they are passed to each session at launch. Existing
+files are left alone unless --force is given.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			data, err := builderData(cmd.Context(), out, scaffoldProject, args[0])
@@ -291,8 +291,9 @@ func inWords(items []string) string {
 // shownText is a template's text as `templates show` prints it: saasy's own
 // byte for byte, and a charter's with every character that draws nothing or
 // moves what is drawn, but a line feed and a tab, written out
-// (cli.WrittenOutLines), since a committed protocol, spec, hooks, or budgets
-// file is whatever somebody committed.
+// (cli.WrittenOutLines), since the committed text of the Builder's
+// instructions, a spec, the hooks, or the budgets is whatever somebody
+// committed.
 func shownText(shown *templates.Shown) string {
 	if shown.Source == string(templates.SourceCharter) {
 		return cli.WrittenOutLines(shown.Text)

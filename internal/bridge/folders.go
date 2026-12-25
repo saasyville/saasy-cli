@@ -556,8 +556,8 @@ const (
 	ReasonSpecQuestion    = "spec-question"
 )
 
-// Reasons lists the reasons in the order the protocol names them, the one
-// list ticket_update's description and schema are written from.
+// Reasons lists the reasons, the one list ticket_update's description and
+// schema are written from.
 var Reasons = []string{ReasonBlockedByPolicy, ReasonNeedsDependency, ReasonCannotComplete, ReasonSpecQuestion}
 
 // ReadOutcome returns the run's declared outcome, or nil when none was

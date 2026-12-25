@@ -248,6 +248,16 @@ func TestRunsHelpTellsWhoMovedTheTicketAndTheRunsInARound(t *testing.T) {
 	}
 }
 
+// Run's help says that a run is refused before its claim where the project's
+// rules in force are not known or its instructions are too long, and that a
+// shadow is given its real run's rules.
+func TestRunsHelpSaysWhichRulesARunIsGiven(t *testing.T) {
+	t.Parallel()
+	help := strings.Join(strings.Fields(newRunCmd(&cli.Output{}, "test").Long), " ")
+	testutil.SaysEach(t, "run's help", help, "Until the ticket is claimed, whatever stops the run is a refusal", "past the size they may be", "in force on this machine are not known",
+		"no commit it synced the studio at", "refuses the studio's git folder", "the rules its first real run was", "whatever has been synced since")
+}
+
 // Run's help names no gh, and says saasy sends the token itself.
 func TestRunsHelpSaysSaasySendsTheTokenItself(t *testing.T) {
 	t.Parallel()

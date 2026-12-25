@@ -90,9 +90,9 @@ type Launcher struct {
 
 // Files a launch writes into the run directory.
 const (
-	settingsFile = "settings.json"
-	mcpFile      = "mcp.json"
-	protocolFile = "protocol.md"
+	settingsFile     = "settings.json"
+	mcpFile          = "mcp.json"
+	instructionsFile = "instructions.md"
 	// budgetsFile is the run's copy of the size budgets, which the size-budget
 	// hook reads.
 	budgetsFile = "budgets.toml"
@@ -218,8 +218,10 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 		return real
 	}
 	home, saasy = canon(home), canon(saasy)
-	spec.Root, spec.RunDir, spec.Clone = canon(spec.Root), canon(spec.RunDir), canon(spec.Clone)
-	spec.Cache = canon(spec.Cache)
+	spec.Root = canon(spec.Root)
+	if err == nil {
+		spec, err = bounded(spec)
+	}
 	readOnly := make([]string, 0, len(spec.ReadOnly))
 	for _, dir := range spec.ReadOnly {
 		readOnly = append(readOnly, canon(dir))
@@ -230,12 +232,6 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 	}
 	if spec.Credentials != "" && err == nil {
 		spec.Credentials, err = policy.TrueLocation(spec.Credentials)
-	}
-	if spec.LoginDir != "" {
-		spec.LoginDir = canon(spec.LoginDir)
-	}
-	if spec.Apple.On() {
-		spec.Apple.Temp = canon(spec.Apple.Temp)
 	}
 	realBinary := canon(binary)
 	if err != nil {
@@ -512,19 +508,19 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 	defer os.Remove(mcpPath)
 
 	// The session's system prompt text, the run's instructions as either
-	// harness gets them (runner.Instructions): the builder protocol, which is
-	// the run's own and never read from the repo; the list of the run's
-	// skills, which the model is told of by the runner and not by the vendor;
-	// the repo's own instruction files; and the run's bounds. No settings
-	// source is loaded, so the vendor reads none of them itself.
-	protocol := filepath.Join(spec.RunDir, protocolFile)
-	spec.RunWrites = runWrites(spec.RunDir, spec.BridgeToken != "")
+	// harness gets them (runner.Instructions): the Builder's instructions,
+	// which are the run's own and never read from the repo; the list of the
+	// run's skills, which the model is told of by the runner and not by the
+	// vendor; the default rules and the project's; the repo's own instruction
+	// files; the safety rules; and the run's bounds. No settings source is
+	// loaded, so the vendor reads none of them itself.
+	instructions := filepath.Join(spec.RunDir, instructionsFile)
 	text, err := runner.Instructions(spec, spec.SkillList)
 	if err != nil {
 		return res, err
 	}
-	if err := os.WriteFile(protocol, []byte(text), 0o600); err != nil {
-		return res, fmt.Errorf("writing %s: %w", protocol, err)
+	if err := os.WriteFile(instructions, []byte(text), 0o600); err != nil {
+		return res, fmt.Errorf("writing %s: %w", instructions, err)
 	}
 
 	vars := l.environment(ctx, spec, preset, home, login, tmp, runtimeTmp, sessionConfig)
@@ -561,7 +557,7 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 	if err := os.Mkdir(aside, 0o700); err != nil {
 		return res, fmt.Errorf("claude code launch: %w", err)
 	}
-	if err := proveSettings(ctx, sandboxed, spec, settingsPath, mcpPath, protocol, plugin, marker, aside, proofEnv); err != nil {
+	if err := proveSettings(ctx, sandboxed, spec, settingsPath, mcpPath, instructions, plugin, marker, aside, proofEnv); err != nil {
 		return res, err
 	}
 
@@ -585,7 +581,7 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 	defer unlimit()
 	runCtx, cancel := context.WithCancelCause(limited)
 	defer cancel(nil)
-	name, args := sandboxed.command(spec.Clone, buildArgs(spec, settingsPath, mcpPath, protocol, plugin))
+	name, args := sandboxed.command(spec.Clone, buildArgs(spec, settingsPath, mcpPath, instructions, plugin))
 	cmd := exec.CommandContext(runCtx, name, args...)
 	cmd.Dir = sandboxed.from
 	cmd.Env = env
@@ -870,19 +866,40 @@ func (l *Launcher) Ready() error {
 	return err
 }
 
-// Instructed is runner.Instructor's, for a run before its claim: the skills'
-// list the launch of spec would write from the skills under its SkillDirs,
-// and the run directory's paths its boundary would open to writing.
-func (l *Launcher) Instructed(spec runner.RunSpec) (string, []string, error) {
+// Instructed is runner.Instructor's, for a run before its claim: spec with the
+// skills' list its launch would write from the skills under its SkillDirs, and
+// with what its bounds name as the launch would name it (bounded).
+func (l *Launcher) Instructed(spec runner.RunSpec) (runner.RunSpec, error) {
 	files, err := skill.Load(spec.SkillDirs)
 	if err != nil {
-		return "", nil, fmt.Errorf("claude code launch: %w", err)
+		return spec, fmt.Errorf("claude code launch: %w", err)
 	}
 	skills := make([]skill.Skill, 0, len(files))
 	for _, f := range files {
 		skills = append(skills, f.Skill)
 	}
-	return skillList(skills), runWrites(spec.RunDir, spec.BridgeToken != ""), nil
+	spec.SkillList = skillList(skills)
+	return bounded(spec)
+}
+
+// bounded is spec with what the run's bounds take from the launcher, for the
+// launch and for the run's check before its claim alike, so that the two count
+// the same bytes: each folder the bounds name in its canonical form, and the
+// run directory's paths the boundary opens to writing. A Claude run closes
+// none of them again.
+func bounded(spec runner.RunSpec) (runner.RunSpec, error) {
+	for _, path := range []*string{&spec.RunDir, &spec.Clone, &spec.Cache, &spec.LoginDir, &spec.Apple.Temp} {
+		if *path == "" {
+			continue // no account's folder, or no Apple's build tools
+		}
+		real, err := policy.Canonical(*path)
+		if err != nil {
+			return spec, fmt.Errorf("claude code launch: %w", err)
+		}
+		*path = real
+	}
+	spec.RunWrites = runWrites(spec.RunDir, spec.BridgeToken != "")
+	return spec, nil
 }
 
 // runWrites are the paths in the run directory runDir that a session's
@@ -1020,12 +1037,12 @@ func errNotLoaded(settings string) error {
 // aside is an empty directory the checker is run in. The checker is not
 // passed the launch's flags, so started in the clone it could read the
 // repo's own vendor settings; where there are none to find, it cannot.
-func proveSettings(ctx context.Context, start starter, spec runner.RunSpec, settings, mcp, protocol, plugin, marker, aside string, env []string) error {
+func proveSettings(ctx context.Context, start starter, spec runner.RunSpec, settings, mcp, instructions, plugin, marker, aside string, env []string) error {
 	if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("claude code launch: clearing the settings marker: %w", err)
 	}
 	// The session ID stays out: the real session is the one that takes it.
-	args := append(withoutFlag(buildArgs(spec, settings, mcp, protocol, plugin), "--session-id"), "--init-only")
+	args := append(withoutFlag(buildArgs(spec, settings, mcp, instructions, plugin), "--session-id"), "--init-only")
 	status, out, err := vendorCall(ctx, start, spec.Clone, env, args...)
 	if err != nil {
 		return fmt.Errorf("claude code launch: checking that the settings file loads: %w", err)
@@ -1280,7 +1297,7 @@ func (l *Launcher) login() (string, error) {
 // buildArgs is the whole command line. Nothing in it comes from the ticket
 // or the clone except the model, the effort, and the run ID, which
 // RunSpec.Validate has checked.
-func buildArgs(spec runner.RunSpec, settings, mcp, protocol, plugin string) []string {
+func buildArgs(spec runner.RunSpec, settings, mcp, instructions, plugin string) []string {
 	tools := append([]string{}, policy.Tools...)
 	if plugin != "" {
 		tools = append(tools, skillTool)
@@ -1313,7 +1330,7 @@ func buildArgs(spec runner.RunSpec, settings, mcp, protocol, plugin string) []st
 		// No skills to call, so skills and commands are off whole.
 		args = append(args, "--disable-slash-commands")
 	}
-	return append(args, "--append-system-prompt-file", protocol)
+	return append(args, "--append-system-prompt-file", instructions)
 }
 
 // environment is buildEnv with the real developer tools put on the PATH

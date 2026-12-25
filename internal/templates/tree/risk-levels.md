@@ -42,7 +42,7 @@ What a reader finds is graded by what it does, for a reader of the findings:
 
 Checked against the text, from a fresh session, before the Chief reads the PR. Comments; may send the ticket back; never approves.
 
-- Every acceptance criterion on the ticket is met by a test that fails without the change.
+- Every acceptance criterion on the ticket is met by a test that fails without the change, or, where no test can show it, by what the summary points to.
 - The diff stays inside the ticket's scope; unrelated changes are called out.
 - Each file's claimed level matches its column and its row: where the file is, boundary, core, or elsewhere, and what the change does there.
 - The pull request's level is its highest file's, and one above its ticket's level is said.

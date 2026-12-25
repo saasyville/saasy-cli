@@ -890,10 +890,11 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 # these, and with the folders it works in, which come from its launch alone.
 #
 # [rules]                        # optional: saasy's default rules, which it
-#                                # writes into the Architect's AGENTS.md
-#   off = ["saasy-steps"]        # the default rules turned off, each by its
-#                                # ID and each once; a safety rule is never
-#                                # turned off
+#                                # gives to the Architect, in its AGENTS.md,
+#                                # and to each Builder's run
+#   off = ["saasy-steps"]        # the default rules turned off for both, each
+#                                # by its ID and each once; a safety rule is
+#                                # never turned off
 #
 # Beside this file, architect/AGENTS.md and
 # architect/claudecode/settings.json.tmpl, each optional, are the Architect's

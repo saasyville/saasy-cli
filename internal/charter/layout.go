@@ -64,6 +64,10 @@ func checkLayout(nodes []node) []string {
 			problems = append(problems, fmt.Sprintf("%s is the review levels' old name, and the levels a Builder rates its files by are the risk levels now, 1 to 5 by where a file is and what the change does: a project's own is %s%s, rewritten on the new table, which `saasy templates show %s` prints", shown, TemplatesDir, templates.RiskLevelsFile, templates.RiskLevelsFile))
 			continue
 		}
+		if n.Path == TemplatesDir+templates.OldBuilderFile {
+			problems = append(problems, fmt.Sprintf("%s is the old name of the Builder's instructions: a project's own are %s%s now. Move the file there, and take out of it what saasy's rules say, which each run is given beside it whatever it holds; `saasy templates show %s` prints saasy's own", shown, TemplatesDir, templates.BuilderFile, templates.BuilderFile))
+			continue
+		}
 		if !mayHold(n.Path) {
 			problems = append(problems, fmt.Sprintf("%s is not a file this saasy reads from a charter: it reads %s and %s, under %s the project's own %s, and under %s the Architect's %s; %s may sit beside them. A file saasy would ignore is refused, so that a mistyped name is not taken for one that counts", shown, File, RosterFile, TemplatesDir, overridableNames, ArchitectDir, architectNames, Readme))
 			continue

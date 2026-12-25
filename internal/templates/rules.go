@@ -210,26 +210,26 @@ func ids(rules []Rule) []string {
 	return out
 }
 
-// Safety renders the Architect's safety rules with data, read from the
-// binary: a Set's text under their name is never taken.
-func Safety(data Data) ([]byte, error) {
+// Safety renders role's safety rules with data, read from the binary: a Set's
+// text under their name is never taken. The Architect's name folders of the
+// machine, which data gives; the Builders' name none.
+func Safety(role string, data Data) ([]byte, error) {
 	rules, err := ReadRules()
 	if err != nil {
 		return nil, err
 	}
-	return renderRules(SafetyFile, idsFor(rules.Safety, RoleArchitect, nil), data)
+	return renderRules(SafetyFile, idsFor(rules.Safety, role, nil), data)
 }
 
-// DefaultRules renders the Architect's default rules but those leaveOut
-// names, from the studio's layout alone, read from the binary as Safety is.
-// Where none is left the text is nil, its heading and its opening words gone
-// with the rules.
-func DefaultRules(layout Layout, leaveOut []string) ([]byte, error) {
+// DefaultRules renders role's default rules but those leaveOut names, from
+// the studio's layout alone, read from the binary as Safety is. Where none is
+// left the text is nil, its heading and its opening words gone with the rules.
+func DefaultRules(role string, layout Layout, leaveOut []string) ([]byte, error) {
 	rules, err := ReadRules()
 	if err != nil {
 		return nil, err
 	}
-	return renderRules(DefaultRulesFile, idsFor(rules.Default, RoleArchitect, leaveOut), Data{Layout: layout})
+	return renderRules(DefaultRulesFile, idsFor(rules.Default, role, leaveOut), Data{Layout: layout})
 }
 
 // idsFor are the IDs of the rules written for role, but those leaveOut names.

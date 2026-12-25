@@ -119,10 +119,34 @@ func (s *server) dispatch(ctx context.Context) {
 		s.charterCommit = ch.Commit
 	}
 	s.lastCharter = ch
-	// The turns again: the ticket holds are judged after the charter, which
-	// may have let them go.
+	s.lookAtRules(ctx, ch)
+	// The turns again: the ticket holds are judged after the charter and the
+	// project's rules, either of which may have let them go.
 	picked = turns(candidates, func(t *ticket.Ticket) bool { return s.isHeld(t.ID, t.Version) })
 	s.pick(ctx, ch, picked, owed, shadows, busy)
+}
+
+// lookAtRules lets every held ticket go where the commit this machine keeps
+// for the project's rules has changed since the last look, as a sync of the
+// studio changes it: a run refused because those rules were not known here, or
+// because its instructions were too long with them or with the project's
+// skills, is told to sync, so the sync must free it. Rules that cannot be read
+// let nothing go and stop no dispatch, since a run, which reads them itself,
+// is refused and says why; once they read again after that, the holds go too,
+// whatever the commit, because the mend may have left it where it was.
+func (s *server) lookAtRules(ctx context.Context, ch *charter.Charter) {
+	commit, err := ch.RulesCommit(ctx)
+	if err != nil {
+		s.sayOnce(&s.rulesSaid, "which of the project's rules are in force here cannot be told; a run is refused before its claim until it can", err.Error())
+		return
+	}
+	if commit == s.rulesCommit && s.rulesSaid == "" {
+		return
+	}
+	s.rulesCommit, s.rulesSaid = commit, ""
+	if n := s.releaseHolds(); n > 0 {
+		s.log.Info("the project's rules in force here changed, or read again; every held ticket is tried again", "commit", commit, "held", n)
+	}
 }
 
 // keepOnly lets go of each reason kept of a ticket no longer among the
@@ -636,8 +660,9 @@ func childEnv(environ []string) []string {
 
 // ended is called when a child has ended, on the child's own goroutine. A
 // child that ended before it said its run ID claimed nothing (refused by
-// run before its claim): its ticket is held until its version changes,
-// the charter moves, or the daemon restarts, and nothing is written to the
+// run before its claim): its ticket is held until its version changes, the
+// charter moves, the studio is synced to another commit (lookAtRules), or the
+// daemon restarts, and nothing is written to the
 // ticket, since a comment would change its version and start the loop
 // again; a gate-again refused so leaves its failed ticket for the Chief. A
 // child that printed its result ended itself, whatever the backstop did in
@@ -679,7 +704,7 @@ func (s *server) ended(c *child) {
 		s.log.Warn("gate-again refused before it took the ticket up; the ticket waits for the Chief", "ticket", c.Ticket, "builder", c.Builder, "exit", c.exitCode(), "reason", last)
 		return
 	case runID == "":
-		s.log.Warn("run refused before it claimed; the ticket is held until its version changes, the charter moves, or the daemon restarts", "ticket", c.Ticket, "builder", c.Builder, "version", c.Version, "exit", c.exitCode(), "reason", last)
+		s.log.Warn("run refused before it claimed; the ticket is held until its version changes, the charter moves, a sync of the studio changes the commit its rules are read at, or the daemon restarts", "ticket", c.Ticket, "builder", c.Builder, "version", c.Version, "exit", c.exitCode(), "reason", last)
 		s.hold(c.Ticket, c.Version)
 		return
 	case killed && res == nil:

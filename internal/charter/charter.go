@@ -43,8 +43,9 @@ type Clone struct {
 	// render with (workspace.go) and its session is launched with
 	// (SessionFolders).
 	grants []config.Grant
-	// studio is the project's studio on this machine, which a workspace takes
-	// the project's own rules from (projectrules.go).
+	// studio is the project's studio on this machine, which a workspace and a
+	// Builder's run take the project's own rules from (projectrules.go,
+	// builderrules.go).
 	studio vcs.Repo
 	// quiet keeps the roster's warnings unsaid at a read (Quiet).
 	quiet bool
@@ -133,7 +134,7 @@ type Charter struct {
 	// held to when they are read.
 	entries map[string]vcs.Entry
 	// where is the machine the charter was read on, for the Architect's
-	// files (workspace.go).
+	// files (workspace.go) and a run's rules (builderrules.go).
 	where place
 }
 

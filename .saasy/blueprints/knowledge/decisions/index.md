@@ -13,7 +13,7 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-10-01-one-policy-package.md` | The boundary's rules described once, in `internal/policy`, with the names the clone keeps closed | 2026-10-01 | intact |
 | `2026-10-01-pinned-cli-paths.md` | Where a pinned CLI lives, how its copy is checked, and what a pinned run is told | 2026-10-01 | revised |
 | `2026-10-01-the-launch-self-checks-in-the-code.md` | How a launch's self-checks prove its settings and its boundary, and how its sweep runs | 2026-10-01 | revised |
-| `2026-10-02-rendering-the-builder-protocol.md` | How the Builder's protocol is rendered into a run's instructions, capped, and kept apart from the repository's files | 2026-10-02 | intact |
+| `2026-10-02-rendering-the-builder-protocol.md` | How the Builder's protocol is rendered into a run's instructions, capped, and kept apart from the repository's files | 2026-10-02 | revised |
 | `2026-10-02-the-bridges-call-files.md` | How a bridge call is written, signed, and read | 2026-10-02 | intact |
 | `2026-10-03-the-gates-sandbox-and-caches.md` | How the gate's commands are confined, each in a stage of its own, and where their caches live | 2026-10-03 | intact |
 | `2026-10-04-locks-and-leases-on-the-records.md` | How writes to the records are serialised by one lock per project | 2026-10-04 | intact |
@@ -47,4 +47,5 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-12-19-the-readers-summary-counted-in-go.md` | The readers' summary is counted in Go over the studio's rows, and a reader's name the table lacks is named | 2026-12-19 | revised |
 | `2026-12-20-the-builders-summary-counted-in-go.md` | The Builders' summary is counted in Go over the index's views' rows and the studio's tables, and the tally loads nothing into the index's connection | 2026-12-20 | intact |
 | `2026-12-21-gate-returns-in-the-views-the-tiers-in-go.md` | A build's gate returns are carried by the index's views as lists of failed checks, and the tally judges the further tiers in Go | 2026-12-21 | intact |
+| `2026-12-24-a-runs-rules-in-the-code.md` | How a Builder's run is given its rules: apart from its instructions, read once, and joined in one place | 2026-12-24 | intact |
 | `2026-12-24-saasys-rules-in-the-code.md` | How saasy's own rules are carried: two texts, a table of who gets which, and a rule cut from its text before the render | 2026-12-24 | intact |

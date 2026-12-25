@@ -25,7 +25,8 @@ func validSpec(t *testing.T) RunSpec {
 		Ticket: "ex-3f9a1c2",
 		Root:   root, RunDir: filepath.Join(root, "runs", "r"), Clone: t.TempDir(),
 		Cache:  filepath.Join(root, "projects", "town", "cache"),
-		Prompt: "work the ticket", Protocol: "You are the Builder of this repository.\n",
+		Prompt: "work the ticket", Instructions: "You are the Builder of this repository.\n",
+		Rules: Rules{Safety: "## Safety rules\n\n- **Keep the tests** (`saasy-keep-the-tests`). Fix the code.\n"},
 		Model: "claude-sonnet-5-5", Effort: "medium",
 		AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
 		LoginToken: "sk-ant-api03-not-a-real-key", LoginVar: EnvAnthropicKey,
@@ -50,9 +51,14 @@ func TestRunSpecValidate(t *testing.T) {
 		{"a relative denied folder", func(s *RunSpec) { s.DenyRead = []string{"data"} }, "denied folder"},
 		{"clone that does not exist", func(s *RunSpec) { s.Clone = "/nonexistent/clone" }, "not a directory"},
 		{"empty prompt", func(s *RunSpec) { s.Prompt = " \n" }, "no prompt"},
-		{"no builder protocol", func(s *RunSpec) { s.Protocol = "" }, "no builder protocol"},
-		{"a protocol past its size", func(s *RunSpec) { s.Protocol = strings.Repeat("x", ProtocolMax+1) }, "over the"},
-		{"a protocol with a NUL byte", func(s *RunSpec) { s.Protocol = "rules\x00" }, "not plain text"},
+		{"no Builder's instructions", func(s *RunSpec) { s.Instructions = "" }, "no Builder's instructions"},
+		{"Builder's instructions past their size", func(s *RunSpec) { s.Instructions = strings.Repeat("x", InstructionsMax+1) }, "over the"},
+		{"Builder's instructions with a NUL byte", func(s *RunSpec) { s.Instructions = "ways\x00" }, "not plain text"},
+		// No run is without saasy's safety rules, whatever else it is given.
+		{"no safety rules", func(s *RunSpec) { s.Rules.Safety = "" }, "no safety rules"},
+		{"safety rules of white space alone, beside the other groups", func(s *RunSpec) {
+			s.Rules = Rules{Default: "## Default rules\n", Project: "## This project's rules\n", Safety: " \n"}
+		}, "no safety rules"},
 		{"model that would be read as a flag", func(s *RunSpec) { s.Model = "--settings=/tmp/x" }, "model"},
 		{"model with a space", func(s *RunSpec) { s.Model = "sonnet --bare" }, "model"},
 		{"no model, which would run the account default", func(s *RunSpec) { s.Model = "" }, "model"},
@@ -208,21 +214,21 @@ func TestABrokersLoginIsRefusedBesideASessionsLoginOrHoldingWhiteSpace(t *testin
 	}
 }
 
-// A protocol of 64 KiB is taken and one byte more refused, and so is one
-// that is not UTF-8.
+// The Builder's instructions are taken at 64 KiB and refused at one byte more,
+// and so are ones that are not UTF-8.
 func TestAProtocolIsTakenToItsCapInUTF8(t *testing.T) {
 	s := validSpec(t)
-	s.Protocol = strings.Repeat("x", 65536)
+	s.Instructions = strings.Repeat("x", 65536)
 	if err := s.Validate(); err != nil {
-		t.Errorf("a protocol of 65536 bytes: %v", err)
+		t.Errorf("Builder's instructions of 65536 bytes: %v", err)
 	}
-	s.Protocol += "x"
-	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "the builder protocol is 65537 bytes, over the 65536 it may be") {
-		t.Errorf("a protocol of 65537 bytes: %v", err)
+	s.Instructions += "x"
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "Builder's instructions are 65537 bytes") || !strings.Contains(err.Error(), "over the 65536 they may be") {
+		t.Errorf("Builder's instructions of 65537 bytes: %v", err)
 	}
-	s.Protocol = "You are the Builder \xff\xfe of this repository.\n"
+	s.Instructions = "You are the Builder \xff\xfe of this repository.\n"
 	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "not plain text") {
-		t.Errorf("a protocol that is not UTF-8: %v", err)
+		t.Errorf("Builder's instructions that are not UTF-8: %v", err)
 	}
 }
 

@@ -547,6 +547,19 @@ type RunRecord struct {
 	TicketVersion int    `json:"ticket_version,omitempty"`
 	StudioCommit  string `json:"studio_commit,omitempty"`
 	InputsDigest  string `json:"inputs_digest,omitempty"`
+	// RulesCommit is the studio's commit the project's rules the session was
+	// given were read at: the one the run's machine kept as last synced, and
+	// for a shadow its real run's, so that a shadow started after a sync can
+	// still be given what its real run was. A shadow whose real run's record
+	// names none has the one its own machine kept, as a run of its own time
+	// would. It may differ from StudioCommit,
+	// which is where the studio stood. A gate judged again copies it from the
+	// run it continues. Descriptive but for that: no view, export, or skew
+	// works anything out from it, though a row of `saasy records export` shows
+	// it as it shows every field. Absent where the machine kept no commit, on a
+	// record that stands in place of a run that started no session, and on one
+	// an older saasy wrote.
+	RulesCommit string `json:"rules_commit,omitempty"`
 	// ScanListDigest and ScanListCount are the studio's exact list the run
 	// read for its gate's leak scan, at its claim, a shadow at its start, a
 	// gate judged again at its own start and never copied: its fingerprint
@@ -580,8 +593,10 @@ type RunRecord struct {
 	SessionEnd  string `json:"session_end,omitempty"`
 	LastMessage string `json:"last_message,omitempty"`
 	// CharterCommit is the commit of the project's charter the run read its
-	// Builder and its rules from. A record written before the charter existed
-	// has none.
+	// Builder from, and which of saasy's default rules are turned off; but a
+	// shadow's default rules are by the charter's commit its real run's record
+	// names, wherever that record names a RulesCommit. A record written before
+	// the charter existed has none.
 	CharterCommit string     `json:"charter_commit,omitempty"`
 	StartedAt     time.Time  `json:"started_at"`
 	EndedAt       *time.Time `json:"ended_at,omitempty"`
@@ -1481,7 +1496,7 @@ func (r *RunRecord) Validate() error {
 	if r.Failure != nil && (r.Failure.Stage == "" || strings.TrimSpace(r.Failure.Reason) == "") {
 		return fmt.Errorf("run %s: a failure has a stage and a reason", r.RunID)
 	}
-	for _, c := range []struct{ name, id string }{{"merged_commit", r.MergedCommit}, {"merged_head", r.MergedHead}, {"studio_commit", r.StudioCommit}, {"studio_commit_end", r.StudioCommitEnd}} {
+	for _, c := range []struct{ name, id string }{{"merged_commit", r.MergedCommit}, {"merged_head", r.MergedHead}, {"studio_commit", r.StudioCommit}, {"rules_commit", r.RulesCommit}, {"studio_commit_end", r.StudioCommitEnd}} {
 		if c.id != "" && !commitRe.MatchString(c.id) {
 			return fmt.Errorf("run %s: %s %q is not a commit's ID", r.RunID, c.name, c.id)
 		}

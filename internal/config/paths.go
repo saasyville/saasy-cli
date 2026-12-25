@@ -116,12 +116,13 @@ func (p Paths) StudioSkills(project string) string {
 // binary for this session (templates.WriteSkills); nothing under the config
 // root is read for them. A folder that does not exist holds no skills.
 func (p Paths) SkillDirs(builtin, project, role string) []string {
-	return []string{
-		filepath.Join(builtin, role),
-		filepath.Join(builtin, SkillsShared),
-		filepath.Join(p.StudioSkills(project), role),
-		filepath.Join(p.StudioSkills(project), SkillsShared),
-	}
+	return append([]string{filepath.Join(builtin, role), filepath.Join(builtin, SkillsShared)}, p.StudioSkillDirs(project, role)...)
+}
+
+// StudioSkillDirs are the folders of SkillDirs that hold the project's own
+// skills.
+func (p Paths) StudioSkillDirs(project, role string) []string {
+	return []string{filepath.Join(p.StudioSkills(project), role), filepath.Join(p.StudioSkills(project), SkillsShared)}
 }
 
 // WorkspaceSkillsDir is where, inside a workspace, the Architect's skills

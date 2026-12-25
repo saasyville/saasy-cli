@@ -227,12 +227,12 @@ func TestARoundIsHandedTheBasesInstructionFilesAndNotItsBranchs(t *testing.T) {
 	// the round's fetch of the base branch, before the round has read it.
 	s.merged("AGENTS.md", "The merged rules.\n")
 	moved := false
-	s.session.instructed = func(runner.RunSpec) (string, []string, error) {
+	s.session.instructed = func(spec runner.RunSpec) (runner.RunSpec, error) {
 		if !moved {
 			moved = true
 			s.merged("AGENTS.md", "A later merge's rules.\n")
 		}
-		return "", nil, nil
+		return spec, nil
 	}
 	var cloned string
 	s.session.work = func(spec runner.RunSpec) {

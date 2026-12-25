@@ -20,7 +20,7 @@ import (
 const TemplatesDir = "templates/"
 
 // overridableNames says in a message which files that folder may hold.
-const overridableNames = "protocol.md.tmpl, ticket.md.tmpl, spec.md.tmpl, risk-levels.md, hooks.json.tmpl, budgets.toml, and presets/<name>.toml"
+const overridableNames = "instructions/builder.md.tmpl, ticket.md.tmpl, spec.md.tmpl, risk-levels.md, hooks.json.tmpl, budgets.toml, and presets/<name>.toml"
 
 // ArchitectDir is the folder of a charter that holds what the Architect's
 // session is given: its instructions, and one folder per vendor saasy knows
@@ -108,8 +108,9 @@ func checkOverrides(where place, c *Contents, files map[string][]byte) (template
 	// The Architect's files, rendered for this machine and held to the floor
 	// (workspace.go): a charter whose settings would leave the charter open
 	// to the session is not read. The project's own rules are no part of it:
-	// they are the studio's, and an open that asked for them would stop a run,
-	// or the sync that mends them.
+	// they are the studio's, and an open that asked for them would stop every
+	// command that opens a charter, the sync that mends them among them. A run
+	// asks for them itself (BuilderRules).
 	rendered, wrong := renderWorkspace(where, c.TicketPrefix, c.Architect, c.Rules, files)
 	problems = append(problems, wrong...)
 	return set, problems, rendered.unexamined
@@ -126,7 +127,7 @@ type place struct {
 	// settings render with.
 	grants []config.Grant
 	// studio is the project's studio on this machine, whose rules in force a
-	// workspace is written with (projectRules).
+	// workspace is written with and a Builder's run is given (projectRules).
 	studio vcs.Repo
 }
 
@@ -185,9 +186,9 @@ func checkOverride(set templates.Set, name string, raw []byte, data []templates.
 		return errors.New("it is not UTF-8 text")
 	}
 	switch name {
-	case templates.ProtocolFile:
+	case templates.BuilderFile:
 		for _, d := range data {
-			out, err := templates.Protocol(set, d)
+			out, err := templates.BuilderInstructions(set, d)
 			if err != nil {
 				return err
 			}

@@ -516,7 +516,7 @@ func (s *server) shadowEnded(c *child, runID, last string, killed bool) {
 		s.log.Info("shadow refused before it started, another run being on its repository or its account being signed in; nothing is held, and its shadow is owed again once that has ended", append(attrs, "reason", last)...)
 		return
 	case runID == "":
-		s.log.Warn("shadow refused before it started; its shadow is held until the ticket's version changes, the charter moves, or the daemon restarts, and the ticket is untouched", append(attrs, "reason", last)...)
+		s.log.Warn("shadow refused before it started; its shadow is held until the ticket's version changes, the charter moves, a sync of the studio changes the commit its rules are read at, or the daemon restarts, and the ticket is untouched", append(attrs, "reason", last)...)
 		s.hold(c.key(), c.Version)
 		return
 	}

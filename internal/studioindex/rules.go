@@ -20,8 +20,8 @@ import (
 // list at its top level one rule, and which roles each is written for in a
 // TOML file beside it, one [[rule]] table for each. readRules is the one
 // reader of the two, whether they come from the studio's folder, for the
-// sync's check, or from a commit of it, for the writing of a workspace, so
-// that what was checked is what is written.
+// sync's check, or from a commit of it, for a workspace and for each Builder's
+// run, so that what was checked is what each is given.
 
 const (
 	rulesFile = config.StudioRulesFile
@@ -411,17 +411,19 @@ func (e *UnknownRulesError) Unwrap() error { return e.Cause }
 // machine that keeps no commit it synced the studio at.
 var errNoSyncedCommit = errors.New("the studio's last commit holds some, in " + config.StudioRulesDir + "/, and this machine keeps no commit it last synced the studio at")
 
-// RulesInForce reads the project's rules in force on this machine: those of
-// the commit SyncedRef keeps in repo, the studio's held repository. The
-// studio's folder, what a fetch brings, and HEAD, which a refused sync's pull
-// may have moved, put no rule in force. So where no commit is kept, a studio
-// with no commit yet, or whose last commit holds no rules' folder, has no
-// rules, and any other is an error. Every error is an UnknownRulesError.
-func RulesInForce(ctx context.Context, repo vcs.Repo) ([]Rule, error) {
-	unknown := func(syncMends bool, cause error) ([]Rule, error) {
-		return nil, &UnknownRulesError{Cause: cause, SyncMends: syncMends}
+// RulesInForce reads the project's rules in force on this machine, and the
+// commit they are of: the one SyncedRef keeps in repo, the studio's held
+// repository. The two come of one reading of the ref, so that a sync that
+// moves it meanwhile cannot part them. The studio's folder, what a fetch
+// brings, and HEAD, which a refused sync's pull may have moved, put no rule in
+// force. So where no commit is kept, which gives commit "", a studio with no
+// commit yet, or whose last commit holds no rules' folder, has no rules, and
+// any other is an error. Every error is an UnknownRulesError.
+func RulesInForce(ctx context.Context, repo vcs.Repo) (rules []Rule, commit string, err error) {
+	unknown := func(syncMends bool, cause error) ([]Rule, string, error) {
+		return nil, "", &UnknownRulesError{Cause: cause, SyncMends: syncMends}
 	}
-	commit, err := repo.KeptCommit(ctx, SyncedRef)
+	commit, err = repo.KeptCommit(ctx, SyncedRef)
 	if err != nil {
 		return unknown(false, fmt.Errorf("could not find the commit this machine last synced the studio at: %w", err))
 	}
@@ -430,14 +432,14 @@ func RulesInForce(ctx context.Context, repo vcs.Repo) ([]Rule, error) {
 		if err != nil {
 			return unknown(true, fmt.Errorf("could not read those at %s, the commit this machine last synced the studio at: %w", commit, err))
 		}
-		return rules, nil
+		return rules, commit, nil
 	}
 	head, err := repo.Head(ctx)
 	if err != nil {
 		return unknown(false, fmt.Errorf("could not find the studio's last commit: %w", err))
 	}
 	if head == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	folder, err := repo.FolderAt(ctx, head, config.StudioRulesDir)
 	if err != nil {
@@ -446,7 +448,7 @@ func RulesInForce(ctx context.Context, repo vcs.Repo) ([]Rule, error) {
 	if folder != nil {
 		return unknown(true, errNoSyncedCommit)
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
 // RulesAsChecked is RulesAt for a commit a sync is about to put in force,
@@ -494,9 +496,20 @@ func RulesAt(ctx context.Context, repo vcs.Repo, commit string) ([]Rule, error) 
 	}
 	rules, found := readRules(texts[rulesFile], texts[rolesFile])
 	if problems := inLines(found); len(problems) > 0 {
-		return nil, fmt.Errorf("the rules break their form in %d place(s), the first %s", len(problems), problems[0])
+		return nil, &BrokenRulesError{Places: len(problems), First: problems[0]}
 	}
 	return rules, nil
+}
+
+// BrokenRulesError is that the rules a commit holds break their form, in
+// Places places, First the first of them.
+type BrokenRulesError struct {
+	Places int
+	First  Problem
+}
+
+func (e *BrokenRulesError) Error() string {
+	return fmt.Sprintf("the rules break their form in %d place(s), the first %s", e.Places, e.First)
 }
 
 // RuleChange is one change of the project's rules between two commits: the

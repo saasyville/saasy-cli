@@ -781,13 +781,14 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	// spends nothing; so are its level, tier,
 	// below_tier, and tags, the level and the statements its Builder reported,
 	// and what the session started from, its ticket's version, the studio's
-	// commit, and the Inputs' digest. The studio's list its gate is handed is
+	// commit, the commit of the project's rules, and the Inputs' digest. The
+	// studio's list its gate is handed is
 	// its own, read at its start.
 	rec := &ticket.RunRecord{
 		RunID: runID, Ticket: t.ID, RunEntry: first.RunEntry, ModelRan: first.ModelRan, Swapped: first.Swapped, Attempt: first.Attempt,
 		Unattended: d.Unattended, CharterCommit: ch.Commit, StartedAt: now(), Limits: &limits,
 		Sources: &files.sources, Versions: versions, Account: first.Account, Server: first.Server,
-		TicketVersion: first.TicketVersion, StudioCommit: first.StudioCommit, InputsDigest: first.InputsDigest,
+		TicketVersion: first.TicketVersion, StudioCommit: first.StudioCommit, RulesCommit: first.RulesCommit, InputsDigest: first.InputsDigest,
 		BuilderPart: ticket.BuilderPart{
 			Builder: t.To, Continues: first.RunID, Rule: rule.record(),
 			Branch: prev.Branch, BaseCommit: prev.BaseCommit, VerifiedCommit: prev.VerifiedCommit,

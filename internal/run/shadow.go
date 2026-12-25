@@ -32,8 +32,8 @@ import (
 // and takes nothing of the ticket: no claim, no status move, no comment, no
 // pull request, and no look at the one-real-run rule, since it runs beside the
 // real run by design. The ticket's first real run (ticket.ShadowedRun), which
-// every run of its shadow names, gives it its base, its level, and its tags,
-// whatever later real runs the ticket has, and its first run its limits,
+// every run of its shadow names, gives it its base, its level, its tags, and
+// its rules, whatever later real runs the ticket has, and its first run its limits,
 // every later run taking the ticket's as they stand (ShadowLimits); the
 // ticket is gated by that run's tier, so its own entry need only take work,
 // and no below_tier is written. It runs as a real run does, counted on the
@@ -211,6 +211,21 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 	if err != nil {
 		return holdOwed(from, err)
 	}
+	// The rules its first real run was given, in every run of it: the two are
+	// compared, so a sync of the studio or a change of the charter's [rules]
+	// since reaches neither. A real run whose record names no commit of the
+	// rules leaves nothing to go back to, and the shadow is given what a run
+	// starting now is.
+	var rules charter.BuilderRules
+	fixed := shadowed.RulesCommit != ""
+	if !fixed {
+		rules, err = ch.BuilderRules(ctx)
+	} else if rules, err = ch.BuilderRulesAt(ctx, shadowed.CharterCommit, shadowed.RulesCommit); err != nil {
+		err = fmt.Errorf("the rules its real run %s was given, which a shadow is given too, are not to be had here: %w", shadowed.RunID, err)
+	}
+	if err != nil {
+		return holdOwed(from, err)
+	}
 	host, hostRepo, err := d.Host(builder.Remote, hosts, d.Secrets)
 	if err != nil {
 		return holdOwed(from, fmt.Errorf("builder %s: %w", name, err))
@@ -374,22 +389,12 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 	if err := writeSkills(builtin, files.ticket); err != nil {
 		return refused(fmt.Errorf("writing the run's built-in skills: %w", err))
 	}
-	instructed := runner.RunSpec{
-		Protocol: files.protocol, Clone: repo.Clone, RunDir: runDir, Cache: cache,
-		Preset: files.preset, Protected: protected, OutsideTests: builder.OutsideTestPaths, BridgeToken: token, LoginDir: d.loginDir(builder),
+	instructed, err := d.instructed(runner.RunSpec{
+		RunID: runID, Instructions: files.instructions, Rules: given(rules), Clone: repo.Clone, RunDir: runDir, Cache: cache,
+		Preset: files.preset, Protected: protected, OutsideTests: builder.OutsideTestPaths, ContractPaths: builder.ContractPaths, BridgeToken: token, LoginDir: d.loginDir(builder),
 		SkillDirs: d.Paths.SkillDirs(builtin, d.Project, config.RoleBuilder), Apple: apple,
-	}
-	for _, path := range []*string{&instructed.Clone, &instructed.RunDir, &instructed.Cache} {
-		if *path, err = policy.Canonical(*path); err != nil {
-			return refused(err)
-		}
-	}
-	if launcher, ok := d.Launcher.(runner.Instructor); ok {
-		if instructed.SkillList, instructed.RunWrites, err = launcher.Instructed(instructed); err != nil {
-			return refused(err)
-		}
-	}
-	if err := runner.CheckInstructions(instructed, instructed.SkillList); err != nil {
+	}, files, fixed)
+	if err != nil {
 		return refused(err)
 	}
 	if err := os.MkdirAll(cache, 0o755); err != nil {
@@ -439,7 +444,7 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		Level: shadowed.Level, Tier: place.Entry.Tier, Tags: shadowed.Tags, Status: ticket.StatusInProgress,
 		Unattended: d.Unattended, CharterCommit: ch.Commit, StartedAt: now(), Limits: &limits,
 		Sources: &files.sources, Versions: versions, Account: account, Server: server,
-		TicketVersion: version, StudioCommit: studioAt, InputsDigest: inputs,
+		TicketVersion: version, StudioCommit: studioAt, RulesCommit: rules.Commit, InputsDigest: inputs,
 		BuilderPart: ticket.BuilderPart{Builder: name, ShadowOf: shadowed.RunID, Rule: rule.record(), Branch: br.Name, BaseCommit: br.Base, ContinuedCommit: from,
 			AppleBuildTools: apple.Openings(), Gate: []ticket.GateResult{}},
 	}
@@ -503,14 +508,14 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		RunID: runID, Ticket: t.ID,
 		Root: d.Paths.Root, RunDir: runDir, Clone: repo.Clone, Cache: cache,
 		DenyRead: d.Config.DenyRead, Credentials: d.Config.Credentials(d.Paths),
-		Prompt: Prompt(t, rows, places), Protocol: files.protocol, RepoFiles: repoFiles,
+		Prompt: Prompt(t, rows, places), Instructions: instructed.Instructions, Rules: instructed.Rules, Shortens: instructed.Shortens, RepoFiles: repoFiles,
 		Preset: files.preset, ReadOnly: readOnly, Hooks: files.hooks, Budgets: files.budgets,
 		SkillDirs: instructed.SkillDirs, SkillList: instructed.SkillList,
 		Model: model, Effort: effort,
 		AuthorName: AuthorName(name), AuthorEmail: AuthorEmail(name),
 		BridgeToken: token, LoginToken: d.Secrets.Login, LoginVar: d.Secrets.LoginVar, LoginDir: d.loginDir(builder), Account: builder.Account,
 		BrokerKey: d.Secrets.BrokerKey, BrokerTokens: d.brokerTokens, Limits: runner.LimitsFrom(limits), Protected: protected,
-		OutsideTests: builder.OutsideTestPaths, Apple: apple,
+		OutsideTests: builder.OutsideTestPaths, ContractPaths: instructed.ContractPaths, Apple: apple,
 	}
 	broker := bridge.New(bridge.Run{Project: d.Project, Builder: name, Ticket: t.ID, RunID: runID, Token: token, Living: livingRow(rows)}, folders, svc)
 	broker.Caps, broker.Shadow, broker.SeenBefore = bridge.CapsFrom(limits), true, shadowed.StartedAt

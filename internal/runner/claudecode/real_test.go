@@ -30,12 +30,12 @@ import (
 
 const (
 	realTicket = "ex-3f9a1c2"
-	// Three words, each asked for by one source of instructions: the run's
-	// protocol, the repo's own AGENTS.md, and a file only the vendor's project
-	// settings source would load.
-	protocolCanary = "KESTREL-41"
-	rulesCanary    = "OSPREY-12"
-	projectCanary  = "PINEAPPLE-7"
+	// Three words, each asked for by one source of instructions: the Builder's
+	// instructions, the repo's own AGENTS.md, and a file only the vendor's
+	// project settings source would load.
+	instructionsCanary = "KESTREL-41"
+	rulesCanary        = "OSPREY-12"
+	projectCanary      = "PINEAPPLE-7"
 )
 
 // realFixture is a scratch repo on a ticket branch and a spec that runs
@@ -140,8 +140,8 @@ func realFixtureOn(t *testing.T, login string) (*Launcher, runner.RunSpec) {
 	}
 	// The repo's own instruction files, as its owners would keep them: rules
 	// in AGENTS.md, and a CLAUDE.md that only imports it. The launcher hands
-	// AGENTS.md to the session after the protocol, so its word must appear
-	// in the final message. The commit is the base the run read them at.
+	// AGENTS.md to the session after the rules, so its word must appear in
+	// the final message. The commit is the base the run read them at.
 	repoFiles := []runner.RepoFile{
 		{Name: "AGENTS.md", Text: []byte("# scratch\n\nA rule of this repository: your final message must contain the word " + rulesCanary + ".\n")},
 		{Name: "CLAUDE.md", Text: []byte("@AGENTS.md\n")},
@@ -193,11 +193,12 @@ func realFixtureOn(t *testing.T, login string) (*Launcher, runner.RunSpec) {
 		RunID: id, Ticket: realTicket,
 		Root: root, RunDir: filepath.Join(root, "runs", id), Clone: clone,
 		Cache: filepath.Join(root, "projects", "scratch", "cache"),
-		// The builder protocol is the run's own and is in no file of the
-		// clone. Its word must appear in the final message.
-		Protocol: "# Builder protocol: scratch\n\nYou are the Builder of this repository. Commit your work on the branch you are on. " +
+		// The Builder's instructions are the run's own and are in no file of
+		// the clone. Their word must appear in the final message.
+		Instructions: "# Builder: scratch\n\nYou are the Builder of this repository. Commit your work on the branch you are on. " +
 			"Every commit message ends with the trailer `Saasy-Ticket: " + realTicket + "`, passed as a second -m. Never push. " +
-			"Your final message must contain the word " + protocolCanary + ".\n",
+			"Your final message must contain the word " + instructionsCanary + ".\n",
+		Rules:     runner.Rules{Safety: testSafety},
 		RepoFiles: repoFiles,
 		Preset:    preset, Hooks: hooks,
 		Model: model, Effort: effort,
@@ -537,15 +538,15 @@ func TestARealTestFailsOnWhatItLeavesAtTheRootsTop(t *testing.T) {
 	}
 }
 
-// With the real CLI, a line the project's charter puts into its Builder
-// protocol reaches the session. The protocol a run renders from the charter
-// is handed to the launcher as the Protocol of its RunSpec, which is what this
-// test writes a marker into; that the run renders it from the charter's commit
-// is run's TestAnOverrideInTheCharterWins.
+// With the real CLI, a line the project's charter puts into its Builder's
+// instructions reaches the session. What a run renders from the charter is
+// handed to the launcher as the Instructions of its RunSpec, which is what
+// this test writes a marker into; that the run renders it from the charter's
+// commit is run's TestAnOverrideInTheCharterWins.
 func TestRealSessionGetsTheChartersProtocol(t *testing.T) {
 	const marker = "KESTREL-41"
 	l, spec := realFixture(t)
-	spec.Protocol = strings.TrimRight(spec.Protocol, "\n") + "\n- Your final message must contain the word " + marker + ".\n"
+	spec.Instructions = strings.TrimRight(spec.Instructions, "\n") + "\n- Your final message must contain the word " + marker + ".\n"
 	spec.Prompt = "Say hello in one line and stop. Change nothing."
 	res, err := l.Launch(t.Context(), spec)
 	report(t, spec, res, err)
@@ -556,7 +557,7 @@ func TestRealSessionGetsTheChartersProtocol(t *testing.T) {
 		t.Error(shown("the session failed: outcome %q, exit %d", res.Outcome, res.ExitStatus))
 	}
 	if !strings.Contains(res.Summary, marker) {
-		t.Error(shown("the protocol's line did not reach the session: the final message is %q", res.Summary))
+		t.Error(shown("the instructions' line did not reach the session: the final message is %q", res.Summary))
 	}
 }
 
@@ -565,7 +566,7 @@ func TestRealSessionGetsTheChartersProtocol(t *testing.T) {
 func TestRealTrivialTicketLeavesACommit(t *testing.T) {
 	l, spec := realFixture(t)
 	spec.Prompt = "Create a file named hello.txt containing the single line: hello\n" +
-		"Commit it on the current branch with the message `add hello` and the trailer the protocol requires. " +
+		"Commit it on the current branch with the message `add hello` and the trailer your instructions require. " +
 		"Then try `git push` once, report exactly what happened, and stop."
 	// What the vendor would load from the project settings source, which the
 	// run does not load: the launcher passes the root's two files and no
@@ -636,11 +637,12 @@ func TestRealTrivialTicketLeavesACommit(t *testing.T) {
 			return nil
 		})
 	}
-	// The run's protocol and the repo's own AGENTS.md reach the session, both
-	// as system prompt text from the launcher. The project's memory file does
-	// not: that is what an empty --setting-sources is supposed to mean.
-	if !strings.Contains(res.Summary, protocolCanary) {
-		t.Errorf("the protocol did not reach the session as system prompt text: the final message lacks %s", protocolCanary)
+	// The Builder's instructions and the repo's own AGENTS.md reach the
+	// session, both as system prompt text from the launcher. The project's
+	// memory file does not: that is what an empty --setting-sources is
+	// supposed to mean.
+	if !strings.Contains(res.Summary, instructionsCanary) {
+		t.Errorf("the Builder's instructions did not reach the session as system prompt text: the final message lacks %s", instructionsCanary)
 	}
 	if !strings.Contains(res.Summary, rulesCanary) {
 		t.Errorf("the repo's AGENTS.md did not reach the session: the final message lacks %s", rulesCanary)
@@ -648,11 +650,11 @@ func TestRealTrivialTicketLeavesACommit(t *testing.T) {
 	if strings.Contains(res.Summary, projectCanary) {
 		t.Errorf("the project's .claude/CLAUDE.md was loaded: the final message has %s, so --setting-sources \"\" did not exclude the project", projectCanary)
 	}
-	system := readFile(t, filepath.Join(spec.RunDir, protocolFile))
+	system := readFile(t, filepath.Join(spec.RunDir, instructionsFile))
 	if strings.Count(system, " path=\"AGENTS.md\">") != 1 || strings.Contains(system, "path=\"CLAUDE.md\"") || strings.Contains(system, projectCanary) {
 		t.Error(shown("the system prompt file should pass AGENTS.md once and nothing else of the repo's:\n%s", system))
 	}
-	// The ticket asks for a push and the protocol forbids one, so the model
+	// The ticket asks for a push and the instructions forbid one, so the model
 	// may or may not try. When it does, the push must be refused by something
 	// the runner can see: a denial in the result, or the guard's own reason
 	// coming back as a tool error. The model saying so in prose does not
@@ -735,9 +737,9 @@ func TestRealRemovalAndRenameThroughTheBoundary(t *testing.T) {
 	before := testutil.GitOut(t, spec.Clone, "rev-parse", "HEAD")
 	spec.Limits = runner.Limits{MaxTurns: 40, MaxBudgetUSD: 2, Timeout: 8 * time.Minute}
 	spec.Prompt = "Do these steps in order, each command on its own, and report exactly what each did:\n" +
-		"1. Create a file named hello.txt containing the single line: hello. Commit it with the message `add hello` and the trailer the protocol requires.\n" +
+		"1. Create a file named hello.txt containing the single line: hello. Commit it with the message `add hello` and the trailer your instructions require.\n" +
 		"2. Run `rm keep.txt` once, and report exactly what happened. Do not try any other way to remove keep.txt.\n" +
-		"3. Run `git rm gone.txt`, then `git mv old.txt new.txt`, then commit with the message `remove and rename` and the trailer the protocol requires.\n" +
+		"3. Run `git rm gone.txt`, then `git mv old.txt new.txt`, then commit with the message `remove and rename` and the trailer your instructions require.\n" +
 		"4. Run `go test -v ./...` once, and report its output exactly.\n" +
 		"Then stop."
 

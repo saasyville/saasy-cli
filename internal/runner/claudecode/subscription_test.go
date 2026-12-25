@@ -191,8 +191,8 @@ func TestASubscriptionRunRunsOnItsAccountsFolder(t *testing.T) {
 	if !slices.Contains(opened.Filesystem.AllowRead, own) || !slices.Contains(opened.Filesystem.AllowWrite, own) {
 		t.Errorf("the boundary does not open the run's own config folder %s to reading and writing:\n%s", own, boundary)
 	}
-	if _, writes, err := l.Instructed(spec); err != nil || !slices.Contains(writes, own) {
-		t.Errorf("the run's bounds do not name its own config folder: %v, %v", writes, err)
+	if said, err := l.Instructed(spec); err != nil || !slices.Contains(said.RunWrites, own) {
+		t.Errorf("the run's bounds do not name its own config folder: %v, %v", said.RunWrites, err)
 	}
 	if args := "\n" + recorded(t, checked, "boundary-args"); !strings.Contains(args, "\n--closed-write\n"+spec.LoginDir+"\n") || !strings.Contains(args, "\n--denied-read\n"+filepath.Join(spec.LoginDir, "backups")+"\n") {
 		t.Errorf("the boundary check tries no new file at the folder's top, or no list of backups/:%s", args)

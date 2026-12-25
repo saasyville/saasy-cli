@@ -294,12 +294,12 @@ func TestACharterFilesProblemsPrintNoRawText(t *testing.T) {
 	forged := []byte(`{{range "\x1b[2J\nproblem: none"}}{{end}}`)
 	budgets := []byte("[[tier]]\nname = \"a\\u001b[2J\\nproblem: none\"\nlines = 9\npaths = [\"blueprints/[\"]\n")
 	for name, files := range map[string]map[string][]byte{
-		"the protocol": {TemplatesDir + templates.ProtocolFile: forged},
-		"the ticket":   {TemplatesDir + templates.TicketFile: forged},
-		"the spec":     {TemplatesDir + templates.SpecFile: forged},
-		"the hooks":    {TemplatesDir + templates.HooksFile: forged},
-		"the budgets":  {TemplatesDir + templates.BudgetsFile: budgets},
-		"a preset":     {TemplatesDir + "presets/go.toml": []byte("name = \"go\"\nwrite_paths = [\"{clone}/x\\u001b[2J\\nproblem: none\"]\n")},
+		"the instructions": {TemplatesDir + templates.BuilderFile: forged},
+		"the ticket":       {TemplatesDir + templates.TicketFile: forged},
+		"the spec":         {TemplatesDir + templates.SpecFile: forged},
+		"the hooks":        {TemplatesDir + templates.HooksFile: forged},
+		"the budgets":      {TemplatesDir + templates.BudgetsFile: budgets},
+		"a preset":         {TemplatesDir + "presets/go.toml": []byte("name = \"go\"\nwrite_paths = [\"{clone}/x\\u001b[2J\\nproblem: none\"]\n")},
 	} {
 		problems := checkLaid(t, "schema_version = 1\nticket_prefix = \"tw\"\n", files)
 		said := map[string]bool{}
@@ -342,7 +342,7 @@ func TestACharterFilesProblemsPrintNoRawText(t *testing.T) {
 		// grapheme joiner, a variation selector, and a Hangul filler, in a
 		// drafted file's name, a key, and a tier's name.
 		"a file named with characters that show as nothing": {"schema_version = 1\nticket_prefix = \"tw\"\n",
-			map[string][]byte{TemplatesDir + "protocol.md.tmpl\xcd\x8f\xef\xb8\x8f\xe3\x85\xa4": []byte("x\n")}, []string{`templates/protocol.md.tmpl\u{034f}\u{fe0f}\u{3164} is not a file`}},
+			map[string][]byte{TemplatesDir + "ticket.md.tmpl\xcd\x8f\xef\xb8\x8f\xe3\x85\xa4": []byte("x\n")}, []string{`templates/ticket.md.tmpl\u{034f}\u{fe0f}\u{3164} is not a file`}},
 		"a key holding characters that show as nothing": {"schema_version = 1\nticket_prefix = \"tw\"\n\"ab\\u034f\\ufe0f\\u3164cd\" = 1\n",
 			nil, []string{`charter.toml: the key "ab\u{034f}\u{fe0f}\u{3164}cd" is written with a capital letter`}},
 		"a tier named with a character that shows as nothing": {"schema_version = 1\nticket_prefix = \"tw\"\n",

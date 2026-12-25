@@ -110,7 +110,12 @@ covers the ticket's own problems, a paused builder, another run
 of the same builder, a real run of another builder on its repository (its
 ticket claimed, in progress, or verifying), the repository's checkout moved
 by another run on this machine past the wait for it, a base branch that
-cannot be fetched, and dependencies that cannot be prefetched. After the claim a run
+cannot be fetched, dependencies that cannot be prefetched, and instructions
+of the session's past the size they may be. It covers the project's own rules
+too, where those in force on this machine are not known: the studio's last
+commit holds some and this machine keeps no commit it synced the studio at,
+those of the commit it keeps cannot be read, or saasy refuses the studio's git
+folder; the refusal says which, and what mends it. After the claim a run
 ends in_review; blocked, when its session ended on the work's own account
 with its commits pushed; back at the status its claim took the ticket from,
 for a round whose session the vendor or an interrupt cut short with nothing
@@ -202,10 +207,14 @@ limits, and a later run on its own branch shadow/<builder>/<ticket> where its
 last run left that at origin, else from that base again, under the ticket's
 limits as they stand; through the same gate, its bridge's filings kept in its
 record and none on the board; its branch is pushed before its gate, as a
-real run's is, every push expecting the branch's last pushed commit. It
-claims nothing, opens no pull request, and moves nothing of the ticket; its
-record, attempt shadow, ends done, failed, or blocked, and is judged and
-continued as a real run's is, counted on the shadow's own records
+real run's is, every push expecting the branch's last pushed commit. Its
+session is given the rules its first real run was, saasy's default ones as the
+charter had them then and the project's at the studio's commit that run's
+record names, whatever has been synced since; where the record names none, it
+is given those a run starting now is. It claims nothing, opens no pull
+request, and moves nothing of the ticket; its record, attempt shadow, ends
+done, failed, or blocked, and is judged and continued as a real run's is,
+counted on the shadow's own records
 (` + "`saasy ticket continue-shadow`" + ` continues one that waits); one owed and refused
 before it started, past the shadow's own refusals (its ticket's preflight,
 its Builder paused or without its place or model, an older pinned Codex), for
@@ -270,11 +279,13 @@ its ticket again once the repository frees.`,
 				return err
 			}
 			// The charter, brought up to date with its origin and read once:
-			// the run's Builder, its rules, and the names its session may
-			// address are all this one commit's. A charter that
-			// could not be fetched, has diverged, holds uncommitted changes,
-			// or holds a commit origin lacks refuses the run here, before
-			// anything is looked up or claimed.
+			// the run's Builder, which of saasy's default rules are turned
+			// off, and the names its session may address are all this one
+			// commit's, but that a shadow's default rules are by its real
+			// run's. The project's own rules are the studio's, which the run
+			// reads apart. A charter that could not be fetched, has diverged,
+			// holds uncommitted changes, or holds a commit origin lacks
+			// refuses the run here, before anything is looked up or claimed.
 			ch, err := charter.At(p, name, proj).OpenForRun(cmd.Context())
 			if err != nil {
 				return err

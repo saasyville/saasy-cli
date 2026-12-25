@@ -15,6 +15,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/markdown"
+	"github.com/saasyville/saasy-cli/internal/templates"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
@@ -41,7 +42,9 @@ func (m *machine) printed(asJSON bool, args ...string) string {
 // longer than Codex reads. The workspace's AGENTS.md is the charter's file,
 // every byte of it, then the default rules that are left, then the safety
 // rules. None of it is a problem to status, and an apply that turns another
-// rule off and shortens the file says and writes the new state.
+// rule off and shortens the file says and writes the new state. A Builders'
+// own rule that off names is told with the others, since it turns that rule off
+// for every run, and one the charter's file holds is told nowhere.
 func TestTheCommandsLeaveOutTheDefaultRulesACharterTurnsOffOrHolds(t *testing.T) {
 	rule := "- **Our decisions** (`saasy-decisions`). We write them our own way.\n"
 	own := "# Town\n\n" + rule + "\n" + strings.Repeat("A line of the project's own words.\n", 1000)
@@ -64,7 +67,7 @@ func TestTheCommandsLeaveOutTheDefaultRulesACharterTurnsOffOrHolds(t *testing.T)
 		for _, item := range markdown.Parse([]byte(after)).TaggedItems() {
 			got = append(got, item.Code)
 		}
-		left := slices.DeleteFunc(defaultRuleIDs(t), func(id string) bool { return slices.Contains(without, id) })
+		left := slices.DeleteFunc(defaultRulesFor(t, templates.RoleArchitect), func(id string) bool { return slices.Contains(without, id) })
 		if !slices.Equal(got, slices.Concat(left, safety)) {
 			t.Errorf("%s: the rules after the instructions are %q, want %q and the safety rules", name, got, left)
 		}
@@ -138,14 +141,14 @@ func TestTheCommandsLeaveOutTheDefaultRulesACharterTurnsOffOrHolds(t *testing.T)
 	}
 
 	// An apply of a charter that turns another rule off and is short again.
-	short := "# Town\n\n" + rule
+	short := "# Town\n\n" + rule + "- **Ours** (`saasy-the-codes-way`). A Builders' rule, held here.\n"
 	m.draft(ArchitectInstructions, short)
-	m.draft(File, strings.Replace(readFile(t, m.c.Dir+"/"+File), `"saasy-lessons", "saasy-tracks", "saasy-steps", "saasy-gotchas"`, `"saasy-one-home"`, 1))
+	m.draft(File, strings.Replace(readFile(t, m.c.Dir+"/"+File), `"saasy-lessons", "saasy-tracks", "saasy-steps", "saasy-gotchas"`, `"saasy-the-codes-way", "saasy-one-home"`, 1))
 	res, err, shown := m.apply("yes\n", true)
 	if err != nil || res.Workspace == nil {
 		t.Fatalf("apply: %+v, %v\n%s", res, err, shown)
 	}
-	if got := res.Workspace.DefaultRules; !reflect.DeepEqual(got, DefaultRules{Off: []string{"saasy-one-home"}, Held: []string{"saasy-decisions"}, Old: []OldRule{}}) || res.Workspace.SizeWarning != "" {
+	if got := res.Workspace.DefaultRules; !reflect.DeepEqual(got, DefaultRules{Off: []string{"saasy-one-home", "saasy-the-codes-way"}, Held: []string{"saasy-decisions"}, Old: []OldRule{}}) || res.Workspace.SizeWarning != "" {
 		t.Errorf("apply says %+v, %q", got, res.Workspace.SizeWarning)
 	}
 	file("apply", m, short, "saasy-one-home", "saasy-decisions")

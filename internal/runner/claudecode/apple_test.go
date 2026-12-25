@@ -78,7 +78,7 @@ func TestALaunchWithAppleBuildToolsOpensTheirFoldersAndFoundationsHome(t *testin
 			t.Errorf("the boundary check is not handed %q:\n%s", want, args)
 		}
 	}
-	bounds := readFile(t, filepath.Join(spec.RunDir, "protocol.md"))
+	bounds := readFile(t, filepath.Join(spec.RunDir, "instructions.md"))
 	for _, want := range []string{
 		"; and, for Apple's build tools, in the run directory at `" + home + "` as well, Foundation's home, which `CFFIXED_USER_HOME` names,",
 		"and in the user's temp folder, at `" + filepath.Join(apple.Temp, "TemporaryDirectory.**") + "`",

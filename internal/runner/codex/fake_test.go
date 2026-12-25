@@ -399,12 +399,15 @@ func (b *fakeBroker) Stop() broker.Totals {
 }
 
 const (
-	testRun      = "5c0de5c0-1d2e-4f3a-8b4c-5d6e7f8a9b0c"
-	testTicket   = "ex-1234abc"
-	testKey      = "sk-proj-the-accounts-key-never-in-the-run"
-	testBridge   = "run-bridge-token-0123456789abcdef"
-	testClaude   = "sk-ant-oat01-not-a-real-token"
-	testProtocol = "# api\n\nThe builder protocol, for Codex.\n"
+	testRun          = "5c0de5c0-1d2e-4f3a-8b4c-5d6e7f8a9b0c"
+	testTicket       = "ex-1234abc"
+	testKey          = "sk-proj-the-accounts-key-never-in-the-run"
+	testBridge       = "run-bridge-token-0123456789abcdef"
+	testClaude       = "sk-ant-oat01-not-a-real-token"
+	testInstructions = "# api\n\nThe Builder's instructions, for Codex.\n"
+	testDefaults     = "## Default rules\n\n- **B** (`saasy-b`). Do it.\n"
+	testProject      = "## This project's rules\n\n- **P** (`own-p`). Do that.\n"
+	testSafety       = "## Safety rules\n\n- **S** (`saasy-s`). Keep it.\n"
 )
 
 // fixture is a launch on a scratch root and clone, the go preset, one skill
@@ -461,12 +464,13 @@ func fixture(t *testing.T) (*Launcher, runner.RunSpec, string, *fakeBroker) {
 	}
 	spec := runner.RunSpec{
 		RunID: testRun, Ticket: testTicket, Root: root, RunDir: filepath.Join(root, "runs", testRun), Clone: clone,
-		Cache: filepath.Join(root, "projects", "town", "cache"), Prompt: "Work the ticket.\n", Protocol: testProtocol,
+		Cache: filepath.Join(root, "projects", "town", "cache"), Prompt: "Work the ticket.\n",
+		Instructions: testInstructions, Rules: runner.Rules{Default: testDefaults, Project: testProject, Safety: testSafety},
 		Preset: preset, Budgets: []byte("[[tier]]\nname = \"t\"\nlines = 9\npaths = [\"**/*.md\"]\n"), SkillDirs: []string{skills},
 		Model: "gpt-6-astra", Effort: "max", AuthorName: "Mayor", AuthorEmail: "mayor@example.invalid",
 		BridgeToken: testBridge, LoginToken: testClaude, Account: "keyed", BrokerKey: testKey, Limits: runner.DefaultLimits,
 	}
-	if spec.SkillList, _, err = l.Instructed(spec); err != nil {
+	if spec, err = l.Instructed(spec); err != nil {
 		t.Fatal(err)
 	}
 	return l, spec, record, fb

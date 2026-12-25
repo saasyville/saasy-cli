@@ -3,8 +3,8 @@
 This folder is kept by saasy, the tool that runs this repository's Builder: an AI agent that works tickets here and opens pull requests. It is the only place in the repository that saasy writes.
 
 - `blueprints/` is the Builder's knowledge of this repository: what exists and why, its decisions and its traps. Start at `blueprints/index.md`. The Builder keeps it current as part of its tickets, so a change to it arrives in the same pull request as the code it describes.
-- The Builder's own instructions are not in this repository. saasy passes them to each session when it starts, from a template on the machine that runs the Builder.
-- The root `AGENTS.md` and `CLAUDE.md`, where the repository has them, are yours. saasy never creates or edits them, and hands them to the Builder as your rules for this repository. How the repository is built and tested is the root `AGENTS.md`'s section on testing, which the Builder changes only in a pull request, to keep its commands true.
+- The Builder's own instructions are not in this repository. saasy passes them to each session when it starts: they come from saasy itself, or from the project's charter where it has its own.
+- The root `AGENTS.md` and `CLAUDE.md`, where the repository has them, are yours. saasy never creates or edits them, and hands them to the Builder as your conventions for this repository; where one disagrees with a rule of saasy's or of the project's, the rule wins. How the repository is built and tested is the root `AGENTS.md`'s section on testing, which the Builder changes only in a pull request, to keep its commands true.
 
 ## The settings saasy reads
 

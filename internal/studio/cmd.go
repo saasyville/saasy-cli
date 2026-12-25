@@ -66,9 +66,10 @@ and say in %s who is given each, any of %s:
   roles = ["architect"]
 
 What is indented under an item goes with it, and what you write between the
-lists, a heading or a note, is given to nobody. Of the roles, only the
-architect is given its rules so far. Editing or fetching a rule changes
-nothing for anyone: this machine goes by the rules as its latest sync past
+lists, a heading or a note, is given to nobody. The architect is given its
+rules in the workspace, and a builder its own in each run's instructions; the
+inspector is given none so far. Editing or fetching a rule changes nothing
+for anyone: this machine goes by the rules as its latest sync past
 the checks committed them, even if origin did not take the push, or, before
 its first, as `+"`saasy project add`"+` cloned them. The report therefore lists what
 the sync changed: the rules that are new, gone, or in other words, and those
@@ -692,9 +693,9 @@ func mendSynced(err error, s studioindex.Synced, dir string) string {
 // syncedFolders are the folders on the path of each folder the sync reads
 // from a commit: from the last synced one (decisionIDs, trackIDs,
 // syncedSpecs), and the rules' folder, which it reads from the commit it has
-// just made too, as every write of the workspace does later. They are the
-// studio's top, "" here, and each folder down to the decisions', to the
-// tracks', to the specs', and to the rules'.
+// just made too, as every write of the workspace and each Builder's run do
+// later. They are the studio's top, "" here, and each folder down to the
+// decisions', to the tracks', to the specs', and to the rules'.
 func syncedFolders() []string {
 	folders := []string{""}
 	for _, read := range []string{config.StudioDecisionsDir, config.StudioTracksDir, specsDir, config.StudioRulesDir} {

@@ -17,10 +17,11 @@ import (
 
 // TestASessionAnswersFromTheScaffoldAndProtocolAlone drops a real headless
 // session into a scaffolded repo with no conversation and asks it three
-// questions from the files and the protocol alone: what a new session reads
-// must be enough to start work. The protocol is passed at launch, as a run
-// passes it: the repo does not hold it. It spends real tokens, so it runs only
-// with SAASY_WALK_TEST=1 and a `claude` binary on the PATH.
+// questions from the files and the Builder's instructions alone: what a new
+// session reads must be enough to start work. The instructions are passed at
+// launch, as a run passes them: the repo does not hold them. It spends real
+// tokens, so it runs only with SAASY_WALK_TEST=1 and a `claude` binary on the
+// PATH.
 func TestASessionAnswersFromTheScaffoldAndProtocolAlone(t *testing.T) {
 	if os.Getenv("SAASY_WALK_TEST") != "1" {
 		t.Skip("set SAASY_WALK_TEST=1 to run the walk test (spends tokens)")
@@ -39,19 +40,19 @@ func TestASessionAnswersFromTheScaffoldAndProtocolAlone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "TICKET.md"), []byte(ticketText), 0o644); err != nil {
 		t.Fatal(testutil.Shown("%v", err))
 	}
-	protocol, err := Protocol(Set{}, data)
+	instructions, err := BuilderInstructions(Set{}, data)
 	if err != nil {
 		t.Fatal(testutil.Shown("%v", err))
 	}
-	protocolPath := filepath.Join(t.TempDir(), "protocol.md")
-	if err := os.WriteFile(protocolPath, []byte(protocol), 0o600); err != nil {
+	instructionsPath := filepath.Join(t.TempDir(), "instructions.md")
+	if err := os.WriteFile(instructionsPath, []byte(instructions), 0o600); err != nil {
 		t.Fatal(testutil.Shown("%v", err))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	prompt := "You have just been started in this repository with a ticket in TICKET.md. From the files alone, answer in three lines, nothing else: 1) your role in one phrase, 2) the ticket id you are working, 3) the exact command you would run first."
-	cmd := exec.CommandContext(ctx, "claude", "-p", prompt, "--permission-mode", "dontAsk", "--output-format", "json", "--max-turns", "6", "--append-system-prompt-file", protocolPath)
+	cmd := exec.CommandContext(ctx, "claude", "-p", prompt, "--permission-mode", "dontAsk", "--output-format", "json", "--max-turns", "6", "--append-system-prompt-file", instructionsPath)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {

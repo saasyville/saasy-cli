@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://saasyville.dev/schema/run.v7.schema.json",
   "title": "saasy run record, version 7",
-  "description": "One run in a project's records repo: version 6's shape, with a shadow's continuation. A version 6 record is read as version 7 with nothing changed but its number. A shadow's record after its ticket's first names the shadow run it continues (shadow_continues), and a shadow's record whose end waited may hold how it was continued and the answer given (continuation), so that a shadow is continued as a real run is with nothing of it on the ticket; a shadow's record keeps the words its Builder declared its outcome with (declared_words), one written in place of a run that started nothing says why (held), and a failed one says where its run was sent back (sent_back) and where origin refused its push under its lease (lease_refused).",
+  "description": "One run in a project's records repo: version 6's shape, with a shadow's continuation. A version 6 record is read as version 7 with nothing changed but its number. A shadow's record after its ticket's first names the shadow run it continues (shadow_continues), and a shadow's record whose end waited may hold how it was continued and the answer given (continuation), so that a shadow is continued as a real run is with nothing of it on the ticket; a shadow's record keeps the words its Builder declared its outcome with (declared_words), one written in place of a run that started nothing says why (held), and a failed one says where its run was sent back (sent_back) and where origin refused its push under its lease (lease_refused). A run's record names the studio's commit its rules were read at (rules_commit).",
   "type": "object",
   "additionalProperties": false,
   "required": ["run_id", "schema_version", "project", "entry", "ticket", "attempt", "started_at", "cost_usd", "turns", "machine", "builder"],
@@ -22,6 +22,11 @@
     "ticket_version": { "$ref": "run.v6.schema.json#/properties/ticket_version" },
     "studio_commit": { "$ref": "run.v6.schema.json#/properties/studio_commit" },
     "inputs_digest": { "$ref": "run.v6.schema.json#/properties/inputs_digest" },
+    "rules_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+      "description": "The studio's commit the project's rules the session was given were read at: the one the run's machine kept as last synced, or for a shadow the one its real run's record names, and where that record names none, the one the shadow's own machine kept. Descriptive, but for the shadow that reads its real run's. Absent where the machine kept no such commit, on a record written in place of a run that started no session, and on one written by an older saasy. Added in place to version 7, with no new version: no record held it before."
+    },
     "scan_list_digest": { "$ref": "run.v6.schema.json#/properties/scan_list_digest" },
     "scan_list_count": { "$ref": "run.v6.schema.json#/properties/scan_list_count" },
     "imported": { "$ref": "run.v6.schema.json#/properties/imported" },

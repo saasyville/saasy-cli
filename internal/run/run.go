@@ -25,6 +25,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/scan"
+	"github.com/saasyville/saasy-cli/internal/skill"
 	"github.com/saasyville/saasy-cli/internal/studioindex"
 	"github.com/saasyville/saasy-cli/internal/templates"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -407,6 +408,14 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	if len(files.fromCharter) > 0 {
 		d.say("this run takes from the project's charter, and not from saasy: %s", strings.Join(files.fromCharter, ", "))
 	}
+	// The rules the session is given, read this once: the count against the
+	// cap, the record, and the launch all go by this reading, so that a sync of
+	// the studio while the run is set up parts none of them. A run whose
+	// project's rules are not known is refused here, before anything of it.
+	rules, err := ch.BuilderRules(ctx)
+	if err != nil {
+		return res, fmt.Errorf("ticket %s was not claimed: %w", t.ID, err)
+	}
 	for _, dir := range d.Paths.Retired() {
 		warn("%s", config.RetiredNotice(dir))
 	}
@@ -695,31 +704,17 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	if err := writeSkills(builtin, files.ticket); err != nil {
 		return refuse(fmt.Errorf("writing the run's built-in skills: %w", err))
 	}
-	// saasy's own parts of the session's instructions, the protocol, the
-	// skills' list, and the run's bounds, held to their cap before the claim:
-	// past it the run is refused, never cut.
-	// The list and the run directory's writable paths are the launcher's,
-	// written for its harness (runner.Instructor), and the list is carried to
-	// the launch, which passes it; the repository's own files are never
-	// counted.
-	instructed := runner.RunSpec{
-		Protocol: files.protocol, Clone: repo.Clone, RunDir: runDir, Cache: cache,
-		Preset: files.preset, Protected: protected, OutsideTests: builder.OutsideTestPaths, BridgeToken: token, LoginDir: d.loginDir(builder),
+	// The session's instructions but for the repository's own files: the
+	// Builder's instructions, the skills' list, the rules, and the run's bounds,
+	// held to their cap before the claim: past it the run is refused, never cut.
+	// The skills' list as the launcher writes it is carried to the launch, which
+	// passes it.
+	instructed, err := d.instructed(runner.RunSpec{
+		RunID: runID, Instructions: files.instructions, Rules: given(rules), Clone: repo.Clone, RunDir: runDir, Cache: cache,
+		Preset: files.preset, Protected: protected, OutsideTests: builder.OutsideTestPaths, ContractPaths: builder.ContractPaths, BridgeToken: token, LoginDir: d.loginDir(builder),
 		SkillDirs: d.Paths.SkillDirs(builtin, d.Project, config.RoleBuilder), Apple: apple,
-	}
-	// The paths as the launch writes them into the bounds, with every link
-	// resolved (policy.Canonical), so the two checks count the same bytes.
-	for _, path := range []*string{&instructed.Clone, &instructed.RunDir, &instructed.Cache} {
-		if *path, err = policy.Canonical(*path); err != nil {
-			return refuse(err)
-		}
-	}
-	if launcher, ok := d.Launcher.(runner.Instructor); ok {
-		if instructed.SkillList, instructed.RunWrites, err = launcher.Instructed(instructed); err != nil {
-			return refuse(err)
-		}
-	}
-	if err := runner.CheckInstructions(instructed, instructed.SkillList); err != nil {
+	}, files, false)
+	if err != nil {
 		return refuse(err)
 	}
 	if err := os.MkdirAll(cache, 0o755); err != nil {
@@ -806,7 +801,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		RunID: runID, Ticket: t.ID, RunEntry: runEntry, Attempt: attemptOf(svc, t.ID, round != nil),
 		Unattended: d.Unattended, CharterCommit: ch.Commit, StartedAt: now(), Limits: &limits,
 		Sources: &files.sources, Versions: versions, Account: account, Server: server,
-		TicketVersion: t.Version, StudioCommit: studioAt, InputsDigest: inputs,
+		TicketVersion: t.Version, StudioCommit: studioAt, RulesCommit: rules.Commit, InputsDigest: inputs,
 		BuilderPart: ticket.BuilderPart{Builder: t.To, Rule: rule.record(), Branch: br.Name, BaseCommit: br.Base, AppleBuildTools: apple.Openings(), Gate: []ticket.GateResult{}},
 	}
 	tiered.onto(rec)
@@ -925,7 +920,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		RunID: runID, Ticket: t.ID,
 		Root: d.Paths.Root, RunDir: runDir, Clone: repo.Clone, Cache: cache,
 		DenyRead: d.Config.DenyRead, Credentials: d.Config.Credentials(d.Paths),
-		Prompt: Prompt(t, rows, places), Protocol: files.protocol, RepoFiles: repoFiles,
+		Prompt: Prompt(t, rows, places), Instructions: instructed.Instructions, Rules: instructed.Rules, Shortens: instructed.Shortens, RepoFiles: repoFiles,
 		Preset: files.preset, ReadOnly: readOnly, Hooks: files.hooks, Budgets: files.budgets,
 		SkillDirs: instructed.SkillDirs, SkillList: instructed.SkillList,
 		Model: model, Effort: effort,
@@ -933,7 +928,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		BridgeToken: token, LoginToken: d.Secrets.Login, LoginVar: d.Secrets.LoginVar, LoginDir: d.loginDir(builder), Account: builder.Account,
 		BrokerKey: d.Secrets.BrokerKey, BrokerTokens: d.brokerTokens,
 		Limits:    runner.LimitsFrom(limits),
-		Protected: protected, OutsideTests: builder.OutsideTestPaths, Apple: apple,
+		Protected: protected, OutsideTests: builder.OutsideTestPaths, ContractPaths: instructed.ContractPaths, Apple: apple,
 	}
 	broker := bridge.New(bridge.Run{Project: d.Project, Builder: t.To, Ticket: t.ID, RunID: runID, Token: token, Living: livingRow(rows)}, folders, svc)
 	broker.Caps = bridge.CapsFrom(limits)
@@ -3222,10 +3217,12 @@ func (a *attempt) ending(stage, reason string, e endAs) (Result, error) {
 
 // runFiles are the templates a run is shaped by.
 type runFiles struct {
-	preset   policy.Preset
-	hooks    []byte
-	protocol string
-	levels   []byte
+	preset policy.Preset
+	hooks  []byte
+	// instructions is the Builder's instructions, rendered for the Builder:
+	// the rules a run is given are none of them, and are read apart.
+	instructions string
+	levels       []byte
 	// ticket is the project's ticket template, rendered for the Builder,
 	// which the run puts into the ticket skill; budgets the size
 	// budgets its hook reads from the run directory.
@@ -3237,8 +3234,34 @@ type runFiles struct {
 	fromCharter []string
 }
 
-// loadFiles reads the Builder's preset, the hooks, the protocol, and the
-// risk levels, each from the project's charter when it overrides it and
+// given is a run's rules as its instructions take them.
+func given(r charter.BuilderRules) runner.Rules {
+	return runner.Rules{Default: r.Default, Project: r.Project, Safety: r.Safety}
+}
+
+// instructed is spec, all that a real run or a shadow knows of its
+// instructions before its claim, with what its launcher adds to them
+// (runner.Instructor): the launch writes them from the same, so they are held
+// to their cap here, and a run past it is refused. files are the run's files,
+// and fixed is whether its rules are a past run's, which no change made now
+// shortens; the refusal offers what the project can shorten by both.
+func (d *Driver) instructed(spec runner.RunSpec, files runFiles, fixed bool) (runner.RunSpec, error) {
+	if launcher, ok := d.Launcher.(runner.Instructor); ok {
+		var err error
+		if spec, err = launcher.Instructed(spec); err != nil {
+			return spec, err
+		}
+	}
+	own, err := skill.Load(d.Paths.StudioSkillDirs(d.Project, config.RoleBuilder))
+	if err != nil {
+		return spec, err
+	}
+	spec.Shortens = runner.Shortens{Instructions: slices.Contains(files.fromCharter, templates.BuilderFile), Skills: len(own) > 0, Rules: !fixed}
+	return spec, runner.CheckInstructions(spec, spec.SkillList)
+}
+
+// loadFiles reads the Builder's preset, the hooks, the Builder's instructions,
+// and the risk levels, each from the project's charter when it overrides it and
 // from the binary otherwise, and says for the record which it was. set are
 // the charter's templates, of the commit the run opened.
 func (d *Driver) loadFiles(set templates.Set, ticketPrefix, name string, b config.Builder, repoName string, limits config.Limits) (runFiles, error) {
@@ -3268,10 +3291,10 @@ func (d *Driver) loadFiles(set templates.Set, ticketPrefix, name string, b confi
 		Project: d.Project, TicketPrefix: ticketPrefix, Repo: repoName,
 		Builder: templates.Builder{Name: name, Kind: b.Kind, Remote: b.Remote, Harness: b.Harness, Policy: b.Policy, MaxDiffLines: limits.MaxDiffLines},
 	}
-	if f.protocol, err = templates.Protocol(set, data); err != nil {
+	if f.instructions, err = templates.BuilderInstructions(set, data); err != nil {
 		return f, renderError(err)
 	}
-	if f.sources.ProtocolFrom, err = from(templates.ProtocolFile); err != nil {
+	if f.sources.ProtocolFrom, err = from(templates.BuilderFile); err != nil {
 		return f, err
 	}
 	if f.levels, _, err = templates.Read(set, riskLevelsFile); err != nil {

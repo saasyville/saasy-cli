@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -82,11 +84,23 @@ func TestARunSaysInOneLineEachFileItTakesFromTheCharter(t *testing.T) {
 
 	s := newScratch(t, nil)
 	s.charterCommit(map[string]string{
-		"templates/protocol.md.tmpl": "# The project's own protocol for {{.Builder.Name}}\n",
-		"templates/risk-levels.md":   "# Levels\n\nEverything is level 3 here.\n",
+		"templates/instructions/builder.md.tmpl": "# The project's own instructions for {{.Builder.Name}}\n",
+		"templates/risk-levels.md":               "# Levels\n\nEverything is level 3 here.\n",
 	}, "overrides")
-	if got, want := said(s), "this run takes from the project's charter, and not from saasy: presets/plain.toml, protocol.md.tmpl, risk-levels.md"; len(got) != 1 || got[0] != want {
-		t.Errorf("a run taking three files from the charter said %q, want one line %q", got, want)
+	got := said(s)
+	if len(got) != 1 {
+		t.Fatalf("a run taking three files from the charter said %q, want one line", got)
+	}
+	testutil.SaysEach(t, "the line", got[0], "the project's charter")
+	// Each file it took, and no other, in the order it read them.
+	var named []string
+	for _, word := range strings.Fields(got[0]) {
+		if word = strings.TrimRight(word, ",."); strings.Contains(word, ".") {
+			named = append(named, word)
+		}
+	}
+	if want := []string{"presets/plain.toml", "instructions/builder.md.tmpl", "risk-levels.md"}; !slices.Equal(named, want) {
+		t.Errorf("the line names %q, want %q: %s", named, want, got[0])
 	}
 
 	s = newScratch(t, nil)
@@ -96,7 +110,7 @@ func TestARunSaysInOneLineEachFileItTakesFromTheCharter(t *testing.T) {
 	}
 }
 
-// A Builder's kind changes its protocol's text and the roster entry its table
+// A Builder's kind changes its instructions' text and the roster entry its table
 // names, and nothing else: two Builders alike but for their kind, a code one
 // and a contracts one, each with its own entry at one tier, are claimed,
 // gated, and recorded alike. Their records, their tickets' comments and
@@ -105,10 +119,11 @@ func TestARunSaysInOneLineEachFileItTakesFromTheCharter(t *testing.T) {
 func TestABuildersKindChangesItsProtocolAndItsEntryAlone(t *testing.T) {
 	t.Parallel()
 	type ran struct {
-		status, protocol string
-		entry            ticket.RunEntry
-		record           map[string]any
-		said             []string
+		status, instructions string
+		rules                runner.Rules
+		entry                ticket.RunEntry
+		record               map[string]any
+		said                 []string
 	}
 	runAs := func(kind string) ran {
 		s := newScratch(t, nil)
@@ -157,7 +172,7 @@ func TestABuildersKindChangesItsProtocolAndItsEntryAlone(t *testing.T) {
 		for i := range said {
 			said[i] = named.Replace(said[i])
 		}
-		return ran{status: res.Status, protocol: s.session.spec.Protocol, entry: rec.RunEntry, record: record, said: said}
+		return ran{status: res.Status, instructions: s.session.spec.Instructions, rules: s.session.spec.Rules, entry: rec.RunEntry, record: record, said: said}
 	}
 	code, contracts := runAs(config.KindCode), runAs(config.KindContracts)
 	if code.status != ticket.StatusInReview || contracts.status != ticket.StatusInReview {
@@ -166,8 +181,11 @@ func TestABuildersKindChangesItsProtocolAndItsEntryAlone(t *testing.T) {
 	if want := (ticket.RunEntry{Role: config.RoleBuilder, Kind: config.KindContracts, Harness: code.entry.Harness, Model: code.entry.Model, Effort: code.entry.Effort}); code.entry.Kind != config.KindCode || contracts.entry != want {
 		t.Errorf("the entries: %+v and %+v", code.entry, contracts.entry)
 	}
-	if strings.Contains(code.protocol, "## Contracts Builder") || !strings.Contains(contracts.protocol, "## Contracts Builder") {
-		t.Errorf("the protocol does not follow the kind:\n%s\n----\n%s", code.protocol, contracts.protocol)
+	if strings.Contains(code.instructions, "## Contracts Builder") || !strings.Contains(contracts.instructions, "## Contracts Builder") {
+		t.Errorf("the instructions do not follow the kind:\n%s\n----\n%s", code.instructions, contracts.instructions)
+	}
+	if code.rules != contracts.rules || code.rules.Safety == "" {
+		t.Errorf("the rules follow the kind:\n%+v\n----\n%+v", code.rules, contracts.rules)
 	}
 	if !reflect.DeepEqual(code.record, contracts.record) {
 		a, _ := json.MarshalIndent(code.record, "", "  ")

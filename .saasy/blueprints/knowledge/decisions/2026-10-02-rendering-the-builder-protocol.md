@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # How the Builder's protocol is rendered into a run's instructions, capped, and kept apart from the repository's files
 
-*Status: intact.*
+*Status: revised: points 1 to 5, the text's name, the parts and their order, and what the cap counts, the rules among them; by `2026-12-24-a-runs-rules-in-the-code`.*
 
 **Decision:**
 

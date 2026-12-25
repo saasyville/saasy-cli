@@ -6,14 +6,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
 // risk-levels.md and the saasy-risk-levels skill are what the binary
 // carries, lists, prints, and writes for a run, the review levels' old
 // names gone; the template holds the risk levels' table, its three columns
 // and five rows, and the five finding severities each with its meaning; and
-// the protocol asks for ticket_level beside the summary and for the diff's
-// estimate and needed limit at a cannot-complete. The old name's override
+// the Builder's instructions ask for ticket_level beside the summary and for
+// the diff's estimate and needed limit at a cannot-complete. The old name's override
 // is charter's test of this name, the tool bridge's, and the record and the
 // body run's.
 func TestThePullRequestIsRatedByTheRiskLevels(t *testing.T) {
@@ -70,16 +72,16 @@ func TestThePullRequestIsRatedByTheRiskLevels(t *testing.T) {
 		t.Error("the old skill is written for a run")
 	}
 
-	protocol, err := Protocol(Set{}, sample())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"the risk level of each changed file per `risk-levels.md`", "report your pull request's level, the highest of your files', with `ticket_level`", "Estimate a large ticket's diff before your first edit", "with both numbers, `diff_estimate` and `diff_limit_needed`"} {
-		if !strings.Contains(protocol, want) {
-			t.Errorf("the protocol lacks %q", want)
-		}
-	}
-	if strings.Contains(protocol, "review level") {
-		t.Error("the protocol still names the review levels")
+	// The Inspector's first check takes a criterion no test can show, by what
+	// the summary points to, which is what the instructions ask for there.
+	testutil.SaysEach(t, "the Inspector's line on the acceptance criteria", lineWith(section(shown.Text, "The Inspector's checklist"), "Every acceptance criterion"),
+		"a test that fails without the change", "where no test can show it", "what the summary points to")
+	text := instructionsFor(t, HarnessClaudeCode, "code")
+	testutil.SaysEach(t, "the step on the summary", lineWith(section(text, "Each session"), "`ticket_level`"),
+		"the risk level of each changed file", "by the risk levels in your prompt", "your pull request's level", "the highest of your files'", "with `ticket_level`")
+	testutil.SaysEach(t, "the line on the diff's limit", lineWith(section(text, "Tickets"), "`diff_estimate`"),
+		"Estimate a large ticket's diff", "before your first edit", "declare `cannot-complete`", "with both numbers", "`diff_estimate`", "`diff_limit_needed`")
+	if strings.Contains(text, "review level") {
+		t.Error("the instructions still name the review levels")
 	}
 }

@@ -48,13 +48,13 @@ func runCommand(t *testing.T, args ...string) (string, error) {
 func TestShowPrintsTheEmbeddedText(t *testing.T) {
 	root := testutil.TempHome(t)
 	p := config.Paths{Root: root}
-	if err := os.MkdirAll(p.Templates(), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(p.Templates(), "instructions"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(p.Templates(), "protocol.md.tmpl"), []byte("LOCAL rules\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(p.Templates(), "instructions", "builder.md.tmpl"), []byte("LOCAL ways\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"protocol.md.tmpl", "skills/shared/saasy-ticket/SKILL.md", "presets/go.toml"} {
+	for _, name := range []string{"instructions/builder.md.tmpl", "skills/shared/saasy-ticket/SKILL.md", "presets/go.toml"} {
 		want := carried(t, name)
 		got, err := runCommand(t, "templates", "show", name)
 		if err != nil {
@@ -69,7 +69,7 @@ func TestShowPrintsTheEmbeddedText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(got, "\ncharter ") || !strings.Contains(got, "embedded  protocol.md.tmpl") {
+	if strings.Contains(got, "\ncharter ") || !strings.Contains(got, "embedded  instructions/builder.md.tmpl") || strings.Contains(got, "protocol") {
 		t.Errorf("list printed %q", got)
 	}
 }
@@ -83,7 +83,7 @@ func TestShowRefusesWhatIsNotATemplate(t *testing.T) {
 	if err := config.Write(secret, config.Default()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runCommand(t, "templates", "show", "protocol.md.tmpl", "--project", "nowhere"); err == nil || !strings.Contains(err.Error(), "not registered") {
+	if _, err := runCommand(t, "templates", "show", "instructions/builder.md.tmpl", "--project", "nowhere"); err == nil || !strings.Contains(err.Error(), "not registered") {
 		t.Errorf("show --project of an unregistered project: %v", err)
 	}
 	if err := os.WriteFile(secret, []byte("token = \"hunter2\"\n"), 0o600); err != nil {
@@ -91,7 +91,9 @@ func TestShowRefusesWhatIsNotATemplate(t *testing.T) {
 	}
 	for _, name := range []string{
 		"nope.md",
-		"tree/protocol.md.tmpl",
+		"tree/instructions/builder.md.tmpl",
+		// The Builder's instructions' old name.
+		"protocol.md.tmpl",
 		"../config.toml",
 		"skills/../../config.toml",
 		secret,

@@ -140,7 +140,10 @@ func TestTheRunsCodexFolderHoldsWhatTheLaunchNeeds(t *testing.T) {
 	spec.RunWrites, spec.RunClosed = runWrites(spec.RunDir, true), nil
 	files, dirs := closedIn(home)
 	spec.RunClosed = append(files, dirs...)
-	if !strings.HasPrefix(agents, strings.TrimSpace(testProtocol)+spec.SkillList) || !strings.HasSuffix(agents, runner.Bounds(spec)+"\n") || !strings.Contains(agents, "`"+home+"/AGENTS.override.md`") {
+	// Whole and in the order either harness has: the Builder's instructions, the
+	// skills, the default rules, the project's, and, with no file of the
+	// repository's between them here, the safety rules and the bounds.
+	if whole := strings.TrimSpace(testInstructions) + spec.SkillList + "\n" + testDefaults + "\n" + testProject + "\n" + strings.TrimSpace(testSafety) + runner.Bounds(spec) + "\n"; agents != whole || !strings.Contains(agents, "`"+home+"/AGENTS.override.md`") {
 		t.Errorf("AGENTS.md is not the run's instructions whole:\n%s", agents)
 	}
 	var auth map[string]any
@@ -707,11 +710,11 @@ func TestACodexSessionWritesTheBridgesCallsFolderAlone(t *testing.T) {
 	if err := json.Unmarshal([]byte(read(filepath.Join(spec.RunDir, sandboxFile))), &settings); err != nil {
 		t.Fatal(err)
 	}
-	_, instructed, err := l.Instructed(spec)
+	said, err := l.Instructed(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for from, writes := range map[string][]string{"the sandbox settings": settings.Filesystem["allowWrite"], "the instructions' bounds": instructed, "runWrites": runWrites(spec.RunDir, true)} {
+	for from, writes := range map[string][]string{"the sandbox settings": settings.Filesystem["allowWrite"], "the instructions' bounds": said.RunWrites, "runWrites": runWrites(spec.RunDir, true)} {
 		if !slices.ContainsFunc(writes, func(w string) bool { return within(w, calls) }) {
 			t.Errorf("%s do not open the calls folder %s to writing: %v", from, calls, writes)
 		}
@@ -798,7 +801,7 @@ func TestASpecThatFailsItsCheckLeavesNoRunDirectory(t *testing.T) {
 // Codex folder.
 func TestOwnPartsPastTheCapRefuseACodexLaunchBeforeCodexStarts(t *testing.T) {
 	l, spec, record, fb := fixture(t)
-	spec.Protocol = strings.Repeat("p", 65536-64) + "\n"
+	spec.Instructions = strings.Repeat("p", 65536-64) + "\n"
 	if _, err := l.Launch(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "over the 65536 they may be") {
 		t.Fatalf("want the launch refused, got %v", err)
 	}
@@ -807,6 +810,53 @@ func TestOwnPartsPastTheCapRefuseACodexLaunchBeforeCodexStarts(t *testing.T) {
 	}
 	if started(t, record, fb) {
 		t.Error("the refused launch started the broker, Codex, or the boundary check")
+	}
+}
+
+// What the launcher says of a run before its claim is what its launch writes,
+// to the byte, the closed names of the run's Codex folder among it and every
+// folder the bounds name given through a link: the longest instructions the
+// check takes are launched, in an AGENTS.md of InstructionsMax bytes, and one
+// byte more is refused by the check. The Claude launcher's half is
+// claudecode's test of this name.
+func TestTheCheckBeforeTheClaimCountsWhatTheLaunchWrites(t *testing.T) {
+	l, spec, _, _ := fixture(t)
+	for _, dir := range []*string{&spec.Clone, &spec.Cache, &spec.RunDir} {
+		if err := os.MkdirAll(filepath.Dir(*dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(t.TempDir(), "l")
+		if err := os.Symlink(filepath.Dir(*dir), link); err != nil {
+			t.Fatal(err)
+		}
+		*dir = filepath.Join(link, filepath.Base(*dir))
+	}
+	checked, err := l.Instructed(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checked.RunClosed) == 0 {
+		t.Error("the launcher says none of the names it closes in the run's Codex folder")
+	}
+	text, err := runner.Instructions(checked, checked.SkillList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := strings.TrimRight(spec.Instructions, "\n") + strings.Repeat("p", runner.InstructionsMax-len(text))
+	checked.Instructions = full + "p"
+	if err := runner.CheckInstructions(checked, checked.SkillList); err == nil {
+		t.Error("the check before the claim takes a byte past the most the instructions may be")
+	}
+	checked.Instructions = full
+	if err := runner.CheckInstructions(checked, checked.SkillList); err != nil {
+		t.Fatalf("the check before the claim refuses instructions of the most bytes they may be: %v", err)
+	}
+	spec.Instructions = full
+	if _, err := l.Launch(t.Context(), spec); err != nil {
+		t.Fatalf("a run the check took does not launch: %v", err)
+	}
+	if got := read(filepath.Join(spec.RunDir, homeName, agentsFile)); len(got) != runner.InstructionsMax {
+		t.Errorf("the check counted %d bytes and the launch wrote %d", runner.InstructionsMax, len(got))
 	}
 }
 
