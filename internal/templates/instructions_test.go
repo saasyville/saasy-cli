@@ -75,6 +75,7 @@ func TestTheInstructionsVersionIsReadStrictlyAndEachVersionsTextIsKept(t *testin
 // version is made.
 var keptDigests = map[int]string{
 	1: "054f91d0d40bf5950098161aefcd1558f8d9c07c99116313720267d3e73d88d3",
+	2: "7493f0ad44df946bb7a6ff4b2fe854e2084a315acfa756839ecbfd949f8a87f2",
 }
 
 // The text kept of a version below the newest is the bytes it was when that
@@ -99,6 +100,30 @@ func TestAnOlderVersionsKeptTextNeverChanges(t *testing.T) {
 			t.Errorf("version %d is below the newest now, and no digest is held of its kept text, which has %s", v, got)
 		case got != want:
 			t.Errorf("version %d's kept text has the digest %s, want %s: put its words back as they were", v, got, want)
+		}
+	}
+}
+
+func TestTheSessionStartsWithTheProjectHandoffThenItsActiveTracks(t *testing.T) {
+	layout := sampleLayout()
+	layout.Handoff = "next.md"
+	raw, err := Instructions("town", layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, start, found := strings.Cut(string(raw), "## Starting a session\n\n")
+	if !found {
+		t.Fatal("no instructions for starting a session")
+	}
+	first, _, _ := strings.Cut(start, "\n")
+	rest := first
+	for _, fact := range []string{"Make the studio check first", "saasy-check-the-studio", "Then read `studio/next.md`",
+		"handoff of each track it says is being worked on", "project has no such file yet", "handoff of the track you are working on",
+		"where there is one", "write the project's when you next write a handoff", "(`saasy-one-handoff`)",
+		"Then read `studio/blueprints/index.md`", "the board, `studio/tracks/plan.md`"} {
+		_, rest, found = strings.Cut(rest, fact)
+		if !found {
+			t.Fatalf("missing or out of order %q in %q", fact, first)
 		}
 	}
 }
@@ -132,7 +157,7 @@ func TestTheBuiltInInstructionsTakeTheProjectsNameAndTheLayoutAlone(t *testing.T
 	}
 	// A charter's text under the built-in's name, or a rules file's, is never
 	// taken: none is a template a project may override.
-	for _, name := range []string{InstructionsFile, SafetyFile, DefaultRulesFile, RolesFile, InstructionsVersionFile, KeptInstructionsDir + "1.md", KeptInstructionsDir + "2.md"} {
+	for _, name := range []string{InstructionsFile, SafetyFile, DefaultRulesFile, RolesFile, InstructionsVersionFile, KeptInstructionsDir + "1.md", KeptInstructionsDir + "2.md", KeptInstructionsDir + "3.md"} {
 		if Overridable(name) {
 			t.Errorf("%s is overridable", name)
 		}

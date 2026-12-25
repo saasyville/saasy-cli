@@ -84,18 +84,24 @@ func TestTheSyncsHelpNamesItsSizeAndNameRefusals(t *testing.T) {
 		"the plan, tracks/plan.toml, is shrunk by ending, dropping, or merging tracks",
 		"a living spec splits its area into two areas, each a living spec of its own name and code, a statement the last synced commit holds keeping its ID as it moves and one new since then numbered in the code of the spec it lands in, the old code listed in blueprints/specs/retired.toml where the last synced commit holds the spec, and a spec new since then written as two areas, each numbering its own",
 		"a decision is written as two, or its status line cut to short pointers naming the decisions that revise it",
-		"a track's file is cut to what is current",
-		"a skill's SKILL.md moves detail into files beside it that it names, and its other files split into parts beside them",
-		"blueprints/gotchas.md, a file under criteria/ or blueprints/domain/, or any other is split into a folder of the same name, its index.md and its parts",
+		"The project's handoff.md at the studio's top stays one file, never a folder",
+		"Move what belongs to a track into that track's handoff", "cut the rest to what is current",
+		"A track's file is cut to what is current",
+		"A skill's SKILL.md moves detail into files beside it that it names, and its other files split into parts beside them",
+		"Split any other file", "including blueprints/gotchas.md and files under criteria/ or blueprints/domain/",
+		"into a folder of the same name with its index.md and its parts",
 		"A file the change leaves alone is not judged, however large, nor one no tier matches or an index the sync writes; nor, by its size or its name, any file whose name ends in .remote, the <file>.remote copy a pull keeps among them, which the pull's merge commits",
 		"The board, tracks/plan.md, is judged once written: past its tier, the refusal names tracks/plan.toml, to shrink by ending, dropping, or merging tracks, and the indexes the sync wrote stay in the folder uncommitted",
 		"a name the last synced commit does not hold, a new file's or folder's or the new path of a renamed one, anywhere in the studio, longer than 64 characters, a file's counted without its extension: rename it within 64",
 		"A name that commit holds is not judged, however long",
 		"held at its staging to the bytes they read",
 	} {
-		if !strings.Contains(said, want) {
-			t.Errorf("help omitted %q: %s", want, help.String())
+		_, rest, found := strings.Cut(said, want)
+		if !found {
+			t.Errorf("help omitted or misplaced %q: %s", want, help.String())
+			continue
 		}
+		said = rest
 	}
 }
 
@@ -141,7 +147,7 @@ func TestTheSyncsHelpNamesTheListAndItsReportsKeys(t *testing.T) {
 	testutil.SaysEach(t, "what the list reads", read, "the studio's current text", "blueprints/index.md", "under blueprints/domain/ and criteria/", "each living spec",
 		"blueprints/gotchas.md", "blueprints/gotchas/", "each decision's title at every sync", "whole text only in the sync that adds it", "tracks/ but a track's handoff.md",
 		"rules/", "skills/", "workflows/", "subagents/")
-	testutil.SaysEach(t, "what the list skips", skips, "research/", "results/", "a file the sync writes", "name ends in .remote")
+	testutil.SaysEach(t, "what the list skips", skips, "the project's handoff.md", "research/", "results/", "a file the sync writes", "name ends in .remote")
 	_, report, _ := strings.Cut(said, "A success's holds")
 	testutil.SaysEach(t, "the report of a success", report, "rules_commit", "the commit kept", "rules_changed", "its id", "its change")
 	for _, kind := range studioindex.RuleChangeKinds {

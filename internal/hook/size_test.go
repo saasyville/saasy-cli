@@ -80,6 +80,38 @@ func TestSizeBudgetTiers(t *testing.T) {
 	}
 }
 
+func TestTheSizeHookSuggestsAFolderForARepoHandoffPast200Lines(t *testing.T) {
+	b, err := LoadBudgets(templates.Set{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := t.TempDir()
+	file := filepath.Join(repo, ".saasy", "handoff.md")
+	if err := os.Mkdir(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{200, 201} {
+		if err := os.WriteFile(file, bytes.Repeat([]byte("line\n"), n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		w, err := SizeCheckFile(b, repo, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 200 {
+			if w != "" {
+				t.Errorf("at the limit: %q", w)
+			}
+			continue
+		}
+		for _, fact := range []string{".saasy/handoff.md", "201 lines", "working budget of 200", "split it into a folder", "handoff/", "index.md", "its parts"} {
+			if !strings.Contains(w, fact) {
+				t.Errorf("warning lacks %q: %q", fact, w)
+			}
+		}
+	}
+}
+
 // The hook counts lines alone: a file within its tier's lines is not warned
 // of however many characters it holds, and a warning names the mend for its
 // kind of file, a living spec's here.

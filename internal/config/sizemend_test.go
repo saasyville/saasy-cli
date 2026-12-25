@@ -24,13 +24,19 @@ func TestTheSizeMendOfTheProjectsRulesIsNoFolder(t *testing.T) {
 
 // A file past its size limit is mended by its kind: the studio's index kept
 // to pointers, the plan shrunk by its tracks, a living spec split into two
-// areas, a track's file cut to what is current, a decision written as two or
+// areas, track work moved out of the project's handoff, a track's file
+// cut to what is current, a decision written as two or
 // its status line cut to pointers, a skill's SKILL.md and its other files
 // split beside them, and the gotchas, a criteria or domain file, an old
 // spec, and a path of no kind split into a folder of the same name. A code
 // repository's .saasy folder takes its own kinds' mends, and the folder split
 // for every other path, a track's or a skill's among them.
 func TestTheSizeMendIsByKindOfFile(t *testing.T) {
+	mend := SizeMend("handoff.md", false)
+	testutil.SaysEach(t, "the project's handoff", mend, "move what belongs to a track", "into that track's handoff", "cut the rest to what is current")
+	if strings.Contains(mend, "folder") {
+		t.Errorf("the project's handoff must stay one file: %s", mend)
+	}
 	const (
 		index     = "move detail into the files it points to, keeping it a page of pointers"
 		decision  = "if it is new, write it as two decisions; if its status line grew it, cut that line to short pointers naming the decisions that revise it, keeping who decided, the layer, and what it rests on, each entry with no decision of its own first written as one"
@@ -55,6 +61,7 @@ func TestTheSizeMendIsByKindOfFile(t *testing.T) {
 		{"blueprints/specs/S-" + "002-thing.md", false, folder("S-" + "002-thing")},
 		{"tracks/first/steps.md", false, track},
 		{"tracks/first/track.md", false, track},
+		{"tracks/first/handoff.md", false, track},
 		{"blueprints/decisions/2026-01-02-a.md", false, decision},
 		{"blueprints/gotchas.md", false, folder("gotchas")},
 		{"blueprints/gotchas/git.md", false, folder("git")},
@@ -72,6 +79,7 @@ func TestTheSizeMendIsByKindOfFile(t *testing.T) {
 		{"blueprints/architecture.md", true, "move a part into a spec of its own in the specs folder beside it"},
 		{"blueprints/contracts.md", true, "move each part's contracts into that part's spec in the specs folder beside it"},
 		{"tracks/first/steps.md", true, folder("steps")},
+		{"handoff.md", true, folder("handoff")},
 		{"skills/builder/testing/SKILL.md", true, folder("SKILL")},
 		{"blueprints/notes/kept.md", true, folder("kept")},
 	} {

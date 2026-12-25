@@ -204,12 +204,14 @@ synced commit holds keeping its ID as it moves and one new since then
 numbered in the code of the spec it lands in, the old code listed in
 %s where the last synced commit holds the spec, and a
 spec new since then written as two areas, each numbering its own; a
-decision is written as two, or its status line
-cut to short pointers naming the decisions that revise it; a track's file is
-cut to what is current; a skill's SKILL.md moves detail into files beside it
-that it names, and its other files split into parts beside them; and %s,
-a file under %s/ or %s/, or any other is
-split into a folder of the same name, its %s and its parts. A file the change
+decision is written as two, or its status line cut to short pointers naming
+the decisions that revise it. The project's %s at the studio's top stays
+one file, never a folder. Move what belongs to a track into that track's
+handoff and cut the rest to what is current. A track's file is cut to what
+is current. A skill's SKILL.md moves detail into files beside it that it
+names, and its other files split into parts beside them. Split any other
+file, including %s and files under %s/ or %s/,
+into a folder of the same name with its %s and its parts. A file the change
 leaves alone is not judged, however large, nor one no tier matches or an
 index the sync writes; nor, by its size or its name, any file whose name
 ends in .remote, the <file>.remote copy a pull keeps among them, which the
@@ -231,7 +233,8 @@ the studio's current text: %s, every file under %s/
 and %s/, each living spec, %s and its folder of
 parts, %s/, each decision's title at every sync and a decision's whole
 text only in the sync that adds it, every file under %s/ but a track's
-%s, and every file under %s/, %s/, %s/, and %s/; never %s/, %s/,
+%s, and every file under %s/, %s/, %s/, and %s/. It never lists
+citations in the project's %s at the studio's top, %s/, %s/,
 a file the sync writes, or any file whose name ends in .remote. It reads a
 Markdown file's text and code spans, never a link's or a web address, and
 any other file as plain lines. A file or a folder it cannot read is a
@@ -264,12 +267,12 @@ with its id and its change: added, removed, reworded, or roles.`, path.Join(conf
 			config.StudioRulesDir+"/", config.StudioBlueprintsDir+"/", config.StudioDecisionsDir+"/", specsDir+"/", config.StudioTracksDir+"/", vcs.MaxFolderEntries,
 			handedSkillFolders(), skill.Max, skill.MaxName,
 			templates.BudgetsFile, path.Join(config.StudioBlueprintsDir, config.StudioIndexFile), config.StudioRulesFile, path.Join(config.StudioTracksDir, config.StudioPlanFile),
-			path.Join(config.StudioBlueprintsDir, config.StudioRetiredFile),
+			path.Join(config.StudioBlueprintsDir, config.StudioRetiredFile), config.StudioHandoffFile,
 			config.StudioGotchasFile, config.StudioCriteriaDir, config.StudioDomainDir, config.StudioIndexFile, path.Join(config.StudioTracksDir, config.StudioBoardFile),
 			path.Join(config.StudioTracksDir, config.StudioPlanFile), studioindex.MaxName, studioindex.MaxName,
 			path.Join(config.StudioBlueprintsDir, config.StudioIndexFile), config.StudioDomainDir, config.StudioCriteriaDir,
 			config.StudioGotchasFile, config.StudioGotchasDir, config.StudioTracksDir, config.StudioHandoffFile, config.StudioRulesDir, config.StudioSkillsDir, config.StudioWorkflowsDir, config.StudioSubagentsDir,
-			config.StudioResearchDir, config.StudioResultsDir),
+			config.StudioHandoffFile, config.StudioResearchDir, config.StudioResultsDir),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root, err := config.Root()

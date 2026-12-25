@@ -354,9 +354,9 @@ func TestTheSyncJudgesASkillInOtherLettersThanTheLoaders(t *testing.T) {
 // or past its characters, a living spec of some thirty lines holding one
 // line of 41,000 characters among them, before it writes any index, naming
 // the file, its size, its tier and the tier's limits, and its kind's mend,
-// the studio's index kept a page of pointers and a living spec split into two
-// areas; nothing
-// is committed or pushed. A file past its limit that origin's last commit
+// the studio's index kept a page of pointers, track work moved out of the
+// project's handoff, and a living spec split into two areas. Nothing is
+// committed or pushed. A file past its limit that origin's last commit
 // holds as it stands, and a path no tier matches, are not judged: mended,
 // the sync goes through with them.
 func TestTheSyncRefusesAFileItChangesPastItsSizeLimit(t *testing.T) {
@@ -386,6 +386,16 @@ func TestTheSyncRefusesAFileItChangesPastItsSizeLimit(t *testing.T) {
 	unmoved(t, dir, remote, head, pushed)
 
 	write(t, filepath.Join(dir, "blueprints/index.md"), "# Studio\n")
+	write(t, filepath.Join(dir, "handoff.md"), lines(201))
+	refused = refusedBy(t, "a project handoff past its tier's lines")
+	if len(refused) != 1 || refused[0].File != "handoff.md" || refused[0].Kind != studioindex.PastLimit {
+		t.Fatalf("refused %+v, want the project handoff past its limit", refused)
+	}
+	testutil.SaysEach(t, "the handoff's size", refused[0].Text, "201 lines", "1608 characters", "working", "200 lines", "40000 characters")
+	testutil.SaysEach(t, "the handoff's mend", refused[0].Mend, "that track's handoff", "cut the rest", "current", "sync again")
+	unmoved(t, dir, remote, head, pushed)
+
+	write(t, filepath.Join(dir, "handoff.md"), lines(200))
 	spec := syncedSpec("2") + "\n" + strings.Repeat("x", 41000) + "\n"
 	write(t, filepath.Join(dir, "blueprints/specs/runner.md"), spec)
 	refused = refusedBy(t, "a living spec past its tier's characters")
@@ -399,7 +409,7 @@ func TestTheSyncRefusesAFileItChangesPastItsSizeLimit(t *testing.T) {
 
 	write(t, filepath.Join(dir, "blueprints/specs/runner.md"), syncedSpec("2"))
 	runSync(t, false)
-	for _, file := range []string{"blueprints/knowledge/architecture.md", "blueprints/specs/runner.md"} {
+	for _, file := range []string{"blueprints/knowledge/architecture.md", "blueprints/specs/runner.md", "handoff.md"} {
 		if got := testutil.GitOut(t, remote, "show", "main:"+file); got == "" {
 			t.Errorf("%s was not pushed", file)
 		}
@@ -513,6 +523,19 @@ func TestTheSyncRefusesANewNamePast64Characters(t *testing.T) {
 	if got := testutil.GitOut(t, remote, "show", "main:blueprints/notes/kept.md"); got != "short" {
 		t.Errorf("the rename pushed: %q", got)
 	}
+}
+
+func TestTheSyncRefusesAProjectHandoffChangedAfterItsSizeCheck(t *testing.T) {
+	dir, _, remote := indexSyncStudio(t)
+	head, pushed := testutil.GitOut(t, dir, "rev-parse", "HEAD"), testutil.GitOut(t, remote, "rev-parse", "main")
+	file := filepath.Join(dir, "handoff.md")
+	write(t, file, "No active tracks.\n")
+	afterCheck = func() { write(t, file, "One active track.\n") }
+	t.Cleanup(func() { afterCheck = func() {} })
+	if got := refusedBy(t, "handoff changed before staging"); len(got) != 1 || got[0].File != "handoff.md" || got[0].Kind != studioindex.ChangedSince {
+		t.Errorf("refused %+v", got)
+	}
+	unmoved(t, dir, remote, head, pushed)
 }
 
 // A file the size limits judged and changed between the check and the commit

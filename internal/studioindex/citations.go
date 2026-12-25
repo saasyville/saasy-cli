@@ -18,9 +18,10 @@ import (
 // The list of commit hashes and pull request numbers: the studio's current
 // text points outside itself by a web or a media address alone, and to its
 // records by ID, so a hash or a pull request number in it is warned of, each
-// with its file and line, and never refused. History keeps its citations:
-// the research, the results, a track's handoff, and a decision's body once
-// synced are not read.
+// with its file and line, and never refused. History keeps its citations,
+// so the list skips the research, the results, and a decision's body once
+// synced. It skips the project's and the tracks' handoffs because each
+// replaces the last.
 
 // The kinds of what the list finds.
 const (
@@ -67,12 +68,12 @@ type Cited struct {
 // heading, and a decision's whole text only where change adds it (a path the
 // last synced commit does not hold); the tracks' folder but each track's
 // handoff; and the rules', the criteria's, the skills', the workflows', and
-// the subagents' folders. It never reads the research or the results, a file
-// the sync writes, a path ending in remoteCopy, a link, or a file that is not
-// UTF-8. A Markdown file is read through the markdown
-// package, its text and its code spans and never a link's address; any other
-// is read as plain lines. A web address written out, from its scheme's :// to
-// the next blank, is an address in either, and is not read.
+// the subagents' folders. It never reads the project's handoff at the
+// studio's top, the research, the results, a file the sync writes, a path
+// ending in remoteCopy, a link, or a file that is not UTF-8. The markdown
+// package reads a Markdown file's text and code spans, skipping link
+// addresses. Other files are read as plain lines. In either case the list
+// skips a written-out web address from its scheme's :// to the next blank.
 func Citations(studio string, change Change) Cited {
 	var c Cited
 	root, err := openStudio(studio)
@@ -92,7 +93,10 @@ func Citations(studio string, change Change) Cited {
 				pr := unreadable(err)
 				pr.File = p
 				c.Problems = append(c.Problems, *pr)
-			case d.IsDir() && within && p != dir:
+			case p == dir:
+				// WalkDir visits its starting path even if it is a plain file.
+				return nil
+			case d.IsDir() && within:
 				return fs.SkipDir
 			case d.Type().IsRegular() && !syncWrites[p] && !strings.HasSuffix(p, remoteCopy) && keep(p):
 				whole = append(whole, p)

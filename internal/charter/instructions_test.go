@@ -228,6 +228,7 @@ func TestTheSafetyPartAndTheNoticeFollowTheInstructions(t *testing.T) {
 		{"the built-in", arch, nil, string(builtin) + "\n" + rules},
 		{"a key with no own file", keyed(7), nil, string(builtin) + "\n" + rules},
 		{"an own file with no key", arch, ownFile, own + "\n" + rules + "\n" + notice(0, version)},
+		{"an own file following version 2", keyed(2), ownFile, own + "\n" + rules + "\n" + notice(2, version)},
 		{"an own file at the built-in's version", keyed(version), ownFile, own + "\n" + rules},
 		{"an own file ahead of the built-in", keyed(version + 1), ownFile, own + "\n" + rules},
 		{"an own file with no last line break", arch, map[string][]byte{ArchitectInstructions: []byte("# Town")}, "# Town\n\n" + rules + "\n" + notice(0, version)},
@@ -255,11 +256,14 @@ func TestTheSafetyPartAndTheNoticeFollowTheInstructions(t *testing.T) {
 		}
 	}
 	// A newer built-in: the notice names both versions.
-	withBuiltin(t, 3)
-	if got := render(keyed(1), ownFile); got != own+"\n"+rules+"\n"+notice(1, 3) || !strings.Contains(got, "at version 3") || !strings.Contains(got, "follow version 1") {
+	newer := version + 1
+	behind := newer - 2
+	withBuiltin(t, newer)
+	if got := render(keyed(behind), ownFile); got != own+"\n"+rules+"\n"+notice(behind, newer) ||
+		!strings.Contains(got, fmt.Sprintf("at version %d", newer)) || !strings.Contains(got, fmt.Sprintf("follow version %d", behind)) {
 		t.Errorf("an own file two versions behind:\n%s", got)
 	}
-	if got := render(keyed(3), ownFile); got != own+"\n"+rules {
+	if got := render(keyed(newer), ownFile); got != own+"\n"+rules {
 		t.Errorf("an own file brought up:\n%s", got)
 	}
 	withBuiltin(t, 1)

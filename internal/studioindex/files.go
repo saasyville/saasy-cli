@@ -77,6 +77,11 @@ func openFolder(studio, dir string) (*os.Root, *Problem, bool) {
 	if err != nil {
 		return nil, unopened(studio, err), false
 	}
+	// A top-level file's parent is the studio itself. OpenDir accepts
+	// only paths below it, so hand the caller the root to close.
+	if dir == "." {
+		return root, nil, false
+	}
 	defer root.Close()
 	folder, err := safefs.OpenDir(root, dir, false)
 	switch {

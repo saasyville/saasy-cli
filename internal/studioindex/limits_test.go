@@ -233,13 +233,50 @@ func TestTheSizeLimitsRefuseAFileChangedPastItsLinesOrItsCharacters(t *testing.T
 	}
 }
 
+func TestHandoffsHaveWorkingLimitsButNoCitationWarnings(t *testing.T) {
+	const cites = "PR 12 at abc1234\n"
+	for _, tc := range []struct {
+		name, text, past string
+	}{
+		{"200 lines", cites + lines(199), ""},
+		{"201 lines", cites + lines(200), "201 lines"},
+		{"40000 characters", cites + strings.Repeat("é", 40000-len(cites)), ""},
+		{"40001 characters", cites + strings.Repeat("é", 40001-len(cites)), "40001 characters"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			studio := t.TempDir()
+			for _, file := range []string{"handoff.md", "tracks/one/handoff.md"} {
+				writeEntry(t, filepath.Join(studio, file), tc.text)
+				res := Limits(studio, Change{Paths: []string{file}}, builtinBudgets)
+				if len(res.Read) != 1 || res.Read[0].Path != file {
+					t.Errorf("%s was not judged by size", file)
+				}
+				if tc.past == "" {
+					if len(res.Problems) != 0 {
+						t.Errorf("%s at the limit: %+v", file, res.Problems)
+					}
+					continue
+				}
+				if len(res.Problems) != 1 || res.Problems[0].Kind != PastLimit || res.Problems[0].File != file {
+					t.Errorf("%s past the limit: %+v", file, res.Problems)
+					continue
+				}
+				testutil.SaysEach(t, file, res.Problems[0].Text, tc.past, "working", "200 lines", "40000 characters")
+			}
+			if got := Citations(studio, Change{}); len(got.Hits) != 0 || len(got.Problems) != 0 {
+				t.Errorf("citations in handoffs: %+v", got)
+			}
+		})
+	}
+}
+
 // Each kind of file past its tier is refused naming its kind's mend
 // (config.SizeMend, whose test holds each one's words), the kinds' mends
 // each their own; a part of a split gotchas or criteria file is held to the
 // reference tier, as the file was, and one within it is not refused; a living
-// spec is held to its own tier's 400 lines and a track's file to the working
-// tier's 200; a path only an override's tier matches takes the split into a
-// folder.
+// spec is held to its own tier's 400 lines and the project's handoff and
+// track files to the working tier's 200. A path only an override's tier
+// matches takes the split into a folder.
 func TestTheSizeLimitsNameTheMendForEachKindOfFile(t *testing.T) {
 	studio := t.TempDir()
 	past := map[string]int{
@@ -248,6 +285,7 @@ func TestTheSizeLimitsNameTheMendForEachKindOfFile(t *testing.T) {
 		"blueprints/specs/runner.md":           401,
 		"blueprints/specs/S-" + "002-thing.md": 401,
 		"tracks/first/steps.md":                201,
+		"handoff.md":                           201,
 		"blueprints/decisions/2026-01-02-a.md": 401,
 		"blueprints/gotchas.md":                401,
 		"blueprints/gotchas/git.md":            401,
@@ -288,11 +326,11 @@ func TestTheSizeLimitsNameTheMendForEachKindOfFile(t *testing.T) {
 	if len(res.Problems) != len(past) {
 		t.Errorf("refused %d, want %d: %+v", len(res.Problems), len(past), res.Problems)
 	}
-	// The index, the plan, a living spec, a track's file, a decision, a
-	// SKILL.md, and a skill's other file; then the six split into folders,
+	// The index, the plan, a living spec, the project's handoff, a track's
+	// file, a decision, a SKILL.md, and a skill's other file. Six split into folders,
 	// each naming its own: the old spec, the gotchas and their part, the two
 	// criteria files, and the glossary.
-	if want := 7 + 6; len(mends) != want {
+	if want := 8 + 6; len(mends) != want {
 		t.Errorf("%d mends, want %d: %v", len(mends), want, mends)
 	}
 	for name, tier := range map[string]string{

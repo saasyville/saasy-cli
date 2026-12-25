@@ -6,16 +6,17 @@ import (
 	"strings"
 )
 
-// SizeMend is how a person brings file back within the size limit its path's
-// tier sets, by the kind of file it is, for a refusal or a warning of its
-// size to name. file is a path from the studio's top, or, where repo is set,
-// from a code repository's .saasy folder, which holds its own kinds: its
-// index, specs, decisions, and gotchas as the studio does, its architecture
-// and contracts, which the studio does not, and no rules, tracks, or skills.
-// The project's rules are read from one file, so their mend is never a
-// folder. A file of no kind named here, a gotchas, criteria, or domain file or
-// one an override's tier matches, is split into a folder of the same name. The
-// kinds are saasy's, by the layout's names, and no budgets file changes them.
+// SizeMend gives the advice a size warning or refusal names for file.
+// Its path is relative to the studio's top or, where repo is set, to a
+// code repository's .saasy folder. The repository's kinds are its index,
+// specs, decisions, gotchas, architecture, and contracts. The layout
+// determines the kind even where a charter overrides the budgets.
+//
+// The project's rules stay in one file because saasy reads them from one.
+// Its handoff stays in one file because a session looks for it at one path.
+// Track work goes in the track's own handoff. A file with no specific mend
+// below, including a gotchas, criteria, or domain file, splits into a folder
+// of the same name.
 // A living spec's mend says both of its cases, since whether the last synced
 // commit holds the spec is not known here.
 func SizeMend(file string, repo bool) string {
@@ -36,13 +37,16 @@ func SizeMend(file string, repo bool) string {
 	case repo && file == path.Join(StudioBlueprintsDir, "contracts.md"):
 		return "move each part's contracts into that part's spec in the specs folder beside it"
 	case repo:
-		// A code repository holds no rules, no tracks, and no skills.
+		// Studio rules, handoffs, tracks, and skills have no special
+		// meaning under .saasy/, even where their paths match a tier.
 	case file == StudioRulesFile:
 		return fmt.Sprintf("keep of each rule what to do and why, or move the steps of one kind of work into the skill for it; a rule that goes there whole takes its table out of %s with it", StudioRuleRolesFile)
 	case file == path.Join(StudioTracksDir, StudioPlanFile):
 		return "shrink it by ending, dropping, or merging tracks"
 	case file == path.Join(StudioTracksDir, StudioBoardFile):
 		return fmt.Sprintf("shrink %s, which it is written from, by ending, dropping, or merging tracks", path.Join(StudioTracksDir, StudioPlanFile))
+	case file == StudioHandoffFile:
+		return "move what belongs to a track into that track's handoff and cut the rest to what is current"
 	case path.Dir(dir) == StudioTracksDir && md:
 		return "cut it to what is current: move settled text with no code behind it into the decisions or the living specs, and keep a spec change waiting for its code in the track until its ticket takes it"
 	case strings.HasPrefix(file, StudioSkillsDir+"/") && name == "SKILL.md":

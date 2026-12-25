@@ -113,7 +113,8 @@ type Layout struct {
 	// Tracks is the flow's folder; Plan its hand-kept order; Board what the
 	// sync writes from the plan; Ended the ended tracks' list.
 	Tracks, Plan, Board, Ended string
-	// Track and Handoff are files of each track's folder, by their names.
+	// Track and Handoff name files in each track's folder. Handoff also
+	// names the project's handoff at the studio's top.
 	Track, Handoff string
 	// Rules is the folder of the project's own rules; RulesFile their words;
 	// RuleRoles which roles each is for.

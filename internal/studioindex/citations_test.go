@@ -52,14 +52,24 @@ func TestALinesHashesAndPullRequestNumbersAreFoundByTheirForms(t *testing.T) {
 	}
 }
 
+func TestTheCitationListSkipsFilesInPlaceOfFolders(t *testing.T) {
+	studio := t.TempDir()
+	for _, name := range []string{"workflows", "blueprints/domain"} {
+		writeEntry(t, filepath.Join(studio, name), "Since abc1234, PR 12.\n")
+	}
+	if got := Citations(studio, Change{}); len(got.Hits) != 0 || len(got.Problems) != 0 {
+		t.Errorf("files in place of folders: %+v", got)
+	}
+}
+
 // The list reads the new layout's current text: blueprints/index.md, the
-// domain, each living spec, the gotchas and their parts, the tracks but a
-// handoff, the rules, the criteria, the skills, the workflows, and the
-// subagents, a Markdown file's text and code spans but never a link's
-// address, a .toml or any other file as plain lines; never the criteria's old
-// folder, the research, the results, a file the sync writes, a copy a pull
-// kept, an old spec, or a link. Each file holding
-// any is one problem with its two counts, which warns.
+// domain, each living spec, the gotchas and their parts, the tracks, the
+// rules, the criteria, the skills, the workflows, and the subagents. It reads
+// Markdown text and code spans but skips link addresses. Other files are
+// plain lines. It skips the project's and the tracks' handoffs, the criteria's
+// old folder, the research, the results, a file the sync writes, a copy a pull
+// kept, an old spec, and a link. Each file with citations gets one warning
+// with its two counts.
 func TestTheListReadsTheStudiosCurrentText(t *testing.T) {
 	studio := t.TempDir()
 	const cites = "Since abc1234, PR 12.\n"
@@ -78,6 +88,7 @@ func TestTheListReadsTheStudiosCurrentText(t *testing.T) {
 		"criteria/marks/levels.md":             cites,
 		"blueprints/gotchas.md":                cites,
 		"blueprints/gotchas/git.md":            cites,
+		"handoff.md":                           cites,
 		"tracks/plan.toml":                     "[[stage]]\ntitle = \"After PR 12\"\n",
 		"tracks/ended.toml":                    "note = \"reverted abc1234\"\n",
 		"tracks/one/track.md":                  "---\ntitle: One\n---\n" + cites,

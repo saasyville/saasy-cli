@@ -342,7 +342,8 @@ func TestASetReadsTheChartersOverridesOverTheEmbeddedOnes(t *testing.T) {
 // The built-in budgets hold seven tiers, in the order they are matched, each
 // with its lines, its characters, and its paths, and no other: the project's
 // rules in a tier of their own, of as many characters as a skill's file, and
-// the living specs in one, before the working tier of the tracks' files.
+// the living specs in one, before the working tier of the project's handoff
+// and the tracks' files.
 func TestTheBuiltInBudgetsHoldSevenTiersInOrder(t *testing.T) {
 	raw, _, err := Read(Set{}, BudgetsFile)
 	if err != nil {
@@ -357,7 +358,7 @@ func TestTheBuiltInBudgetsHoldSevenTiersInOrder(t *testing.T) {
 		{"rules", 100, 20000, []string{"rules/project.md"}},
 		{"board", 400, 40000, []string{"tracks/plan.toml", "tracks/plan.md"}},
 		{"living-specs", 400, 40000, []string{"blueprints/specs/*.md"}},
-		{"working", 200, 40000, []string{"tracks/*/*.md"}},
+		{"working", 200, 40000, []string{"handoff.md", "tracks/*/*.md"}},
 		{"reference", 400, 100000, []string{"blueprints/decisions/*.md", "blueprints/domain/**", "criteria/**", "blueprints/gotchas.md", "blueprints/gotchas/**", "blueprints/architecture.md", "blueprints/contracts.md"}},
 		{"skills", 500, 20000, []string{"skills/**"}},
 	}
@@ -370,6 +371,7 @@ func TestTheBuiltInBudgetsHoldSevenTiersInOrder(t *testing.T) {
 	// file's tier.
 	for rel, tier := range map[string]string{
 		"blueprints/index.md": "always-loaded", "tracks/plan.md": "board", "tracks/first/track.md": "working", "tracks/first/steps.md": "working",
+		"handoff.md": "working", "tracks/first/handoff.md": "working", "tracks/handoff.md": "", "notes/handoff.md": "",
 		"blueprints/specs/runner.md": "living-specs", "blueprints/domain/layers/handbook.md": "reference", "skills/architect/a/SKILL.md": "skills",
 		"blueprints/knowledge/architecture.md": "", "blueprints/plans/v1.md": "", "blueprints/specs/S-" + "001-old/index.md": "", "tracks/index.md": "",
 		"tracks/first/notes/a.md": "", "research/report.md": "", "tracks/ended.toml": "", "rules/project.md": "rules", "rules/roles.toml": "",
@@ -1258,7 +1260,7 @@ func TestTheWorkspaceTemplatesRenderTheFloorAsJSON(t *testing.T) {
 			}
 		}
 	}
-	if got := strings.Join(workspace, " "); got != "instructions/architect.md.tmpl instructions/builder.md.tmpl rules/defaults.md.tmpl rules/roles.toml rules/safety.md.tmpl workspace/claudecode/settings.json.tmpl workspace/instructions.toml workspace/instructions/1.md workspace/instructions/2.md" {
+	if got := strings.Join(workspace, " "); got != "instructions/architect.md.tmpl instructions/builder.md.tmpl rules/defaults.md.tmpl rules/roles.toml rules/safety.md.tmpl workspace/claudecode/settings.json.tmpl workspace/instructions.toml workspace/instructions/1.md workspace/instructions/2.md workspace/instructions/3.md" {
 		t.Errorf("the workspace's templates are %s", got)
 	}
 	data := sample()

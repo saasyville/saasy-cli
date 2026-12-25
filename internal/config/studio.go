@@ -51,8 +51,8 @@ const (
 	StudioBoardFile = "plan.md"
 	StudioEndedFile = "ended.toml"
 
-	// StudioHandoffFile is relative to each track's folder: the track's one
-	// current handoff, written whole each time.
+	// StudioHandoffFile names the project's handoff at the studio's top
+	// and each track's handoff in its folder. Each replaces the last whole.
 	StudioHandoffFile = "handoff.md"
 
 	// StudioDomainDir holds the project's domain, its layers and its

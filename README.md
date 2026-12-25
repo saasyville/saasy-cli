@@ -113,12 +113,14 @@ A project has four parts: the studio, the charter, the records, and media. Media
 
 The studio is the project's knowledge, kept in git: the one place where you and the agents find what the project is and how it works. The Architect writes it, and you read each change before you sync it, which commits and pushes it. It holds:
 
-- **the blueprints:** the project's domain and its words, the values work is judged by, the living specs of what the system does, the decisions with why each was made, and verified facts about outside tools;
-- **the tracks:** the plan, each track's file, and each open track's handoff, the state a new session reads first;
+- **the blueprints:** the project's domain and its words, the living specs of what the system does, the decisions with why each was made, and verified facts about outside tools;
+- **criteria and rules:** `criteria/` holds the values used to judge work and `rules/` holds the project's own rules, both at the studio's top;
+- **the project's handoff:** `studio/handoff.md`, the first file a new Architect session reads, points to the active tracks' handoffs and holds work that belongs to no track;
+- **the tracks:** the plan, each track's file, and a `handoff.md` in each track's folder for its own work;
 - **research:** the reports a decision rests on;
 - **skills, workflows, and subagents:** the project's own procedures and helpers for its agents.
 
-A Builder's run reads the blueprints and the Builders' skills alone; the tracks and the research stay with you and the Architect.
+A Builder's run gets the blueprints, the Builders' skills, the shared skills, and the project's rules for Builders. The handoffs, tracks, and research stay with you and the Architect.
 
 ### The charter
 

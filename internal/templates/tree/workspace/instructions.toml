@@ -6,4 +6,4 @@
 # version a charter's own file follows. It is the instructions' alone: a
 # change to one of saasy's rules never raises it, since saasy writes its
 # rules after a charter's own file too.
-version = 2
+version = 3
