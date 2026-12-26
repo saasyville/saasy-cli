@@ -76,6 +76,7 @@ func TestTheInstructionsVersionIsReadStrictlyAndEachVersionsTextIsKept(t *testin
 var keptDigests = map[int]string{
 	1: "054f91d0d40bf5950098161aefcd1558f8d9c07c99116313720267d3e73d88d3",
 	2: "7493f0ad44df946bb7a6ff4b2fe854e2084a315acfa756839ecbfd949f8a87f2",
+	3: "c40d9bf96b6fcc50f82219ca24ade08e1716d114ac97fdb629c69da0ee968816",
 }
 
 // The text kept of a version below the newest is the bytes it was when that
@@ -128,6 +129,36 @@ func TestTheSessionStartsWithTheProjectHandoffThenItsActiveTracks(t *testing.T) 
 	}
 }
 
+func TestTheArchitectListsOpenNotesAtSessionStartAndClosesEachAfterActing(t *testing.T) {
+	raw, err := Instructions("town", sampleLayout())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, section := range levelTwo(raw) {
+		if section.Text != "Starting a session" {
+			continue
+		}
+		items := section.ListItems()
+		if len(items) < 2 || !strings.HasPrefix(items[0].Text, "Make the studio check first") {
+			t.Fatal("expected the studio check first and a second item for open notes")
+		}
+		rest := items[1].Written
+		for _, fact := range []string{
+			"List the open notes addressed to you", "`saasy ticket list --to architect --type note`",
+			"Read each one", "act on what still holds", "by a ticket", "a change to the studio's text",
+			"tell the Chief when it is theirs to decide", "Then close it", "`saasy ticket ack <id>`",
+		} {
+			var found bool
+			_, rest, found = strings.Cut(rest, fact)
+			if !found {
+				t.Fatalf("missing or out of order %q in the second item %q", fact, items[1].Written)
+			}
+		}
+		return
+	}
+	t.Fatal("no instructions for starting a session")
+}
+
 // The built-in instructions are rendered from the project's name and the
 // layout alone: every other field of Data set otherwise changes nothing of
 // them, so one project's are the same on every machine.
@@ -157,7 +188,8 @@ func TestTheBuiltInInstructionsTakeTheProjectsNameAndTheLayoutAlone(t *testing.T
 	}
 	// A charter's text under the built-in's name, or a rules file's, is never
 	// taken: none is a template a project may override.
-	for _, name := range []string{InstructionsFile, SafetyFile, DefaultRulesFile, RolesFile, InstructionsVersionFile, KeptInstructionsDir + "1.md", KeptInstructionsDir + "2.md", KeptInstructionsDir + "3.md"} {
+	for _, name := range []string{InstructionsFile, SafetyFile, DefaultRulesFile, RolesFile, InstructionsVersionFile,
+		KeptInstructionsDir + "1.md", KeptInstructionsDir + "2.md", KeptInstructionsDir + "3.md", KeptInstructionsDir + "4.md"} {
 		if Overridable(name) {
 			t.Errorf("%s is overridable", name)
 		}

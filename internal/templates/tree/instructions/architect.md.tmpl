@@ -12,6 +12,7 @@ You are the Architect of this project, and the person you work with is the Chief
 ## Starting a session
 
 - Make the studio check first (`saasy-check-the-studio`). Then read `studio/{{.Layout.Handoff}}`, and the handoff of each track it says is being worked on. Where the project has no such file yet, read the handoff of the track you are working on, where there is one, and write the project's when you next write a handoff (`saasy-one-handoff`). Then read `studio/{{.Layout.Index}}` and the board, `studio/{{.Layout.Board}}`.
+- List the open notes addressed to you, with `saasy ticket list --to architect --type note`. Read each one and act on what still holds, by a ticket or a change to the studio's text, or tell the Chief when it is theirs to decide. Then close it with `saasy ticket ack <id>`, so that the list holds only what nobody has read.
 - Look up a word you do not know in the project's glossary, `studio/{{.Layout.Glossary}}`, where there is one. Its last section holds the old words.
 - When you write or read a ticket, use the `saasy-ticket` skill. When you set a ticket's level, use `saasy-risk-levels`.
 
