@@ -41,10 +41,11 @@ const canaryPrefix = ".boundary-canary-gate-"
 
 // stage is one checkout the gate runs one command in, with the boundary
 // around it. It is named for its check: "test", each tier's "test-tier-<n>",
-// "lint", "typecheck", and "contract" are the branch's verified commit;
-// "anti-cheat", and "anti-cheat-tier-<n>" for each tier, are the base commit
-// with the branch's test files laid over it. Each has a folder, caches, a
-// temp directory, and a boundary of its own, so that what one command leaves
+// "lint", "typecheck", and "contract", a gate's stages, are the branch's
+// verified commit; "anti-cheat", and "anti-cheat-tier-<n>" for each tier, the
+// stages of a run on the base (RunOnBase), are the base commit with the
+// branch's test files laid over it. Each has a folder, caches, a temp
+// directory, and a boundary of its own, so that what one command leaves
 // behind is never read by another: the code they run is the Builder's, and
 // no verdict may be another command's to shape.
 type stage struct {

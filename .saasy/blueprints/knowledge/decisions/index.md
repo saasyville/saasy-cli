@@ -15,7 +15,7 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-10-01-the-launch-self-checks-in-the-code.md` | How a launch's self-checks prove its settings and its boundary, and how its sweep runs | 2026-10-01 | revised |
 | `2026-10-02-rendering-the-builder-protocol.md` | How the Builder's protocol is rendered into a run's instructions, capped, and kept apart from the repository's files | 2026-10-02 | revised |
 | `2026-10-02-the-bridges-call-files.md` | How a bridge call is written, signed, and read | 2026-10-02 | intact |
-| `2026-10-03-the-gates-sandbox-and-caches.md` | How the gate's commands are confined, each in a stage of its own, and where their caches live | 2026-10-03 | intact |
+| `2026-10-03-the-gates-sandbox-and-caches.md` | How the gate's commands are confined, each in a stage of its own, and where their caches live | 2026-10-03 | revised |
 | `2026-10-04-locks-and-leases-on-the-records.md` | How writes to the records are serialised by one lock per project | 2026-10-04 | intact |
 | `2026-10-04-protected-tests-in-the-deny-rules.md` | How the protected test files become a session's deny rules and the boundary's write rules | 2026-10-04 | intact |
 | `2026-10-04-the-command-guards-parser.md` | How the command guard parses a command, and how a hook's fingerprint is computed for Codex | 2026-10-04 | intact |
@@ -25,7 +25,7 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-10-14-branch-runs-in-the-code.md` | How a run from a ticket's branch is carried in the code | 2026-10-14 | intact |
 | `2026-10-14-replaying-a-session-onto-the-daemons-version.md` | How a session's ticket writes are replayed onto the daemon's version, and how a conflict is kept and settled | 2026-10-14 | intact |
 | `2026-10-14-the-takes-merge-and-the-virtual-base.md` | How the take merges two versions of a ticket, and the virtual base it compares them against | 2026-10-14 | intact |
-| `2026-10-19-the-layouts-names-in-one-place.md` | The studio layout's folder and file names defined once in the code | 2026-10-19 | intact |
+| `2026-10-19-the-layouts-names-in-one-place.md` | The studio layout's folder and file names defined once in the code | 2026-10-19 | revised |
 | `2026-10-20-codex-launch-and-broker-code.md` | How a Codex run's broker holds its certificate, counts and prices its turns, records its refusals, and answers Codex | 2026-10-20 | intact |
 | `2026-10-20-the-agent-folder-branch-check-reads.md` | How the branch check reads a branch for a path in an agent folder | 2026-10-20 | intact |
 | `2026-10-22-names-in-the-code.md` | Which words the code's identifiers use, and which old words it keeps | 2026-10-22 | intact |

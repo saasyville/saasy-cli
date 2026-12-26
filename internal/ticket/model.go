@@ -138,10 +138,10 @@ type Ticket struct {
 	// TestAllowance, and the reason goes in the body. A task only.
 	Limits *config.Limits `json:"limits,omitempty"`
 	// TestsForExistingCode is a person's word that the task's tests are for
-	// code that exists, false when absent: the gate's anti-cheat runs and
-	// reports all the same, and its finding the tests passing on the base is a
-	// note, not a failure. Only a person sets it, as with TestAllowance, and
-	// the reason goes in the body. A task only.
+	// code that exists, false when absent. Nothing before the merge goes by
+	// it: no gate is handed it, and a ticket that sets it runs as one that
+	// does not. Only a person sets it, as with TestAllowance, and the reason
+	// goes in the body. A task only.
 	TestsForExistingCode bool `json:"tests_for_existing_code,omitempty"`
 	// AllowBelowTier is a person's word that the task may run on a Builder
 	// whose entry's tier is below its level, false when absent: preflight

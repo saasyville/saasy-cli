@@ -143,13 +143,13 @@ type Testing struct {
 	Lint      string `toml:"lint"`
 	Typecheck string `toml:"typecheck"`
 	// TestTiers are the further test commands, each a line like Test, run
-	// after it each in a stage of its own and each laid over the base by the
-	// anti-cheat as Test is: a test behind a build tag Test does not build is
-	// judged by the tier that builds it.
+	// after it each in a stage of its own. A run on the base (Gate.RunOnBase)
+	// runs each there as it runs Test: a test behind a build tag Test does not
+	// build is judged by the tier that builds it.
 	TestTiers []string `toml:"test_tiers"`
-	// TestFiles are path patterns that say which files of the repo are
-	// tests: the anti-cheat run and the pull request's test-file list are
-	// built from them.
+	// TestFiles are path patterns that say which files of the repo are tests:
+	// the pull request's test-file list, the count of the behaviour lines, and
+	// what a run on the base lays over it go by them.
 	TestFiles []string `toml:"test_files"`
 	// Protected are path patterns of regression tests: a run that modifies or
 	// deletes one fails unless the ticket's test_allowance names the file.
@@ -427,9 +427,8 @@ func (t *Testing) settle(key, files string) error {
 			return fmt.Errorf("%s test_tiers: %w", key, err)
 		}
 	}
-	// A tier is a further test command, run after the test command and laid
-	// over the base beside it: with none, the anti-cheat would have no run
-	// to stand beside.
+	// A tier is a further test command, run after the test command: with none,
+	// there is nothing for it to be further to.
 	if len(t.TestTiers) > 0 && t.Test == "" {
 		return fmt.Errorf("it names test_tiers and no test command; the tiers are further test commands run after `test`, so name the test command too")
 	}
@@ -441,7 +440,8 @@ func (t *Testing) settle(key, files string) error {
 		return fmt.Errorf("%s protected: %w", key, err)
 	}
 	// A test command with nothing that says which files are tests would leave
-	// the anti-cheat with nothing to run and the pull request with no list.
+	// the pull request with no list of them, and a run on the base with
+	// nothing to lay over it.
 	if t.Test != "" && len(t.TestFiles) == 0 {
 		return fmt.Errorf("it names a test command and no test_files; add the patterns of the repo's test files, such as %s, so the gate can tell which files are tests", files)
 	}

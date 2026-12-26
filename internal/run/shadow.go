@@ -622,8 +622,7 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		Cache: cache, DenyRead: d.Config.DenyRead, Preset: files.preset, Credentials: d.Config.Credentials(d.Paths), Apple: apple,
 		AuthorName: AuthorName(name), AuthorEmail: AuthorEmail(name),
 		Limits: gate.LimitsFrom(limits), Allowance: t.TestAllowance,
-		TestsForExistingCode: t.TestsForExistingCode, Contract: gate.ContractFrom(builder),
-		ContractAllowance: t.ContractAllowance, OutsideTests: builder.OutsideTestPaths,
+		Contract: gate.ContractFrom(builder), ContractAllowance: t.ContractAllowance, OutsideTests: builder.OutsideTestPaths,
 		TicketPrefix: ch.TicketPrefix, PrivateWords: ch.PrivateWords, OldIDForms: ch.OldIDForms, ScanList: list,
 		Progress: d.gateSays(),
 	})

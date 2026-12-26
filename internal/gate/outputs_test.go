@@ -45,7 +45,7 @@ func TestEachOutputFileIsNamedForItsCheckAndStartsWithWhatItIs(t *testing.T) {
 		tip["new.go"] = "// see qa-3f9a1c2\n"
 	})
 	rep := f.run(t)
-	if result(t, rep, CheckLeakScan).Passed || !has(rep, CheckAntiCheat) {
+	if result(t, rep, CheckLeakScan).Passed || !has(rep, CheckTest) {
 		t.Fatalf("want the leak scan failed and the commands run:%s", describe(rep))
 	}
 	for _, res := range rep.Results {
@@ -170,7 +170,7 @@ func TestAStageFolderThatCannotBeRemovedIsNoted(t *testing.T) {
 // A skipped anti-cheat has no output file.
 func TestASkippedAntiCheatLeavesNoOutputFile(t *testing.T) {
 	f := newFixture(t, repoBase(), func(tip map[string]string) { tip["greeting.txt"] = "hello there\n" })
-	rep := f.run(t)
+	_, rep := f.onBase(t)
 	res := result(t, rep, CheckAntiCheat)
 	if !res.Skipped || res.OutputPath != "" {
 		t.Fatalf("want the anti-cheat skipped with no output file: %+v", res)

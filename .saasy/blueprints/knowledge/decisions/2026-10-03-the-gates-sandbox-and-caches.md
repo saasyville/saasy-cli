@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # How the gate's commands are confined, each in a stage of its own, and where their caches live
 
-*Status: intact.*
+*Status: revised. Point 2's stage for the anti-cheat run is no longer the gate's: that run is kept apart, as a call of its own that no gate makes.*
 
 **Decision:**
 

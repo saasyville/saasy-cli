@@ -77,8 +77,8 @@ func gitSpec(root string, repo vcs.BuilderRepo, c vcs.Collected) Spec {
 }
 
 // The acceptance fixtures on a real repository, through the daemon's git
-// adapter: the commands come from the base commit, the checkouts are made
-// from the daemon checkout, and a weak test is named.
+// adapter: the commands come from the base commit, and the checkouts are made
+// from the daemon checkout.
 func TestGateOverARealRepository(t *testing.T) {
 	resolve := func(dir string) string {
 		got, err := filepath.EvalSymlinks(dir)
@@ -103,9 +103,6 @@ func TestGateOverARealRepository(t *testing.T) {
 		if res := result(t, rep, CheckTest); res.Command != "sh run-tests.sh" || !strings.Contains(output(t, res), "ok strong_test.sh") {
 			t.Errorf("the base commit's test command ran: %+v\n%s", res, output(t, res))
 		}
-		if res := result(t, rep, CheckAntiCheat); !strings.Contains(output(t, res), "FAIL strong_test.sh") {
-			t.Errorf("on the base commit the new test fails:\n%s", output(t, res))
-		}
 		if rep.DiffLines == 0 || !strings.Contains(strings.Join(rep.Notes, "\n"), "This branch changes "+FrontMatterFile) {
 			t.Errorf("diff lines %d, notes %v", rep.DiffLines, rep.Notes)
 		}
@@ -114,21 +111,6 @@ func TestGateOverARealRepository(t *testing.T) {
 			if status := testutil.GitOut(t, dir, "status", "--porcelain"); status != "" {
 				t.Errorf("%s was changed by the gate:\n%s", dir, status)
 			}
-		}
-	})
-	t.Run("a weak test fails the anti-cheat by name", func(t *testing.T) {
-		gate, _, _ := standIns(t)
-		root := resolve(t.TempDir())
-		repo, c := gitFixture(t, root, repoBase(), func(clone string) {
-			writeFile(t, filepath.Join(clone, "greeting.txt"), "hello world\n")
-			writeFile(t, filepath.Join(clone, "weak_test.sh"), "grep -q hello greeting.txt\n")
-		})
-		rep, err := gate.Run(t.Context(), gitSpec(root, repo, c))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res := result(t, rep, CheckAntiCheat); rep.Passed || res.Passed || !strings.Contains(res.Detail, "weak_test.sh") {
-			t.Errorf("want the anti-cheat failed, naming the test:%s", describe(rep))
 		}
 	})
 	t.Run("a protected test changed without an allowance", func(t *testing.T) {
@@ -348,11 +330,9 @@ echo "observed: the temp directory is $TMPDIR"
 exit $fail
 `
 
-// In a real sandbox, the gate's commands run inside a boundary the sandbox
-// runtime enforces with an empty host list, the boundary check holds for both
-// stages, and a test that tries the ways out is refused each one.
-func TestRealGateRunsInsideItsBoundary(t *testing.T) {
-	gate, root := realGate(t)
+// escapeSpec is a branch on a real repository whose new test is escapeTest.
+func escapeSpec(t *testing.T, gate *Gate, root string) Spec {
+	t.Helper()
 	repo, c := gitFixture(t, root, repoBase(), func(clone string) {
 		writeFile(t, filepath.Join(clone, "greeting.txt"), "hello world\n")
 		writeFile(t, filepath.Join(clone, "escape_test.sh"), escapeTest)
@@ -362,12 +342,21 @@ func TestRealGateRunsInsideItsBoundary(t *testing.T) {
 	// command can read, the saasy binary, to try a hard link on: a link made
 	// inside the checkout would be a writable name for a file of the user's.
 	spec.ExtraEnv = map[string]string{"OUTSIDE_PID": strconv.Itoa(os.Getpid()), "OUTSIDE_FILE": gate.Saasy}
+	return spec
+}
+
+// In a real sandbox, the gate's commands run inside a boundary the sandbox
+// runtime enforces with an empty host list, the boundary check holds for both
+// stages, and a test that tries the ways out is refused each one.
+func TestRealGateRunsInsideItsBoundary(t *testing.T) {
+	gate, root := realGate(t)
+	spec := escapeSpec(t, gate, root)
 	rep, err := gate.Run(t.Context(), spec)
 	keep(t, rep, err)
 	if err != nil || !rep.Passed {
 		t.Fatalf("the gate should pass on the real sandbox: %v", err)
 	}
-	for _, check := range []string{CheckBoundary + "-" + CheckTest, CheckBoundary + "-" + CheckLint, CheckBoundary + "-" + CheckAntiCheat, CheckTest, CheckLint, CheckAntiCheat} {
+	for _, check := range []string{CheckBoundary + "-" + CheckTest, CheckBoundary + "-" + CheckLint, CheckTest, CheckLint} {
 		if !result(t, rep, check).Passed {
 			t.Errorf("%s did not pass", check)
 		}
@@ -378,11 +367,6 @@ func TestRealGateRunsInsideItsBoundary(t *testing.T) {
 	}
 	if want := "observed: started in " + filepath.Join(spec.RunDir, "gate", CheckTest, "checkout"); !strings.Contains(out, want) {
 		t.Errorf("the command runs in its stage's checkout; want %q in:\n%s", want, out)
-	}
-	// On the base commit the same test fails, for the change is not there:
-	// that is the anti-cheat run, inside a boundary of its own.
-	if base := output(t, result(t, rep, CheckAntiCheat)); !strings.Contains(base, "the change is not here") || strings.Contains(base, "OPEN:") {
-		t.Errorf("the anti-cheat run:\n%s", base)
 	}
 	t.Logf("test output:\n%s", out)
 }
@@ -466,10 +450,10 @@ func TestRealGateStopsWhatACommandLeftRunning(t *testing.T) {
 	}
 }
 
-// The Go preset in the gate: a module's tests build and pass offline, with
-// the module cache read-only and the build cache the stage's own.
-func TestRealGateRunsGoTestsOffline(t *testing.T) {
-	gate, root := realGate(t)
+// goSpec is a branch on a real repository that holds a Go module, with a
+// change and a test of it, under the Go preset.
+func goSpec(t *testing.T, root string) Spec {
+	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go not on PATH")
 	}
@@ -497,13 +481,18 @@ func TestRealGateRunsGoTestsOffline(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(spec.Cache, "gomod"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return spec
+}
+
+// The Go preset in the gate: a module's tests build and pass offline, with
+// the module cache read-only and the build cache the stage's own.
+func TestRealGateRunsGoTestsOffline(t *testing.T) {
+	gate, root := realGate(t)
+	spec := goSpec(t, root)
 	rep, err := gate.Run(t.Context(), spec)
 	keep(t, rep, err)
 	if err != nil || !rep.Passed {
 		t.Fatalf("the gate should pass a Go module's tests offline: %v", err)
-	}
-	if res := result(t, rep, CheckAntiCheat); !strings.Contains(output(t, res), "does not name the world") {
-		t.Errorf("on the base commit the new test fails:\n%s", output(t, res))
 	}
 	proof := result(t, rep, CheckBoundary+"-"+CheckTest)
 	if !proof.Passed || !strings.Contains(output(t, proof), "write-closed:"+filepath.Join(spec.Cache, "gomod")) {

@@ -1,6 +1,9 @@
 // Package gate runs the checks between a Builder's commits and a pull
-// request: test, lint, typecheck, contract, diff size, anti-cheat, protected
-// tests, and the tests of the repository's outside.
+// request: test, lint, typecheck, contract, diff size, leak scan, protected
+// tests, and the tests of the repository's outside. It runs nothing on the
+// base commit. The run of a branch's tests there, which shows whether a test
+// command fails without the change, is a call of its own (Gate.RunOnBase),
+// and no gate makes it.
 //
 // What the gate runs is the Builder's code, named by a file the Builder can
 // edit. So the commands are read from gate.toml at the base commit, which
@@ -20,11 +23,10 @@
 //
 // Files: gate.go is the run and what it judges from the diff alone; testing.go
 // reads gate.toml, or testing.md's front matter where a commit has none, and
-// pattern.go their path patterns; stage.go makes a
-// checkout and proves its boundary; command.go runs a command in it, and the
-// anti-cheat run; exec.go is `saasy gate-exec`, the gate's own process inside
-// the boundary; contract.go writes the consumer notes and the pull request's
-// contract section; schema.go is the breaking-change check of JSON Schema
-// files, made in the gate's own process on files read from git, which runs no
-// command.
+// pattern.go their path patterns; stage.go makes a checkout and proves its
+// boundary; command.go runs a command in it, and holds the run on the base;
+// exec.go is `saasy gate-exec`, the gate's own process inside the boundary;
+// contract.go writes the consumer notes and the pull request's contract
+// section; schema.go is the breaking-change check of JSON Schema files, made
+// in the gate's own process on files read from git, which runs no command.
 package gate

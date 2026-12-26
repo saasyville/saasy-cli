@@ -16,7 +16,7 @@ import (
 // makes and writes a folder of each of Apple's build tools' five patterns
 // under the user's temp folder, APPLE_TEMP, and nothing beside them there,
 // and writes the Foundation's home it is given; and where the branch's
-// change is there, so that the anti-cheat sees it fail on the base.
+// change is there.
 const appleTest = `fail=0
 n="saasy-gate-$$"
 works() { # works <folder>: made and written under the user's temp folder

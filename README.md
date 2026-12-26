@@ -80,7 +80,7 @@ The roles' limits and kinds are in [Agent roles](#agent-roles).
 
 | Word | What it means |
 |---|---|
-| **Gate** | The checks a change must pass before its pull request opens: the repository's own tests, linting, and type checks, and Saasyville's own, such as that each new test fails without the change. A check that cannot run counts as failed. |
+| **Gate** | The checks a change must pass before its pull request opens: the repository's own tests, linting, and type checks, and Saasyville's own, such as that the change is no larger than its limit. A check that cannot run counts as failed. |
 | **Boundary** | The sandbox around each agent's session: what it may read and write, and which hosts it may reach. See [The sandbox and the virtual machines](#the-sandbox-and-the-virtual-machines). |
 | **Daemon** | The background process that picks up ready tickets, starts their runs, and watches their pull requests. |
 
@@ -200,7 +200,7 @@ These are the places, known today, where one of Saasyville's limits is not yet h
 - **The Architect's requests posted unseen.** A charter can let Saasyville post the Architect's requests for changes on a private repository with no one looking first, with `unseen_requests` in its `[reviewer]` table. The Architect reads content it cannot trust and holds the project's private details, so such a request can carry what that content steered it to write, private details among it. The reviewer App cannot push or merge, Saasyville never approves as it, only a ticket's first two rounds are posted this way, each request is posted inside a code block and scanned first for the secrets Saasyville holds, and each post is recorded on its ticket. Making the repository public shows these requests to anyone, so read the reviewer App's reviews on its pull requests before you do.
 - **Secrets in your home folder.** The Architect's sandbox closes the usual credential and history files in your home folder by name. A secret kept in another file there can be read by the session's commands.
 - **Harness versions.** Saasyville pins each harness to its file's hash. It does not yet check the maker's signed checksums or the file's signature, so you compare them by hand.
-- **The gate runs the branch's own tests.** A repository's tests and build run the change's own code, so a change can alter what they do, and the check that each new test fails without the change cannot catch a test written to tell the two apart. Your review is the backstop.
+- **The gate runs the branch's own tests.** A repository's tests and build run the change's own code, so a change can alter what they do, and nothing in the gate checks that a new test fails without the change. Your review is the backstop.
 - **Apple's build tools.** A charter can turn them on for a Builder that builds iOS or macOS apps. With them on, the session can write in a few folders your own Apple builds use, if it learns their names.
 - **A toolchain preset's read paths.** A preset, the settings for a repository's toolchain, can open a folder under macOS's per-user temporary folders to a Builder's reads, and the launch does not refuse it.
 - **Codex's cost.** A Codex run's cost assumes that OpenAI's input count includes cache writes, which is not confirmed. If it does not, the run's cost and its dollar cap count low.

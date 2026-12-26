@@ -146,13 +146,45 @@ func TestTheBaseSettingsFileIsReadWithinItsBound(t *testing.T) {
 		if !res.Passed || !strings.HasSuffix(res.Detail, "; it names no command") || !rep.Passed {
 			t.Errorf("want gate-file passed, its detail ending that it names no command:%s", describe(rep))
 		}
-		if notes := strings.Join(rep.Notes, "\n"); !strings.Contains(notes, File+" at the base commit names no command, so the gate ran none.") {
-			t.Errorf("the report must say no command ran: %v", rep.Notes)
+		notes := strings.Join(rep.Notes, "\n")
+		for _, fact := range []string{"repository's own settings name no command", File + " at the base commit"} {
+			if !strings.Contains(notes, fact) {
+				t.Errorf("the notes lack %q: %v", fact, rep.Notes)
+			}
 		}
 		if f.calls("srt-calls") != 0 || len(f.repo.snapshots) != 0 {
 			t.Errorf("no sandbox is started: %d starts, checkouts %v", f.calls("srt-calls"), f.repo.snapshots)
 		}
 	})
+}
+
+// A contract check is the charter's, so it runs where the repository's own
+// settings name no command, and no note says then that nothing was run.
+func TestTheChartersContractCheckRunsWhereTheRepositorysSettingsNameNoCommand(t *testing.T) {
+	none := contractBase()
+	delete(none, FrontMatterFile)
+	empty := contractBase()
+	delete(empty, FrontMatterFile)
+	empty[File] = "test_files = [\"*_test.sh\"]\n"
+	for name, base := range map[string]map[string]string{"no settings at the base": none, "settings that name no command": empty} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, base, good)
+			f.spec.Contract = ContractFrom(apiBuilder)
+			rep := f.run(t)
+			if res := result(t, rep, CheckContract); !res.Passed || f.calls("exec-calls") != 1 || !rep.Passed {
+				t.Errorf("want the contract check run, alone, and passed; %d commands ran:%s", f.calls("exec-calls"), describe(rep))
+			}
+			notes := strings.Join(rep.Notes, "\n")
+			if !strings.Contains(notes, "repository's own settings name no command") {
+				t.Errorf("the notes must say whose settings name no command: %v", rep.Notes)
+			}
+			for _, untrue := range []string{"ran none", "ran no command", "only the checks made from the diff"} {
+				if strings.Contains(notes, untrue) {
+					t.Errorf("a command ran, and a note says %q: %v", untrue, rep.Notes)
+				}
+			}
+		})
+	}
 }
 
 // The diff limit is a count, compared as one: with a limit of 200, a diff of

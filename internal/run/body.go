@@ -306,9 +306,6 @@ func Body(s Summary) string {
 	if s.Apple {
 		fmt.Fprintf(&end, "- %s\n", policy.AppleToolsSaid(func(name string) string { return "`" + name + "`" }))
 	}
-	if s.Gate.ExistingCode {
-		fmt.Fprintf(&end, "- t%s\n", strings.TrimPrefix(existingLine, "T"))
-	}
 	if len(s.Uncommitted) > 0 {
 		spans := make([]string, 0, len(s.Uncommitted))
 		for _, path := range s.Uncommitted {

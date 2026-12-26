@@ -927,11 +927,11 @@ func TestTheKeptPullRequestIsAskedForAgainAfterTheGate(t *testing.T) {
 // The risk levels, on a pull request the run keeps: where the level the
 // Builder reported is above its ticket's, saasy's line is said on the kept
 // pull request in a comment of its own, the run and the commit its gate passed
-// with it, before the review is asked again, as the switch's line is said
-// (sayExisting); at its ticket's level, or with none reported, nothing is
-// said; a refused comment is a warning and the last line of the ticket's
-// comment, and the run ends at in_review all the same. A pull request the run
-// opens says it first in its body (TestThePullRequestIsRatedByTheRiskLevels).
+// with it, before the review is asked again; at its ticket's level, or with
+// none reported, nothing is said; a refused comment is a warning and the last
+// line of the ticket's comment, and the run ends at in_review all the same. A
+// pull request the run opens says it first in its body
+// (TestThePullRequestIsRatedByTheRiskLevels).
 func TestAKeptPullRequestIsToldItsRaisedLevel(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("commenting on pull request 7 of org/api: GitHub answered 403")
@@ -975,127 +975,67 @@ func TestAKeptPullRequestIsToldItsRaisedLevel(t *testing.T) {
 	}
 }
 
-// Where the gate made its anti-cheat's finding a note under the ticket's
-// tests_for_existing_code, a pull request the run keeps, a round's or a
-// gate-again's, or settles is told the switch's line once, best effort as the
-// gate's failure is said on it: a refusal is a warning and the last line of
-// the ticket's comment, and the run ends at in_review all the same. With no
-// switch, or with the tests failing on the base under it, nothing of it is
-// said; a pull request the run opens carries the line in its body and no
-// comment.
-func TestAPullRequestTheRunKeepsIsToldTheSwitchsLine(t *testing.T) {
-	t.Parallel()
-	noting := func(existing bool) reportGate {
-		return reportGate{gate.Report{Passed: true, ExistingCode: existing, Results: []gate.Result{{Check: gate.CheckAntiCheat, Passed: true}}}}
-	}
-	refused := errors.New("commenting on pull request 7 of org/api: GitHub answered 403")
-	const untold = "The pull request " + keptPR + " was not told that the ticket's tests were not shown to fail without this change (tests_for_existing_code): commenting on pull request 7 of org/api: GitHub answered 403"
-	// The line as said, its run and commit written out, so that a change to
-	// existingSaid shows here.
-	const line = "7: saasy run 0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10's gate passed commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. " + existingLine
-	reviewer := []string{"7: reviewer"}
-	for _, c := range []struct {
-		name             string
-		switched, noted  bool
-		change           func(h *pullHost, j *judged)
-		refused          error
-		told             bool
-		comment, notWarn string
-		requested        []string
-	}{
-		{"a round keeping its pull request under the switch", true, true, nil, nil, true, "round `2` pushed `aaaaaaaaaa`", "", reviewer},
-		{"a gate-again keeping it under the switch", true, true, func(_ *pullHost, j *judged) { j.round, j.review = 0, nil }, nil, true, "run `" + boundRun + "` keeps the pull request", "", nil},
-		{"a gate-again of a round claimed from changes_requested under the switch", true, true, func(h *pullHost, j *judged) {
-			h.reviews = codehost.ReviewList{Reviews: []codehost.Review{marked(codehost.VerdictChangesRequested)}}
-			j.round, j.review, j.reask, j.login = 0, nil, true, "mayor"
-		}, nil, true, "run `" + boundRun + "` keeps the pull request", "", reviewer},
-		{"a settled one under the switch", true, true, func(h *pullHost, j *judged) {
-			again := roundPull(j.collected.Branch.Name)
-			again.State = codehost.PullMerged
-			h.again = &again
-		}, nil, true, "merged once its gate passed", "", nil},
-		{"no switch", false, false, nil, nil, false, "round `2` pushed `aaaaaaaaaa`", "", reviewer},
-		{"the tests failing on the base under the switch", true, false, nil, nil, false, "round `2` pushed `aaaaaaaaaa`", "", reviewer},
-		{"a refused comment", true, true, nil, refused, true, "round `2` pushed `aaaaaaaaaa`", untold, reviewer},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			host := &pullHost{}
-			host.refused = c.refused
-			// How many reviews were asked again as the line was said: none, so
-			// that the reviewer asked again finds it.
-			var before []int
-			host.onComment = func() { before = append(before, len(host.requested)) }
-			svc, a, j := keptWorld(t, host)
-			var warned []string
-			j.warn = func(format string, args ...any) { warned = append(warned, fmt.Sprintf(format, args...)) }
-			j.ticket.TestsForExistingCode = c.switched
-			host.pull = roundPull(a.rec.Branch)
-			if c.change != nil {
-				c.change(host, &j)
-			}
-			d := &Driver{Paths: config.Paths{Root: t.TempDir()}, Config: config.Default(), Gate: noting(c.noted), Project: "proj"}
-			res, err := d.judge(a, j, j.ticket, "")
-			last := lastComment(t, svc, a)
-			if err != nil || res.Status != ticket.StatusInReview || res.PRURL != keptPR || host.opened != 0 || !strings.Contains(last, c.comment) {
-				t.Fatalf("%+v, %v; %d opened; the comment %q", res, err, host.opened, last)
-			}
-			told := strings.Count(strings.Join(host.said, "\n"), existingLine)
-			if (c.told && (told != 1 || !slices.Equal(host.said, []string{line}))) || (!c.told && told != 0) {
-				t.Errorf("said on the pull request: %q", host.said)
-			}
-			if !slices.Equal(host.requested, c.requested) || (c.told && !slices.Equal(before, []int{0})) {
-				t.Errorf("asked again %v, %v of them before the line", host.requested, before)
-			}
-			if strings.Contains(last, "\n"+existingLine) != c.noted {
-				t.Errorf("the ticket's comment and the switch's line: %q", last)
-			}
-			switch {
-			case c.notWarn != "" && (!slices.Contains(warned, c.notWarn) || !strings.HasSuffix(last, "\n"+c.notWarn)):
-				t.Errorf("a refusal is a warning and the comment's last line: warned %q; the comment %q", warned, last)
-			case c.notWarn == "" && slices.ContainsFunc(warned, func(w string) bool { return strings.Contains(w, "was not told") }):
-				t.Errorf("warned %q", warned)
-			}
-		})
-	}
+// keepingGate is a gate that keeps the spec it was handed and passes.
+type keepingGate struct{ spec *gate.Spec }
 
-	// A pull request the run opens: the line in its body, and no comment.
-	host := &pullHost{movedHost: movedHost{head: atOrigin}}
-	svc, a, j := keptWorld(t, host)
-	host.pull = roundPull(a.rec.Branch)
-	host.pull.State = codehost.PullClosed
-	d := &Driver{Paths: config.Paths{Root: t.TempDir()}, Config: config.Default(), Gate: noting(true), Project: "proj"}
-	res, err := d.judge(a, j, j.ticket, "")
-	body, rerr := os.ReadFile(filepath.Join(j.runDir, pullRequestFile))
-	if err != nil || res.Status != ticket.StatusInReview || host.opened != 1 || rerr != nil || len(host.said) != 0 ||
-		!strings.Contains(string(body), "\n- t"+strings.TrimPrefix(existingLine, "T")+"\n") || !strings.Contains(lastComment(t, svc, a), "\n"+existingLine) {
-		t.Errorf("an opened pull request: %+v, %v; %d opened; said %q; the body %v:\n%s", res, err, host.opened, host.said, rerr, body)
-	}
+func (g keepingGate) Run(_ context.Context, spec gate.Spec) (gate.Report, error) {
+	*g.spec = spec
+	return gate.Report{Passed: true}, nil
 }
 
-// The switch's line on a settled pull request: one settled with its head at
-// the commit the round continued, not at the one the gate passed
-// (settledPull), is told that the gated commit is in no merge; one settled at
-// the gated commit is told the line alone.
-func TestAPullRequestSettledAtTheContinuedCommitIsToldTheRoundsCommitIsInNoMerge(t *testing.T) {
+// A ticket whose tests a person said are for code that exists is gated, and
+// ends, as one without that word: the gate is handed the same spec, the
+// ticket's comment and the body of a pull request the run opens are the same,
+// and nothing is said on a pull request the run opens, keeps, or settles. Each
+// row's pull request is seen to be the row's: opened once; kept, its reviewer
+// asked again; or settled, with none opened and no one asked.
+func TestATicketWithTestsForExistingCodeRunsAsOneWithout(t *testing.T) {
 	t.Parallel()
-	line := "saasy run 0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10's gate passed commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. " + existingLine
-	for _, c := range []struct{ name, head, said string }{
-		{"at the commit the gate passed", atOrigin, line},
-		{"at the commit the round continued", continued, line + " The pull request's head is commit cccccccccccccccccccccccccccccccccccccccc, the commit the round continued: commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa is on the branch and in no merge."},
+	for name, c := range map[string]struct {
+		pull   func(h *pullHost, pr codehost.PullState)
+		opened int
+		asked  []string
+		says   string // in the ticket's comment
+	}{
+		"a pull request opened": {func(h *pullHost, pr codehost.PullState) {
+			pr.State = codehost.PullClosed
+			h.pull, h.head = pr, atOrigin
+		}, 1, nil, keptPR},
+		"a pull request kept": {func(h *pullHost, pr codehost.PullState) { h.pull = pr }, 0, []string{"7: reviewer"}, "keeps the pull request " + keptPR},
+		"a pull request settled": {func(h *pullHost, pr codehost.PullState) {
+			merged := pr
+			merged.State = codehost.PullMerged
+			h.pull, h.again = pr, &merged
+		}, 0, nil, "`" + keptPR + "` merged once its gate passed"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			host := &pullHost{}
-			_, a, j := keptWorld(t, host)
-			merged := roundPull(a.rec.Branch)
-			merged.State, merged.URL, merged.Head = codehost.PullMerged, keptPR, c.head
-			j.open, j.existing = &merged, true
-			if _, err := (&Driver{Project: "proj"}).settledPull(a, j, gate.ContractChange{}); err != nil {
-				t.Fatal(err)
+			end := func(existing bool) string {
+				host := &pullHost{}
+				svc, a, j := keptWorld(t, host)
+				j.ticket.TestsForExistingCode = existing
+				c.pull(host, roundPull(a.rec.Branch))
+				var spec gate.Spec
+				d := &Driver{Paths: config.Paths{Root: t.TempDir()}, Config: config.Default(), Gate: keepingGate{&spec}, Project: "proj"}
+				res, err := d.judge(a, j, j.ticket, "")
+				if err != nil || res.Status != ticket.StatusInReview || len(host.said) != 0 {
+					t.Fatalf("tests for existing code %v: %+v, %v; said on the pull request %q", existing, res, err, host.said)
+				}
+				if said := lastComment(t, svc, a); res.PRURL != keptPR || host.opened != c.opened || !slices.Equal(host.requested, c.asked) || !strings.Contains(said, c.says) {
+					t.Errorf("tests for existing code %v: the pull request %q, %d opened, %q asked again; want %q, %d, %q, and the comment to hold %q: %q",
+						existing, res.PRURL, host.opened, host.requested, keptPR, c.opened, c.asked, c.says, said)
+				}
+				body, err := os.ReadFile(filepath.Join(j.runDir, pullRequestFile))
+				if err != nil && host.opened != 0 {
+					t.Fatal(err)
+				}
+				// What differs from one world to the next: its folders, and the
+				// ticket's drawn ID.
+				spec.Root, spec.RunDir, spec.Credentials, spec.Repo, spec.Progress = "", "", "", nil, nil
+				return strings.ReplaceAll(fmt.Sprintf("the spec %+v\nthe comment %s\nthe body %s", spec, lastComment(t, svc, a), body), j.ticket.ID, "<ticket>")
 			}
-			if !slices.Equal(host.said, []string{"7: " + c.said}) {
-				t.Errorf("said on the pull request: %q", host.said)
+			if with, without := end(true), end(false); with != without {
+				t.Errorf("with the word:\n%s\nwithout it:\n%s", with, without)
 			}
 		})
 	}

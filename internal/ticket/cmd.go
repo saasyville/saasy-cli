@@ -373,7 +373,7 @@ func printTicket(w io.Writer, c cli.Palette, t *Ticket, conflict *ErrConflict, c
 		field("approved", fmt.Sprintf("round %d, the highest the Chief approved (saasy ticket approve)", t.Approved))
 	}
 	if t.TestsForExistingCode {
-		field("tests", "for code that exists (tests_for_existing_code): the anti-cheat's pass on the base is a note")
+		field("tests", "for code that exists (tests_for_existing_code); nothing before the merge goes by it")
 	}
 	if costs != nil && costs.Runs > 0 {
 		said := fmt.Sprintf("$%.2f over %d run(s)", costs.USD, costs.Runs)
@@ -506,7 +506,7 @@ func emitGot(out *cli.Output, t *Ticket, conflict *ErrConflict, costs RunCosts) 
 const limitHelp = "a limit for this ticket's runs alone, as key=value (repeatable): max_turns, max_budget_usd, timeout, max_diff_lines, tasks_per_run, notes_per_run, calls_per_run, check_timeout, run_timeout, runs_per_round; a duration is written with its unit (2h). It wins over the builder's own, and a run refuses one past the cap the charter's [builders.<name>.caps] sets for its key; say why in the body. How many rounds start on their own is no ticket's: it is rounds_before_approval in the Builder's table of the charter, and a later round waits for `saasy ticket approve`"
 
 // existingHelp is the help text of --tests-for-existing-code.
-const existingHelp = "say the task's tests are for code that exists: the gate's anti-cheat still runs and reports, and its finding them passing on the base commit is a note, not a failure, the pull request saying they were not shown to fail. A person's field, never the bridge's nor the Architect's session's; say why in the body"
+const existingHelp = "say the task's tests are for code that exists, so they may pass without its change. Nothing before the merge goes by it: the gate judges the task as any other. A person's field, never the bridge's nor the Architect's session's; say why in the body"
 
 // The help texts of --level, --tag, and --allow-below-tier.
 const (
@@ -1132,7 +1132,7 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 	f.StringArrayVar(&limits, "limit", nil, limitHelp)
 	f.BoolVar(&clearLimits, "clear-limits", false, "remove the ticket's own limits; the builder's apply again")
 	f.BoolVar(&existing, "tests-for-existing-code", false, existingHelp)
-	f.BoolVar(&notExisting, "no-tests-for-existing-code", false, "take back --tests-for-existing-code: the anti-cheat's finding the tests passing on the base fails the gate again. A person's field, never the bridge's nor the Architect's session's")
+	f.BoolVar(&notExisting, "no-tests-for-existing-code", false, "take back --tests-for-existing-code, which says the task's tests are for code that exists. Nothing before the merge goes by it. A person's field, never the bridge's nor the Architect's session's")
 	f.IntVar(&level, "level", 0, levelHelp)
 	f.StringArrayVar(&tags, "tag", nil, tagHelp+"; the tags given replace the ticket's own")
 	f.BoolVar(&clearTags, "clear-tags", false, "remove the ticket's tags, so its runs take its Builder's; with --tag, the tags given replace them")

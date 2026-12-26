@@ -26,8 +26,8 @@ import (
 // and held by the take as a ticket's run is (sessionsWords).
 var daemonsOwn = []string{"run", "retries", "rounds", "returned_by", "round_runs", "last_review", "review_post", "request", "author"}
 
-// personsOwn are the fields a person alone sets: the gate's two anti-cheat
-// fields, whether tests that pass on the base commit fail the gate, and which
+// personsOwn are the fields a person alone sets: that the ticket's tests are
+// for code that exists, which nothing before the merge goes by; which
 // protected tests a run may change; whether a Builder below the task's level
 // may take it; the rounds the Chief approved to start past the threshold,
 // which `saasy ticket approve` alone writes; and which contract files a run

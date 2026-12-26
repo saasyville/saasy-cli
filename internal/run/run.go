@@ -1703,12 +1703,6 @@ type judged struct {
 	// passed it is the host's answer asked again (pullAgain), or the one the
 	// host answers merged or closed at the verified commit (settledFor).
 	open *codehost.PullState
-	// existing says the gate found the new or changed tests passing on the
-	// base and the ticket's tests_for_existing_code made it a note
-	// (gate.Report.ExistingCode): the comment at in_review says so, and so
-	// does the body of a pull request the run opens, or a comment on one it
-	// keeps or settles (sayExisting).
-	existing bool
 	// scanList is the studio's exact list the run read at its claim, or a
 	// gate-again at its own start (Studio.ScanList), which its gate's leak
 	// scan is handed.
@@ -1839,18 +1833,16 @@ func (d *Driver) judge(a *attempt, j judged, filed *ticket.Ticket, summary strin
 		Cache: j.cache, DenyRead: d.Config.DenyRead, Preset: j.preset, Credentials: d.Config.Credentials(d.Paths), Apple: j.apple,
 		AuthorName: AuthorName(t.To), AuthorEmail: AuthorEmail(t.To),
 		Limits: gate.LimitsFrom(j.limits), Allowance: t.TestAllowance,
-		TestsForExistingCode: t.TestsForExistingCode,
-		Contract:             gate.ContractFrom(j.builder),
-		ContractAllowance:    t.ContractAllowance,
-		OutsideTests:         j.builder.OutsideTestPaths,
-		TicketPrefix:         prefix,
-		PrivateWords:         words,
-		OldIDForms:           old,
-		ScanList:             j.scanList,
-		Progress:             d.gateSays(),
+		Contract:          gate.ContractFrom(j.builder),
+		ContractAllowance: t.ContractAllowance,
+		OutsideTests:      j.builder.OutsideTestPaths,
+		TicketPrefix:      prefix,
+		PrivateWords:      words,
+		OldIDForms:        old,
+		ScanList:          j.scanList,
+		Progress:          d.gateSays(),
 	})
 	rec.Gate, rec.GateNotes, rec.DiffLines, rec.BehaviourLines = report.Records(), report.Notes, report.DiffLines, report.BehaviourLines
-	j.existing = report.ExistingCode
 	if err != nil {
 		// The gate's own error names this machine's paths: the pull request is
 		// told the run's own words alone.
@@ -2026,9 +2018,7 @@ func afterPull(a *attempt, j judged, change gate.ContractChange, url string) (Re
 
 // atReview is what a run's comment at in_review says after its first line:
 // the weaker mode, where the rule was not held; Apple's build tools' folders,
-// where the charter opened them; that the new or changed tests were not shown
-// to fail, where the ticket's tests_for_existing_code made the anti-cheat's
-// finding a note; and what the session left uncommitted.
+// where the charter opened them; and what the session left uncommitted.
 func (a *attempt) atReview(j judged) string {
 	said := ""
 	if j.rule.weaker != "" {
@@ -2037,44 +2027,17 @@ func (a *attempt) atReview(j judged) string {
 	if j.apple.On() {
 		said += "\n" + policy.AppleToolsSaid(func(name string) string { return name }) + "."
 	}
-	if j.existing {
-		said += "\n" + existingLine
-	}
 	return said + a.leftUncommitted()
-}
-
-// existingLine is what the ticket's comment and the pull request's body say
-// where the ticket's tests_for_existing_code made the anti-cheat's finding the
-// tests passing on the base a note.
-const existingLine = "The ticket says its tests are for code that exists (tests_for_existing_code): the gate's anti-cheat found the new or changed tests passing on the base commit, so those tests were not shown to fail without this change."
-
-// sayExisting says the switch's line on pr, the pull request the run keeps or
-// settles (keepPull, settledPull), where the ticket's tests_for_existing_code
-// made the anti-cheat's finding a note (judged.existing): the
-// pull request names the switch, and one the run did not open has no body of
-// this run's to name it in. A pull request the run opens says it in its body
-// alone. Best effort, as gateSaid is said: a refusal is a warning and the
-// note it returns, the last line of the ticket's comment, never a failure;
-// "" where there is nothing to say or it was said.
-func (a *attempt) sayExisting(j judged, pr *codehost.PullState) string {
-	if !j.existing {
-		return ""
-	}
-	said := redact(printable(existingSaid(a.rec.RunID, j.collected.Tip, pr.Head)), a.secrets)
-	if err := j.host.Comment(a.ctx, j.hostRepo, pr.Number, said); err != nil {
-		return "\n" + a.untold(j, fmt.Sprintf("The pull request %s was not told that the ticket's tests were not shown to fail without this change (tests_for_existing_code): %v", pr.URL, err))
-	}
-	return ""
 }
 
 // sayAbove says saasy's line on pr, the pull request the run keeps
 // (keepPull), where the level the Builder reported is above its ticket's
-// (aboveLine), as sayExisting says the switch's line: a pull
-// request the run opens says it first in its body, and one it keeps has no
-// body of this run's to say it in, though its readers read it at the higher
-// level from this round on. Best effort, as sayExisting is: a refusal is a
-// warning and the note it returns, never a failure; "" where there is
-// nothing to say or it was said.
+// (aboveLine): a pull request the run opens says it first in its body, and
+// one it keeps has no body of this run's to say it in, though its readers
+// read it at the higher level from this round on. Best effort, as gateSaid is
+// said: a refusal is a warning and the note it returns, the last line of the
+// ticket's comment, never a failure; "" where there is nothing to say or it
+// was said.
 func (a *attempt) sayAbove(j judged, pr *codehost.PullState) string {
 	if !above(a.rec.PRLevel, a.rec.Level) {
 		return ""
@@ -2084,20 +2047,6 @@ func (a *attempt) sayAbove(j judged, pr *codehost.PullState) string {
 		return "\n" + a.untold(j, fmt.Sprintf("The pull request %s was not told that it is read at level %d, above its ticket's level %d: %v", pr.URL, a.rec.PRLevel, a.rec.Level, err))
 	}
 	return ""
-}
-
-// existingSaid is what a run says on the pull request it keeps or settles
-// where the switch made its anti-cheat's finding a note: the run, the commit
-// its gate passed, and existingLine. A pull request settled with its head at
-// another commit, the one the round continued (settledPull), holds no change
-// of the gated commit's, which the line then says:
-// that commit is in no merge.
-func existingSaid(runID, commit, head string) string {
-	said := fmt.Sprintf("saasy run %s's gate passed commit %s. %s", runID, commit, existingLine)
-	if head != commit {
-		said += fmt.Sprintf(" The pull request's head is commit %s, the commit the round continued: commit %s is on the branch and in no merge.", head, commit)
-	}
-	return said
 }
 
 // errPullNotHeld marks a pull request the host answers for the branch that
@@ -2330,10 +2279,8 @@ func (a *attempt) untold(j judged, note string) string {
 // second pull request, the record's pr_url its URL, the ticket moved to
 // in_review by Transition, so that the poll's mark is left as it is, with the
 // comment "round <n> pushed <commit>", or for a run that is no round "run
-// <id> keeps the pull request <url>"; where the ticket's
-// tests_for_existing_code made the anti-cheat's finding a note, the switch's
-// line said on the pull request (sayExisting); where the level the Builder
-// reported is above its ticket's, saasy's line on that said on it too
+// <id> keeps the pull request <url>"; where the level the Builder reported is
+// above its ticket's, saasy's line on that said on the pull request
 // (sayAbove); and after a round that answered a review, the review requested
 // again of its author with the credential of the moment, best effort
 // (askAgain), as after a gate-again of a round claimed from
@@ -2364,16 +2311,16 @@ func (d *Driver) keepPull(a *attempt, j judged, change gate.ContractChange) (Res
 		comment = fmt.Sprintf("round `%d` pushed `%s`: run %s keeps the pull request %s, which is open", j.round, shortCommit(j.collected.Tip), rec.RunID, url)
 	}
 	d.say("run %s: the gate passed; the pull request %s is open, and is kept", rec.RunID, url)
-	// Said before the review is asked again, so that its reviewer finds them.
-	untold := a.sayExisting(j, pr) + a.sayAbove(j, pr)
+	// Said before the review is asked again, so that its reviewer finds it.
+	untold := a.sayAbove(j, pr)
 	switch {
 	case j.review != nil:
 		comment += a.askAgain(j, pr.Number, *j.review)
 	case j.reask:
 		comment += a.markedAgain(j, pr.Number)
 	}
-	// The copy's lines before the notes of what the pull request was not
-	// told, which end the comment.
+	// The copy's lines before the note of what the pull request was not told,
+	// which ends the comment.
 	comment += a.atReview(j) + d.forReads(a, j, pr.BaseBranch, nil) + untold
 	ended := a.now()
 	rec.PRURL, rec.EndedAt = url, &ended
@@ -2397,7 +2344,7 @@ func (d *Driver) keepPull(a *attempt, j judged, change gate.ContractChange) (Res
 // ended, by its time limit or a stop, makes none, and says which (stopped). A
 // copy or a history not made is never the run's failure, and the Chief
 // fetches the branch as before: it returns the lines the ticket's comment
-// adds for them, after its others and before keepPull's notes of what the
+// adds for them, after its others and before keepPull's note of what the
 // pull request was not told, each said as a warning too, "" where everything
 // was made.
 //
@@ -2532,15 +2479,14 @@ func pullSettled(pr codehost.PullState, name func(string) string) string {
 // another base (pullSettled): kept open before the gate, or found merged or
 // closed where none was open (settledFor). No pull request is opened, no
 // review asked again, and no copy made for the reads, which read nothing of
-// it; the switch's line is said on it as on a kept one
-// (sayExisting); the record's pr_url names it, and the ticket moves to
-// in_review by Transition, the mark left, with a comment saying what the host
-// answered, for the poll to settle: a merge to done, a close to failed at
-// review, which waits. A failure at pull-request here would be taken up as a
-// gate-again, which, finding none open, would open a second. The one the run
-// had at its claim, asked by its number, may answer its head at the commit
-// the round continued, which the comment says:
-// the round's commit is on the branch and in no merge. The base's name is
+// it, and nothing is said on it; the record's pr_url names it, and the ticket
+// moves to in_review by Transition, the mark left, with a comment saying what
+// the host answered, for the poll to settle: a merge to done, a close to
+// failed at review, which waits. A failure at pull-request here would be taken
+// up as a gate-again, which, finding none open, would open a second. The one
+// the run had at its claim, asked by its number, may answer its head at the
+// commit the round continued, which the ticket's comment says: the round's
+// commit is on the branch and in no merge. The base's name is
 // made printable, has the run's secrets taken out whole, and only then is
 // cut, in every path.
 func (d *Driver) settledPull(a *attempt, j judged, change gate.ContractChange) (Result, error) {
@@ -2552,10 +2498,9 @@ func (d *Driver) settledPull(a *attempt, j judged, change gate.ContractChange) (
 		said += fmt.Sprintf(". The host answers its head as `%s`, the commit the round continued: the round's commit `%s` is on the branch and in no merge", shortCommit(j.open.Head), shortCommit(j.collected.Tip))
 	}
 	j.warn("%s", redact(said, a.secrets))
-	untold := a.sayExisting(j, j.open)
 	ended := a.now()
 	rec.PRURL, rec.EndedAt = url, &ended
-	if err := a.move([]string{ticket.StatusVerifying}, ticket.StatusInReview, said+a.atReview(j)+untold); err != nil {
+	if err := a.move([]string{ticket.StatusVerifying}, ticket.StatusInReview, said+a.atReview(j)); err != nil {
 		a.keep("")
 		res.PRURL = url
 		return *res, fmt.Errorf("the pull request %s is %s, and the ticket could not be moved to in_review: %w; set it with `saasy ticket update %s --status in_review`; a ticket set to in_review by hand is not polled until its run's record names the pull request (pr_url), so set it done or failed by hand once the pull request is settled, or mend the record", url, answered, err, rec.Ticket)

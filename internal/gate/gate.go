@@ -24,14 +24,12 @@ import (
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
-// Check is one thing the gate judges by running something in a checkout.
-// Implementations: CommandCheck, a command that must pass, and antiCheat, one
-// run of one test command on the base commit with the branch's test files
-// laid over it, made once per test command, `test` and each tier: the gate's
-// anti-cheat passes where any one of those runs fails there, and a pass there
-// under the ticket's tests_for_existing_code is a note, not a failure
-// (run.verdicts). What the gate judges from the diff alone (its size, the
-// protected paths) is plain code (run.static) and needs no port.
+// Check is one thing judged by running something in a checkout.
+// Implementations: CommandCheck, a command that must pass, which is the
+// gate's; and antiCheat, one test command run on the base commit with the
+// branch's test files laid over it, which is RunOnBase's and no gate's. What
+// the gate judges from the diff alone (its size, the protected paths) is
+// plain code (run.static) and needs no port.
 type Check interface {
 	Name() string
 	// Run judges the checkout at dir. It never returns an error: a check that
@@ -58,17 +56,18 @@ const (
 	CheckOutside = "outside-tests"
 	// CheckBoundary is the proof that the sandbox enforces a stage's
 	// boundary; it is reported once per stage, under the name of the check
-	// the stage is for: boundary-test, boundary-test-tier-1, boundary-lint,
-	// boundary-anti-cheat, boundary-anti-cheat-tier-1.
+	// the stage is for: boundary-test, boundary-test-tier-1, boundary-lint.
 	CheckBoundary = "boundary"
 	CheckTest     = "test"
 	// CheckTestTier names the checks of the test tiers, each with its number
-	// (TierCheck); the anti-cheat's run of a tier on the base is
-	// anti-cheat-tier-<n>.
+	// (TierCheck).
 	CheckTestTier  = "test-tier"
 	CheckLint      = "lint"
 	CheckTypecheck = "typecheck"
 	CheckContract  = "contract"
+	// CheckAntiCheat names the test command's run on the base (RunOnBase), and
+	// with "-tier-<n>" after it a tier's. No gate makes them, and the names
+	// stay as they are: older run records hold them.
 	CheckAntiCheat = "anti-cheat"
 	// CheckLeakScan is the scan of the branch's added lines for what public
 	// text may not hold (leak.go).
@@ -77,18 +76,19 @@ const (
 
 // The menders of a failed check (Result.Mend), as the run record names them:
 // the work, by a round on its branch (a command that exited with a failure or
-// was ended by a signal, the anti-cheat's tests passing on the base, two
-// paths that are each other's doubles, a leak scan's hit, a contract schema
-// narrowed or that does not compile at the branch's commit, the branch's
-// settings file that a later claim would refuse, deleted, or added in other
-// letters); the Chief alone (a limit, an allowance, the charter, the base
-// branch's settings file, the allow-list changed by the branch or at the base one
-// that does not parse, an entry of it that matches nothing at the branch's
-// commit or whose file could not be read there, a contract schema at the base
-// that does not compile, a command stopped at check_timeout); the machine, by
-// the gate run again (a stage or a boundary not set up or not proven, a read
-// that failed, a command that could not start, reported no status, or whose
-// output was not written in full).
+// was ended by a signal, two paths that are each other's doubles, a leak
+// scan's hit, a contract schema narrowed or that does not compile at the
+// branch's commit, the branch's settings file that a later claim would
+// refuse, deleted, or added in other letters); the Chief alone (a limit, an
+// allowance, the charter, the base branch's settings file, the allow-list
+// changed by the branch or at the base one that does not parse, an entry of it
+// that matches nothing at the branch's commit or whose file could not be read
+// there, a contract schema at the base that does not compile, a command
+// stopped at check_timeout); the machine, by the gate run again (a stage or a
+// boundary not set up or not proven, a read that failed, a command that could
+// not start, reported no status, or whose output was not written in full). A
+// run on the base marks its failures the same way, and its tests passing there
+// are the work's.
 const (
 	MendWork    = ticket.MendWork
 	MendChief   = ticket.MendChief
@@ -100,7 +100,8 @@ type Result struct {
 	Check  string `json:"check"`
 	Passed bool   `json:"passed"`
 	// Skipped is true for a check that was not run, with the reason in
-	// Detail. A skipped check has not failed and has not passed either.
+	// Detail. A skipped check has not failed and has not passed either. The
+	// gate skips none; a run on the base with nothing to judge does.
 	Skipped bool `json:"skipped,omitempty"`
 	// Command is the command line a command check ran.
 	Command string `json:"command,omitempty"`
@@ -187,11 +188,6 @@ type Spec struct {
 	// Allowance is the ticket's test_allowance: the protected test files this
 	// run may change. Only a person sets it.
 	Allowance []string
-	// TestsForExistingCode is the ticket's tests_for_existing_code, a
-	// person's word that its tests are for code that exists: the anti-cheat
-	// runs and reports all the same, and where it finds the tests passing on
-	// the base that is a note and a passed check, never a failure.
-	TestsForExistingCode bool
 	// Contract is the Builder's contract config: its paths and its check
 	// command, or config.ContractJSONSchema.
 	Contract Contract
@@ -260,8 +256,8 @@ type Report struct {
 	// Results are the checks in the order they were judged.
 	Results []Result `json:"results"`
 	// Notes are things the Chief should know that are not failures: no
-	// settings file at the base commit, a branch that changes one, a diff of
-	// tests alone.
+	// settings file at the base commit, a branch that changes one, a process
+	// a command left running.
 	Notes []string `json:"notes"`
 	// DiffLines is the size of the diff as the limit counts it.
 	DiffLines int `json:"diff_lines"`
@@ -287,11 +283,6 @@ type Report struct {
 	// gate passed and the list is not empty, every consumer is sent a note
 	// and the pull request carries a contract section.
 	ContractFiles []string `json:"contract_files"`
-	// ExistingCode says the anti-cheat found the new or changed tests
-	// passing on the base and the ticket's tests_for_existing_code made that
-	// a note (Spec.TestsForExistingCode): the ticket's comment and the pull
-	// request's body say those tests were not shown to fail.
-	ExistingCode bool `json:"existing_code,omitempty"`
 	// Dir is the gate's folder in the run directory; its output folder holds
 	// one file per check that ran.
 	Dir string `json:"dir"`
@@ -385,18 +376,35 @@ const OutputFolder = "output"
 //     is proven before the command runs inside. Every command runs, whatever
 //     the one before it did, and none sees what another left behind: each
 //     judges the commit as it was committed.
-//  4. When the tests passed and the branch adds or changes test files, one
-//     more stage per test command that passed, the test command and each
-//     tier, is made at the base commit with those files laid over it, and
-//     one of those commands must fail there.
+//
+// It runs nothing on the base commit, so a new or changed test that passes
+// without the branch's change passes the gate: the readers and the Chief
+// judge the tests by reading them.
 //
 // It fails closed: what cannot be read, started, or judged is a failed check.
 // The error is non-nil only when the gate could not begin, for a spec that is
 // wrong or a run directory it cannot write.
 func (g *Gate) Run(ctx context.Context, spec Spec) (Report, error) {
 	rep := Report{Results: []Result{}, Notes: []string{}, TestFiles: []vcs.Change{}, ProtectedAdded: []string{}, ContractFiles: []string{}}
+	r, err := g.begin(spec, &rep)
+	if err != nil {
+		return rep, err
+	}
+	defer r.close()
+
+	if r.static(ctx) {
+		r.contractSchemas(ctx)
+		r.commands(ctx)
+	}
+	rep.Passed = len(rep.Failed()) == 0 && len(rep.Results) > 0
+	return rep, nil
+}
+
+// begin checks a spec and makes the gate's folder in its run directory, for a
+// run whose results go into rep. Run and RunOnBase begin alike.
+func (g *Gate) begin(spec Spec, rep *Report) (*run, error) {
 	if err := spec.validate(); err != nil {
-		return rep, fmt.Errorf("gate: %w", err)
+		return nil, fmt.Errorf("gate: %w", err)
 	}
 	goos := g.OS
 	if goos == "" {
@@ -405,21 +413,13 @@ func (g *Gate) Run(ctx context.Context, spec Spec) (Report, error) {
 	if goos != "darwin" {
 		// The same limit as a session's launch, for the same reason: the
 		// sandbox is proven on macOS only.
-		return rep, fmt.Errorf("gate: the gate's commands run inside the sandbox a session runs inside, which has not been proven on %s yet", goos)
+		return nil, fmt.Errorf("gate: the gate's commands run inside the sandbox a session runs inside, which has not been proven on %s yet", goos)
 	}
-	r := &run{gate: g, spec: spec, rep: &rep, ran: map[string]bool{}}
+	r := &run{gate: g, spec: spec, rep: rep}
 	if err := r.open(); err != nil {
-		return rep, fmt.Errorf("gate: %w", err)
+		return nil, fmt.Errorf("gate: %w", err)
 	}
-	defer r.close()
-
-	if r.static(ctx) {
-		r.contractSchemas(ctx)
-		r.commands(ctx)
-		r.antiCheat(ctx)
-	}
-	rep.Passed = len(rep.Failed()) == 0 && len(rep.Results) > 0
-	return rep, nil
+	return r, nil
 }
 
 // validate checks a spec before anything is written.
@@ -480,9 +480,6 @@ type run struct {
 	baseRan string
 	// stages are the stages made so far, removed when the run ends.
 	stages []*stage
-	// ran holds, for the test command and each tier that was run at the
-	// branch's commit, whether it passed there.
-	ran map[string]bool
 	// files are each commit's files, and schemas the sets of JSON Schema
 	// files read from them, by commit and contract paths (schema.go).
 	files   map[string][]string
@@ -715,8 +712,9 @@ func (r *run) pathCollisions(ctx context.Context) bool {
 }
 
 // readTesting reads the gate's settings from the base commit (ReadTesting). A
-// repo that has none there has no command the gate may run: the checks from
-// the diff still apply, and the report says so.
+// repo that has none there names no command of its own, and the report says
+// so: the checks from the diff still apply, and a contract check of the
+// charter's still runs.
 func (r *run) readTesting(ctx context.Context) bool {
 	base := r.spec.Collected.Branch.Base
 	s, err := ReadTesting(ctx, r.spec.Repo, base)
@@ -741,7 +739,7 @@ func (r *run) readTesting(ctx context.Context) bool {
 		}
 	}
 	if !s.Found {
-		r.note("The base commit %s has no %s and no %s, so the gate ran no test, lint, or typecheck command: only the checks made from the diff apply. Once a %s is merged, its commands are run from the next run on.", shortID(base), File, FrontMatterFile, File)
+		r.note("The base commit %s has no %s and no %s, so the gate ran no test, lint, or typecheck command: the repository's own settings name no command. Once a %s is merged, its commands are run from the next run on.", shortID(base), File, FrontMatterFile, File)
 		r.add(Result{Check: CheckGateFile, Passed: true, Detail: fmt.Sprintf("the base commit %s has no %s and no %s; no command is run", shortID(base), File, FrontMatterFile)}, "")
 		return true
 	}
@@ -763,7 +761,7 @@ func (r *run) readTesting(ctx context.Context) bool {
 	detail := fmt.Sprintf("read %s from the base commit %s", s.File, shortID(base))
 	if len(named) == 0 {
 		detail += "; it names no command"
-		r.note("%s at the base commit names no command, so the gate ran none.", s.File)
+		r.note("The repository's own settings name no command: %s at the base commit holds none.", s.File)
 	}
 	r.add(Result{Check: CheckGateFile, Passed: true, Detail: detail}, strings.Join(named, "\n"))
 	return true
@@ -1045,7 +1043,7 @@ func (r *run) contractFiles() bool {
 	return true
 }
 
-// commands is the second part: the commands, at the branch's commit. Each
+// commands is the last part: the commands, at the branch's commit. Each
 // one runs whatever the one before it did, so a failed run names everything
 // that is wrong with the branch, not the first thing.
 //
@@ -1068,11 +1066,8 @@ func (r *run) commands(ctx context.Context) {
 		}
 		var check Check = &CommandCheck{Label: cmd.Check, Line: cmd.Line, stage: st}
 		r.tell(Progress{Check: cmd.Check, Started: true, Line: cmd.Line})
-		res := r.add(check.Run(ctx, st.checkout), "")
+		r.add(check.Run(ctx, st.checkout), "")
 		r.remove(st)
-		if cmd.Check == CheckTest || strings.HasPrefix(cmd.Check, CheckTestTier+"-") {
-			r.ran[cmd.Check] = res.Passed
-		}
 	}
 }
 

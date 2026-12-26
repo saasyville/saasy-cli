@@ -43,13 +43,12 @@ Passed: 9 checks, 1 skipped. The diff is 184 lines.
 - `test`: passed, command `make test`. `exit 0`
 - `boundary-lint`: passed. `17 probes held`
 - `lint`: passed, command `make lint`. `exit 0`
-- `anti-cheat`: passed, command `make test`. `'make test' passes on the base commit with the branch's test files laid over it; the ticket says its tests are for code that exists (tests_for_existing_code), so this is a note`
+- `anti-cheat`: passed, command `make test`. `'make test' fails on the base commit with the branch's test files laid over it (exit 2), as tests of the change should`
 - `anti-cheat-tier-1`: skipped. `not run: the reason the gate gives for a check it did not run`
 
 Notes from the gate:
 
 - `the branch changes .saasy/gate.toml; the gate ran the commands of the base commit`
-- `The anti-cheat check found the new or changed tests passing on the base commit; the ticket says its tests are for code that exists, so this is a note`
 
 ## Test files
 
@@ -79,7 +78,6 @@ Each consumer's Builder is sent a note when this pull request opens: web.
 - denials: 2 (tool calls the session was refused; the run record lists each)
 - model `fable`, effort `high`, 34 turns, $1.23
 - level: the Builder reported none (`ticket_level`); its ticket has none
-- the ticket says its tests are for code that exists (tests_for_existing_code): the gate's anti-cheat found the new or changed tests passing on the base commit, so those tests were not shown to fail without this change.
 - left uncommitted by the session, and not in this pull request: `notes.txt`, `scratch/'odd' ![x](https://example.invalid/y).go`
 
 Ticket: ex-3f9a1c2

@@ -15,12 +15,11 @@
 # ("internal/regression/"); a trailing slash names a folder and everything
 # under it; ** stands for any number of folders.
 
-# The test command, such as "make test". It must pass on the branch, and the
-# new and changed test files must make it fail on the base commit.
+# The test command, such as "make test". It must pass on the branch.
 test = ""
 
-# Further test commands, each run after test in a stage of its own and laid
-# over the base commit as test is, such as ["make test-integration"].
+# Further test commands, each run after test in a stage of its own, and each
+# of which must pass on the branch too, such as ["make test-integration"].
 test_tiers = []
 
 # The lint command, such as "make lint".

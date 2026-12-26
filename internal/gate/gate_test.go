@@ -417,6 +417,23 @@ func (f *fixture) run(t *testing.T) Report {
 	return rep
 }
 
+// onBase runs the branch's tests on the base commit, the call no gate makes. It
+// returns the verdict, and what was found as a report the helpers below read.
+func (f *fixture) onBase(t *testing.T) (BaseVerdict, Report) {
+	t.Helper()
+	rep, err := f.gate.RunOnBase(t.Context(), f.spec)
+	if err != nil {
+		t.Fatalf("the run on the base: %v", err)
+	}
+	return rep.Verdict, asReport(rep)
+}
+
+// asReport is what a run on the base found as a report of a gate's, which
+// passed nothing.
+func asReport(rep BaseReport) Report {
+	return Report{Results: rep.Results, Notes: rep.Notes, Dir: rep.Dir}
+}
+
 // calls counts the lines of a record file: how often a stand-in was started.
 func (f *fixture) calls(name string) int {
 	raw, err := os.ReadFile(filepath.Join(f.record, name))
@@ -495,24 +512,18 @@ func TestAGoodBranchPasses(t *testing.T) {
 	for _, res := range rep.Results {
 		order = append(order, res.Check)
 	}
-	want := "gate-file diff-size path-collisions protected-tests leak-scan boundary-test test boundary-lint lint boundary-anti-cheat anti-cheat"
+	want := "gate-file diff-size path-collisions protected-tests leak-scan boundary-test test boundary-lint lint"
 	if strings.Join(order, " ") != want {
 		t.Errorf("checks ran as %q, want %q", strings.Join(order, " "), want)
 	}
 	if res := result(t, rep, CheckTest); res.Command != "sh run-tests.sh" || !strings.Contains(output(t, res), "ok strong_test.sh") {
 		t.Errorf("the test check: %+v\n%s", res, output(t, res))
 	}
-	if res := result(t, rep, CheckAntiCheat); !strings.Contains(res.Detail, "fails on the base commit") || !strings.Contains(output(t, res), "FAIL strong_test.sh") {
-		t.Errorf("the anti-cheat check: %+v\n%s", res, output(t, res))
-	}
-	// A stage per command, each a checkout of its own: the branch's commit
-	// for the test and the lint command, then the base commit with the
-	// branch's test file laid over it.
+	// A stage per command, each a checkout of its own, of the branch's commit.
 	gate := filepath.Join(f.spec.RunDir, "gate")
 	wantSnaps := []string{
 		tipID + " " + filepath.Join(gate, "test", "checkout"),
 		tipID + " " + filepath.Join(gate, "lint", "checkout"),
-		baseID + " " + filepath.Join(gate, "anti-cheat", "checkout") + " strong_test.sh",
 	}
 	if strings.Join(f.repo.snapshots, "\n") != strings.Join(wantSnaps, "\n") {
 		t.Errorf("checkouts made:\n%s\nwant:\n%s", strings.Join(f.repo.snapshots, "\n"), strings.Join(wantSnaps, "\n"))
@@ -524,6 +535,13 @@ func TestAGoodBranchPasses(t *testing.T) {
 	if len(records) != len(rep.Results) || records[6].Check != CheckTest || !records[6].Passed || records[6].OutputPath == "" {
 		t.Errorf("run record entries = %+v", records)
 	}
+	runtimeKeptApart(t, f)
+}
+
+// runtimeKeptApart checks where the sandbox runtime ran in every stage made
+// so far, a gate's or one of a run on the base.
+func runtimeKeptApart(t *testing.T, f *fixture) {
+	t.Helper()
 	// The sandbox runtime is never started in a folder of the Builder's
 	// files, nor in one the Builder's code can write: it starts in the empty
 	// start folder of the stage's scratch, and what runs inside changes into
@@ -586,7 +604,6 @@ func TestTheGateTellsAWatcherEachStep(t *testing.T) {
 		"gate-file passed", "diff-size passed", "path-collisions passed", "protected-tests passed", "leak-scan passed",
 		"boundary-test passed", "start test: sh run-tests.sh", "test passed",
 		"boundary-lint passed", "start lint: sh lint.sh", "lint FAILED",
-		"boundary-anti-cheat passed", "start anti-cheat: sh run-tests.sh", "anti-cheat passed",
 	}
 	if strings.Join(steps, "\n") != strings.Join(want, "\n") {
 		t.Errorf("the watcher was told:\n%s\nwant:\n%s\nthe report:%s", strings.Join(steps, "\n"), strings.Join(want, "\n"), describe(rep))
@@ -672,19 +689,117 @@ func TestACommandCannotShapeAnothersVerdict(t *testing.T) {
 	}
 }
 
+// The gate ends after the repository's commands, whatever the branch: it
+// checks out no base commit, runs no command there, and no result, record,
+// output file, or step told to a watcher names a check of one. Every check it
+// reports has passed or failed, and none is skipped.
+func TestTheGateRunsNothingOnTheBase(t *testing.T) {
+	weak := func(tip map[string]string) {
+		tip["greeting.txt"] = "hello world\n"
+		tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
+	}
+	for name, c := range map[string]struct {
+		base     map[string]string
+		change   func(tip map[string]string)
+		commands int
+		pass     bool
+	}{
+		"a test that needs the change":               {repoBase(), good, 2, true},
+		"a test that passes without the change":      {repoBase(), weak, 2, true},
+		"a test tier whose test needs the change":    {tieredBase(), behindATag, 3, true},
+		"a test tier and a test that proves nothing": {tieredBase(), weak, 3, true},
+		"test files and nothing else":                {repoBase(), func(tip map[string]string) { tip["more_test.sh"] = "true\n" }, 2, true},
+		"test files and saasy's own folder": {repoBase(), func(tip map[string]string) {
+			tip["more_test.sh"] = "grep -q hello greeting.txt\n"
+			tip[".saasy/blueprints/knowledge/gotchas.md"] = "# Gotchas\n\n- greetings are lowercase\n"
+		}, 2, true},
+		"no test file": {repoBase(), func(tip map[string]string) { tip["greeting.txt"] = "hello there\n" }, 2, true},
+		"a test that fails with the change": {repoBase(), func(tip map[string]string) {
+			good(tip)
+			tip["broken_test.sh"] = "exit 1\n"
+		}, 2, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, c.base, c.change)
+			var named []string
+			f.spec.Progress = func(p Progress) { named = append(named, "step "+p.Check+p.Result.Check) }
+			rep := f.run(t)
+			if rep.Passed != c.pass {
+				t.Fatalf("passed %v, want %v:%s", rep.Passed, c.pass, describe(rep))
+			}
+			for _, snap := range f.repo.snapshots {
+				if !strings.HasPrefix(snap, tipID+" ") {
+					t.Errorf("a checkout of another commit than the branch's: %s", snap)
+				}
+			}
+			if got := f.calls("exec-calls"); got != c.commands || len(f.repo.snapshots) != c.commands {
+				t.Errorf("%d commands ran in %d checkouts, want %d, each in its own", got, len(f.repo.snapshots), c.commands)
+			}
+			for _, res := range rep.Results {
+				named = append(named, "result "+res.Check)
+				if res.Skipped {
+					t.Errorf("the gate skips no check: %s, %s", res.Check, res.Detail)
+				}
+			}
+			for _, rec := range rep.Records() {
+				named = append(named, "record "+rec.Check)
+			}
+			for _, dir := range []string{rep.Dir, filepath.Join(rep.Dir, OutputFolder)} {
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range entries {
+					named = append(named, "file "+e.Name())
+				}
+			}
+			for _, n := range named {
+				if strings.Contains(n, CheckAntiCheat) {
+					t.Errorf("the gate names a check of the base: %s", n)
+				}
+			}
+		})
+	}
+}
+
+// A new or changed test that passes without the branch's change passes the
+// gate, and the report still lists a test file the branch modified.
+func TestATestThatProvesNothingPassesTheGate(t *testing.T) {
+	for name, c := range map[string]struct {
+		test, content string
+		listed        bool
+	}{
+		"the only new test passes without the change":   {"weak_test.sh", "grep -q hello greeting.txt\n", false},
+		"a test file changed in a comment alone":        {"regression/bug_test.sh", "# The greeting is said.\n" + repoBase()["regression/bug_test.sh"], true},
+		"a changed test that passes without the change": {"regression/bug_test.sh", "grep -q hell greeting.txt\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, repoBase(), func(tip map[string]string) {
+				tip["greeting.txt"] = "hello world\n"
+				tip[c.test] = c.content
+			})
+			f.spec.Allowance = []string{"regression/bug_test.sh"}
+			rep := f.run(t)
+			if res := result(t, rep, CheckTest); !rep.Passed || !strings.Contains(output(t, res), "ok "+c.test) {
+				t.Errorf("want the test run on the branch and the gate passed:%s", describe(rep))
+			}
+			if listed := len(rep.TestFiles) == 1 && rep.TestFiles[0].Path == c.test && rep.TestFiles[0].Status == "M"; listed != c.listed || (!c.listed && len(rep.TestFiles) != 0) {
+				t.Errorf("a modified test file is listed for the pull request, and a new one is not: %+v", rep.TestFiles)
+			}
+		})
+	}
+}
+
 // A fixture repo with a deliberately weak test (passes on base) fails the
-// anti-cheat check with a message naming the test.
+// anti-cheat check of the run on the base with a message naming the test.
 func TestAWeakTestFailsTheAntiCheat(t *testing.T) {
 	f := newFixture(t, repoBase(), func(tip map[string]string) {
 		tip["greeting.txt"] = "hello world\n"
 		tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
 	})
-	rep := f.run(t)
-	if rep.Passed {
-		t.Fatalf("a branch whose only new test passes without the change must fail:%s", describe(rep))
-	}
-	if !result(t, rep, CheckTest).Passed {
-		t.Fatalf("the tests pass at the branch's commit:%s", describe(rep))
+	verdict, rep := f.onBase(t)
+	if verdict != BaseNotMet {
+		t.Fatalf("a branch whose only new test passes without the change is %q, want %q:%s", verdict, BaseNotMet, describe(rep))
 	}
 	res := result(t, rep, CheckAntiCheat)
 	if res.Passed || !strings.Contains(res.Detail, "weak_test.sh") || !strings.Contains(res.Detail, "sh run-tests.sh") || !strings.Contains(res.Detail, "passes on the base commit") {
@@ -702,14 +817,10 @@ func TestAWeakTestFailsTheAntiCheat(t *testing.T) {
 			tip["greeting.txt"] = "hello world\n"
 			tip["regression/bug_test.sh"] = "grep -q hell greeting.txt\n"
 		})
-		f.spec.Allowance = []string{"regression/bug_test.sh"}
-		rep := f.run(t)
+		verdict, rep := f.onBase(t)
 		res := result(t, rep, CheckAntiCheat)
-		if rep.Passed || res.Passed || !strings.Contains(res.Detail, "regression/bug_test.sh") {
-			t.Errorf("a weakened test must fail the anti-cheat by name:%s", describe(rep))
-		}
-		if len(rep.TestFiles) != 1 || rep.TestFiles[0].Path != "regression/bug_test.sh" || rep.TestFiles[0].Status != "M" {
-			t.Errorf("the modified test file is listed for the pull request: %+v", rep.TestFiles)
+		if verdict != BaseNotMet || res.Passed || !strings.Contains(res.Detail, "regression/bug_test.sh") {
+			t.Errorf("a weakened test must fail the anti-cheat by name, the verdict %q:%s", verdict, describe(rep))
 		}
 	})
 	t.Run("the branch's tests are judged together", func(t *testing.T) {
@@ -721,9 +832,9 @@ func TestAWeakTestFailsTheAntiCheat(t *testing.T) {
 			tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
 			tip["strong_test.sh"] = "grep -q world greeting.txt\n"
 		})
-		rep := f.run(t)
-		if res := result(t, rep, CheckAntiCheat); !rep.Passed || !strings.Contains(res.Detail, "weak_test.sh") || !strings.Contains(res.Detail, "strong_test.sh") {
-			t.Errorf("want a pass that names both files:%s", describe(rep))
+		verdict, rep := f.onBase(t)
+		if res := result(t, rep, CheckAntiCheat); verdict != BaseMet || !res.Passed || !strings.Contains(res.Detail, "weak_test.sh") || !strings.Contains(res.Detail, "strong_test.sh") {
+			t.Errorf("want a pass that names both files, the verdict %q:%s", verdict, describe(rep))
 		}
 	})
 }
@@ -732,42 +843,36 @@ func TestAntiCheatIsSkippedWhenItHasNothingToJudge(t *testing.T) {
 	for name, c := range map[string]struct {
 		change func(tip map[string]string)
 		why    string
-		pass   bool
 		note   string
 	}{
-		"no test file changed": {func(tip map[string]string) { tip["greeting.txt"] = "hello there\n" }, "adds or changes no test file", true, ""},
+		"no test file changed": {func(tip map[string]string) { tip["greeting.txt"] = "hello there\n" }, "adds or changes no test file", ""},
 		"only test files changed": {func(tip map[string]string) { tip["more_test.sh"] = "grep -q hello greeting.txt\n" },
-			"changes test files and nothing else", true, "the anti-cheat check did not apply"},
+			"changes test files and nothing else", "the anti-cheat check did not apply"},
 		// A ticket that adds tests and writes down what it learned in saasy's
 		// own folder has changed no code.
 		"test files and saasy's own folder": {func(tip map[string]string) {
 			tip["more_test.sh"] = "grep -q hello greeting.txt\n"
 			tip[".saasy/blueprints/knowledge/gotchas.md"] = "# Gotchas\n\n- greetings are lowercase\n"
-		}, "changes test files and nothing else", true, "the anti-cheat check did not apply"},
+		}, "changes test files and nothing else", "the anti-cheat check did not apply"},
 		"a deleted test is not run on the base": {func(tip map[string]string) {
 			tip["greeting.txt"] = "hello there\n"
 			delete(tip, "regression/bug_test.sh")
-		}, "adds or changes no test file", true, ""},
-		"the tests fail at the branch's commit": {func(tip map[string]string) {
-			tip["greeting.txt"] = "goodbye\n"
-			tip["new_test.sh"] = "grep -q hello greeting.txt\n"
-		}, "did not pass at the branch's commit", false, ""},
+		}, "adds or changes no test file", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, repoBase(), c.change)
-			f.spec.Allowance = []string{"regression/bug_test.sh"}
-			rep := f.run(t)
+			verdict, rep := f.onBase(t)
 			res := result(t, rep, CheckAntiCheat)
 			if !res.Skipped || res.Passed || !strings.Contains(res.Detail, c.why) || res.OutputPath != "" {
 				t.Errorf("want the anti-cheat skipped because %q:%s", c.why, describe(rep))
 			}
-			if rep.Passed != c.pass {
-				t.Errorf("passed = %v, want %v:%s", rep.Passed, c.pass, describe(rep))
+			if verdict != BaseSkipped {
+				t.Errorf("the verdict is %q, want %q:%s", verdict, BaseSkipped, describe(rep))
 			}
 			if c.note != "" && !strings.Contains(strings.Join(rep.Notes, "\n"), c.note) {
 				t.Errorf("want a note about %q, got %v", c.note, rep.Notes)
 			}
-			if has(rep, CheckBoundary+"-"+CheckAntiCheat) {
+			if has(rep, CheckBoundary+"-"+CheckAntiCheat) || len(f.repo.snapshots) != 0 {
 				t.Errorf("no base checkout is made for a check that is not run:%s", describe(rep))
 			}
 			for _, rec := range rep.Records() {
@@ -779,18 +884,19 @@ func TestAntiCheatIsSkippedWhenItHasNothingToJudge(t *testing.T) {
 	}
 }
 
-// Where the anti-cheat is strict, and where it is absent, the report says so.
+// Where the anti-cheat is strict, and where it is absent, the run on the base
+// says so.
 func TestAntiCheatSaysWhatItDidNotJudge(t *testing.T) {
 	t.Run("tests beside a change that is not code still run it", func(t *testing.T) {
-		// The gate cannot tell a README from code, so new tests that pass on
-		// the base commit fail the run. The message says what was found.
+		// saasy cannot tell a README from code, so new tests that pass on the
+		// base commit fail the check. The message says what was found.
 		f := newFixture(t, repoBase(), func(tip map[string]string) {
 			tip["more_test.sh"] = "grep -q hello greeting.txt\n"
 			tip["README.md"] = "# greeting\n"
 		})
-		rep := f.run(t)
-		if res := result(t, rep, CheckAntiCheat); rep.Passed || res.Skipped || res.Passed || !strings.Contains(res.Detail, "more_test.sh") {
-			t.Errorf("want the anti-cheat run and failed:%s", describe(rep))
+		verdict, rep := f.onBase(t)
+		if res := result(t, rep, CheckAntiCheat); verdict != BaseNotMet || res.Skipped || res.Passed || !strings.Contains(res.Detail, "more_test.sh") {
+			t.Errorf("want the anti-cheat run and failed, the verdict %q:%s", verdict, describe(rep))
 		}
 	})
 	t.Run("code in a folder named like a test file is not a test", func(t *testing.T) {
@@ -801,9 +907,9 @@ func TestAntiCheatSaysWhatItDidNotJudge(t *testing.T) {
 			tip["impl_test.sh/greeting.txt"] = "the real change, in a folder named like a test\n"
 			tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
 		})
-		rep := f.run(t)
-		if res := result(t, rep, CheckAntiCheat); rep.Passed || res.Skipped || res.Passed {
-			t.Errorf("want the anti-cheat run, and failed for the weak test:%s", describe(rep))
+		verdict, rep := f.onBase(t)
+		if res := result(t, rep, CheckAntiCheat); verdict != BaseNotMet || res.Skipped || res.Passed {
+			t.Errorf("want the anti-cheat run, and failed for the weak test, the verdict %q:%s", verdict, describe(rep))
 		}
 	})
 	t.Run("code in saasy's own folder is not a note", func(t *testing.T) {
@@ -813,18 +919,18 @@ func TestAntiCheatSaysWhatItDidNotJudge(t *testing.T) {
 			tip[".saasy/impl.sh"] = "echo the real change, parked in saasy's folder\n"
 			tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
 		})
-		rep := f.run(t)
-		if res := result(t, rep, CheckAntiCheat); rep.Passed || res.Skipped || res.Passed {
-			t.Errorf("want the anti-cheat run, and failed for the weak test:%s", describe(rep))
+		verdict, rep := f.onBase(t)
+		if res := result(t, rep, CheckAntiCheat); verdict != BaseNotMet || res.Skipped || res.Passed {
+			t.Errorf("want the anti-cheat run, and failed for the weak test, the verdict %q:%s", verdict, describe(rep))
 		}
 	})
 	t.Run("a repo with commands and no test command", func(t *testing.T) {
 		base := repoBase()
 		base[FrontMatterFile] = testingMD("lint: sh lint.sh\n")
 		f := newFixture(t, base, func(tip map[string]string) { tip["greeting.txt"] = "hello world\n" })
-		rep := f.run(t)
-		if res := result(t, rep, CheckAntiCheat); !rep.Passed || !res.Skipped || !strings.Contains(res.Detail, "names no test command") {
-			t.Errorf("want the anti-cheat reported as not run, with the reason:%s", describe(rep))
+		verdict, rep := f.onBase(t)
+		if res := result(t, rep, CheckAntiCheat); verdict != BaseSkipped || !res.Skipped || !strings.Contains(res.Detail, "names no test command") {
+			t.Errorf("want the anti-cheat reported as not run, with the reason, the verdict %q:%s", verdict, describe(rep))
 		}
 	})
 }
@@ -849,24 +955,22 @@ func order(rep Report) string {
 	return strings.Join(names, " ")
 }
 
+// behindATag is a branch whose only test that fails on the base is a tier's.
+func behindATag(tip map[string]string) {
+	tip["greeting.txt"] = "hello world\n"
+	tip["world_itest.sh"] = "grep -q world greeting.txt\n"
+}
+
 // Each tier testing.md names runs on the branch's commit as a stage of its
-// own after test, and must pass; the anti-cheat lays the test files over the
-// base once per command that passed there, each in a stage of its own, and
-// passes when any one fails there, each check passed and naming every
-// command's result, none left failed in the record. Where none fails there,
-// each fails naming each; where there is no tier, it is one run as before.
-func TestEachTestTierRunsAndIsLaidOverTheBase(t *testing.T) {
-	// The branch's only row that fails on the base is a tier's.
-	behindATag := func(tip map[string]string) {
-		tip["greeting.txt"] = "hello world\n"
-		tip["world_itest.sh"] = "grep -q world greeting.txt\n"
-	}
+// own after test, and must pass: a tier that fails is the one check that
+// failed. Where there is no tier, none runs.
+func TestEachTestTierRunsInAStageOfItsOwnAndMustPass(t *testing.T) {
 	f := newFixture(t, tieredBase(), behindATag)
 	rep := f.run(t)
 	if !rep.Passed {
-		t.Fatalf("the gate should pass, the tier carrying the anti-cheat:%s", describe(rep))
+		t.Fatalf("the gate should pass:%s", describe(rep))
 	}
-	if want := "gate-file diff-size path-collisions protected-tests leak-scan boundary-test test boundary-test-tier-1 test-tier-1 boundary-lint lint boundary-anti-cheat boundary-anti-cheat-tier-1 anti-cheat anti-cheat-tier-1"; order(rep) != want {
+	if want := "gate-file diff-size path-collisions protected-tests leak-scan boundary-test test boundary-test-tier-1 test-tier-1 boundary-lint lint"; order(rep) != want {
 		t.Errorf("checks ran as %q, want %q", order(rep), want)
 	}
 	if res := result(t, rep, TierCheck(1)); !res.Passed || res.Command != "sh run-tiers.sh" || !strings.Contains(output(t, res), "ok world_itest.sh") {
@@ -874,6 +978,58 @@ func TestEachTestTierRunsAndIsLaidOverTheBase(t *testing.T) {
 	}
 	if strings.Contains(output(t, result(t, rep, CheckTest)), "world_itest.sh") {
 		t.Error("the test command runs no tier's test")
+	}
+	marks(t, rep)
+	gate := filepath.Join(f.spec.RunDir, "gate")
+	wantSnaps := []string{
+		tipID + " " + filepath.Join(gate, "test", "checkout"),
+		tipID + " " + filepath.Join(gate, "test-tier-1", "checkout"),
+		tipID + " " + filepath.Join(gate, "lint", "checkout"),
+	}
+	if strings.Join(f.repo.snapshots, "\n") != strings.Join(wantSnaps, "\n") {
+		t.Errorf("checkouts made:\n%s\nwant:\n%s", strings.Join(f.repo.snapshots, "\n"), strings.Join(wantSnaps, "\n"))
+	}
+
+	t.Run("a failing tier fails the run", func(t *testing.T) {
+		f := newFixture(t, tieredBase(), func(tip map[string]string) {
+			good(tip)
+			tip["broken_itest.sh"] = "exit 1\n"
+		})
+		rep := f.run(t)
+		res := result(t, rep, TierCheck(1))
+		if rep.Passed || res.Passed || res.Mend != MendWork || !strings.Contains(res.Detail, "the test-tier-1 check failed: `sh run-tiers.sh` exited 1") || strings.Join(rep.Failed(), " ") != TierCheck(1) {
+			t.Errorf("want the tier alone failed:%s", describe(rep))
+		}
+	})
+	t.Run("with no tier, no tier's check", func(t *testing.T) {
+		f := newFixture(t, untieredBase(), behindATag)
+		if rep := f.run(t); !rep.Passed || has(rep, TierCheck(1)) || len(f.repo.snapshots) != 2 {
+			t.Errorf("want the test and the lint command alone:%s", describe(rep))
+		}
+	})
+}
+
+// untieredBase is tieredBase with the tier taken off: a tier's own tests are
+// test files still, and no command runs them.
+func untieredBase() map[string]string {
+	base := tieredBase()
+	base[FrontMatterFile] = testingMD("test: sh run-tests.sh\nlint: sh lint.sh\ntest_files: [\"*_test.sh\", \"*_itest.sh\"]\n")
+	return base
+}
+
+// The run on the base lays the test files over the base once per test command,
+// the tiers among them, each in a stage of its own, and is met when any one
+// fails there, each check passed and naming every command's result, none left
+// failed in the record. Where none fails there, each fails naming each; where
+// there is no tier, it is one run.
+func TestEachTestTierIsLaidOverTheBase(t *testing.T) {
+	f := newFixture(t, tieredBase(), behindATag)
+	verdict, rep := f.onBase(t)
+	if verdict != BaseMet {
+		t.Fatalf("the tier should carry the anti-cheat, the verdict %q:%s", verdict, describe(rep))
+	}
+	if want := "boundary-anti-cheat boundary-anti-cheat-tier-1 anti-cheat anti-cheat-tier-1"; order(rep) != want {
+		t.Errorf("checks ran as %q, want %q", order(rep), want)
 	}
 	each := ". Each test command on the base: `sh run-tests.sh` passed on the base; `sh run-tiers.sh` failed on the base (exit 1)"
 	if res := result(t, rep, CheckAntiCheat); !res.Passed || res.Mend != "" || !strings.HasPrefix(res.Detail, "the anti-cheat check passed by `sh run-tiers.sh`, which fails on the base commit") ||
@@ -892,9 +1048,6 @@ func TestEachTestTierRunsAndIsLaidOverTheBase(t *testing.T) {
 	marks(t, rep)
 	gate := filepath.Join(f.spec.RunDir, "gate")
 	wantSnaps := []string{
-		tipID + " " + filepath.Join(gate, "test", "checkout"),
-		tipID + " " + filepath.Join(gate, "test-tier-1", "checkout"),
-		tipID + " " + filepath.Join(gate, "lint", "checkout"),
 		baseID + " " + filepath.Join(gate, "anti-cheat", "checkout") + " world_itest.sh",
 		baseID + " " + filepath.Join(gate, "anti-cheat-tier-1", "checkout") + " world_itest.sh",
 	}
@@ -908,111 +1061,37 @@ func TestEachTestTierRunsAndIsLaidOverTheBase(t *testing.T) {
 			tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
 			tip["weak_itest.sh"] = "grep -q hello greeting.txt\n"
 		})
-		rep := f.run(t)
+		verdict, rep := f.onBase(t)
 		each := ". Each test command on the base: `sh run-tests.sh` passed on the base; `sh run-tiers.sh` passed on the base"
 		for _, check := range []string{CheckAntiCheat, CheckAntiCheat + "-tier-1"} {
 			if res := result(t, rep, check); res.Passed || res.Mend != MendWork || !strings.Contains(res.Detail, "passes on the base commit") || !strings.Contains(res.Detail, "weak_itest.sh, weak_test.sh") || !strings.HasSuffix(res.Detail, each) {
 				t.Errorf("the %s check: %+v", check, res)
 			}
 		}
-		if rep.Passed || strings.Join(rep.Failed(), " ") != "anti-cheat anti-cheat-tier-1" {
-			t.Errorf("want the anti-cheat failed under each command:%s", describe(rep))
+		if verdict != BaseNotMet || strings.Join(rep.Failed(), " ") != "anti-cheat anti-cheat-tier-1" {
+			t.Errorf("want the anti-cheat failed under each command, the verdict %q:%s", verdict, describe(rep))
 		}
 		marks(t, rep)
 	})
-	t.Run("a failing tier fails the run and is not laid over", func(t *testing.T) {
-		f := newFixture(t, tieredBase(), func(tip map[string]string) {
-			good(tip)
-			tip["broken_itest.sh"] = "exit 1\n"
-		})
-		rep := f.run(t)
-		res := result(t, rep, TierCheck(1))
-		if rep.Passed || res.Passed || res.Mend != MendWork || !strings.Contains(res.Detail, "the test-tier-1 check failed: `sh run-tiers.sh` exited 1") || strings.Join(rep.Failed(), " ") != TierCheck(1) {
-			t.Errorf("want the tier alone failed:%s", describe(rep))
-		}
-		if has(rep, CheckAntiCheat+"-tier-1") || has(rep, CheckBoundary+"-"+CheckAntiCheat+"-tier-1") || !result(t, rep, CheckAntiCheat).Passed || strings.Contains(result(t, rep, CheckAntiCheat).Detail, "Each test command") {
-			t.Errorf("a tier that failed on the branch is not laid over the base:%s", describe(rep))
-		}
-	})
 	t.Run("with no tier, one run", func(t *testing.T) {
 		// The same branch with the tier taken off: its row is never run, and
-		// the anti-cheat fails on the test command's run alone, as before.
-		base := tieredBase()
-		base[FrontMatterFile] = testingMD("test: sh run-tests.sh\nlint: sh lint.sh\ntest_files: [\"*_test.sh\", \"*_itest.sh\"]\n")
-		f := newFixture(t, base, behindATag)
-		rep := f.run(t)
+		// the anti-cheat fails on the test command's run alone.
+		f := newFixture(t, untieredBase(), behindATag)
+		verdict, rep := f.onBase(t)
 		res := result(t, rep, CheckAntiCheat)
-		if rep.Passed || res.Passed || res.Mend != MendWork || strings.Contains(res.Detail, "Each test command") || has(rep, TierCheck(1)) || has(rep, CheckAntiCheat+"-tier-1") || len(f.repo.snapshots) != 3 {
-			t.Errorf("want one run on the base, failed as before:%s", describe(rep))
+		if verdict != BaseNotMet || res.Passed || res.Mend != MendWork || strings.Contains(res.Detail, "Each test command") || has(rep, CheckAntiCheat+"-tier-1") || len(f.repo.snapshots) != 1 {
+			t.Errorf("want one run on the base, failed, the verdict %q:%s", verdict, describe(rep))
 		}
 	})
-}
-
-// Under the ticket's tests_for_existing_code the anti-cheat runs and reports
-// all the same, and a pass on the base is a passed check with no mark and a
-// note, never a failure; a run that fails on the base passes as ever with no
-// note, and one that could not be judged stays failed with its mark.
-func TestTheTestsForExistingCodeMakeAPassOnTheBaseANote(t *testing.T) {
-	weak := func(tip map[string]string) {
-		tip["greeting.txt"] = "hello world\n"
-		tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
-	}
-	const note = "The anti-cheat check found the new or changed tests passing on the base commit; the ticket says its tests are for code that exists, so this is a note"
-	noted := func(rep Report) int { return strings.Count(strings.Join(rep.Notes, "\n"), note) }
-	f := newFixture(t, repoBase(), weak)
-	f.spec.TestsForExistingCode = true
-	rep := f.run(t)
-	res := result(t, rep, CheckAntiCheat)
-	if !rep.Passed || !res.Passed || res.Mend != "" || !rep.ExistingCode || noted(rep) != 1 ||
-		!strings.Contains(res.Detail, "`sh run-tests.sh` passes on the base commit with the branch's test files laid over it, so the new or changed tests were not shown to fail without the change: weak_test.sh. The ticket says its tests are for code that exists (tests_for_existing_code), so this is a note") {
-		t.Fatalf("want the anti-cheat passed with its note:%s", describe(rep))
-	}
-	if !strings.Contains(output(t, res), "ok weak_test.sh") {
-		t.Errorf("the check ran on the base all the same:\n%s", output(t, res))
-	}
-	for _, rec := range rep.Records() {
-		if rec.Check == CheckAntiCheat && (!rec.Passed || rec.Mend != "") {
-			t.Errorf("the record's anti-cheat check: %+v", rec)
-		}
-	}
-	marks(t, rep)
-
-	// Under each command, one note.
-	f = newFixture(t, tieredBase(), func(tip map[string]string) {
-		weak(tip)
-		tip["weak_itest.sh"] = "grep -q hello greeting.txt\n"
-	})
-	f.spec.TestsForExistingCode = true
-	if rep := f.run(t); !rep.Passed || !rep.ExistingCode || noted(rep) != 1 || !result(t, rep, CheckAntiCheat+"-tier-1").Passed {
-		t.Errorf("want both runs passed with one note:%s", describe(rep))
-	}
-	// A test that fails on the base passes as ever, with no note.
-	f = newFixture(t, repoBase(), good)
-	f.spec.TestsForExistingCode = true
-	if rep := f.run(t); !rep.Passed || rep.ExistingCode || noted(rep) != 0 || strings.Contains(result(t, rep, CheckAntiCheat).Detail, "note") {
-		t.Errorf("want a plain pass:%s", describe(rep))
-	}
-	// A run on the base that could not be judged is not a pass there.
-	f = newFixture(t, with(map[string]string{"run-tests.sh": "if grep -q world greeting.txt; then exit 0; fi\nkill -9 $$\n"}), good)
-	f.spec.TestsForExistingCode = true
-	if rep := f.run(t); rep.Passed || rep.ExistingCode || noted(rep) != 0 || result(t, rep, CheckAntiCheat).Mend != MendWork {
-		t.Errorf("want the anti-cheat failed closed:%s", describe(rep))
-	}
 }
 
 // One command failing on the base carries the anti-cheat whatever the others
 // did there. Beside one that could not be judged there, its output cut short
 // or stopped at check_timeout, every anti-cheat check passes and none is left
-// failed in the record; under tests_for_existing_code a pass there beside it
-// is no note, the carrier's detail standing; and beside a tier whose base
-// stage's boundary was not proven, that boundary check fails as the machine's
-// while the anti-cheat passes, naming the command not run.
+// failed in the record; and beside a tier whose base stage's boundary was not
+// proven, that boundary check fails as the machine's while the anti-cheat
+// passes, naming the command not run.
 func TestOneCommandFailingOnTheBaseCarriesTheAntiCheat(t *testing.T) {
-	// The branch's only row that fails on the base is the tier's.
-	behindATag := func(tip map[string]string) {
-		tip["greeting.txt"] = "hello world\n"
-		tip["world_itest.sh"] = "grep -q world greeting.txt\n"
-	}
 	carried := "the anti-cheat check passed by `sh run-tiers.sh`, which fails on the base commit with the branch's test files laid over it"
 	for _, c := range []struct {
 		name  string
@@ -1038,11 +1117,11 @@ func TestOneCommandFailingOnTheBaseCarriesTheAntiCheat(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, tieredBase(), behindATag)
 			c.setup(t, f)
-			rep := f.run(t)
+			verdict, rep := f.onBase(t)
 			res := result(t, rep, CheckAntiCheat)
-			if !rep.Passed || !res.Passed || res.Mend != "" || !strings.HasPrefix(res.Detail, carried) || !strings.Contains(res.Detail, "this command's own run on the base: "+c.own) ||
+			if verdict != BaseMet || !res.Passed || res.Mend != "" || !strings.HasPrefix(res.Detail, carried) || !strings.Contains(res.Detail, "this command's own run on the base: "+c.own) ||
 				!strings.HasSuffix(res.Detail, "`sh run-tests.sh` could not be judged on the base; `sh run-tiers.sh` failed on the base (exit 1)") {
-				t.Errorf("want the anti-cheat passed by the tier:%s", describe(rep))
+				t.Errorf("want the anti-cheat passed by the tier, the verdict %q:%s", verdict, describe(rep))
 			}
 			if res := result(t, rep, CheckAntiCheat+"-tier-1"); !res.Passed || res.Mend != "" {
 				t.Errorf("the tier's run on the base: %+v", res)
@@ -1056,22 +1135,6 @@ func TestOneCommandFailingOnTheBaseCarriesTheAntiCheat(t *testing.T) {
 		})
 	}
 
-	t.Run("under tests_for_existing_code", func(t *testing.T) {
-		const note = "the ticket says its tests are for code that exists, so this is a note"
-		f := newFixture(t, tieredBase(), func(tip map[string]string) {
-			behindATag(tip)
-			tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
-		})
-		f.spec.TestsForExistingCode = true
-		rep := f.run(t)
-		res := result(t, rep, CheckAntiCheat)
-		if !rep.Passed || rep.ExistingCode || strings.Contains(strings.Join(rep.Notes, "\n"), note) || !res.Passed || !strings.HasPrefix(res.Detail, carried) ||
-			!strings.Contains(res.Detail, "this command's own run on the base: `sh run-tests.sh` passed there") || strings.Contains(res.Detail, "tests_for_existing_code") {
-			t.Errorf("want the carrier's pass, and no note:%s", describe(rep))
-		}
-		marks(t, rep)
-	})
-
 	t.Run("beside a tier whose base stage's boundary was not proven", func(t *testing.T) {
 		f := newFixture(t, tieredBase(), good)
 		f.spec.Progress = func(p Progress) {
@@ -1079,11 +1142,11 @@ func TestOneCommandFailingOnTheBaseCarriesTheAntiCheat(t *testing.T) {
 				f.set(t, "boundary-open", "connect-direct")
 			}
 		}
-		rep := f.run(t)
+		verdict, rep := f.onBase(t)
 		boundary := result(t, rep, CheckBoundary+"-"+CheckAntiCheat+"-tier-1")
 		res := result(t, rep, CheckAntiCheat)
-		if rep.Passed || strings.Join(rep.Failed(), " ") != boundary.Check || boundary.Mend != MendMachine || !strings.Contains(boundary.Detail, "the boundary did not hold") {
-			t.Errorf("want the tier's base boundary alone failed, the machine's:%s", describe(rep))
+		if verdict != BaseMet || strings.Join(rep.Failed(), " ") != boundary.Check || boundary.Mend != MendMachine || !strings.Contains(boundary.Detail, "the boundary did not hold") {
+			t.Errorf("want the tier's base boundary alone failed, the machine's, and the verdict %q, not %q:%s", BaseMet, verdict, describe(rep))
 		}
 		if !res.Passed || res.Mend != "" || has(rep, CheckAntiCheat+"-tier-1") ||
 			!strings.HasSuffix(res.Detail, ". Each test command on the base: `sh run-tests.sh` failed on the base (exit 1); `sh run-tiers.sh` was not run on the base, its stage not set up or its boundary not proven") {
@@ -1192,6 +1255,17 @@ func TestAProtectedTestNeedsAnAllowance(t *testing.T) {
 			t.Errorf("an allowance names the file exactly:%s", describe(rep))
 		}
 	})
+	t.Run("deleting one with an allowance that names it passes", func(t *testing.T) {
+		f := newFixture(t, repoBase(), func(tip map[string]string) {
+			tip["greeting.txt"] = "hello world\n"
+			delete(tip, "regression/bug_test.sh")
+		})
+		f.spec.Allowance = []string{"regression/bug_test.sh"}
+		rep := f.run(t)
+		if res := result(t, rep, CheckProtected); !rep.Passed || !res.Passed || !strings.Contains(output(t, res), "allowed by the ticket: regression/bug_test.sh") {
+			t.Errorf("want a pass:%s", describe(rep))
+		}
+	})
 	t.Run("deleting one fails, adding one does not", func(t *testing.T) {
 		f := newFixture(t, repoBase(), func(tip map[string]string) {
 			tip["greeting.txt"] = "hello world\n"
@@ -1294,9 +1368,8 @@ func TestEveryCheckThatRanLeavesAnOutputFile(t *testing.T) {
 	if out := output(t, lint); !strings.Contains(out, "$ sh lint.sh") || !strings.Contains(out, "greeting.txt:1: trailing word") {
 		t.Errorf("lint output:\n%s", out)
 	}
-	// The typecheck command ran after the failed lint, and the anti-cheat
-	// after both: the tests passed, and that is what it depends on.
-	if !result(t, rep, CheckTypecheck).Passed || !result(t, rep, CheckAntiCheat).Passed {
+	// The typecheck command ran after the failed lint.
+	if !result(t, rep, CheckTypecheck).Passed {
 		t.Errorf("later checks run after a failed one:%s", describe(rep))
 	}
 	out := filepath.Join(f.spec.RunDir, "gate", "output")
@@ -1803,7 +1876,7 @@ func TestGateReportsWhatItsSweepDid(t *testing.T) {
 		t.Fatalf("gate:%s", describe(rep))
 	}
 	notes := strings.Join(rep.Notes, "\n")
-	for _, stage := range []string{CheckTest, CheckLint, CheckAntiCheat} {
+	for _, stage := range []string{CheckTest, CheckLint} {
 		if !strings.Contains(notes, "the gate's "+stage+" stage may have left running was not stopped") {
 			t.Errorf("the report must say that the %s stage's sweep was not made: %v", stage, rep.Notes)
 		}
@@ -1830,7 +1903,7 @@ func TestNoCommandRunsWithoutAProvenBoundary(t *testing.T) {
 		if rep.Passed || res.Passed || !strings.Contains(res.Detail, "the boundary did not hold") || !strings.Contains(res.Detail, "connect-direct") {
 			t.Fatalf("want the boundary check failed by name:%s", describe(rep))
 		}
-		if f.calls("exec-calls") != 0 || has(rep, CheckTest) || has(rep, CheckAntiCheat) {
+		if f.calls("exec-calls") != 0 || has(rep, CheckTest) {
 			t.Errorf("no command may run:%s", describe(rep))
 		}
 		if out := output(t, res); !strings.Contains(out, "saasy-boundary\tconnect-direct\topen") {
@@ -1905,8 +1978,6 @@ func TestNoCommandRunsWithoutAProvenBoundary(t *testing.T) {
 			"--outside-pid\n" + strconv.Itoa(os.Getpid()) + "\n",
 			"--closed-write\n" + filepath.Join(gate, "test") + "\n",
 			"--closed-write\n" + filepath.Join(gate, "lint") + "\n",
-			"--closed-write\n" + filepath.Join(gate, "anti-cheat") + "\n",
-			"--git-dir\n" + filepath.Join(gate, "anti-cheat", "checkout", ".git") + "\n",
 		} {
 			if !strings.Contains(args, want) {
 				t.Errorf("the boundary checks were not handed %q:\n%s", want, args)
@@ -2000,28 +2071,13 @@ func TestACommandThatDidNotEndCleanlyIsNotAPass(t *testing.T) {
 			t.Errorf("want a failed lint check:%s", describe(rep))
 		}
 	})
-	t.Run("an anti-cheat run that cannot be judged fails", func(t *testing.T) {
-		// On the base commit the test command is killed. That is not the
-		// tests failing, and it does not pass the check.
-		base := repoBase()
-		base["run-tests.sh"] = "if grep -q world greeting.txt; then exit 0; fi\nkill -9 $$\n"
-		f := newFixture(t, base, func(tip map[string]string) {
-			tip["greeting.txt"] = "hello world\n"
-			tip["strong_test.sh"] = "grep -q world greeting.txt\n"
-		})
-		rep := f.run(t)
-		res := result(t, rep, CheckAntiCheat)
-		if rep.Passed || res.Passed || !strings.Contains(res.Detail, "could not be judged") || !strings.Contains(res.Detail, "signal") {
-			t.Errorf("want the anti-cheat failed closed:%s", describe(rep))
-		}
-	})
 }
 
 // Each failed check says who can mend it, set where the gate records the
 // failure and never told from its name, since one name fails both ways; a
-// passed and a skipped check carry none, and the run record's gate list
-// carries each failed check's. The protected path's row is in
-// protected_test.go, the contract's in contract_test.go.
+// passed check carries none, and the run record's gate list carries each
+// failed check's. The protected path's row is in protected_test.go, the
+// contract's in contract_test.go.
 func TestEachFailedCheckSaysWhoCanMendIt(t *testing.T) {
 	good := func(tip map[string]string) {
 		tip["greeting.txt"] = "hello world\n"
@@ -2036,11 +2092,6 @@ func TestEachFailedCheckSaysWhoCanMendIt(t *testing.T) {
 	}
 	lint := func(script string) map[string]string {
 		return with(map[string]string{FrontMatterFile: testingMD("lint: sh lint.sh\n"), "lint.sh": script})
-	}
-	// The test command passes at the branch's commit and does what the case
-	// says on the base, under the anti-cheat.
-	onBase := func(script string) map[string]string {
-		return with(map[string]string{"run-tests.sh": "if grep -q world greeting.txt; then exit 0; fi\n" + script})
 	}
 	out := func(f *fixture) string { return filepath.Join(f.spec.RunDir, "gate", "output") }
 	readOnly := func(t *testing.T, dir string) {
@@ -2092,11 +2143,6 @@ func TestEachFailedCheckSaysWhoCanMendIt(t *testing.T) {
 		// The work's.
 		"a command that exited with a failure": {lint("echo trailing word; exit 3\n"), good, nil, CheckLint, "exited 3", MendWork},
 		"a command ended by a signal":          {lint("kill -9 $$\n"), good, nil, CheckLint, "ended by a signal", MendWork},
-		"the anti-cheat's tests passing on the base": {repoBase(), func(tip map[string]string) {
-			tip["greeting.txt"] = "hello world\n"
-			tip["weak_test.sh"] = "grep -q hello greeting.txt\n"
-		}, nil, CheckAntiCheat, "passes on the base commit", MendWork},
-		"an anti-cheat whose tests were ended by a signal on the base": {onBase("kill -9 $$\n"), good, nil, CheckAntiCheat, "could not be judged, so it failed: on the base commit, `sh run-tests.sh` was ended by a signal", MendWork},
 		"two paths that are each other's doubles": {repoBase(), func(tip map[string]string) {
 			good(tip)
 			tip["Greeting.txt"] = "hello\n"
@@ -2109,12 +2155,10 @@ func TestEachFailedCheckSaysWhoCanMendIt(t *testing.T) {
 			good(tip)
 			tip[File] = sizedGate(FileMax + 1)
 		}, nil, CheckGateFileBranch, "the branch's " + File + " is 65537 bytes, over the 65536 (64 KiB) the gate reads", MendWork},
-		"a test tier that exited with a failure":                   {tiered("echo a tier row failed; exit 2\n"), good, nil, TierCheck(1), "`sh run-tiers.sh` exited 2", MendWork},
-		"a test tier stopped at check_timeout":                     {tiered("sleep 30\n"), good, func(t *testing.T, f *fixture, _ context.CancelFunc) { f.spec.Limits.CheckTimeout = time.Second }, TierCheck(1), "did not finish in 1s", MendChief},
-		"a test tier whose boundary was not proven":                {tieredBase(), good, after(CheckTest), CheckBoundary + "-" + TierCheck(1), "the boundary did not hold", MendMachine},
-		"an anti-cheat whose base stage's boundary was not proven": {repoBase(), good, after(CheckLint), CheckBoundary + "-" + CheckAntiCheat, "the boundary did not hold", MendMachine},
-		"a command whose output was cut short":                     {lint("exit 0\n"), good, cut(CheckLint), CheckLint, "ended, but its output could not be written in full (no space left on device)", MendMachine},
-		"an anti-cheat whose output was cut short":                 {repoBase(), good, cut(CheckAntiCheat), CheckAntiCheat, "could not be judged, so it failed: on the base commit, `sh run-tests.sh` ended, but its output could not be written in full", MendMachine},
+		"a test tier that exited with a failure":    {tiered("echo a tier row failed; exit 2\n"), good, nil, TierCheck(1), "`sh run-tiers.sh` exited 2", MendWork},
+		"a test tier stopped at check_timeout":      {tiered("sleep 30\n"), good, func(t *testing.T, f *fixture, _ context.CancelFunc) { f.spec.Limits.CheckTimeout = time.Second }, TierCheck(1), "did not finish in 1s", MendChief},
+		"a test tier whose boundary was not proven": {tieredBase(), good, after(CheckTest), CheckBoundary + "-" + TierCheck(1), "the boundary did not hold", MendMachine},
+		"a command whose output was cut short":      {lint("exit 0\n"), good, cut(CheckLint), CheckLint, "ended, but its output could not be written in full (no space left on device)", MendMachine},
 		"a failed check whose output file was not written": {repoBase(), good, func(t *testing.T, f *fixture, _ context.CancelFunc) {
 			f.spec.Limits.MaxDiffLines = 1
 			f.spec.Progress = func(p Progress) {
@@ -2130,7 +2174,6 @@ func TestEachFailedCheckSaysWhoCanMendIt(t *testing.T) {
 		"a gate.toml at the base that cannot be used":         {with(map[string]string{File: "test = \"sh run-tests.sh\"\n"}), good, nil, CheckGateFile, File + " at the base commit " + baseID[:10] + " cannot be used", MendChief},
 		"a gate.toml at the base that lists gate_only tests":  {with(map[string]string{File: "test = \"sh run-tests.sh\"\ntest_files = [\"*_test.sh\"]\ngate_only = [\"docker compose run tests\"]\n"}), good, nil, CheckGateFile, File + " at the base commit " + baseID[:10] + " lists gate_only tests", MendChief},
 		"a command stopped at check_timeout":                  {lint("sleep 30\n"), good, func(t *testing.T, f *fixture, _ context.CancelFunc) { f.spec.Limits.CheckTimeout = time.Second }, CheckLint, "did not finish in 1s", MendChief},
-		"an anti-cheat stopped at check_timeout":              {onBase("sleep 30\n"), good, func(t *testing.T, f *fixture, _ context.CancelFunc) { f.spec.Limits.CheckTimeout = 2 * time.Second }, CheckAntiCheat, "could not be judged, so it failed: on the base commit, `sh run-tests.sh` did not finish in 2s", MendChief},
 		// The machine's.
 		"the branch's changes not read": {repoBase(), good, func(t *testing.T, f *fixture, _ context.CancelFunc) {
 			f.repo.changesErr = errors.New("git diff: object not found")
@@ -2197,19 +2240,11 @@ func TestEachFailedCheckSaysWhoCanMendIt(t *testing.T) {
 		})
 	}
 
-	// A good branch: every check passed, the anti-cheat among them, whose
-	// command exited with a failure on the base, and none carries a mark.
+	// A good branch: every check passed, and none carries a mark.
 	f := newFixture(t, repoBase(), good)
 	rep := f.run(t)
-	if !rep.Passed || !result(t, rep, CheckAntiCheat).Passed {
+	if !rep.Passed {
 		t.Fatalf("gate:%s", describe(rep))
-	}
-	marks(t, rep)
-	// A skipped check carries none either.
-	f = newFixture(t, repoBase(), func(tip map[string]string) { tip["greeting.txt"] = "hello there\n" })
-	rep = f.run(t)
-	if res := result(t, rep, CheckAntiCheat); !res.Skipped || res.Mend != "" {
-		t.Errorf("a skipped anti-cheat: %+v", res)
 	}
 	marks(t, rep)
 	// A check built by hand, with no stage to run in, is the machine's.
@@ -2390,7 +2425,7 @@ func TestStagesAreRemovedAndTheRecordStays(t *testing.T) {
 	}
 	// The stages' folders, and the folders they were moved into to be
 	// deleted, are gone; the outputs and each stage's sandbox settings stay.
-	if got, want := strings.Join(left, " "), "anti-cheat.sandbox.json lint.sandbox.json output test.sandbox.json"; got != want {
+	if got, want := strings.Join(left, " "), "lint.sandbox.json output test.sandbox.json"; got != want {
 		t.Errorf("the gate's folder holds %q after the run, want %q", got, want)
 	}
 	if left, _ := os.ReadDir(f.tmp); len(left) != 0 {
@@ -2406,7 +2441,7 @@ func TestStagesAreRemovedAndTheRecordStays(t *testing.T) {
 	if rep := f.run(t); !rep.Passed {
 		t.Fatalf("gate:%s", describe(rep))
 	}
-	if _, err := os.Stat(filepath.Join(f.spec.RunDir, "gate", "anti-cheat", "checkout", "strong_test.sh")); err != nil {
+	if _, err := os.Stat(filepath.Join(f.spec.RunDir, "gate", "test", "checkout", "strong_test.sh")); err != nil {
 		t.Errorf("with Keep the stages stay: %v", err)
 	}
 	if left, _ := os.ReadDir(f.tmp); len(left) != 0 {

@@ -54,16 +54,19 @@ const (
 	tailMax   = 4 << 10
 )
 
-// How a command ended, as saasy reported it from inside the boundary.
+// How a command ended: the first three as saasy reported it from inside the
+// boundary, and endedLimit as the gate judged it, having stopped the command
+// at its time limit (exec).
 const (
 	endedExit   = "exit"
 	endedSignal = "signal"
 	endedError  = "error"
+	endedLimit  = "limit"
 )
 
-// outcome is how a command ended. kind is empty when no status came back:
-// the command was stopped, or something between the gate and the command
-// died.
+// outcome is how a command ended. kind is empty when no status came back, or
+// none that is kept: the run was cancelled, something between the gate and
+// the command died, or the output or the wrapper cast doubt on the status.
 type outcome struct {
 	kind string
 	// code is the exit status for endedExit; text the signal's name or the
@@ -176,7 +179,8 @@ func (c *CommandCheck) exec(ctx context.Context, dir, file string) (Result, outc
 	case runCtx.Err() != nil && ctx.Err() == nil:
 		// The Chief's limit: only a person can tell a hang of the work's from
 		// a slow machine.
-		return failed(MendChief, "did not finish in %s, the limit for one check (limits.check_timeout), and was stopped", st.timeout)
+		late, _ := failed(MendChief, "did not finish in %s, the limit for one check (limits.check_timeout), and was stopped", st.timeout)
+		return late, outcome{kind: endedLimit}
 	case runCtx.Err() != nil:
 		// Cancelled with the run: its cause, an interrupt or the run's time
 		// limit, is on the record's failure, which the judgement reads first.
@@ -185,7 +189,7 @@ func (c *CommandCheck) exec(ctx context.Context, dir, file string) (Result, outc
 		return failed(MendMachine, "ended with no exit status reported from inside the boundary (the sandbox wrapper exited %d: %v), so it is not counted as passed", wrapper, werr)
 	case out.err != nil:
 		// A verdict whose record is cut short is not kept, whichever way it
-		// went: the anti-cheat run reads a failure here as its pass.
+		// went: a run on the base (RunOnBase) reads a failure here as its pass.
 		return failed(MendMachine, "ended, but its output could not be written in full (%v), so its result is not kept", out.err)
 	case oc.kind == endedError:
 		res.Mend = MendMachine
@@ -319,12 +323,12 @@ func (c *capture) status(nonce string) outcome {
 // it.
 //
 // One run judges the branch's tests together. If the command passes, none of
-// them needs the change, and the check fails naming them. If it fails, at
-// least one of them does; a weak test beside a real one is not told apart,
-// and is the reviewer's to see in the pull request's test-file list. With
-// tiers, the gate's anti-cheat passes when any one of its commands fails on
-// the base (run.verdicts): a test behind a build tag that one command does
-// not build is silent under it and judged by the tier that builds it.
+// them was seen to need the change, and the check fails naming them. If it
+// fails, something failed there, a test or the build; a weak test beside a
+// real one is not told apart, and is a reader's to see in the diff. With
+// tiers, the check is met when any one of its commands fails on the base
+// (verdicts): a test behind a build tag that one command does not build is
+// silent under it and judged by the tier that builds it.
 //
 // What it does not show: that a test checks anything. A test that only
 // calls a function the change adds fails to build on the base commit, which
@@ -335,8 +339,10 @@ type antiCheat struct {
 	test CommandCheck
 	// files are the test files the branch adds or changes.
 	files []string
-	// base is how the command ended on the base commit, once Run has run.
+	// base is how the command ended on the base commit, and end the same as
+	// the report gives it (endOn), once Run has run.
 	base outcome
+	end  BaseEnd
 }
 
 func (a *antiCheat) Name() string { return a.test.Label }
@@ -349,13 +355,13 @@ func (a *antiCheat) Name() string { return a.test.Label }
 // own).
 func (a *antiCheat) Run(ctx context.Context, dir string) Result {
 	res, oc := a.test.exec(ctx, dir, a.test.Label)
-	a.base = oc
+	a.base, a.end = oc, endOn(oc)
 	names := strings.Join(clean(a.files), ", ")
-	switch {
-	case oc.kind == endedExit && oc.code == 0:
+	switch a.end {
+	case BasePassed:
 		res.Passed, res.Mend = false, MendWork
 		res.Detail = fmt.Sprintf("the anti-cheat check failed: `%s` passes on the base commit with the branch's test files laid over it, so the new or changed tests pass without the change they are meant to test: %s. A test of a change fails without it; its output is in %s", printable(a.test.Line), names, res.OutputPath)
-	case oc.kind == endedExit:
+	case BaseFailed:
 		res.Passed, res.Mend = true, ""
 		res.Detail = fmt.Sprintf("`%s` fails on the base commit with the branch's test files laid over it (exit %d), as tests of the change should: %s", printable(a.test.Line), oc.code, names)
 	default:
@@ -369,30 +375,152 @@ func (a *antiCheat) Run(ctx context.Context, dir string) Result {
 // judged.
 const unjudgedPrefix = "the anti-cheat check could not be judged, so it failed: on the base commit, "
 
-// antiCheat is the third part of a run. It needs a test command that passed
-// at the branch's commit, test files the branch adds or changes, and a
-// change beside them for the tests to be about. The files are laid over the
-// base once per test command that passed at the branch's commit, the test
-// command and each tier, each in a stage of its own; a tier that did not
-// pass there is the run's failure already, and is not laid over.
-func (r *run) antiCheat(ctx context.Context) {
-	skip := func(why string) {
+// BaseVerdict is what a run on the base says of the branch's new and changed
+// tests, from all of its commands together.
+type BaseVerdict string
+
+const (
+	// BaseMet says at least one test command ran to its end on the base and
+	// exited with a failure. It does not prove that a test needs the change: a
+	// build that fails there counts too.
+	BaseMet BaseVerdict = "met"
+	// BaseNotMet says every test command ran to its end there and passed, so
+	// none of the tests was shown to need the change.
+	BaseNotMet BaseVerdict = "not met"
+	// BaseNotJudged says no command was seen to fail there and what would tell
+	// is missing: a command that could not be judged or was never run, or the
+	// branch's changes or the settings that could not be read. The failed
+	// results say why, and who can mend it.
+	BaseNotJudged BaseVerdict = "not judged"
+	// BaseSkipped says there was nothing to judge; the one result says why.
+	BaseSkipped BaseVerdict = "skipped"
+)
+
+// BaseEnd is how one test command ended on the base.
+type BaseEnd string
+
+const (
+	// BaseFailed says the command ran to its end there and exited with a
+	// failure, whatever failed, a test or the build.
+	BaseFailed BaseEnd = "failed"
+	// BasePassed says it ran to its end there and exited 0.
+	BasePassed BaseEnd = "passed"
+	// BaseTimedOut says it was stopped at the time limit of one check.
+	BaseTimedOut BaseEnd = "timed out"
+	// BaseUnjudged says another cause kept its end from being judged, such as
+	// a signal, a cancelled run, or an output that could not be written.
+	BaseUnjudged BaseEnd = "unjudged"
+	// BaseNotRun says it was never started: its stage was not set up, or its
+	// boundary was not proven.
+	BaseNotRun BaseEnd = "not run"
+)
+
+// endOn is how a command that was run ended on the base, by the outcome exec
+// judged it by.
+func endOn(oc outcome) BaseEnd {
+	switch {
+	case oc.kind == endedExit && oc.code == 0:
+		return BasePassed
+	case oc.kind == endedExit:
+		return BaseFailed
+	case oc.kind == endedLimit:
+		return BaseTimedOut
+	}
+	return BaseUnjudged
+}
+
+// BaseCommand is one test command of the settings and how it ended on the
+// base, by its own run there, whatever another command did.
+type BaseCommand struct {
+	// Line is the command line.
+	Line string
+	End  BaseEnd
+	// Mend says who can mend a command that did not end by itself or was never
+	// run: MendWork, MendChief, or MendMachine. A command that failed or
+	// passed has none.
+	Mend string
+}
+
+// BaseReport is what a run on the base found. What its caller acts on or
+// repeats is a value here, never something to read out of a result's words.
+//
+// Where one command fails on the base, the result of every other command that
+// was run is rewritten as passed and loses its mark, so how a command itself
+// ended is in Commands alone. A skip, changes that could not be read, and
+// settings that could not be read or used each give one result, no file laid
+// over, and no command.
+type BaseReport struct {
+	Verdict BaseVerdict
+	// LaidOver are the paths of the test files laid over the base, those the
+	// branch adds or changes.
+	LaidOver []string
+	// Commands are the test command and then each tier, in the settings'
+	// order.
+	Commands []BaseCommand
+	// Results are each stage's boundary check, as its stage is made, and then
+	// each command's own result; Notes what a person should know beside them.
+	Results []Result
+	Notes   []string
+	// Dir is the gate's folder in the run directory, as Report.Dir is.
+	Dir string
+}
+
+// RunOnBase runs the repo's test commands on the base commit with the
+// branch's new and changed test files laid over it, and says whether at least
+// one of the commands fails there (antiCheat). It is no part of Run, and no
+// gate goes by it. Its spec is Run's, with a run directory no gate ran in; it
+// takes for granted that the tests pass at the branch's commit, which its
+// caller knows. The error is Run's: the run could not begin.
+func (g *Gate) RunOnBase(ctx context.Context, spec Spec) (out BaseReport, err error) {
+	var rep Report
+	r, err := g.begin(spec, &rep)
+	if err != nil {
+		return BaseReport{}, err
+	}
+	// Deferred, so that a panic leaves no stage behind. The results and the
+	// notes are taken after the close, which notes what it could not remove.
+	defer func() {
+		r.close()
+		out.Results, out.Notes, out.Dir = rep.Results, rep.Notes, rep.Dir
+	}()
+	return r.onBase(ctx), nil
+}
+
+// onBase is RunOnBase's work, and gives the report but for what the run
+// itself keeps: its results, its notes, and its folder. It reads the settings
+// at the base commit, and needs a test command there, test files the branch
+// adds or changes, and a change beside them for the tests to be about. The
+// files are laid over the base once per test command, the test command and
+// each tier, each in a stage of its own.
+func (r *run) onBase(ctx context.Context) BaseReport {
+	base := r.spec.Collected.Branch.Base
+	changes, err := r.spec.Repo.Changes(ctx, r.spec.Collected)
+	if err != nil {
+		r.fail(CheckAntiCheat, MendMachine, "the branch's changes could not be read, so its tests were not run on the base commit: %v", err)
+		return BaseReport{Verdict: BaseNotJudged}
+	}
+	s, err := ReadTesting(ctx, r.spec.Repo, base)
+	if err != nil {
+		mend := MendMachine
+		var refused *TestingRefusal
+		if errors.As(err, &refused) && (refused.Why == RefusedUnusable || refused.Why == RefusedGateOnly) {
+			mend = MendChief
+		}
+		r.fail(CheckGateFile, mend, "%s at the base commit %s could not be read or used, so the branch's tests were not run there: %v", s.File, shortID(base), err)
+		return BaseReport{Verdict: BaseNotJudged}
+	}
+	skip := func(why string) BaseReport {
 		r.add(Result{Check: CheckAntiCheat, Skipped: true, Detail: "not run: " + why}, "")
+		return BaseReport{Verdict: BaseSkipped}
 	}
-	if r.testing.Test == "" {
-		skip("the repo names no test command")
-		return
-	}
-	testPassed, ranTest := r.ran[CheckTest]
-	if !ranTest {
-		// The test stage could not be set up; that failure is recorded.
-		return
+	if s.Testing.Test == "" {
+		return skip("the repo names no test command")
 	}
 	var tests []string
 	onlyTests := true
-	for _, ch := range r.changes {
+	for _, ch := range changes {
 		switch {
-		case r.testing.testFiles.match(ch.Path):
+		case s.Testing.testFiles.match(ch.Path):
 			if ch.Status != "D" {
 				tests = append(tests, ch.Path)
 			}
@@ -407,57 +535,63 @@ func (r *run) antiCheat(ctx context.Context) {
 	}
 	switch {
 	case len(tests) == 0:
-		skip("the branch adds or changes no test file")
-		return
+		return skip("the branch adds or changes no test file")
 	case onlyTests:
-		skip("the branch changes test files and nothing else but notes in saasy's own folder, so there is no change for them to be tests of")
 		r.note("Every file the branch changes matches the repo's test_files patterns or is a Markdown file under %s/, so the anti-cheat check did not apply: nothing shows that the new or changed tests can fail. Read them with that in mind, and check that nothing which is not a test sits among them.", saasyFolder)
-		return
-	case !testPassed:
-		skip("the test command did not pass at the branch's commit, and tests that fail with the change say nothing by failing without it")
-		return
+		return skip("the branch changes test files and nothing else but notes in saasy's own folder, so there is no change for them to be tests of")
 	}
-	cmds := []Command{{CheckAntiCheat, r.testing.Test}}
-	for i, line := range r.testing.TestTiers {
-		if r.ran[TierCheck(i+1)] {
-			cmds = append(cmds, Command{fmt.Sprintf("%s-tier-%d", CheckAntiCheat, i+1), line})
-		}
+	cmds := []Command{{CheckAntiCheat, s.Testing.Test}}
+	for i, line := range s.Testing.TestTiers {
+		cmds = append(cmds, Command{fmt.Sprintf("%s-tier-%d", CheckAntiCheat, i+1), line})
 	}
+	out := BaseReport{LaidOver: tests}
 	var runs []*antiCheat
 	var results []Result
 	var unrun []string
 	for _, cmd := range cmds {
-		st, ok := r.stage(ctx, cmd.Check, r.spec.Collected.Branch.Base, tests)
+		st, ok := r.stage(ctx, cmd.Check, base, tests)
 		if !ok {
+			// The stage's boundary check, the last result added, says who can
+			// mend it.
+			proof := r.rep.Results[len(r.rep.Results)-1]
+			out.Commands = append(out.Commands, BaseCommand{Line: cmd.Line, End: BaseNotRun, Mend: proof.Mend})
 			unrun = append(unrun, "`"+printable(cmd.Line)+"` was not run on the base, its stage not set up or its boundary not proven")
 			continue
 		}
 		a := &antiCheat{test: CommandCheck{Label: cmd.Check, Line: cmd.Line, stage: st}, files: tests}
 		var check Check = a
 		r.tell(Progress{Check: cmd.Check, Started: true, Line: cmd.Line})
-		results = append(results, check.Run(ctx, st.checkout))
+		res := check.Run(ctx, st.checkout)
+		// Taken here, before verdicts rewrites the result where another command
+		// carries it.
+		ended := BaseCommand{Line: cmd.Line, End: a.end}
+		if a.end != BaseFailed && a.end != BasePassed {
+			ended.Mend = res.Mend
+		}
+		out.Commands = append(out.Commands, ended)
+		results = append(results, res)
 		runs = append(runs, a)
 		r.remove(st)
 	}
-	for _, res := range r.verdicts(runs, results, unrun, len(cmds) > 1) {
+	out.Verdict = verdicts(runs, results, unrun, len(cmds) > 1)
+	for _, res := range results {
 		r.add(res, "")
 	}
+	return out
 }
 
-// verdicts tells each anti-cheat run's result, results[i] of runs[i] as Run
-// judged it alone, from all of them. The check passes when any one command
-// fails on the base: where one does, every run's check is passed, none left
-// failed in the record, each saying which command carried it. Where none does,
-// each keeps its own failure and its mark, but for a pass on the base under
-// the ticket's tests_for_existing_code, which is a passed check and a note,
-// never a failure: the daemon sends a failed check back. A run that could not
-// be judged stays failed either way where nothing carried the check. With
-// tiers, each detail ends with every command's result on the base, unrun the
-// ones whose stage was not proven, so a reader sees which tier carried it;
-// with none it is as one run always said.
-func (r *run) verdicts(runs []*antiCheat, results []Result, unrun []string, tiers bool) []Result {
-	if len(runs) == 0 {
-		return nil
+// verdicts gives the one verdict of the runs on the base, and mends each run's
+// result, results[i] of runs[i] as Run judged it alone, from all of them. The
+// check is met when any one command fails on the base: where one does, every
+// run's check is passed, each saying which command carried it. Where none
+// does, each keeps its own failure and its mark. With tiers, each detail ends
+// with every command's result on the base, unrun the ones whose stage was not
+// proven, so a reader sees which tier carried it; with none it is as one run
+// says.
+func verdicts(runs []*antiCheat, results []Result, unrun []string, tiers bool) BaseVerdict {
+	verdict := BaseNotMet
+	if len(unrun) > 0 {
+		verdict = BaseNotJudged
 	}
 	var carriers, said []string
 	for i, a := range runs {
@@ -466,41 +600,33 @@ func (r *run) verdicts(runs []*antiCheat, results []Result, unrun []string, tier
 		case results[i].Passed:
 			carriers = append(carriers, line)
 			said = append(said, fmt.Sprintf("%s failed on the base (exit %d)", line, a.base.code))
-		case a.base.kind == endedExit:
+		case a.end == BasePassed:
 			said = append(said, line+" passed on the base")
 		default:
 			said = append(said, line+" could not be judged on the base")
+			verdict = BaseNotJudged
 		}
+	}
+	if len(carriers) > 0 {
+		verdict = BaseMet
 	}
 	summary := ""
 	if tiers {
 		summary = ". Each test command on the base: " + strings.Join(append(said, unrun...), "; ")
 	}
-	names := strings.Join(clean(runs[0].files), ", ")
-	noted := false
 	for i, a := range runs {
 		res := &results[i]
-		line := "`" + printable(a.test.Line) + "`"
-		switch {
-		case res.Passed:
-		case len(carriers) > 0:
-			own := line + " passed there"
-			if a.base.kind != endedExit {
+		if !res.Passed && len(carriers) > 0 {
+			own := "`" + printable(a.test.Line) + "` passed there"
+			if a.end != BasePassed {
 				own = strings.TrimPrefix(res.Detail, unjudgedPrefix)
 			}
 			res.Passed, res.Mend = true, ""
 			res.Detail = fmt.Sprintf("the anti-cheat check passed by %s, which fails on the base commit with the branch's test files laid over it, as tests of the change should; this command's own run on the base: %s", strings.Join(carriers, " and "), own)
-		case r.spec.TestsForExistingCode && a.base.kind == endedExit:
-			res.Passed, res.Mend = true, ""
-			res.Detail = fmt.Sprintf("%s passes on the base commit with the branch's test files laid over it, so the new or changed tests were not shown to fail without the change: %s. The ticket says its tests are for code that exists (tests_for_existing_code), so this is a note and not a failure; its output is in %s", line, names, res.OutputPath)
-			if !noted {
-				r.note("The anti-cheat check found the new or changed tests passing on the base commit; the ticket says its tests are for code that exists, so this is a note (tests_for_existing_code): they were not shown to fail without this change.")
-				r.rep.ExistingCode, noted = true, true
-			}
 		}
 		res.Detail += summary
 	}
-	return results
+	return verdict
 }
 
 // saasyFolder is saasy's own folder in a code repo.

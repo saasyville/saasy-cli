@@ -295,17 +295,17 @@ func (r BuilderRepo) blobAt(ctx context.Context, commit, path string) (blob stri
 	return blob, size, true, nil
 }
 
-// Snapshot makes a checkout of one commit of a collected branch at dir, for
-// the gate: the branch's verified commit, or its base. The checkout is a
-// repository of its own, filled from the daemon checkout and holding no
-// remote, no hooks, and nothing of the Builder's clone. dir must not exist;
-// its parent must.
+// Snapshot makes a checkout of one commit of a collected branch at dir: the
+// branch's verified commit, for the gate, or its base, for a run of the
+// branch's tests there, which no gate makes. The checkout is a repository of
+// its own, filled from the daemon checkout and holding no remote, no hooks,
+// and nothing of the Builder's clone. dir must not exist; its parent must.
 //
 // overlay names files to take from the verified commit on top of a base
-// checkout: the tests a branch adds or changes, for the anti-cheat run. It is
-// done here, in the same call, because git may run in the checkout only
-// until a gate command has: after that the folder is the Builder's code's to
-// write, like a clone a session has touched.
+// checkout: the tests a branch adds or changes, for that run. It is done
+// here, in the same call, because git may run in the checkout only until a
+// gate command has: after that the folder is the Builder's code's to write,
+// like a clone a session has touched.
 func (r BuilderRepo) Snapshot(ctx context.Context, c Collected, commit, dir string, overlay []string) error {
 	if err := r.validate(); err != nil {
 		return err

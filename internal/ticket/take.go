@@ -1297,9 +1297,9 @@ func sessionsWords(was, now *Ticket) string {
 	return ""
 }
 
-// whyPersons says, for each of a person's fields, what it decides.
+// whyPersons says, for each of a person's fields, what it decides or states.
 var whyPersons = map[string]string{
-	"tests_for_existing_code": "whether tests that pass on the base commit fail the gate",
+	"tests_for_existing_code": "that the ticket's tests are for code that exists, which nothing before the merge goes by",
 	"test_allowance":          "which protected tests a run may change",
 	"allow_below_tier":        "whether a Builder whose entry's tier is below the task's level may take it",
 	"approved":                "which round past the Builder's threshold the Chief approved to start, written by a person's approval alone",

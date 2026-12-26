@@ -85,8 +85,8 @@ func (p pattern) match(file string) bool { return p.matches(file, p.dir) }
 // either way, since a list that looked right and matched nothing would
 // protect nothing and say nothing. The test-file list is not: there, a file
 // under a folder that happens to be named like a test file (`x_test.go/`)
-// would count as a test, and a branch could hide its code from the
-// anti-cheat run in one.
+// would count as a test, and a branch could hide its code in one from the
+// count of its behaviour lines and from a run on the base.
 func (p pattern) covers(file string) bool { return p.matches(file, true) }
 
 // matches reads the path once, segment by segment, keeping the set of places

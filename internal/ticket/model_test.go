@@ -262,6 +262,36 @@ func TestTheTestsForExistingCodeIsAPersonsFieldOfATask(t *testing.T) {
 	}
 }
 
+// Wherever saasy says what tests_for_existing_code means, it says that the
+// ticket's tests are for code that exists and that nothing before the merge
+// goes by it, and names no check of the gate's: in the help of the flags that
+// set and clear it, in what `ticket get` prints, and in what a refusal of the
+// Architect's records says the field says.
+func TestTheWordsOfTestsForExistingCodeSayNothingBeforeTheMergeGoesByIt(t *testing.T) {
+	t.Parallel()
+	project := ""
+	create, update := newCreateCmd(&cli.Output{}, &project).Flags(), newUpdateCmd(&cli.Output{}, &project).Flags()
+	var shown bytes.Buffer
+	printTicket(&shown, cli.Palette{}, &Ticket{ID: "ex-0123abc", Type: TypeTask, Status: StatusReady, TestsForExistingCode: true}, nil, nil)
+	var line string
+	for _, l := range strings.Split(shown.String(), "\n") {
+		if strings.Contains(l, "tests_for_existing_code") {
+			line = l
+		}
+	}
+	for where, words := range map[string]string{
+		"create --tests-for-existing-code":    create.Lookup("tests-for-existing-code").Usage,
+		"update --tests-for-existing-code":    update.Lookup("tests-for-existing-code").Usage,
+		"update --no-tests-for-existing-code": update.Lookup("no-tests-for-existing-code").Usage,
+		"ticket get":                          line,
+		"a refusal of the records":            whyPersons["tests_for_existing_code"],
+	} {
+		if !strings.Contains(words, "for code that exists") || !strings.Contains(strings.ToLower(words), "nothing before the merge goes by") || strings.Contains(words, "anti-cheat") {
+			t.Errorf("%s says %q", where, words)
+		}
+	}
+}
+
 // The acceptance field is no longer written or required: a ticket written now
 // has no acceptance key and passes the schema; an old record holding one is
 // read, validated, exported, imported, and written back with it as written,

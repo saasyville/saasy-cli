@@ -18,13 +18,12 @@
 # "testdata/"); one with a slash is matched from the repository's top folder;
 # a trailing slash names a folder and everything under it.
 
-# The fast tier: every Go test with no build tag. It must pass on the branch,
-# and the new and changed test files must make it fail on the base commit.
+# The fast tier: every Go test with no build tag. It must pass on the branch.
 test = "make test"
 
-# Further test commands, each run after test in a stage of its own and laid
-# over the base commit as test is: here the integration tier. A test reads
-# this file and holds each tier to be a command, never to which tiers it
+# Further test commands, each run after test in a stage of its own, and each
+# of which must pass on the branch too: here the integration tier. A test
+# reads this file and holds each tier to be a command, never to which tiers it
 # names, so a tier that cannot run in the gate's sandbox is taken off here by
 # hand; a ticket already on a branch keeps the tiers of its base.
 test_tiers = [

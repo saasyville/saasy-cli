@@ -333,7 +333,7 @@ func TestTheJSONSchemaCheckRunsBesideTheCommandsAndNeverAsOne(t *testing.T) {
 	f.spec.Contract = ContractFrom(config.Builder{ContractPaths: []string{"schema"}, ContractCheck: " json-schema "})
 	f.spec.ContractAllowance = []string{record}
 	rep := f.run(t)
-	if got := order(rep); got != "gate-file diff-size path-collisions protected-tests leak-scan contract boundary-test test boundary-lint lint boundary-anti-cheat anti-cheat" {
+	if got := order(rep); got != "gate-file diff-size path-collisions protected-tests leak-scan contract boundary-test test boundary-lint lint" {
 		t.Errorf("the checks ran as %s:%s", got, describe(rep))
 	}
 	if res := result(t, rep, CheckContract); res.Passed || res.Mend != MendWork || res.Command != "" || !strings.Contains(res.Detail, `the property "note" is removed`) {

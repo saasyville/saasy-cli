@@ -431,7 +431,7 @@ func TestTheTakeRefusesAPersonsFieldFromTheClone(t *testing.T) {
 		allowance    string
 	}{
 		{"tests_for_existing_code set on a ticket main holds", false, ran(existing),
-			"which sets the ticket's tests_for_existing_code to true, and tests_for_existing_code says whether tests that pass on the base commit fail the gate", "--no-tests-for-existing-code`",
+			"which sets the ticket's tests_for_existing_code to true", "--no-tests-for-existing-code`",
 			func(x *Ticket) { x.TestsForExistingCode = false }, false, ""},
 		{"test_allowance set on a ticket main holds", false, ran(allowed("new_test.go")),
 			`which sets the ticket's test_allowance to ["new_test.go"], and test_allowance says which protected tests a run may change`, "--clear-test-allowance`",
@@ -473,6 +473,9 @@ func TestTheTakeRefusesAPersonsFieldFromTheClone(t *testing.T) {
 			}
 			if refused.Person == "" || !strings.Contains(c.want, refused.Person) {
 				t.Errorf("the refusal names the field %q: %v", refused.Person, err)
+			}
+			if refused.Person == "tests_for_existing_code" && !c.person {
+				saysWhatExistingMeans(t, err.Error())
 			}
 
 			// The control: the way out, made in the clone, and the branch

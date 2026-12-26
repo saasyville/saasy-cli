@@ -300,54 +300,6 @@ func (passingGate) Run(context.Context, gate.Spec) (gate.Report, error) {
 	return gate.Report{Passed: true}, nil
 }
 
-// existingGate is a gate that keeps the spec it was handed and passes, with
-// the anti-cheat's finding a note where the spec carries the ticket's
-// tests_for_existing_code, as the gate makes it.
-type existingGate struct{ spec *gate.Spec }
-
-func (g existingGate) Run(_ context.Context, spec gate.Spec) (gate.Report, error) {
-	*g.spec = spec
-	return gate.Report{Passed: true, ExistingCode: spec.TestsForExistingCode, Results: []gate.Result{{Check: gate.CheckAntiCheat, Passed: true}}}, nil
-}
-
-// The run hands the ticket's tests_for_existing_code to the gate, and where
-// the gate made its anti-cheat's finding a note, the ticket's comment at
-// in_review and the pull request's body each carry one line naming the switch
-// and that those tests were not shown to fail; nothing is said without it.
-func TestTheRunHandsTheSwitchToTheGateAndSaysItsNote(t *testing.T) {
-	t.Parallel()
-	for _, existing := range []bool{true, false} {
-		svc, a, p := blockedAt(t)
-		tk, err := svc.Update(t.Context(), a.rec.Ticket, "switch", func(x *ticket.Ticket) error {
-			x.TestsForExistingCode = existing
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var spec gate.Spec
-		d := &Driver{Paths: p, Config: config.Default(), Gate: existingGate{&spec}}
-		res, err := d.judge(a, judged{
-			ticket: tk, host: &movedHost{head: a.rec.VerifiedCommit}, hostRepo: codehost.Repo{Host: codehost.GitHubHost, Owner: "org", Name: "api"},
-			repo:      vcs.BuilderRepo{Clone: filepath.Join(t.TempDir(), "clone")},
-			collected: vcs.Collected{Branch: vcs.Branch{Name: a.rec.Branch, Ticket: tk.ID, Base: a.rec.BaseCommit}, Tip: a.rec.VerifiedCommit},
-			runDir:    p.Run(boundRun), home: t.TempDir(), warn: func(string, ...any) {},
-		}, tk, "")
-		got, rerr := svc.Store.ReadTicket(tk.ID)
-		if err != nil || res.Status != ticket.StatusInReview || rerr != nil || spec.TestsForExistingCode != existing {
-			t.Fatalf("switch %v: %+v, %v; the ticket %+v, %v; the spec's switch %v", existing, res, err, got, rerr, spec.TestsForExistingCode)
-		}
-		comment := got.Comments[len(got.Comments)-1].Text
-		body, err := os.ReadFile(filepath.Join(p.Run(boundRun), pullRequestFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(comment, "\n"+existingLine) != existing || strings.Contains(string(body), "\n- the ticket says its tests are for code that exists (tests_for_existing_code): the gate's anti-cheat found the new or changed tests passing on the base commit, so those tests were not shown to fail without this change.\n") != existing {
-			t.Errorf("switch %v: the comment %q; the body:\n%s", existing, comment, body)
-		}
-	}
-}
-
 // A pull request the host answers at another head than the verified commit
 // fails the run at pull-request, its comment on the ticket naming nothing of
 // origin, which the host has just contradicted, and the run says on the pull

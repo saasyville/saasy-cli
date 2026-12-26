@@ -21,11 +21,10 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 
 // fixtureRun is a run as the pull request's body is written from: a summary
 // by the Builder that tries what a body must not let through, a passing gate
-// with an anti-cheat whose finding the ticket's tests_for_existing_code made a
-// note and a skipped check beside it with its reason (the body renders any
-// check's verdict as the gate gives it), two notes, changed test files, a file
-// added under a protected path and one under the outside's test paths, a
-// contract change, and two denials.
+// with, as samples of a passed and a skipped check, two results a gate makes
+// no longer (the body renders any check's verdict as it is given), a note,
+// changed test files, a file added under a protected path and one under the
+// outside's test paths, a contract change, and two denials.
 func fixtureRun() Summary {
 	return Summary{
 		Ticket:  "ex-3f9a1c2",
@@ -50,11 +49,10 @@ func fixtureRun() Summary {
 				{Check: gate.CheckTest, Passed: true, Command: "make test", Detail: "exit 0", Duration: 42 * time.Second},
 				{Check: "boundary-lint", Passed: true, Detail: "17 probes held"},
 				{Check: gate.CheckLint, Passed: true, Command: "make lint", Detail: "exit 0", Duration: 9 * time.Second},
-				{Check: gate.CheckAntiCheat, Passed: true, Command: "make test", Detail: "`make test` passes on the base commit with the branch's test files laid over it; the ticket says its tests are for code that exists (tests_for_existing_code), so this is a note"},
+				{Check: gate.CheckAntiCheat, Passed: true, Command: "make test", Detail: "`make test` fails on the base commit with the branch's test files laid over it (exit 2), as tests of the change should"},
 				{Check: gate.CheckAntiCheat + "-tier-1", Skipped: true, Detail: "not run: the reason the gate gives for a check it did not run"},
 			},
-			Notes:          []string{"the branch changes .saasy/gate.toml; the gate ran the commands of the base commit", "The anti-cheat check found the new or changed tests passing on the base commit; the ticket says its tests are for code that exists, so this is a note"},
-			ExistingCode:   true,
+			Notes:          []string{"the branch changes .saasy/gate.toml; the gate ran the commands of the base commit"},
 			TestFiles:      []vcs.Change{{Path: "internal/thing/thing_test.go", Status: "M", Added: 12, Deleted: 3}, {Path: "internal/old/`odd` name_test.go", Status: "D", Deleted: 40}},
 			ProtectedAdded: []string{"regression/helper_test.go"},
 			OutsideAdded:   []string{"e2e/new_cli_test.go"},
@@ -224,7 +222,7 @@ func TestPullRequestBodyMatchesTheGoldenFile(t *testing.T) {
 		t.Errorf("the body differs from %s:\n%s", golden, got)
 	}
 	// The golden file holds a skipped verdict with its reason, counted, beside
-	// a passed one with its note.
+	// a passed one with its command.
 	if !strings.Contains(got, "Passed: 9 checks, 1 skipped.") || !strings.Contains(got, "\n- `anti-cheat-tier-1`: skipped. `not run: ") || !strings.Contains(got, "\n- `anti-cheat`: passed, command `make test`. ") {
 		t.Errorf("the body lacks a skipped check beside the passed one:\n%s", got)
 	}

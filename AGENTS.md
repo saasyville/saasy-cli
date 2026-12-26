@@ -36,7 +36,6 @@ Your change touches a package when it changes one of the package's files, or a f
 ### Writing tests
 
 - Give a test that runs git the `integration` build tag. One that makes a charter with `testutil.Charter` runs git too. The fast tier must pass with no git, no network, and no vendor's program.
-- The gate also runs the test files you added or changed on the base commit, and fails when every test passes there. A test file with only a comment changed counts as changed.
 - Use the shared fixtures in `internal/testutil`. Play a host with `testutil.NewPipeHost` and never on a port, because neither a session nor the gate can bind one. Make a repository that a test pushes into with `testutil.BareRemote`, which keeps git's housekeeping from starting there.
 - A test that sets a package variable puts it back in its cleanup and does not run in parallel. Before you add a test to `internal/run` or `internal/ticket`, read "Go's tests" in `.saasy/blueprints/knowledge/gotchas.md`, which says what else keeps a test from running in parallel.
 - `go test ./internal/<pkg>/ -update` rewrites a package's golden files. Read the diff before you commit it.

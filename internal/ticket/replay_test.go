@@ -363,7 +363,7 @@ func TestTheTakeHoldsAPersonsFieldsToMain(t *testing.T) {
 		name, field, why, putBack string
 		was, now                  *Ticket
 	}{
-		{"tests_for_existing_code set", "tests_for_existing_code", "which sets the ticket's tests_for_existing_code to true, and tests_for_existing_code says whether tests that pass on the base commit fail the gate: a person's word",
+		{"tests_for_existing_code set", "tests_for_existing_code", "which sets the ticket's tests_for_existing_code to true",
 			"saasy ticket update ex-1234567 --no-tests-for-existing-code", plain, set(func(x *Ticket) { x.TestsForExistingCode = true })},
 		{"tests_for_existing_code taken away", "tests_for_existing_code", "which takes the ticket's tests_for_existing_code true away",
 			"saasy ticket update ex-1234567 --tests-for-existing-code", persons, set(func(x *Ticket) { x.TestAllowance = persons.TestAllowance })},
@@ -393,6 +393,9 @@ func TestTheTakeHoldsAPersonsFieldsToMain(t *testing.T) {
 		if c.field == "" {
 			continue
 		}
+		if c.field == "tests_for_existing_code" && c.now.TestsForExistingCode {
+			saysWhatExistingMeans(t, why)
+		}
 		if got := putBack(c.now.ID, field, c.was); got != c.putBack {
 			t.Errorf("%s: the way out %q, want %q", c.name, got, c.putBack)
 		}
@@ -400,6 +403,18 @@ func TestTheTakeHoldsAPersonsFieldsToMain(t *testing.T) {
 		// which says nothing of a person's.
 		if why := sessionsWords(c.was, c.now); why != "" {
 			t.Errorf("%s: sessionsWords says %q", c.name, why)
+		}
+	}
+}
+
+// saysWhatExistingMeans checks each fact a refusal says of
+// tests_for_existing_code where a change sets it: what the field means, that
+// nothing before the merge goes by it, and whose word it is.
+func saysWhatExistingMeans(t *testing.T, refusal string) {
+	t.Helper()
+	for _, fact := range []string{"tests are for code that exists", "nothing before the merge goes by", "a person's word"} {
+		if !strings.Contains(refusal, fact) {
+			t.Errorf("the refusal does not say %q: %s", fact, refusal)
 		}
 	}
 }
