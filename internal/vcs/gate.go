@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -32,34 +33,103 @@ const gateRef = "refs/saasy/gate"
 // overlayBatch bounds how many paths one git call is handed.
 const overlayBatch = 100
 
+// NotVerified is why the daemon's checkout does not hold a commit as its
+// branch's verified one.
+type NotVerified string
+
+const (
+	// NotVerifiedYet is a branch with no verified commit: never collected, or
+	// cleared since by a later run of its ticket.
+	NotVerifiedYet NotVerified = "no commit verified"
+	// VerifiedAtAnother is a branch whose verified commit is another one.
+	VerifiedAtAnother NotVerified = "another commit verified"
+	// NotOnItsBase is a commit that is not built on the base it names.
+	NotOnItsBase NotVerified = "not on its base"
+	// BaseNotOrigins is a base that is no commit of origin's base branch.
+	BaseNotOrigins NotVerified = "a base not origin's"
+)
+
+// NotVerifiedError is the checkout's answer that it does not hold Tip, on
+// Base, as Branch's verified commit. A git command that failed is never one:
+// it says nothing of the commit, and may answer when it is asked again.
+type NotVerifiedError struct {
+	Why               NotVerified
+	Branch, Tip, Base string
+	// Held is the commit held as verified, under VerifiedAtAnother alone.
+	Held string
+	// BaseBranch is origin's branch the base is held to.
+	BaseBranch string
+}
+
+func (e *NotVerifiedError) Error() string {
+	switch e.Why {
+	case NotVerifiedYet:
+		return fmt.Sprintf("Collect has not verified %s since the branch was created; collect the branch first", e.Branch)
+	case VerifiedAtAnother:
+		return fmt.Sprintf("Collect verified %s at %s, not at %s; collect the branch again", e.Branch, short(e.Held), short(e.Tip))
+	case NotOnItsBase:
+		return fmt.Sprintf("%s is not built on the base commit %s it names", e.Branch, short(e.Base))
+	case BaseNotOrigins:
+		return fmt.Sprintf("the base commit %s that %s names is not a commit of origin's %s", short(e.Base), e.Branch, e.BaseBranch)
+	}
+	return fmt.Sprintf("%s is not held as verified at %s: %s", e.Branch, short(e.Tip), e.Why)
+}
+
 // verified refuses a Collected that is not what Collect last verified for its
 // branch. The gate reads and checks out only that commit, as Push sends only
-// that commit.
+// that commit. The refusal is a *NotVerifiedError where git showed that the
+// checkout does not hold it, and a plain error for a branch or an ID of the
+// wrong form and for a read that failed.
 func (r BuilderRepo) verified(ctx context.Context, c Collected) error {
 	name := c.Branch.Name
 	if !r.ownsFor(name, c.Branch.Ticket) || !commitRe.MatchString(c.Tip) || !commitRe.MatchString(c.Branch.Base) {
 		return fmt.Errorf("%+v is not a branch of builder %q and that ticket, among its %s, that Collect returned with commit IDs", c.Branch, r.Builder, r.owned())
 	}
-	verified, err := r.revParse(ctx, verifiedRef+name)
-	if err != nil {
-		return fmt.Errorf("Collect has not verified %s since the branch was created; collect the branch first", name)
+	refused := func(why NotVerified, held string) error {
+		return &NotVerifiedError{Why: why, Branch: name, Tip: c.Tip, Base: c.Branch.Base, Held: held, BaseBranch: r.baseBranch()}
 	}
-	if verified != c.Tip {
-		return fmt.Errorf("Collect verified %s at %s, not at %s; collect the branch again", name, short(verified), short(c.Tip))
+	git := r.checkout(local)
+	verified, err := r.revParse(ctx, verifiedRef+name)
+	if exitCode(err) == 1 {
+		// rev-parse exits 1 for a ref that is not there, and for one that
+		// stands and whose commit cannot be opened. show-ref exits 2 for the
+		// first alone.
+		if _, stands := git.run(ctx, "show-ref", "--exists", verifiedRef+name); exitCode(stands) == 2 {
+			return refused(NotVerifiedYet, "")
+		}
+	}
+	switch {
+	case err != nil:
+		return fmt.Errorf("reading the commit verified for %s: %w", name, err)
+	case verified != c.Tip:
+		return refused(VerifiedAtAnother, verified)
 	}
 	// The base is what the gate takes its commands and its diff from, so it
 	// is held to the one thing that can be checked of it here: the verified
 	// commit is built on it. A Collected read back from a record is not
 	// taken at its word.
-	if _, err := r.checkout(local).run(ctx, "merge-base", "--is-ancestor", c.Branch.Base, c.Tip); err != nil {
-		return fmt.Errorf("%s is not built on the base commit %s it names", name, short(c.Branch.Base))
+	if _, err := git.run(ctx, "merge-base", "--is-ancestor", c.Branch.Base, c.Tip); err != nil {
+		if exitCode(err) != 1 {
+			// merge-base fails for a base that names no commit as it does for
+			// one it cannot open, and no question about the base alone tells
+			// the two apart: git answers for an object whose folder is closed
+			// as for one that is not there. The commit's history does: read to
+			// its end, it lists the base, or the base is no part of it.
+			history, unread := git.run(ctx, "rev-list", c.Tip)
+			if unread != nil || slices.Contains(strings.Fields(history), c.Branch.Base) {
+				return fmt.Errorf("checking %s against its base %s: %w", name, short(c.Branch.Base), err)
+			}
+		}
+		return refused(NotOnItsBase, "")
 	}
 	// And the base is a commit of the base branch as origin has it: a commit
 	// of the Builder's own, named as the base, would have the branch judged
 	// by its own gate settings.
-	origin := "refs/remotes/origin/" + r.baseBranch()
-	if _, err := r.checkout(local).run(ctx, "merge-base", "--is-ancestor", c.Branch.Base, origin); err != nil {
-		return fmt.Errorf("the base commit %s that %s names is not a commit of origin's %s", short(c.Branch.Base), name, r.baseBranch())
+	if _, err := git.run(ctx, "merge-base", "--is-ancestor", c.Branch.Base, "refs/remotes/origin/"+r.baseBranch()); err != nil {
+		if exitCode(err) != 1 {
+			return fmt.Errorf("checking the base %s of %s against origin's %s: %w", short(c.Branch.Base), name, r.baseBranch(), err)
+		}
+		return refused(BaseNotOrigins, "")
 	}
 	return nil
 }
@@ -296,8 +366,8 @@ func (r BuilderRepo) blobAt(ctx context.Context, commit, path string) (blob stri
 }
 
 // Snapshot makes a checkout of one commit of a collected branch at dir: the
-// branch's verified commit, for the gate, or its base, for a run of the
-// branch's tests there, which no gate makes. The checkout is a repository of
+// branch's verified commit, for a gate or a machine test, or its base, for a
+// run of the branch's tests there. The checkout is a repository of
 // its own, filled from the daemon checkout and holding no remote, no hooks,
 // and nothing of the Builder's clone. dir must not exist; its parent must.
 //

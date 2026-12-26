@@ -26,10 +26,10 @@ import (
 
 // Check is one thing judged by running something in a checkout.
 // Implementations: CommandCheck, a command that must pass, which is the
-// gate's; and antiCheat, one test command run on the base commit with the
-// branch's test files laid over it, which is RunOnBase's and no gate's. What
-// the gate judges from the diff alone (its size, the protected paths) is
-// plain code (run.static) and needs no port.
+// gate's and the machine test's (MachineTest); and antiCheat, one test command
+// run on the base commit with the branch's test files laid over it, which is
+// RunOnBase's and no gate's. What the gate judges from the diff alone (its
+// size, the protected paths) is plain code (run.static) and needs no port.
 type Check interface {
 	Name() string
 	// Run judges the checkout at dir. It never returns an error: a check that
@@ -101,7 +101,8 @@ type Result struct {
 	Passed bool   `json:"passed"`
 	// Skipped is true for a check that was not run, with the reason in
 	// Detail. A skipped check has not failed and has not passed either. The
-	// gate skips none; a run on the base with nothing to judge does.
+	// gate skips none; a run on the base with nothing to judge does, and a
+	// machine test where the settings name no test command.
 	Skipped bool `json:"skipped,omitempty"`
 	// Command is the command line a command check ran.
 	Command string `json:"command,omitempty"`
@@ -401,7 +402,7 @@ func (g *Gate) Run(ctx context.Context, spec Spec) (Report, error) {
 }
 
 // begin checks a spec and makes the gate's folder in its run directory, for a
-// run whose results go into rep. Run and RunOnBase begin alike.
+// run whose results go into rep. Run, RunOnBase, and MachineTest begin alike.
 func (g *Gate) begin(spec Spec, rep *Report) (*run, error) {
 	if err := spec.validate(); err != nil {
 		return nil, fmt.Errorf("gate: %w", err)

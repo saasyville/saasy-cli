@@ -2,8 +2,10 @@
 // request: test, lint, typecheck, contract, diff size, leak scan, protected
 // tests, and the tests of the repository's outside. It runs nothing on the
 // base commit. The run of a branch's tests there, which shows whether a test
-// command fails without the change, is a call of its own (Gate.RunOnBase),
-// and no gate makes it.
+// command fails without the change, is a call of its own (Gate.RunOnBase), as
+// is a run of the test commands alone on the branch's commit, which shows
+// whether the machine can still run them (Gate.MachineTest). No gate makes
+// either.
 //
 // What the gate runs is the Builder's code, named by a file the Builder can
 // edit. So the commands are read from gate.toml at the base commit, which
@@ -25,6 +27,8 @@
 // reads gate.toml, or testing.md's front matter where a commit has none, and
 // pattern.go their path patterns; stage.go makes a checkout and proves its
 // boundary; command.go runs a command in it, and holds the run on the base;
+// look.go plans that run, tells what it would do, and bounds its time;
+// machine.go is the machine test, and says who can mend how a command ended;
 // exec.go is `saasy gate-exec`, the gate's own process inside the boundary;
 // contract.go writes the consumer notes and the pull request's contract
 // section; schema.go is the breaking-change check of JSON Schema files, made

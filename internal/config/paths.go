@@ -457,6 +457,30 @@ func (p Paths) ShadowPullsOf(project, ticket string) string {
 	return filepath.Join(p.ShadowPulls(project), ticket)
 }
 
+// FakeTests is the folder of the check of merged tickets' tests against the
+// code from before their change (run.FakeTests): each checked ticket's verdict
+// in a file of its own (FakeTestVerdict), and its tries' folders beside them.
+// Neither init nor project add makes it: the check's first write does.
+func (p Paths) FakeTests(project string) string {
+	return filepath.Join(p.Project(project), "fake-tests")
+}
+
+// FakeTestVerdict is one ticket's verdict's file under FakeTests.
+func (p Paths) FakeTestVerdict(project, ticket string) string {
+	return filepath.Join(p.FakeTests(project), ticket+".json")
+}
+
+// FakeTestTries is the folder of one ticket's tries under FakeTests, each try
+// in a folder of its own named by its ID (FakeTestTry), which is the run
+// directory its commands' stages are made in.
+func (p Paths) FakeTestTries(project, ticket string) string {
+	return filepath.Join(p.FakeTests(project), "tries", ticket)
+}
+
+func (p Paths) FakeTestTry(project, ticket, try string) string {
+	return filepath.Join(p.FakeTestTries(project, ticket), try)
+}
+
 // Runs is the parent of per-run working directories (settings, transcripts,
 // gate output).
 func (p Paths) Runs() string { return filepath.Join(p.Root, "runs") }

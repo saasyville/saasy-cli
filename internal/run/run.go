@@ -210,7 +210,8 @@ type Driver struct {
 // folder where nothing stands there (policy.AppleTools.MakeTemporaryItems),
 // either of which refuses the run where it cannot be, and said as a warning;
 // nothing, and nothing made, for a Builder whose charter leaves them off. A
-// run, a gate-again, and a shadow each call it.
+// run, a gate-again, a shadow, and a merged ticket's check (FakeTests) each
+// call it.
 func (d *Driver) appleBuildTools(builder config.Builder, warn func(string, ...any)) (policy.AppleTools, error) {
 	if !builder.AppleBuildTools {
 		return policy.AppleTools{}, nil

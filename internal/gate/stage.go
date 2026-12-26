@@ -35,6 +35,10 @@ const runtimeTmpEnv = "CLAUDE_CODE_TMPDIR"
 // proofTimeout bounds the boundary check of a stage.
 const proofTimeout = 60 * time.Second
 
+// commandWait is how long what is started in a stage has to end once it is
+// asked to, before it is killed.
+const commandWait = 5 * time.Second
+
 // canaryPrefix names the file a stage's boundary check must not be able to
 // read.
 const canaryPrefix = ".boundary-canary-gate-"
@@ -42,12 +46,12 @@ const canaryPrefix = ".boundary-canary-gate-"
 // stage is one checkout the gate runs one command in, with the boundary
 // around it. It is named for its check: "test", each tier's "test-tier-<n>",
 // "lint", "typecheck", and "contract", a gate's stages, are the branch's
-// verified commit; "anti-cheat", and "anti-cheat-tier-<n>" for each tier, the
-// stages of a run on the base (RunOnBase), are the base commit with the
-// branch's test files laid over it. Each has a folder, caches, a temp
-// directory, and a boundary of its own, so that what one command leaves
-// behind is never read by another: the code they run is the Builder's, and
-// no verdict may be another command's to shape.
+// verified commit, as are a machine test's "test" and tiers; "anti-cheat",
+// and "anti-cheat-tier-<n>" for each tier, the stages of a run on the base
+// (RunOnBase), are the base commit with the branch's test files laid over it.
+// Each has a folder, caches, a temp directory, and a boundary of its own, so
+// that what one command leaves behind is never read by another: the code they
+// run is the Builder's, and no verdict may be another command's to shape.
 type stage struct {
 	name string
 	// dir is the stage's folder, <run>/gate/<name>, and checkout the
@@ -341,7 +345,7 @@ func (st *stage) command(ctx context.Context, argv ...string) *exec.Cmd {
 	// before it goes (Exec). What is still there a moment later is killed by
 	// whoever started the command (policy.StopGroup).
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = commandWait
 	return cmd
 }
 

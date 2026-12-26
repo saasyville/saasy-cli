@@ -3,6 +3,7 @@
 package vcs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -95,6 +96,90 @@ func TestRecollectReturnsOnlyWhatCollectVerified(t *testing.T) {
 	testutil.Git(t, f.repo.Checkout, "update-ref", "-d", "refs/saasy/verified/"+br.Name)
 	if _, err := f.repo.Recollect(t.Context(), br, collected.Tip); err == nil {
 		t.Error("a commit that is no longer held as verified must be refused")
+	}
+}
+
+// The installed git answers each cause as TestACommitNotHeldAsVerifiedIsToldFromAGitThatFailed
+// has a stand-in answer it, and a checkout that is gone is a git that failed.
+func TestTheInstalledGitTellsACommitNotHeldFromACheckoutThatIsGone(t *testing.T) {
+	f := newFixture(t)
+	br := f.branch(t)
+	write(t, filepath.Join(f.repo.Clone, "one.txt"), "one\n")
+	c := f.collect(t, br)
+	why := func(c Collected) NotVerified {
+		t.Helper()
+		_, err := f.repo.Changes(t.Context(), c)
+		var refused *NotVerifiedError
+		if err != nil && !errors.As(err, &refused) {
+			t.Fatalf("not told as a commit that is not held: %v", err)
+		}
+		if err == nil {
+			return ""
+		}
+		return refused.Why
+	}
+	at := func(base, tip string) Collected {
+		return Collected{Branch: Branch{Name: br.Name, Ticket: br.Ticket, Base: base}, Tip: tip}
+	}
+	unknown := br.Base[:39] + flip(br.Base[39:])
+	for name, got := range map[NotVerified]NotVerified{
+		"":                why(c),
+		VerifiedAtAnother: why(at(br.Base, br.Base)),
+		NotOnItsBase:      why(at(unknown, c.Tip)),
+		BaseNotOrigins:    why(at(c.Tip, c.Tip)),
+	} {
+		if got != name {
+			t.Errorf("answered %q, want %q", got, name)
+		}
+	}
+	testutil.Git(t, f.repo.Checkout, "update-ref", "-d", "refs/saasy/verified/"+br.Name)
+	if got := why(c); got != NotVerifiedYet {
+		t.Errorf("a cleared branch is answered %q", got)
+	}
+	gone := *f.repo
+	gone.Checkout = filepath.Join(t.TempDir(), "gone")
+	var refused *NotVerifiedError
+	if _, err := gone.Changes(t.Context(), c); err == nil || errors.As(err, &refused) {
+		t.Errorf("a checkout that is gone is answered %v, want git's failure", err)
+	}
+}
+
+// A commit whose object is there and cannot be read is git's failed read, and
+// never one that is not held: the branch's ref still stands, and the read may
+// answer once the object can be opened.
+func TestACommitWhoseObjectCannotBeReadIsAFailedRead(t *testing.T) {
+	f := newFixture(t)
+	f.advanceRemote(t, "later.txt")
+	br := f.branch(t)
+	write(t, filepath.Join(f.repo.Clone, "one.txt"), "one\n")
+	c := f.collect(t, br)
+	git := filepath.Join(f.repo.Checkout, ".git")
+	object := func(id string) string { return filepath.Join(git, "objects", id[:2], id[2:]) }
+	for name, path := range map[string]string{
+		"the verified commit":               object(c.Tip),
+		"the folder of the verified commit": filepath.Dir(object(c.Tip)),
+		"its base":                          object(br.Base),
+		"the folder of its base":            filepath.Dir(object(br.Base)),
+		"a commit under its base":           object(rev(t, f.repo.Checkout, br.Base+"~1")),
+		"the verified ref":                  filepath.Join(git, filepath.FromSlash(verifiedRef+br.Name)),
+	} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.repo.Changes(t.Context(), c)
+		if back := os.Chmod(path, info.Mode().Perm()); back != nil {
+			t.Fatal(back)
+		}
+		if err == nil || errors.As(err, new(*NotVerifiedError)) {
+			t.Errorf("with %s closed to reading, answered %v, want a failed read", name, err)
+		}
+	}
+	if _, err := f.repo.Changes(t.Context(), c); err != nil {
+		t.Errorf("with all of it open again: %v", err)
 	}
 }
 

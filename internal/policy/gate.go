@@ -8,8 +8,8 @@ import (
 )
 
 // The gate's folders under a run directory: <run>/gate, with one folder per
-// stage in it (the branch's commit for a gate, the base commit for a run of
-// the branch's tests there, which no gate makes), and each stage's checkout
+// stage in it (the branch's commit for a gate or a machine test, the base
+// commit for a run of the branch's tests there), and each stage's checkout
 // inside its folder. The gate package builds its paths from these.
 const (
 	GateFolder         = "gate"

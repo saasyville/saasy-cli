@@ -215,17 +215,23 @@ func allowedFiles(allowance []string) map[string]bool {
 // each under its check's name: the test command, each of its tiers
 // (TierCheck), lint, typecheck. Empty ones are left out.
 func (t Testing) Commands() []Command {
-	all := []Command{{CheckTest, t.Test}}
-	for i, line := range t.TestTiers {
-		all = append(all, Command{TierCheck(i + 1), line})
-	}
 	var out []Command
-	for _, c := range append(all, Command{CheckLint, t.Lint}, Command{CheckTypecheck, t.Typecheck}) {
+	for _, c := range append(t.testCommands(), Command{CheckLint, t.Lint}, Command{CheckTypecheck, t.Typecheck}) {
 		if c.Line != "" {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// testCommands are the test command, empty where the file names none, and then
+// each of its tiers.
+func (t Testing) testCommands() []Command {
+	all := []Command{{CheckTest, t.Test}}
+	for i, line := range t.TestTiers {
+		all = append(all, Command{TierCheck(i + 1), line})
+	}
+	return all
 }
 
 // TierCheck is the name of the check of test tier n, counted from 1:
