@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -31,7 +32,7 @@ const (
 // the look at the base and the run on it: no git, no gate.
 type merged struct {
 	t     *testing.T
-	f     *FakeTests
+	f     *FailToPass
 	tk    *ticket.Ticket
 	look  gate.BaseLook
 	unred error
@@ -56,7 +57,7 @@ func newMerged(t *testing.T) *merged {
 	m.onRun = func(context.Context, gate.Spec) (gate.BaseReport, error) {
 		return baseReported(string(gate.BaseFailed), ""), nil
 	}
-	m.f = &FakeTests{
+	m.f = &FailToPass{
 		Paths: p, Config: config.Default(), Records: ticket.Store{Dir: p.Records("proj")}, Machine: "host-a", Gate: m,
 		Charter: &charter.Charter{Project: "proj", TicketPrefix: "qa", Builders: config.Builders{"api": api, "web": api}},
 		newID:   func() (string, error) { return mergedTry, nil },
@@ -157,63 +158,63 @@ func TestALookAnswersWhetherAMergedTicketsTestsNeedTheCheck(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		setup func(m *merged)
-		want  FakeTestsLook
+		want  FailToPassLook
 	}{
-		"no run at all": {func(m *merged) {}, FakeTestsLook{Answer: FakeTestsNotMerged}},
+		"no run at all": {func(m *merged) {}, FailToPassLook{Answer: FailToPassNotMerged}},
 		"no record names a merge": {one(func(rec *ticket.RunRecord, _ bool) { rec.Status, rec.MergedCommit = ticket.StatusInReview, "" }),
-			FakeTestsLook{Answer: FakeTestsNotMerged}},
+			FailToPassLook{Answer: FailToPassNotMerged}},
 		"the run's gate ran them on the base": {one(func(rec *ticket.RunRecord, _ bool) {
 			rec.Gate = append(rec.Gate, ticket.GateResult{Check: "anti-cheat", Passed: true})
-		}), FakeTestsLook{Answer: FakeTestsJudged}},
+		}), FailToPassLook{Answer: FailToPassJudged}},
 		"the run's gate ran a tier on the base": {one(func(rec *ticket.RunRecord, _ bool) {
 			rec.Gate = append(rec.Gate, ticket.GateResult{Check: "anti-cheat-tier-2", Passed: true})
-		}), FakeTestsLook{Answer: FakeTestsJudged}},
-		"nothing to judge":      {answers(gate.BaseLook{Skip: gate.SkipOnlyTests}, nil), FakeTestsLook{Answer: FakeTestsSkip, Skip: gate.SkipOnlyTests}},
-		"no run's gate passed":  {one(failedGate), FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: CannotNoRun}},
-		"a gate that never ran": {one(func(rec *ticket.RunRecord, _ bool) { rec.Gate = []ticket.GateResult{} }), FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: CannotNoRun}},
+		}), FailToPassLook{Answer: FailToPassJudged}},
+		"nothing to judge":      {answers(gate.BaseLook{Skip: gate.SkipOnlyTests}, nil), FailToPassLook{Answer: FailToPassSkip, Skip: gate.SkipOnlyTests}},
+		"no run's gate passed":  {one(failedGate), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNoRun}},
+		"a gate that never ran": {one(func(rec *ticket.RunRecord, _ bool) { rec.Gate = []ticket.GateResult{} }), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNoRun}},
 		"another machine's run": {one(func(rec *ticket.RunRecord, own bool) {
 			if rec.Machine = "host-b"; own {
 				rec.RunID = ""
 			}
-		}), FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: CannotNoRun}},
-		"the run's own copy gone": {one(copyGone("")), FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: CannotCopyGone}},
-		"the run's own copy gone, its gate's run on the base in the records":  {one(copyGone("anti-cheat")), FakeTestsLook{Answer: FakeTestsJudged}},
-		"the run's own copy gone, its gate's tier on the base in the records": {one(copyGone("anti-cheat-tier-1")), FakeTestsLook{Answer: FakeTestsJudged}},
+		}), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNoRun}},
+		"the run's own copy gone": {one(copyGone("")), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotCopyGone}},
+		"the run's own copy gone, its gate's run on the base in the records":  {one(copyGone("anti-cheat")), FailToPassLook{Answer: FailToPassJudged}},
+		"the run's own copy gone, its gate's tier on the base in the records": {one(copyGone("anti-cheat-tier-1")), FailToPassLook{Answer: FailToPassJudged}},
 		"a verdict's file, with another run's record not readable": {func(m *merged) {
 			m.ran(mergedRunA, 0, nil)
 			m.plant(m.f.Records.RunPath(mergedRunB), "{")
 			if err := aVerdict().write(m.f.Paths, "proj"); err != nil {
 				m.t.Fatal(err)
 			}
-		}, FakeTestsLook{Answer: FakeTestsJudged}},
-		"the commit no longer held": {answers(gate.BaseLook{}, &vcs.NotVerifiedError{Why: vcs.VerifiedAtAnother}), FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: CannotNotHeld}},
+		}, FailToPassLook{Answer: FailToPassJudged}},
+		"the commit no longer held": {answers(gate.BaseLook{}, &vcs.NotVerifiedError{Why: vcs.VerifiedAtAnother}), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNotHeld}},
 		"the checkout gone": {func(m *merged) {
 			m.ran(mergedRunA, 0, nil)
 			if err := os.RemoveAll(m.f.Paths.Checkouts("proj")); err != nil {
 				m.t.Fatal(err)
 			}
-		}, FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: CannotNotHeld}},
-		"the builder left the charter":   {func(m *merged) { m.ran(mergedRunA, 0, nil); delete(m.f.Charter.Builders, "api") }, FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: CannotNoBuilder}},
-		"the base's settings not usable": {answers(gate.BaseLook{}, &gate.TestingRefusal{Why: gate.RefusedUnusable, Err: unread}), FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: CannotSettings}},
-		"due":                            {answers(gate.BaseLook{Commands: 3}, nil), FakeTestsLook{Answer: FakeTestsDue, Commands: 3}},
-		"a git read that failed":         {answers(gate.BaseLook{}, unread), FakeTestsLook{Answer: FakeTestsNotKnown, Err: unread}},
+		}, FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNotHeld}},
+		"the builder left the charter":   {func(m *merged) { m.ran(mergedRunA, 0, nil); delete(m.f.Charter.Builders, "api") }, FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNoBuilder}},
+		"the base's settings not usable": {answers(gate.BaseLook{}, &gate.TestingRefusal{Why: gate.RefusedUnusable, Err: unread}), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotSettings}},
+		"due":                            {answers(gate.BaseLook{Commands: 3}, nil), FailToPassLook{Answer: FailToPassDue, Commands: 3}},
+		"a git read that failed":         {answers(gate.BaseLook{}, unread), FailToPassLook{Answer: FailToPassNotKnown, Err: unread}},
 		"a run's record not readable": {func(m *merged) {
 			m.ran(mergedRunA, 0, nil)
 			m.plant(m.f.Records.RunPath(mergedRunB), "{")
-		}, FakeTestsLook{Answer: FakeTestsNotKnown, Err: errors.New(mergedRunB)}},
+		}, FailToPassLook{Answer: FailToPassNotKnown, Err: errors.New(mergedRunB)}},
 		"the run's own copy not readable": {func(m *merged) {
 			m.ran(mergedRunA, 0, nil)
 			m.plant(filepath.Join(m.f.Paths.Run(mergedRunA), localRecordFile), "{")
-		}, FakeTestsLook{Answer: FakeTestsNotKnown, Err: errors.New(mergedRunA)}},
+		}, FailToPassLook{Answer: FailToPassNotKnown, Err: errors.New(mergedRunA)}},
 		"the run's own copy another ticket's": {one(func(rec *ticket.RunRecord, own bool) {
 			if own {
 				rec.Ticket = "ex-0000001"
 			}
-		}), FakeTestsLook{Answer: FakeTestsNotKnown, Err: errors.New(mergedRunA)}},
+		}), FailToPassLook{Answer: FailToPassNotKnown, Err: errors.New(mergedRunA)}},
 		"a verdict's file not readable": {func(m *merged) {
 			m.ran(mergedRunA, 0, nil)
-			m.plant(m.f.Paths.FakeTestVerdict("proj", mergedTicket), "{}")
-		}, FakeTestsLook{Answer: FakeTestsNotKnown, Err: errors.New("fake-tests/" + mergedTicket + ".json")}},
+			m.plant(m.f.Paths.FailToPassVerdict("proj", mergedTicket), "{}")
+		}, FailToPassLook{Answer: FailToPassNotKnown, Err: errors.New(config.Paths{}.FailToPassVerdict("proj", mergedTicket))}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -221,7 +222,7 @@ func TestALookAnswersWhetherAMergedTicketsTestsNeedTheCheck(t *testing.T) {
 			c.setup(m)
 			before := m.tree()
 			got := m.f.Look(t.Context(), m.tk)
-			if got.Answer != c.want.Answer || got.Skip != c.want.Skip || got.Cannot != c.want.Cannot || got.Commands != c.want.Commands || (got.Bound > 0) != (c.want.Answer == FakeTestsDue) {
+			if got.Answer != c.want.Answer || got.Skip != c.want.Skip || got.Cannot != c.want.Cannot || got.Commands != c.want.Commands || (got.Bound > 0) != (c.want.Answer == FailToPassDue) {
 				t.Errorf("the look answers %+v, want %+v", got, c.want)
 			}
 			if (got.Err == nil) != (c.want.Err == nil) || got.Err != nil && !strings.Contains(got.Err.Error(), c.want.Err.Error()) {
@@ -247,7 +248,7 @@ func TestAMergedTicketIsJudgedByItsLastRunHereWhoseGatePassed(t *testing.T) {
 	for name, c := range map[string]struct {
 		setup func(m *merged)
 		run   string
-		why   FakeTestsCannot
+		why   FailToPassCannot
 	}{
 		"the later of two":                  {func(m *merged) { m.ran(mergedRunB, 9, nil); m.ran(mergedRunA, 5, nil) }, mergedRunB, ""},
 		"not a later one whose gate failed": {func(m *merged) { m.ran(mergedRunA, 5, nil); m.ran(mergedRunB, 9, failedGate) }, mergedRunA, ""},
@@ -282,7 +283,7 @@ func TestAMergedTicketIsJudgedByItsLastRunHereWhoseGatePassed(t *testing.T) {
 			m := newMerged(t)
 			c.setup(m)
 			got := m.f.Look(t.Context(), m.tk)
-			if got.run == nil || got.run.RunID != c.run || got.Cannot != c.why || (got.Answer == FakeTestsDue) != (c.why == "") {
+			if got.run == nil || got.run.RunID != c.run || got.Cannot != c.why || (got.Answer == FailToPassDue) != (c.why == "") {
 				t.Errorf("the look answers %q, %q, by %+v; want run %s", got.Answer, got.Cannot, got.run, c.run)
 			}
 		})
@@ -311,13 +312,34 @@ func TestALookStopsBetweenTwoReadsOnceItsContextEnds(t *testing.T) {
 	m := newMerged(t)
 	m.ran(mergedRunA, 0, nil)
 	m.ran(mergedRunB, 1, nil)
-	const reads = 4 // two runs, each in the records and in its own copy
-	for left := 0; left <= reads; left++ {
-		asks := left
-		got := m.f.Look(stopsAfter{context.Background(), &asks}, m.tk)
-		if stopped := left < reads; errors.Is(got.Err, context.Canceled) != stopped || (got.Answer == FakeTestsNotKnown) != stopped {
-			t.Errorf("stopped after %d reads, the look answers %q, %v", left, got.Answer, got.Err)
+	look := func(left int) FailToPassLook {
+		return m.f.Look(stopsAfter{context.Background(), &left}, m.tk)
+	}
+	// ReadDir lists A before B, and the copies follow in that same order.
+	paths := []string{
+		m.f.Records.RunPath(mergedRunA), m.f.Records.RunPath(mergedRunB),
+		filepath.Join(m.f.Paths.Run(mergedRunA), localRecordFile),
+		filepath.Join(m.f.Paths.Run(mergedRunB), localRecordFile),
+	}
+	if got := look(len(paths)); got.Answer != FailToPassDue || got.Err != nil {
+		t.Errorf("after all four reads the look answers %q, %v", got.Answer, got.Err)
+	}
+	for i, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
+		// A read too far encounters bad JSON. Allow that one more read as
+		// a control, so checking for a stop too early fails here too.
+		m.plant(path, "{")
+		if got := look(i); got.Answer != FailToPassNotKnown || !errors.Is(got.Err, context.Canceled) {
+			t.Errorf("stopped before %s, the look answers %q, %v", path, got.Answer, got.Err)
+		}
+		var syntax *json.SyntaxError
+		if got := look(i + 1); got.Answer != FailToPassNotKnown || !errors.As(got.Err, &syntax) {
+			t.Errorf("allowed to read %s, the look answers %q, %v", path, got.Answer, got.Err)
+		}
+		m.plant(path, string(raw))
 	}
 }
 
@@ -334,25 +356,25 @@ func TestEachEndOfACheckOfAMergedTicketsTests(t *testing.T) {
 		rep  gate.BaseReport
 		err  error
 		how  how
-		want FakeTestEnd
+		want FailToPassEnd
 	}{
-		"one failed":                             {baseReported(failed, ""), nil, how{}, FakeTestMet},
-		"one failed beside one that passed":      {baseReported(passed, "", failed, ""), nil, how{}, FakeTestMet},
-		"one failed beside a machine's cause":    {baseReported(failed, "", notRun, machine), nil, how{}, FakeTestMet},
-		"one failed beside one timed out":        {baseReported(late, chief, failed, ""), nil, how{}, FakeTestMet},
-		"one failed before the bound":            {baseReported(failed, "", unjudged, machine), nil, how{late: true}, FakeTestMet},
-		"every one passed":                       {baseReported(passed, "", passed, ""), nil, how{}, FakeTestFinding},
-		"every one passed before the bound":      {baseReported(passed, ""), nil, how{late: true}, FakeTestFinding},
-		"one timed out":                          {baseReported(passed, "", late, chief), nil, how{}, FakeTestNotJudged},
-		"one ended by a signal":                  {baseReported(unjudged, work, passed, ""), nil, how{}, FakeTestNotJudged},
-		"a machine's cause":                      {baseReported(passed, "", unjudged, machine), nil, how{}, FakeTestMachine},
-		"a machine's cause beside one timed out": {baseReported(late, chief, notRun, machine), nil, how{}, FakeTestMachine},
-		"a run that could not begin":             {gate.BaseReport{}, broken, how{}, FakeTestMachine},
-		"a run that began no command":            {gate.BaseReport{Verdict: gate.BaseNotJudged}, nil, how{}, FakeTestMachine},
-		"the bound reached":                      {baseReported(passed, "", unjudged, machine), nil, how{late: true}, FakeTestBound},
-		"stopped by its caller":                  {baseReported(unjudged, machine), nil, how{stop: true}, FakeTestCaller},
-		"stopped after one failed":               {baseReported(failed, "", unjudged, machine), nil, how{stop: true}, FakeTestCaller},
-		"stopped after every one passed":         {baseReported(passed, ""), nil, how{stop: true}, FakeTestCaller},
+		"one failed":                             {baseReported(failed, ""), nil, how{}, FailToPassMet},
+		"one failed beside one that passed":      {baseReported(passed, "", failed, ""), nil, how{}, FailToPassMet},
+		"one failed beside a machine's cause":    {baseReported(failed, "", notRun, machine), nil, how{}, FailToPassMet},
+		"one failed beside one timed out":        {baseReported(late, chief, failed, ""), nil, how{}, FailToPassMet},
+		"one failed before the bound":            {baseReported(failed, "", unjudged, machine), nil, how{late: true}, FailToPassMet},
+		"every one passed":                       {baseReported(passed, "", passed, ""), nil, how{}, FailToPassFinding},
+		"every one passed before the bound":      {baseReported(passed, ""), nil, how{late: true}, FailToPassFinding},
+		"one timed out":                          {baseReported(passed, "", late, chief), nil, how{}, FailToPassNotJudged},
+		"one ended by a signal":                  {baseReported(unjudged, work, passed, ""), nil, how{}, FailToPassNotJudged},
+		"a machine's cause":                      {baseReported(passed, "", unjudged, machine), nil, how{}, FailToPassMachine},
+		"a machine's cause beside one timed out": {baseReported(late, chief, notRun, machine), nil, how{}, FailToPassMachine},
+		"a run that could not begin":             {gate.BaseReport{}, broken, how{}, FailToPassMachine},
+		"a run that began no command":            {gate.BaseReport{Verdict: gate.BaseNotJudged}, nil, how{}, FailToPassMachine},
+		"the bound reached":                      {baseReported(passed, "", unjudged, machine), nil, how{late: true}, FailToPassBound},
+		"stopped by its caller":                  {baseReported(unjudged, machine), nil, how{stop: true}, FailToPassCaller},
+		"stopped after one failed":               {baseReported(failed, "", unjudged, machine), nil, how{stop: true}, FailToPassCaller},
+		"stopped after every one passed":         {baseReported(passed, ""), nil, how{stop: true}, FailToPassCaller},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -376,18 +398,18 @@ func TestEachEndOfACheckOfAMergedTicketsTests(t *testing.T) {
 			if got.End != c.want || !reflect.DeepEqual(got.Report, c.rep) || (got.Err != nil) != (c.err != nil || c.how.stop) {
 				t.Errorf("the check ended as %q, %v; want %q", got.End, got.Err, c.want)
 			}
-			dir := m.f.Paths.FakeTestTry("proj", mergedTicket, mergedTry)
+			dir := m.f.Paths.FailToPassTry("proj", mergedTicket, mergedTry)
 			_, gone := os.Lstat(dir)
-			if met := c.want == FakeTestMet; met != errors.Is(gone, os.ErrNotExist) || met != (got.Folder == "") || !met && got.Folder != dir {
+			if met := c.want == FailToPassMet; met != errors.Is(gone, os.ErrNotExist) || met != (got.Folder == "") || !met && got.Folder != dir {
 				t.Errorf("after %q the try's folder is said as %q, and is there: %v", got.End, got.Folder, gone == nil)
 			}
-			kept, err := ReadFakeTestVerdict(m.f.Paths, "proj", mergedTicket)
-			verdict := slices.Contains([]FakeTestEnd{FakeTestMet, FakeTestFinding, FakeTestNotJudged}, c.want)
+			kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", mergedTicket)
+			verdict := slices.Contains([]FailToPassEnd{FailToPassMet, FailToPassFinding, FailToPassNotJudged}, c.want)
 			if err != nil || verdict != (kept != nil) || !reflect.DeepEqual(kept, got.Verdict) {
 				t.Fatalf("the file holds %+v, %v; the check says %+v", kept, err, got.Verdict)
 			}
 			again := m.f.Look(t.Context(), m.tk).Answer
-			if want := map[bool]FakeTestsAnswer{true: FakeTestsJudged, false: FakeTestsDue}[verdict]; again != want {
+			if want := map[bool]FailToPassAnswer{true: FailToPassJudged, false: FailToPassDue}[verdict]; again != want {
 				t.Errorf("a look after it answers %q, want %q", again, want)
 			}
 			if kept != nil && (kept.Verdict != c.want || len(kept.Commands) != len(c.rep.Commands) || kept.Folder != got.Folder || kept.Run != mergedRunA || kept.Builder != "api" ||
@@ -409,32 +431,32 @@ func TestACheckOfATicketNotDueRunsNothing(t *testing.T) {
 	for name, c := range map[string]struct {
 		ctx    context.Context
 		setup  func(m *merged)
-		want   FakeTestEnd
+		want   FailToPassEnd
 		skip   gate.BaseSkip
-		cannot FakeTestsCannot
+		cannot FailToPassCannot
 	}{
-		"skipped":          {t.Context(), func(m *merged) { merge(m); m.look = gate.BaseLook{Skip: gate.SkipNoTestFile} }, FakeTestSkipped, gate.SkipNoTestFile, ""},
-		"no run here":      {t.Context(), func(m *merged) { m.ran(mergedRunA, 0, failedGate) }, FakeTestNotJudged, "", CannotNoRun},
-		"no builder":       {t.Context(), func(m *merged) { merge(m); delete(m.f.Charter.Builders, "api") }, FakeTestNotJudged, "", CannotNoBuilder},
-		"not held":         {t.Context(), func(m *merged) { merge(m); m.unred = &vcs.NotVerifiedError{Why: vcs.NotVerifiedYet} }, FakeTestNotJudged, "", CannotNotHeld},
-		"not merged":       {t.Context(), func(m *merged) {}, FakeTestNone, "", ""},
-		"not known":        {t.Context(), func(m *merged) { merge(m); m.unred = errors.New("unread") }, FakeTestMachine, "", ""},
-		"stopped and due":  {stopped, merge, FakeTestCaller, "", ""},
-		"stopped, skipped": {stopped, func(m *merged) { merge(m); m.look = gate.BaseLook{Skip: gate.SkipNoTestFile} }, FakeTestCaller, "", ""},
+		"skipped":          {t.Context(), func(m *merged) { merge(m); m.look = gate.BaseLook{Skip: gate.SkipNoTestFile} }, FailToPassSkipped, gate.SkipNoTestFile, ""},
+		"no run here":      {t.Context(), func(m *merged) { m.ran(mergedRunA, 0, failedGate) }, FailToPassNotJudged, "", CannotNoRun},
+		"no builder":       {t.Context(), func(m *merged) { merge(m); delete(m.f.Charter.Builders, "api") }, FailToPassNotJudged, "", CannotNoBuilder},
+		"not held":         {t.Context(), func(m *merged) { merge(m); m.unred = &vcs.NotVerifiedError{Why: vcs.NotVerifiedYet} }, FailToPassNotJudged, "", CannotNotHeld},
+		"not merged":       {t.Context(), func(m *merged) {}, FailToPassNone, "", ""},
+		"not known":        {t.Context(), func(m *merged) { merge(m); m.unred = errors.New("unread") }, FailToPassMachine, "", ""},
+		"stopped and due":  {stopped, merge, FailToPassCaller, "", ""},
+		"stopped, skipped": {stopped, func(m *merged) { merge(m); m.look = gate.BaseLook{Skip: gate.SkipNoTestFile} }, FailToPassCaller, "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m := newMerged(t)
 			c.setup(m)
 			got := m.f.Check(c.ctx, m.tk)
-			kept, err := ReadFakeTestVerdict(m.f.Paths, "proj", mergedTicket)
+			kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", mergedTicket)
 			if got.End != c.want || err != nil || (kept != nil) != (c.skip != "" || c.cannot != "") {
 				t.Fatalf("the check ended as %q (%v) and the file holds %+v, %v; want %q", got.End, got.Err, kept, err, c.want)
 			}
 			if kept != nil && (kept.Verdict != c.want || kept.Skip != c.skip || kept.Cannot != c.cannot || (kept.Run == "") != (c.cannot == CannotNoRun)) {
 				t.Errorf("the file holds %+v", kept)
 			}
-			if _, err := os.Lstat(filepath.Join(m.f.Paths.FakeTests("proj"), "tries")); !errors.Is(err, os.ErrNotExist) || len(m.specs) != 0 || got.Folder != "" {
+			if _, err := os.Lstat(filepath.Join(m.f.Paths.FailToPass("proj"), "tries")); !errors.Is(err, os.ErrNotExist) || len(m.specs) != 0 || got.Folder != "" {
 				t.Errorf("the check made a folder (%v) or ran something: %d runs", err, len(m.specs))
 			}
 		})
@@ -448,11 +470,11 @@ func TestACallersStopEndsACheckUntilItsVerdictIsWritten(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		stopAt func(m *merged, stop func())
-		want   FakeTestEnd
+		want   FailToPassEnd
 	}{
 		"while the try is made": {func(m *merged, stop func()) {
 			m.f.newID = func() (string, error) { stop(); return "", errors.New("interrupted") }
-		}, FakeTestCaller},
+		}, FailToPassCaller},
 		"while the verdict is written": {func(m *merged, stop func()) {
 			asked := 0
 			m.f.now = func() time.Time {
@@ -461,7 +483,7 @@ func TestACallersStopEndsACheckUntilItsVerdictIsWritten(t *testing.T) {
 				}
 				return time.Now().UTC()
 			}
-		}, FakeTestMet},
+		}, FailToPassMet},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -471,8 +493,8 @@ func TestACallersStopEndsACheckUntilItsVerdictIsWritten(t *testing.T) {
 			defer stop()
 			c.stopAt(m, stop)
 			got := m.f.Check(ctx, m.tk)
-			kept, err := ReadFakeTestVerdict(m.f.Paths, "proj", mergedTicket)
-			if ctx.Err() == nil || got.End != c.want || err != nil || (kept != nil) != (c.want == FakeTestMet) || errors.Is(got.Err, context.Canceled) != (c.want == FakeTestCaller) {
+			kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", mergedTicket)
+			if ctx.Err() == nil || got.End != c.want || err != nil || (kept != nil) != (c.want == FailToPassMet) || errors.Is(got.Err, context.Canceled) != (c.want == FailToPassCaller) {
 				t.Errorf("the check ended as %q, %v, and the file holds %+v, %v; want %q", got.End, got.Err, kept, err, c.want)
 			}
 		})
@@ -480,8 +502,8 @@ func TestACallersStopEndsACheckUntilItsVerdictIsWritten(t *testing.T) {
 	m := newMerged(t)
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
-	got := m.f.keepVerdict(stopped, FakeTestChecked{}, aVerdict(), FakeTestFinding)
-	if kept, err := ReadFakeTestVerdict(m.f.Paths, "proj", mergedTicket); got.End != FakeTestCaller || got.Verdict != nil || kept != nil || err != nil {
+	got := m.f.keepVerdict(stopped, FailToPassChecked{}, aVerdict(), FailToPassFinding)
+	if kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", mergedTicket); got.End != FailToPassCaller || got.Verdict != nil || kept != nil || err != nil {
 		t.Errorf("stopped before its verdict was written, the check ended as %q, and the file holds %+v, %v", got.End, kept, err)
 	}
 }
@@ -501,8 +523,8 @@ func TestAVerdictIsWrittenWhateverTheClockAndTheTestFilesNamesAre(t *testing.T) 
 		return rep, nil
 	}
 	got := m.f.Check(t.Context(), m.tk)
-	kept, err := ReadFakeTestVerdict(m.f.Paths, "proj", mergedTicket)
-	if got.End != FakeTestFinding || err != nil || kept == nil || !kept.EndedAt.Equal(kept.BeganAt) || !slices.Equal(kept.LaidOver, []string{"caf" + string(rune(0xfffd)) + "_test.go"}) || !reflect.DeepEqual(kept, got.Verdict) {
+	kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", mergedTicket)
+	if got.End != FailToPassFinding || err != nil || kept == nil || !kept.EndedAt.Equal(kept.BeganAt) || !slices.Equal(kept.LaidOver, []string{"caf" + string(rune(0xfffd)) + "_test.go"}) || !reflect.DeepEqual(kept, got.Verdict) {
 		t.Errorf("the check ended as %q, %v, with %+v, and the file holds %+v, %v", got.End, got.Err, got.Verdict, kept, err)
 	}
 }
@@ -513,7 +535,7 @@ func TestAMetVerdictStandsWhereItsFolderCannotBeRemoved(t *testing.T) {
 	t.Parallel()
 	m := newMerged(t)
 	m.ran(mergedRunA, 0, nil)
-	tries := filepath.Dir(m.f.Paths.FakeTestTries("proj", mergedTicket))
+	tries := filepath.Dir(m.f.Paths.FailToPassTries("proj", mergedTicket))
 	m.onRun = func(context.Context, gate.Spec) (gate.BaseReport, error) {
 		return baseReported(string(gate.BaseFailed), ""), os.Chmod(tries, 0o500)
 	}
@@ -521,8 +543,8 @@ func TestAMetVerdictStandsWhereItsFolderCannotBeRemoved(t *testing.T) {
 	warned := 0
 	m.f.Warn = func(string, ...any) { warned++ }
 	got := m.f.Check(t.Context(), m.tk)
-	kept, err := ReadFakeTestVerdict(m.f.Paths, "proj", mergedTicket)
-	if got.End != FakeTestMet || err != nil || kept == nil || kept.Folder != "" || got.Folder != m.f.Paths.FakeTestTry("proj", mergedTicket, mergedTry) || warned != 1 {
+	kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", mergedTicket)
+	if got.End != FailToPassMet || err != nil || kept == nil || kept.Folder != "" || got.Folder != m.f.Paths.FailToPassTry("proj", mergedTicket, mergedTry) || warned != 1 {
 		t.Errorf("the check ended as %q, %v, its folder %q, warned %d times, and the file holds %+v, %v", got.End, got.Err, got.Folder, warned, kept, err)
 	}
 }
@@ -533,7 +555,7 @@ func TestATrysFolderStaysUntilTheTicketsNextTry(t *testing.T) {
 	t.Parallel()
 	m := newMerged(t)
 	m.ran(mergedRunA, 0, nil)
-	other := filepath.Join(m.f.Paths.FakeTestTry("proj", "ex-0000001", mergedRunB), "output.log")
+	other := filepath.Join(m.f.Paths.FailToPassTry("proj", "ex-0000001", mergedRunB), "output.log")
 	m.plant(other, "another ticket's\n")
 	m.onRun = func(context.Context, gate.Spec) (gate.BaseReport, error) {
 		return baseReported(string(gate.BaseNotRun), gate.MendMachine), nil
@@ -544,7 +566,7 @@ func TestATrysFolderStaysUntilTheTicketsNextTry(t *testing.T) {
 	}
 	m.f.newID = func() (string, error) { return mergedRunB, nil }
 	second := m.f.Check(t.Context(), m.tk)
-	if _, err := os.Lstat(first.Folder); !errors.Is(err, os.ErrNotExist) || second.Folder != m.f.Paths.FakeTestTry("proj", mergedTicket, mergedRunB) {
+	if _, err := os.Lstat(first.Folder); !errors.Is(err, os.ErrNotExist) || second.Folder != m.f.Paths.FailToPassTry("proj", mergedTicket, mergedRunB) {
 		t.Errorf("after the second try, in %q, the first's folder answers %v", second.Folder, err)
 	}
 	if _, err := os.Lstat(other); err != nil {
@@ -574,7 +596,7 @@ func TestACheckRunsTheTestsAsTheBuildersGateWouldNow(t *testing.T) {
 	})
 	m.tk.Limits = &config.Limits{CheckTimeout: config.Duration(11 * time.Minute)}
 	got := m.f.Check(t.Context(), m.tk)
-	if got.End != FakeTestMet || len(m.specs) != 1 {
+	if got.End != FailToPassMet || len(m.specs) != 1 {
 		t.Fatalf("the check ended as %q, %v", got.End, got.Err)
 	}
 	spec := m.specs[0]
@@ -582,7 +604,7 @@ func TestACheckRunsTheTestsAsTheBuildersGateWouldNow(t *testing.T) {
 	if spec.Collected.Branch.Base != strings.Repeat("b", 40) || spec.Collected.Tip != strings.Repeat("a", 40) || repo.TakesOver != spec.Collected.Branch.Name || repo.Builder != "api" || repo.Origin != nil {
 		t.Errorf("judged %+v of %+v", spec.Collected, repo)
 	}
-	if spec.RunID != mergedTry || spec.RunDir != m.f.Paths.FakeTestTry("proj", mergedTicket, mergedTry) || spec.Root != m.f.Paths.Root {
+	if spec.RunID != mergedTry || spec.RunDir != m.f.Paths.FailToPassTry("proj", mergedTicket, mergedTry) || spec.Root != m.f.Paths.Root {
 		t.Errorf("the try %q ran in %q", spec.RunID, spec.RunDir)
 	}
 	if spec.Limits != (gate.Limits{MaxDiffLines: 900, CheckTimeout: 7 * time.Minute}) || spec.Preset.Name != "go" || spec.TicketPrefix != "qa" || spec.AuthorName != AuthorName("api") || spec.Cache != m.f.Paths.Cache("proj") {

@@ -719,13 +719,9 @@ func (r *run) pathCollisions(ctx context.Context) bool {
 func (r *run) readTesting(ctx context.Context) bool {
 	base := r.spec.Collected.Branch.Base
 	s, err := ReadTesting(ctx, r.spec.Repo, base)
-	// A file the gate cannot run by is the base branch's to mend. A file it
-	// could not read, a folder or one over the bound among them, is the
-	// machine's: a claim refuses those before any run is made.
-	var refused *TestingRefusal
-	settings := errors.As(err, &refused) && (refused.Why == RefusedUnusable || refused.Why == RefusedGateOnly)
-	if err != nil && !settings {
-		r.fail(CheckGateFile, MendMachine, "%s could not be read from the base commit %s: %v", s.File, shortID(base), err)
+	mend := settingsMender(err)
+	if mend == MendMachine {
+		r.fail(CheckGateFile, mend, "%s could not be read from the base commit %s: %v", s.File, shortID(base), err)
 		return false
 	}
 	r.baseRan = fmt.Sprintf("ran the commands of the base commit %s, read from %s", shortID(base), s.File)
@@ -744,14 +740,15 @@ func (r *run) readTesting(ctx context.Context) bool {
 		r.add(Result{Check: CheckGateFile, Passed: true, Detail: fmt.Sprintf("the base commit %s has no %s and no %s; no command is run", shortID(base), File, FrontMatterFile)}, "")
 		return true
 	}
-	if settings && refused.Why == RefusedUnusable {
+	var refused *TestingRefusal
+	if errors.As(err, &refused) && refused.Why == RefusedUnusable {
 		// The file is the base commit's, so no branch can mend it: every run
 		// of this Builder fails here until the base branch itself is fixed.
-		r.fail(CheckGateFile, MendChief, "%s at the base commit %s cannot be used: %v. The gate reads this file from the base commit, so a branch cannot fix it and every run fails here until it is fixed on the base branch itself, by the Chief", s.File, shortID(base), refused.Err)
+		r.fail(CheckGateFile, mend, "%s at the base commit %s cannot be used: %v. The gate reads this file from the base commit, so a branch cannot fix it and every run fails here until it is fixed on the base branch itself, by the Chief", s.File, shortID(base), refused.Err)
 		return false
 	}
-	if settings {
-		r.fail(CheckGateFile, MendChief, "%s at the base commit %s lists gate_only tests (%s), a tier the gate does not have: every command the gate runs is inside a boundary with no network and no local ports, so tests that need Docker, a database, or the network have nowhere to run. Empty the list on the base branch itself (a branch cannot: the gate reads the base commit's file); tests that need a service wait for such a tier", s.File, shortID(base), strings.Join(clean(s.Testing.GateOnly), "; "))
+	if mend == MendChief {
+		r.fail(CheckGateFile, mend, "%s at the base commit %s lists gate_only tests (%s), a tier the gate does not have: every command the gate runs is inside a boundary with no network and no local ports, so tests that need Docker, a database, or the network have nowhere to run. Empty the list on the base branch itself (a branch cannot: the gate reads the base commit's file); tests that need a service wait for such a tier", s.File, shortID(base), strings.Join(clean(s.Testing.GateOnly), "; "))
 		return false
 	}
 	r.testing = s.Testing

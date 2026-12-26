@@ -16,16 +16,16 @@ import (
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
-// fakeTestVersion is the version of a verdict's file; fakeTestMax bounds it.
+// failToPassVersion is the version of a verdict's file; failToPassMax bounds it.
 const (
-	fakeTestVersion = 1
-	fakeTestMax     = 4 << 20
+	failToPassVersion = 1
+	failToPassMax     = 4 << 20
 )
 
-// FakeTestVerdict is what the check of a merged ticket's tests found, as its
-// file under the project's folder holds it (config.Paths.FakeTestVerdict): one
-// JSON object a ticket, which a program writes and decides by.
-type FakeTestVerdict struct {
+// FailToPassVerdict holds what the fail-to-pass check found for a merged
+// ticket. Its file (config.Paths.FailToPassVerdict) holds one JSON object
+// that saasy writes and decides by.
+type FailToPassVerdict struct {
 	Version int    `json:"version"`
 	Ticket  string `json:"ticket"`
 	// Run is the run whose commit was judged, by Builder, and Base and Verified
@@ -35,19 +35,19 @@ type FakeTestVerdict struct {
 	Builder  string `json:"builder,omitempty"`
 	Base     string `json:"base_commit,omitempty"`
 	Verified string `json:"verified_commit,omitempty"`
-	// Verdict is FakeTestMet, FakeTestFinding, FakeTestSkipped, or
-	// FakeTestNotJudged.
-	Verdict FakeTestEnd `json:"verdict"`
+	// Verdict is FailToPassMet, FailToPassFinding, FailToPassSkipped, or
+	// FailToPassNotJudged.
+	Verdict FailToPassEnd `json:"verdict"`
 	// Skip is why the check was skipped, and Cannot why nothing could be judged
 	// with no command run.
-	Skip   gate.BaseSkip   `json:"skipped_for,omitempty"`
-	Cannot FakeTestsCannot `json:"cannot_judge,omitempty"`
+	Skip   gate.BaseSkip    `json:"skipped_for,omitempty"`
+	Cannot FailToPassCannot `json:"cannot_judge,omitempty"`
 	// LaidOver are the test files laid over the base, and Commands each test
 	// command with how it ended there.
-	LaidOver []string          `json:"laid_over,omitempty"`
-	Commands []FakeTestCommand `json:"commands,omitempty"`
-	BeganAt  time.Time         `json:"began_at"`
-	EndedAt  time.Time         `json:"ended_at"`
+	LaidOver []string            `json:"laid_over,omitempty"`
+	Commands []FailToPassCommand `json:"commands,omitempty"`
+	BeganAt  time.Time           `json:"began_at"`
+	EndedAt  time.Time           `json:"ended_at"`
 	// AppleBuildTools are the paths opened for Apple's build tools, and Folder
 	// the try's folder, kept for a person to read. A verdict of met keeps none
 	// and names none: its folder is removed once the file is written, and one
@@ -56,28 +56,28 @@ type FakeTestVerdict struct {
 	Folder          string   `json:"folder,omitempty"`
 }
 
-// FakeTestCommand is one test command, how it ended on the base, and who can
+// FailToPassCommand is one test command, how it ended on the base, and who can
 // mend that end (gate.BaseCommand).
-type FakeTestCommand struct {
+type FailToPassCommand struct {
 	Line string       `json:"line"`
 	End  gate.BaseEnd `json:"end"`
 	Mend gate.Mender  `json:"mend,omitempty"`
 }
 
-// ReadFakeTestVerdict reads a ticket's verdict, nil where no file stands for
+// ReadFailToPassVerdict reads a ticket's verdict, nil where no file stands for
 // it. A file that cannot be read, or that does not hold what a verdict must, is
 // an error that names the file: never no verdict, which would have the ticket
 // checked again, and never a verdict.
-func ReadFakeTestVerdict(p config.Paths, project, id string) (*FakeTestVerdict, error) {
-	path := p.FakeTestVerdict(project, id)
-	raw, err := safefs.Read(path, fakeTestMax)
+func ReadFailToPassVerdict(p config.Paths, project, id string) (*FailToPassVerdict, error) {
+	path := p.FailToPassVerdict(project, id)
+	raw, err := safefs.Read(path, failToPassMax)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the verdict's file %s: %w", path, err)
 	}
-	v, err := decodeFakeTestVerdict(raw, id)
+	v, err := decodeFailToPassVerdict(raw, id)
 	if err != nil {
 		return nil, fmt.Errorf("the verdict's file %s: %w", path, err)
 	}
@@ -85,17 +85,17 @@ func ReadFakeTestVerdict(p config.Paths, project, id string) (*FakeTestVerdict, 
 }
 
 // encode is the verdict as its file holds it.
-func (v *FakeTestVerdict) encode() ([]byte, error) {
+func (v *FailToPassVerdict) encode() ([]byte, error) {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	return append(raw, '\n'), err
 }
 
-// decodeFakeTestVerdict reads ticket id's verdict from its file's bytes, which
+// decodeFailToPassVerdict reads ticket id's verdict from its file's bytes, which
 // must be those the writer gives for it. Go's reader of JSON takes a key it
 // does not know, a key in other letters, and a key written twice, the last
 // one's value winning, and writing the verdict again shows each of them.
-func decodeFakeTestVerdict(raw []byte, id string) (*FakeTestVerdict, error) {
-	var v FakeTestVerdict
+func decodeFailToPassVerdict(raw []byte, id string) (*FailToPassVerdict, error) {
+	var v FailToPassVerdict
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, fmt.Errorf("it is not a verdict: %w", err)
 	}
@@ -113,14 +113,14 @@ func decodeFakeTestVerdict(raw []byte, id string) (*FakeTestVerdict, error) {
 
 // write writes the verdict to its file whole, under a name of its own first,
 // or leaves none: one the reader would refuse is not written.
-func (v *FakeTestVerdict) write(p config.Paths, project string) error {
-	path := p.FakeTestVerdict(project, v.Ticket)
+func (v *FailToPassVerdict) write(p config.Paths, project string) error {
+	path := p.FailToPassVerdict(project, v.Ticket)
 	raw, err := v.encode()
 	if err == nil {
-		_, err = decodeFakeTestVerdict(raw, v.Ticket)
+		_, err = decodeFailToPassVerdict(raw, v.Ticket)
 	}
-	if err == nil && len(raw) > fakeTestMax {
-		err = fmt.Errorf("it is %d bytes, over the %d a reader takes", len(raw), fakeTestMax)
+	if err == nil && len(raw) > failToPassMax {
+		err = fmt.Errorf("it is %d bytes, over the %d a reader takes", len(raw), failToPassMax)
 	}
 	if err != nil {
 		return fmt.Errorf("the verdict for %s is not written: %w", path, err)
@@ -141,7 +141,7 @@ func (v *FakeTestVerdict) write(p config.Paths, project string) error {
 }
 
 // check holds a verdict of ticket id to what one holds.
-func (v *FakeTestVerdict) check(id string) error {
+func (v *FailToPassVerdict) check(id string) error {
 	ends, machines := map[gate.BaseEnd]int{}, 0
 	for i, c := range v.Commands {
 		if c.Line == "" || !c.End.MendedBy(c.Mend) {
@@ -165,13 +165,13 @@ func (v *FakeTestVerdict) check(id string) error {
 	none := len(v.Commands) == 0 && len(v.LaidOver) == 0 && v.Folder == "" && len(v.AppleBuildTools) == 0
 	whole := false
 	switch v.Verdict {
-	case FakeTestMet:
+	case FailToPassMet:
 		whole = ran && ends[gate.BaseFailed] > 0 && v.Folder == ""
-	case FakeTestFinding:
+	case FailToPassFinding:
 		whole = ran && ends[gate.BasePassed] == len(v.Commands) && v.Folder != ""
-	case FakeTestSkipped:
+	case FailToPassSkipped:
 		whole = run && commits && none && v.Cannot == "" && slices.Contains([]gate.BaseSkip{gate.SkipNoTestCommand, gate.SkipNoTestFile, gate.SkipOnlyTests}, v.Skip)
-	case FakeTestNotJudged:
+	case FailToPassNotJudged:
 		switch v.Cannot {
 		case "":
 			whole = ran && machines == 0 && ends[gate.BaseFailed] == 0 && ends[gate.BasePassed] < len(v.Commands) && v.Folder != ""
@@ -186,8 +186,8 @@ func (v *FakeTestVerdict) check(id string) error {
 		}
 	}
 	switch {
-	case v.Version != fakeTestVersion:
-		return fmt.Errorf("its version is %d, and this saasy reads %d", v.Version, fakeTestVersion)
+	case v.Version != failToPassVersion:
+		return fmt.Errorf("its version is %d, and this saasy reads %d", v.Version, failToPassVersion)
 	case !ticket.ValidID(v.Ticket) || v.Ticket != id:
 		return fmt.Errorf("it is of ticket %q, not of %q", printable(v.Ticket), id)
 	case !whole:

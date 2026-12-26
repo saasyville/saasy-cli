@@ -20,20 +20,20 @@ import (
 )
 
 // A gate runs a ticket's tests with its change and never without it, so a test
-// that proves nothing passes it. The check of a merged ticket's tests runs them
-// on the code from before the change, once the ticket is merged, where at least
-// one should fail (gate.Gate.RunOnBase). Look tells whether a ticket needs the
-// check and runs nothing; Check makes it and keeps its verdict
-// (FakeTestVerdict). Nothing in saasy starts either yet.
+// that proves nothing passes it. After the merge, the fail-to-pass check runs
+// the tests on the code from before the change (gate.Gate.RunOnBase), where
+// at least one should fail. Look tells whether a ticket needs the check.
+// Check runs it and keeps its verdict (FailToPassVerdict). Nothing in saasy
+// starts either yet.
 
 // BaseRunner is the gate as the check uses it; *gate.Gate is it.
 type BaseRunner interface {
 	RunOnBase(ctx context.Context, spec gate.Spec) (gate.BaseReport, error)
 }
 
-// FakeTests checks a project's merged tickets on this machine. It holds no
+// FailToPass checks a project's merged tickets on this machine. It holds no
 // secret, asks no host, and writes nothing to the records.
-type FakeTests struct {
+type FailToPass struct {
 	Paths   config.Paths
 	Config  *config.Config
 	Charter *charter.Charter
@@ -53,55 +53,55 @@ type FakeTests struct {
 	bound      func(commands int, checkTimeout time.Duration) time.Duration
 }
 
-// FakeTestsAnswer is what a look answers of a ticket.
-type FakeTestsAnswer string
+// FailToPassAnswer is what a look answers of a ticket.
+type FailToPassAnswer string
 
 const (
-	// FakeTestsNotMerged is a ticket no real run's record of which names its
+	// FailToPassNotMerged is a ticket no real run's record of which names its
 	// merge.
-	FakeTestsNotMerged FakeTestsAnswer = "not merged"
-	// FakeTestsJudged is one judged already: its verdict's file stands, or its
+	FailToPassNotMerged FailToPassAnswer = "not merged"
+	// FailToPassJudged is one judged already: its verdict's file stands, or its
 	// run's own gate ran the tests on the base (gate.OnBase).
-	FakeTestsJudged FakeTestsAnswer = "judged already"
-	// FakeTestsSkip is one with nothing to judge, for FakeTestsLook.Skip.
-	FakeTestsSkip FakeTestsAnswer = "skipped"
-	// FakeTestsCannotJudge is one that nothing can judge here any more, for
-	// FakeTestsLook.Cannot.
-	FakeTestsCannotJudge FakeTestsAnswer = "cannot be judged"
-	// FakeTestsDue is one to check.
-	FakeTestsDue FakeTestsAnswer = "due"
-	// FakeTestsNotKnown is one a read of which failed, with FakeTestsLook.Err:
+	FailToPassJudged FailToPassAnswer = "judged already"
+	// FailToPassSkip is one with nothing to judge, for FailToPassLook.Skip.
+	FailToPassSkip FailToPassAnswer = "skipped"
+	// FailToPassCannotJudge is one that nothing can judge here any more, for
+	// FailToPassLook.Cannot.
+	FailToPassCannotJudge FailToPassAnswer = "cannot be judged"
+	// FailToPassDue is one to check.
+	FailToPassDue FailToPassAnswer = "due"
+	// FailToPassNotKnown is one a read of which failed, with FailToPassLook.Err:
 	// a later look may tell.
-	FakeTestsNotKnown FakeTestsAnswer = "not known now"
+	FailToPassNotKnown FailToPassAnswer = "not known now"
 )
 
-// FakeTestsCannot is why a merged ticket cannot be judged.
-type FakeTestsCannot string
+// FailToPassCannot is why a merged ticket cannot be judged.
+type FailToPassCannot string
 
 const (
 	// CannotNoRun is no real run of the ticket on this machine whose gate
 	// passed.
-	CannotNoRun FakeTestsCannot = "no run here whose gate passed"
+	CannotNoRun FailToPassCannot = "no run here whose gate passed"
 	// CannotCopyGone is this machine's own copy of the run's record gone.
-	CannotCopyGone FakeTestsCannot = "the run's own copy of its record gone"
+	CannotCopyGone FailToPassCannot = "the run's own copy of its record gone"
 	// CannotNotHeld is a commit the daemon's checkout does not hold any more as
 	// its branch's verified one.
-	CannotNotHeld FakeTestsCannot = "the commit no longer held as verified"
+	CannotNotHeld FailToPassCannot = "the commit no longer held as verified"
 	// CannotNoBuilder is a run whose Builder the charter no longer has.
-	CannotNoBuilder FakeTestsCannot = "the run's builder not in the charter"
+	CannotNoBuilder FailToPassCannot = "the run's builder not in the charter"
 	// CannotSettings is gate settings at the base that cannot be used.
-	CannotSettings FakeTestsCannot = "the base's gate settings not usable"
+	CannotSettings FailToPassCannot = "the base's gate settings not usable"
 )
 
-// FakeTestsLook is what a look answers of a ticket, with what stands beside
+// FailToPassLook is what a look answers of a ticket, with what stands beside
 // the answer.
-type FakeTestsLook struct {
-	Answer FakeTestsAnswer
+type FailToPassLook struct {
+	Answer FailToPassAnswer
 	Skip   gate.BaseSkip
-	Cannot FakeTestsCannot
+	Cannot FailToPassCannot
 	// Commands is how many test commands the check of a due ticket runs, and
 	// Bound the time that check ends inside where each of its steps keeps its
-	// own limit (FakeTests.Check).
+	// own limit (FailToPass.Check).
 	Commands int
 	Bound    time.Duration
 	// Err is the read that failed.
@@ -123,26 +123,26 @@ type FakeTestsLook struct {
 // reads the records, the charter, and the daemon's checkout, runs no command
 // of the repository's, and writes nothing. A context that ends stops it
 // between two reads.
-func (f *FakeTests) Look(ctx context.Context, t *ticket.Ticket) FakeTestsLook {
-	unknown := func(err error) FakeTestsLook { return FakeTestsLook{Answer: FakeTestsNotKnown, Err: err} }
+func (f *FailToPass) Look(ctx context.Context, t *ticket.Ticket) FailToPassLook {
+	unknown := func(err error) FailToPassLook { return FailToPassLook{Answer: FailToPassNotKnown, Err: err} }
 	// First, so that a ticket with a verdict costs one read, and nothing in
 	// the records hides its answer.
-	switch v, err := ReadFakeTestVerdict(f.Paths, f.Charter.Project, t.ID); {
+	switch v, err := ReadFailToPassVerdict(f.Paths, f.Charter.Project, t.ID); {
 	case err != nil:
 		return unknown(err)
 	case v != nil:
-		return FakeTestsLook{Answer: FakeTestsJudged}
+		return FailToPassLook{Answer: FailToPassJudged}
 	}
 	runs, err := f.realRuns(ctx, t.ID)
 	if err != nil {
 		return unknown(err)
 	}
 	if !slices.ContainsFunc(runs, func(r *ticket.RunRecord) bool { return r.MergedCommit != "" }) {
-		return FakeTestsLook{Answer: FakeTestsNotMerged}
+		return FailToPassLook{Answer: FailToPassNotMerged}
 	}
 	rec, gone, err := f.judgedBy(ctx, t.ID, runs)
-	cannot := func(why FakeTestsCannot) FakeTestsLook {
-		return FakeTestsLook{Answer: FakeTestsCannotJudge, Cannot: why, run: rec}
+	cannot := func(why FailToPassCannot) FailToPassLook {
+		return FailToPassLook{Answer: FailToPassCannotJudge, Cannot: why, run: rec}
 	}
 	switch {
 	case err != nil:
@@ -150,7 +150,7 @@ func (f *FakeTests) Look(ctx context.Context, t *ticket.Ticket) FakeTestsLook {
 	case rec == nil:
 		return cannot(CannotNoRun)
 	case slices.ContainsFunc(rec.Gate, func(g ticket.GateResult) bool { return gate.OnBase(g.Check) }):
-		return FakeTestsLook{Answer: FakeTestsJudged, run: rec}
+		return FailToPassLook{Answer: FailToPassJudged, run: rec}
 	case gone:
 		return cannot(CannotCopyGone)
 	}
@@ -184,15 +184,15 @@ func (f *FakeTests) Look(ctx context.Context, t *ticket.Ticket) FakeTestsLook {
 	case err != nil:
 		return unknown(err)
 	case on.Skip != "":
-		return FakeTestsLook{Answer: FakeTestsSkip, Skip: on.Skip, run: rec}
+		return FailToPassLook{Answer: FailToPassSkip, Skip: on.Skip, run: rec}
 	}
-	return FakeTestsLook{Answer: FakeTestsDue, Commands: on.Commands, Bound: f.boundOf(on.Commands, spec.Limits.CheckTimeout), run: rec, builder: builder, spec: spec}
+	return FailToPassLook{Answer: FailToPassDue, Commands: on.Commands, Bound: f.boundOf(on.Commands, spec.Limits.CheckTimeout), run: rec, builder: builder, spec: spec}
 }
 
 // realRuns are the records' real runs of ticket id. A run file that cannot be
 // read or is not valid may be one of them, the merge's or the newest, so it is
 // an error whose ticket it is not known to be.
-func (f *FakeTests) realRuns(ctx context.Context, id string) ([]*ticket.RunRecord, error) {
+func (f *FailToPass) realRuns(ctx context.Context, id string) ([]*ticket.RunRecord, error) {
 	entries, err := os.ReadDir(f.Records.Runs())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("the records' runs cannot be listed: %w", err)
@@ -224,7 +224,7 @@ func (f *FakeTests) realRuns(ctx context.Context, id string) ([]*ticket.RunRecor
 // this machine. The copy of such a one can be gone, and rec is then the
 // records' own: an earlier run is not judged in its place, since its commit is
 // not the one that was merged.
-func (f *FakeTests) judgedBy(ctx context.Context, id string, runs []*ticket.RunRecord) (rec *ticket.RunRecord, gone bool, err error) {
+func (f *FailToPass) judgedBy(ctx context.Context, id string, runs []*ticket.RunRecord) (rec *ticket.RunRecord, gone bool, err error) {
 	for _, r := range runs {
 		if !runIDRe.MatchString(r.RunID) {
 			// No run of saasy's: a row kept by hand and brought in.
@@ -267,7 +267,7 @@ func checkoutOf(builder config.Builder) string {
 // where the record holds none, and everything else as a gate of the Builder
 // has it now. The studio's list of names for the leak scan is left out: only a
 // gate scans.
-func (f *FakeTests) spec(t *ticket.Ticket, rec *ticket.RunRecord, builder config.Builder) (gate.Spec, error) {
+func (f *FailToPass) spec(t *ticket.Ticket, rec *ticket.RunRecord, builder config.Builder) (gate.Spec, error) {
 	project := f.Charter.Project
 	if _, err := vcs.RepoName(builder.Remote); err != nil {
 		return gate.Spec{}, fmt.Errorf("builder %s: %w", rec.Builder, err)
@@ -303,36 +303,36 @@ func (f *FakeTests) spec(t *ticket.Ticket, rec *ticket.RunRecord, builder config
 	}, nil
 }
 
-// FakeTestEnd is how a check of a ticket ended.
-type FakeTestEnd string
+// FailToPassEnd is how a check of a ticket ended.
+type FailToPassEnd string
 
 const (
 	// The four verdicts, each kept in the ticket's file: a test command failed
 	// on the base (met); every one passed there, so nothing shows that the
 	// tests need the change (a finding); there was nothing to judge; and none
 	// failed while one timed out or was ended by a signal, or nothing can judge
-	// the ticket here any more (FakeTestsCannot).
-	FakeTestMet       FakeTestEnd = "met"
-	FakeTestFinding   FakeTestEnd = "finding"
-	FakeTestSkipped   FakeTestEnd = "skipped"
-	FakeTestNotJudged FakeTestEnd = "not judged"
+	// the ticket here any more (FailToPassCannot).
+	FailToPassMet       FailToPassEnd = "met"
+	FailToPassFinding   FailToPassEnd = "finding"
+	FailToPassSkipped   FailToPassEnd = "skipped"
+	FailToPassNotJudged FailToPassEnd = "not judged"
 	// The ends with no verdict, which write none, so that a later check may
 	// tell: the machine's fault, the check's bound reached, and a stop by its
 	// caller.
-	FakeTestMachine FakeTestEnd = "the machine's"
-	FakeTestBound   FakeTestEnd = "the bound's"
-	FakeTestCaller  FakeTestEnd = "the caller's"
-	// FakeTestNone is a ticket with nothing to check: not merged, or judged
+	FailToPassMachine FailToPassEnd = "the machine's"
+	FailToPassBound   FailToPassEnd = "the bound's"
+	FailToPassCaller  FailToPassEnd = "the caller's"
+	// FailToPassNone is a ticket with nothing to check: not merged, or judged
 	// already.
-	FakeTestNone FakeTestEnd = "nothing to check"
+	FailToPassNone FailToPassEnd = "nothing to check"
 )
 
-// FakeTestChecked is what a check of a ticket came to.
-type FakeTestChecked struct {
-	End  FakeTestEnd
-	Look FakeTestsLook
+// FailToPassChecked is what a check of a ticket came to.
+type FailToPassChecked struct {
+	End  FailToPassEnd
+	Look FailToPassLook
 	// Verdict is what the ticket's file holds now, nil for an end with none.
-	Verdict *FakeTestVerdict
+	Verdict *FailToPassVerdict
 	// Report is the run on the base's own, and Folder the try's folder where it
 	// was kept for a person to read.
 	Report gate.BaseReport
@@ -345,9 +345,9 @@ type FakeTestChecked struct {
 
 // noVerdict is the check ended with none: as the caller's where it stopped the
 // check, whatever else happened, and otherwise as end, for err.
-func (c FakeTestChecked) noVerdict(ctx context.Context, end FakeTestEnd, err error) FakeTestChecked {
+func (c FailToPassChecked) noVerdict(ctx context.Context, end FailToPassEnd, err error) FailToPassChecked {
 	if ctx.Err() != nil {
-		end, err = FakeTestCaller, context.Cause(ctx)
+		end, err = FailToPassCaller, context.Cause(ctx)
 	}
 	c.End, c.Err = end, err
 	return c
@@ -366,7 +366,7 @@ const (
 // each of its steps keeps its own limit, checkTimeout being the time limit of
 // one check. It is no clock on the wall, since a machine that sleeps stretches
 // it, and it ends neither the removal of a folder nor a write.
-func (f *FakeTests) boundOf(commands int, checkTimeout time.Duration) time.Duration {
+func (f *FailToPass) boundOf(commands int, checkTimeout time.Duration) time.Duration {
 	if f.bound != nil {
 		return f.bound(commands, checkTimeout)
 	}
@@ -382,14 +382,14 @@ func (f *FakeTests) boundOf(commands int, checkTimeout time.Duration) time.Durat
 // of met is written; any other end keeps it for a person to read, until the
 // ticket's next try. The caller makes one check of a ticket at a time: a try
 // removes the folders of those before it.
-func (f *FakeTests) Check(ctx context.Context, t *ticket.Ticket) FakeTestChecked {
+func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChecked {
 	started, began := time.Now(), f.clock()
 	lookCtx, cancel := context.WithTimeout(ctx, lookLimit)
 	look := f.Look(lookCtx, t)
 	late := lookCtx.Err() != nil
 	cancel()
-	out := FakeTestChecked{Look: look}
-	v := &FakeTestVerdict{Version: fakeTestVersion, Ticket: t.ID, Skip: look.Skip, Cannot: look.Cannot, BeganAt: began}
+	out := FailToPassChecked{Look: look}
+	v := &FailToPassVerdict{Version: failToPassVersion, Ticket: t.ID, Skip: look.Skip, Cannot: look.Cannot, BeganAt: began}
 	if rec := look.run; rec != nil {
 		v.Run, v.Builder = rec.RunID, rec.Builder
 		if ticket.IsCommit(rec.BaseCommit) && ticket.IsCommit(rec.VerifiedCommit) {
@@ -398,22 +398,22 @@ func (f *FakeTests) Check(ctx context.Context, t *ticket.Ticket) FakeTestChecked
 	}
 	switch {
 	case ctx.Err() != nil:
-		return out.noVerdict(ctx, FakeTestCaller, nil)
-	case look.Answer == FakeTestsNotKnown && late:
-		return out.noVerdict(ctx, FakeTestBound, look.Err)
-	case look.Answer == FakeTestsNotKnown:
-		return out.noVerdict(ctx, FakeTestMachine, look.Err)
-	case look.Answer == FakeTestsSkip:
-		return f.keepVerdict(ctx, out, v, FakeTestSkipped)
-	case look.Answer == FakeTestsCannotJudge:
-		return f.keepVerdict(ctx, out, v, FakeTestNotJudged)
-	case look.Answer != FakeTestsDue:
-		out.End = FakeTestNone
+		return out.noVerdict(ctx, FailToPassCaller, nil)
+	case look.Answer == FailToPassNotKnown && late:
+		return out.noVerdict(ctx, FailToPassBound, look.Err)
+	case look.Answer == FailToPassNotKnown:
+		return out.noVerdict(ctx, FailToPassMachine, look.Err)
+	case look.Answer == FailToPassSkip:
+		return f.keepVerdict(ctx, out, v, FailToPassSkipped)
+	case look.Answer == FailToPassCannotJudge:
+		return f.keepVerdict(ctx, out, v, FailToPassNotJudged)
+	case look.Answer != FailToPassDue:
+		out.End = FailToPassNone
 		return out
 	}
 	spec, err := f.try(t.ID, look)
 	if err != nil {
-		return out.noVerdict(ctx, FakeTestMachine, err)
+		return out.noVerdict(ctx, FailToPassMachine, err)
 	}
 	runCtx, stop := context.WithDeadline(ctx, started.Add(look.Bound))
 	defer stop()
@@ -421,9 +421,9 @@ func (f *FakeTests) Check(ctx context.Context, t *ticket.Ticket) FakeTestChecked
 	out.Folder = spec.RunDir
 	// The caller's stop is looked at first: the run on the base reads it as a
 	// failure of the machine's.
-	end := endOfFakeTest(ctx.Err() != nil, runCtx.Err() != nil, out.Report, err)
+	end := endOfFailToPass(ctx.Err() != nil, runCtx.Err() != nil, out.Report, err)
 	switch end {
-	case FakeTestCaller, FakeTestMachine, FakeTestBound:
+	case FailToPassCaller, FailToPassMachine, FailToPassBound:
 		return out.noVerdict(ctx, end, err)
 	}
 	v.AppleBuildTools = spec.Apple.Openings()
@@ -433,16 +433,16 @@ func (f *FakeTests) Check(ctx context.Context, t *ticket.Ticket) FakeTestChecked
 		v.LaidOver = append(v.LaidOver, strings.ToValidUTF8(name, string(utf8.RuneError)))
 	}
 	for _, c := range out.Report.Commands {
-		v.Commands = append(v.Commands, FakeTestCommand{Line: c.Line, End: c.End, Mend: c.Mender()})
+		v.Commands = append(v.Commands, FailToPassCommand{Line: c.Line, End: c.End, Mend: c.Mender()})
 	}
-	if end != FakeTestMet {
+	if end != FailToPassMet {
 		v.Folder = spec.RunDir
 	}
 	out = f.keepVerdict(ctx, out, v, end)
 	// Only once the verdict stands: where it could not be written, the folder
 	// is all there is to read of the try.
-	if out.End == FakeTestMet {
-		if err := safefs.RemoveTree(f.Paths.FakeTestTries(f.Charter.Project, t.ID)); err != nil {
+	if out.End == FailToPassMet {
+		if err := safefs.RemoveTree(f.Paths.FailToPassTries(f.Charter.Project, t.ID)); err != nil {
 			f.warn("the folder of the check of ticket %s's tests was not removed whole, and is still at %s: %v", t.ID, spec.RunDir, err)
 		} else {
 			out.Folder = ""
@@ -453,7 +453,7 @@ func (f *FakeTests) Check(ctx context.Context, t *ticket.Ticket) FakeTestChecked
 
 // try makes a new try's folder for a due ticket, the folders of the tries
 // before it removed, and gives the gate's spec for it.
-func (f *FakeTests) try(id string, look FakeTestsLook) (gate.Spec, error) {
+func (f *FailToPass) try(id string, look FailToPassLook) (gate.Spec, error) {
 	spec, project := look.spec, f.Charter.Project
 	var err error
 	if spec.Preset, err = policy.LoadPreset(f.Charter.Templates, look.builder.Policy); err != nil {
@@ -469,19 +469,19 @@ func (f *FakeTests) try(id string, look FakeTestsLook) (gate.Spec, error) {
 	if spec.RunID, err = newID(); err != nil {
 		return spec, err
 	}
-	tries := f.Paths.FakeTestTries(project, id)
+	tries := f.Paths.FailToPassTries(project, id)
 	if err := safefs.RemoveTree(tries); err != nil {
 		f.warn("the folder of an earlier check of ticket %s's tests was not removed whole, and is still under %s: %v", id, tries, err)
 	}
-	spec.RunDir = f.Paths.FakeTestTry(project, id, spec.RunID)
+	spec.RunDir = f.Paths.FailToPassTry(project, id, spec.RunID)
 	return spec, os.MkdirAll(spec.RunDir, 0o700)
 }
 
-// endOfFakeTest is how a run on the base ended the check: rep and err are the
+// endOfFailToPass is how a run on the base ended the check: rep and err are the
 // run's, stopped is whether the caller stopped it, and late whether the check's
 // bound did. A run that began no command is the machine's: the look planned
 // the commands from the same two commits.
-func endOfFakeTest(stopped, late bool, rep gate.BaseReport, err error) FakeTestEnd {
+func endOfFailToPass(stopped, late bool, rep gate.BaseReport, err error) FailToPassEnd {
 	failed, passed, machine := 0, 0, err != nil || len(rep.Commands) == 0
 	for _, c := range rep.Commands {
 		switch {
@@ -495,26 +495,26 @@ func endOfFakeTest(stopped, late bool, rep gate.BaseReport, err error) FakeTestE
 	}
 	switch {
 	case stopped:
-		return FakeTestCaller
+		return FailToPassCaller
 	case failed > 0:
-		return FakeTestMet
+		return FailToPassMet
 	case passed > 0 && passed == len(rep.Commands):
-		return FakeTestFinding
+		return FailToPassFinding
 	case late:
-		return FakeTestBound
+		return FailToPassBound
 	case machine:
-		return FakeTestMachine
+		return FailToPassMachine
 	}
-	return FakeTestNotJudged
+	return FailToPassNotJudged
 }
 
 // keepVerdict ends the check with verdict end, kept in the ticket's file. One
 // that cannot be written is no verdict, and the machine's end, and none is
 // written once the caller stopped the check. One that was written stands,
 // whatever comes after it.
-func (f *FakeTests) keepVerdict(ctx context.Context, out FakeTestChecked, v *FakeTestVerdict, end FakeTestEnd) FakeTestChecked {
+func (f *FailToPass) keepVerdict(ctx context.Context, out FailToPassChecked, v *FailToPassVerdict, end FailToPassEnd) FailToPassChecked {
 	if ctx.Err() != nil {
-		return out.noVerdict(ctx, FakeTestCaller, nil)
+		return out.noVerdict(ctx, FailToPassCaller, nil)
 	}
 	v.Verdict, v.EndedAt = end, f.clock()
 	if v.EndedAt.Before(v.BeganAt) {
@@ -522,20 +522,20 @@ func (f *FakeTests) keepVerdict(ctx context.Context, out FakeTestChecked, v *Fak
 		v.EndedAt = v.BeganAt
 	}
 	if err := v.write(f.Paths, f.Charter.Project); err != nil {
-		return out.noVerdict(ctx, FakeTestMachine, err)
+		return out.noVerdict(ctx, FailToPassMachine, err)
 	}
 	out.End, out.Verdict = end, v
 	return out
 }
 
-func (f *FakeTests) clock() time.Time {
+func (f *FailToPass) clock() time.Time {
 	if f.now != nil {
 		return f.now()
 	}
 	return time.Now().UTC()
 }
 
-func (f *FakeTests) warn(format string, args ...any) {
+func (f *FailToPass) warn(format string, args ...any) {
 	if f.Warn != nil {
 		f.Warn(format, args...)
 	}

@@ -43,7 +43,7 @@ func TestTheMachineTestOverARealRepository(t *testing.T) {
 func TestRealGateRunsTheMachineTestInsideABoundary(t *testing.T) {
 	gate, root := realGate(t)
 	spec := escapeSpec(t, gate, root)
-	spec.RunDir = config.Paths{Root: root}.FakeTestTry("town", spec.Collected.Branch.Ticket, spec.RunID)
+	spec.RunDir = config.Paths{Root: root}.FailToPassTry("town", spec.Collected.Branch.Ticket, spec.RunID)
 	got, err := gate.MachineTest(t.Context(), spec)
 	rep := Report{Results: got.Results, Notes: got.Notes, Dir: got.Dir}
 	keep(t, rep, err)

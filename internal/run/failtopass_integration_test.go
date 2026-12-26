@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,27 +24,39 @@ func (testsPassed) Run(context.Context, gate.Spec) (gate.Report, error) {
 	return gate.Report{Passed: true, Results: []gate.Result{{Check: gate.CheckTest, Passed: true}}}, nil
 }
 
-// checkedOut stands for the gate's run on the base: it makes the checkout the
-// real one would, by the spec it was handed, and has the test file laid over
-// the base told from the code there.
+// checkedOut makes the real checkout and reads the base's commands. It stands
+// in for their execution, failing the test and passing the tier.
 type checkedOut struct{ files map[string]string }
 
 func (c *checkedOut) RunOnBase(ctx context.Context, spec gate.Spec) (gate.BaseReport, error) {
 	dir := filepath.Join(spec.RunDir, "checkout")
-	if err := spec.Repo.Snapshot(ctx, spec.Collected, spec.Collected.Branch.Base, dir, []string{"thing_test.sh"}); err != nil {
+	base := spec.Collected.Branch.Base
+	settings, err := gate.ReadTesting(ctx, spec.Repo, base)
+	if err != nil {
+		return gate.BaseReport{}, err
+	}
+	rep := gate.BaseReport{Verdict: gate.BaseMet, LaidOver: []string{"thing_test.sh"}}
+	if err := spec.Repo.Snapshot(ctx, spec.Collected, base, dir, rep.LaidOver); err != nil {
 		return gate.BaseReport{}, err
 	}
 	for _, name := range []string{"thing_test.sh", "thing.txt"} {
 		raw, _ := os.ReadFile(filepath.Join(dir, name))
 		c.files[name] = string(raw)
 	}
-	return baseReported(string(gate.BaseFailed), "", string(gate.BasePassed), ""), nil
+	for _, cmd := range settings.Testing.Commands() {
+		end := gate.BasePassed
+		if cmd.Check == gate.CheckTest {
+			end = gate.BaseFailed
+		}
+		rep.Commands = append(rep.Commands, gate.BaseCommand{Line: cmd.Line, End: end})
+	}
+	return rep, nil
 }
 
 // mergedRun runs a ticket whose base names a test command and a tier, its gate
 // a stand-in that passes, and writes its merge into the records as the
 // daemon's poll does.
-func mergedRun(t *testing.T) (*scratch, *FakeTests, *ticket.Ticket, Result) {
+func mergedRun(t *testing.T) (*scratch, *FailToPass, *ticket.Ticket, Result) {
 	t.Helper()
 	s := newScratch(t, map[string]string{gate.File: "test = \"sh thing_test.sh\"\ntest_tiers = [\"sh tier.sh\"]\ntest_files = [\"*_test.sh\"]\n"})
 	s.driver.Gate = testsPassed{}
@@ -65,7 +78,7 @@ func mergedRun(t *testing.T) (*scratch, *FakeTests, *ticket.Ticket, Result) {
 	if err := s.svc.Store.WriteRun(rec); err != nil {
 		t.Fatal(err)
 	}
-	return s, &FakeTests{Paths: s.p, Config: s.driver.Config, Charter: s.driver.Charter, Records: s.svc.Store, Machine: s.svc.Machine}, s.read(tk.ID), res
+	return s, &FailToPass{Paths: s.p, Config: s.driver.Config, Charter: s.driver.Charter, Records: s.svc.Store, Machine: s.svc.Machine}, s.read(tk.ID), res
 }
 
 // A merged ticket's run is checked over its real repository, through the
@@ -89,14 +102,19 @@ func TestAMergedTicketIsCheckedOverItsRealRepository(t *testing.T) {
 	before, asked := stands(), len(s.host.given)
 
 	look := f.Look(t.Context(), tk)
-	if look.Answer != FakeTestsDue || look.Commands != 2 {
+	if look.Answer != FailToPassDue || look.Commands != 2 {
 		t.Fatalf("the look answers %+v, %v; want it due with two commands", look, look.Err)
 	}
 	ran := &checkedOut{files: map[string]string{}}
 	f.Gate = ran
 	got := f.Check(t.Context(), tk)
-	if got.End != FakeTestMet || got.Verdict == nil || got.Verdict.Run != res.RunID || len(got.Verdict.Commands) != look.Commands {
+	if got.End != FailToPassMet || got.Verdict == nil || got.Verdict.Run != res.RunID || len(got.Verdict.Commands) != look.Commands {
 		t.Fatalf("the check ended as %q, %v: %+v", got.End, got.Err, got.Verdict)
+	}
+	kept, err := ReadFailToPassVerdict(f.Paths, f.Charter.Project, tk.ID)
+	want := []FailToPassCommand{{Line: "sh thing_test.sh", End: gate.BaseFailed}, {Line: "sh tier.sh", End: gate.BasePassed}}
+	if err != nil || kept == nil || !slices.Equal(kept.Commands, want) || !slices.Equal(kept.LaidOver, []string{"thing_test.sh"}) {
+		t.Errorf("the verdict's file holds %+v, %v, want %v over thing_test.sh", kept, err, want)
 	}
 	if !strings.Contains(ran.files["thing_test.sh"], "grep") || ran.files["thing.txt"] != "" {
 		t.Errorf("the checkout of the base held %q", ran.files)
@@ -104,7 +122,7 @@ func TestAMergedTicketIsCheckedOverItsRealRepository(t *testing.T) {
 	if after := stands(); after != before || len(s.host.given) != asked {
 		t.Errorf("the check changed a repository, or asked the host %d times:\n%s\nwas:\n%s", len(s.host.given)-asked, after, before)
 	}
-	if again := f.Look(t.Context(), tk); again.Answer != FakeTestsJudged {
+	if again := f.Look(t.Context(), tk); again.Answer != FailToPassJudged {
 		t.Errorf("a look after the verdict answers %q, %v", again.Answer, again.Err)
 	}
 }
@@ -118,11 +136,11 @@ func TestAMergedTicketsBranchIsReadWhoeverOpenedItWhileItsCommitIsHeld(t *testin
 	s.onOneRepository()
 	f.Charter = s.driver.Charter
 	rewriteKept(t, s, res.RunID, func(rec *ticket.RunRecord) { rec.Builder = "web" })
-	if look := f.Look(t.Context(), tk); look.Answer != FakeTestsDue || look.run.Builder != "web" || !strings.HasPrefix(look.run.Branch, "agent/api/") {
+	if look := f.Look(t.Context(), tk); look.Answer != FailToPassDue || look.run.Builder != "web" || !strings.HasPrefix(look.run.Branch, "agent/api/") {
 		t.Fatalf("the look answers %q, %q, %v by %+v", look.Answer, look.Cannot, look.Err, look.run)
 	}
 	testutil.Git(t, s.p.Checkout("proj", checkoutOf(f.Charter.Builders["api"])), "update-ref", "-d", "refs/saasy/verified/"+res.Branch)
-	if look := f.Look(t.Context(), tk); look.Answer != FakeTestsCannotJudge || look.Cannot != CannotNotHeld {
+	if look := f.Look(t.Context(), tk); look.Answer != FailToPassCannotJudge || look.Cannot != CannotNotHeld {
 		t.Errorf("with the commit no longer held, the look answers %q, %q, %v", look.Answer, look.Cannot, look.Err)
 	}
 }

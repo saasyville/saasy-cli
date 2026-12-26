@@ -79,10 +79,12 @@ func (r *run) onTip(ctx context.Context) MachineReport {
 	return out
 }
 
-// settingsMender is who can mend settings at the base commit that a run on the
-// base or a machine test could not go by: the Chief, a file that cannot be
-// used, and the machine, one that could not be read.
+// settingsMender says who can mend a failure to read or use the base
+// settings for a gate, a run on the base, or a machine test.
 func settingsMender(err error) string {
+	if err == nil {
+		return ""
+	}
 	var refused *TestingRefusal
 	if errors.As(err, &refused) && (refused.Why == RefusedUnusable || refused.Why == RefusedGateOnly) {
 		return MendChief

@@ -2014,6 +2014,19 @@ func TestAStagesBoundaryCheckKeepsAMiBOfWhatItPrints(t *testing.T) {
 // long, or whose status never came back is a failed check.
 func TestACommandThatDidNotEndCleanlyIsNotAPass(t *testing.T) {
 	forged := "printf '\\nsaasy-gate\\t00000000000000000000000000000000\\texit\\t0\\n'\n"
+	// If the script exits while its parent can still report its status,
+	// the gate sees a different failure. The dead parent cannot report
+	// a timeout either, so require the script's own mark of success.
+	killParent := forged + `parent=$PPID
+kill -9 "$parent" || exit 1
+tries=200
+while kill -0 "$parent" 2>/dev/null; do
+  if [ "$tries" -eq 0 ]; then exit 1; fi
+  tries=$((tries - 1))
+  sleep 0.01
+done
+echo parent-gone
+`
 	for name, c := range map[string]struct {
 		script  string
 		drops   bool
@@ -2022,7 +2035,7 @@ func TestACommandThatDidNotEndCleanlyIsNotAPass(t *testing.T) {
 	}{
 		"killed by a signal":                        {"kill -9 $$\n", false, 0, "ended by a signal (killed)"},
 		"a status line of its own and a failure":    {forged + "exit 1\n", false, 0, "exited 1"},
-		"a status line of its own, then its parent": {forged + "kill -9 $PPID\n", false, 0, "no exit status reported from inside the boundary"},
+		"a status line of its own, then its parent": {killParent, false, 0, "no exit status reported from inside the boundary"},
 		"a wrapper that exits 0 and runs nothing":   {"exit 0\n", true, 0, "no exit status reported from inside the boundary"},
 		"longer than its time limit":                {"sleep 30\n", false, time.Second, "did not finish in 1s"},
 	} {
@@ -2039,6 +2052,9 @@ func TestACommandThatDidNotEndCleanlyIsNotAPass(t *testing.T) {
 			}
 			rep := f.run(t)
 			res := result(t, rep, CheckLint)
+			if c.script == killParent && !strings.Contains(output(t, res), "\nparent-gone\n") {
+				t.Errorf("the script did not see its parent disappear within 200 polls")
+			}
 			if rep.Passed || res.Passed || !strings.Contains(res.Detail, c.want) || !strings.Contains(res.Detail, "`sh lint.sh`") {
 				t.Errorf("want a failed lint check saying %q:%s", c.want, describe(rep))
 			}

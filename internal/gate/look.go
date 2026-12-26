@@ -74,9 +74,10 @@ func planOnBase(t Testing, changes []vcs.Change) basePlan {
 	case onlyTests:
 		return basePlan{skip: SkipOnlyTests}
 	}
-	cmds := []Command{{CheckAntiCheat, t.Test}}
-	for i, line := range t.TestTiers {
-		cmds = append(cmds, Command{baseTier(i + 1), line})
+	cmds := t.testCommands()
+	cmds[0].Check = CheckAntiCheat
+	for i := 1; i < len(cmds); i++ {
+		cmds[i].Check = baseTier(i)
 	}
 	return basePlan{tests: tests, cmds: cmds}
 }

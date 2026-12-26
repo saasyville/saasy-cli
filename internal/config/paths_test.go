@@ -222,22 +222,22 @@ func TestAProjectsLayoutNamesItsCheckoutLocksHoldsAndPauseFlags(t *testing.T) {
 	}
 }
 
-// The check of merged tickets' tests keeps its verdicts and its tries in one
+// The fail-to-pass check keeps its verdicts and its tries in one
 // folder under the project's, which neither init nor project add makes.
-func TestTheFakeTestsFolderIsUnderTheProjectAndMadeByNoLayout(t *testing.T) {
+func TestTheFailToPassFolderIsUnderTheProjectAndMadeByNoLayout(t *testing.T) {
 	p := Paths{Root: "/r"}
 	for name, c := range map[string]struct{ got, want string }{
-		"FakeTests":       {p.FakeTests("p"), "/r/projects/p/fake-tests"},
-		"FakeTestVerdict": {p.FakeTestVerdict("p", "ex-3f9a1c2"), "/r/projects/p/fake-tests/ex-3f9a1c2.json"},
-		"FakeTestTries":   {p.FakeTestTries("p", "ex-3f9a1c2"), "/r/projects/p/fake-tests/tries/ex-3f9a1c2"},
-		"FakeTestTry":     {p.FakeTestTry("p", "ex-3f9a1c2", "try"), "/r/projects/p/fake-tests/tries/ex-3f9a1c2/try"},
+		"FailToPass":        {p.FailToPass("p"), "/r/projects/p/fail-to-pass"},
+		"FailToPassVerdict": {p.FailToPassVerdict("p", "ex-3f9a1c2"), "/r/projects/p/fail-to-pass/ex-3f9a1c2.json"},
+		"FailToPassTries":   {p.FailToPassTries("p", "ex-3f9a1c2"), "/r/projects/p/fail-to-pass/tries/ex-3f9a1c2"},
+		"FailToPassTry":     {p.FailToPassTry("p", "ex-3f9a1c2", "try"), "/r/projects/p/fail-to-pass/tries/ex-3f9a1c2/try"},
 	} {
 		if filepath.ToSlash(c.got) != c.want {
 			t.Errorf("%s = %q, want %q", name, c.got, c.want)
 		}
 	}
 	for _, d := range append(p.layoutDirs(), p.projectDirs("p")...) {
-		if strings.HasPrefix(d, p.FakeTests("p")) {
+		if strings.HasPrefix(d, p.FailToPass("p")) {
 			t.Errorf("the layout makes %q", d)
 		}
 	}
