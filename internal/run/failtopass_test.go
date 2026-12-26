@@ -38,6 +38,15 @@ type merged struct {
 	unred error
 	specs []gate.Spec
 	onRun func(ctx context.Context, spec gate.Spec) (gate.BaseReport, error)
+	onTip func(ctx context.Context, spec gate.Spec) (gate.MachineReport, error)
+}
+
+func (m *merged) MachineTest(ctx context.Context, spec gate.Spec) (gate.MachineReport, error) {
+	m.specs = append(m.specs, spec)
+	if err := os.WriteFile(filepath.Join(spec.RunDir, "output.log"), []byte("what the commands said\n"), 0o600); err != nil {
+		m.t.Error(err)
+	}
+	return m.onTip(ctx, spec)
 }
 
 func (m *merged) RunOnBase(ctx context.Context, spec gate.Spec) (gate.BaseReport, error) {
@@ -95,7 +104,7 @@ func (m *merged) ran(id string, minute int, change func(rec *ticket.RunRecord, o
 				Gate: []ticket.GateResult{{Check: "test", Passed: true}}},
 		}
 		if !own {
-			rec.Status, rec.MergedCommit = ticket.StatusDone, strings.Repeat("c", 40)
+			rec.Status, rec.MergedCommit, rec.MergedHead = ticket.StatusDone, strings.Repeat("c", 40), rec.VerifiedCommit
 		}
 		if change != nil {
 			change(rec, own)
@@ -145,6 +154,49 @@ func copyGone(check string) func(rec *ticket.RunRecord, own bool) {
 	}
 }
 
+// elsewhere makes a run another machine's, with no copy of its record here.
+func elsewhere(rec *ticket.RunRecord, own bool) {
+	if rec.Machine = "host-b"; own {
+		rec.RunID = ""
+	}
+}
+
+// verifiedAt makes a run's verified commit the one of the digit c, whatever
+// was merged; its record names no merge, which a later run's does.
+func verifiedAt(c string) func(rec *ticket.RunRecord, own bool) {
+	return func(rec *ticket.RunRecord, _ bool) {
+		rec.VerifiedCommit = strings.Repeat(c, 40)
+		if rec.MergedCommit != "" {
+			rec.Status, rec.MergedCommit, rec.MergedHead = ticket.StatusInReview, "", ""
+		}
+	}
+}
+
+// headAt makes a run's record name the merge of the commit of the digit c, ""
+// for one the records do not say, beside the run's own verified commit.
+func headAt(c string) func(rec *ticket.RunRecord, own bool) {
+	return func(rec *ticket.RunRecord, _ bool) {
+		if rec.MergedCommit != "" {
+			rec.MergedHead = strings.Repeat(c, 40)
+		}
+	}
+}
+
+// all makes each change in turn.
+func all(changes ...func(rec *ticket.RunRecord, own bool)) func(rec *ticket.RunRecord, own bool) {
+	return func(rec *ticket.RunRecord, own bool) {
+		for _, change := range changes {
+			change(rec, own)
+		}
+	}
+}
+
+func onBase(rec *ticket.RunRecord, _ bool) {
+	rec.Gate = append(rec.Gate, ticket.GateResult{Check: "anti-cheat", Passed: true})
+}
+
+func neverEnded(rec *ticket.RunRecord, _ bool) { rec.Gate = []ticket.GateResult{} }
+
 // A look answers each of its answers as a value, with the reason as another
 // where it has one, writes nothing, and runs nothing.
 func TestALookAnswersWhetherAMergedTicketsTestsNeedTheCheck(t *testing.T) {
@@ -160,23 +212,21 @@ func TestALookAnswersWhetherAMergedTicketsTestsNeedTheCheck(t *testing.T) {
 		setup func(m *merged)
 		want  FailToPassLook
 	}{
-		"no run at all": {func(m *merged) {}, FailToPassLook{Answer: FailToPassNotMerged}},
-		"no record names a merge": {one(func(rec *ticket.RunRecord, _ bool) { rec.Status, rec.MergedCommit = ticket.StatusInReview, "" }),
-			FailToPassLook{Answer: FailToPassNotMerged}},
+		"no run at all":           {func(m *merged) {}, FailToPassLook{Answer: FailToPassNotMerged}},
+		"no record names a merge": {one(verifiedAt("a")), FailToPassLook{Answer: FailToPassNotMerged}},
+		"only the head": {one(func(rec *ticket.RunRecord, _ bool) { rec.MergedCommit = "" }),
+			FailToPassLook{Answer: FailToPassDue, Commands: 1}},
+		"only the merge commit": {one(headAt("")), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotMergedUnknown}},
 		"the run's gate ran them on the base": {one(func(rec *ticket.RunRecord, _ bool) {
 			rec.Gate = append(rec.Gate, ticket.GateResult{Check: "anti-cheat", Passed: true})
 		}), FailToPassLook{Answer: FailToPassJudged}},
 		"the run's gate ran a tier on the base": {one(func(rec *ticket.RunRecord, _ bool) {
 			rec.Gate = append(rec.Gate, ticket.GateResult{Check: "anti-cheat-tier-2", Passed: true})
 		}), FailToPassLook{Answer: FailToPassJudged}},
-		"nothing to judge":      {answers(gate.BaseLook{Skip: gate.SkipOnlyTests}, nil), FailToPassLook{Answer: FailToPassSkip, Skip: gate.SkipOnlyTests}},
-		"no run's gate passed":  {one(failedGate), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNoRun}},
-		"a gate that never ran": {one(func(rec *ticket.RunRecord, _ bool) { rec.Gate = []ticket.GateResult{} }), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNoRun}},
-		"another machine's run": {one(func(rec *ticket.RunRecord, own bool) {
-			if rec.Machine = "host-b"; own {
-				rec.RunID = ""
-			}
-		}), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotNoRun}},
+		"nothing to judge":        {answers(gate.BaseLook{Skip: gate.SkipOnlyTests}, nil), FailToPassLook{Answer: FailToPassSkip, Skip: gate.SkipOnlyTests}},
+		"no run's gate passed":    {one(failedGate), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotUngatedMerged}},
+		"a gate that never ran":   {one(neverEnded), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotUngatedMerged}},
+		"another machine's run":   {one(elsewhere), FailToPassLook{Answer: FailToPassElsewhere}},
 		"the run's own copy gone": {one(copyGone("")), FailToPassLook{Answer: FailToPassCannotJudge, Cannot: CannotCopyGone}},
 		"the run's own copy gone, its gate's run on the base in the records":  {one(copyGone("anti-cheat")), FailToPassLook{Answer: FailToPassJudged}},
 		"the run's own copy gone, its gate's tier on the base in the records": {one(copyGone("anti-cheat-tier-1")), FailToPassLook{Answer: FailToPassJudged}},
@@ -201,7 +251,7 @@ func TestALookAnswersWhetherAMergedTicketsTestsNeedTheCheck(t *testing.T) {
 		"a run's record not readable": {func(m *merged) {
 			m.ran(mergedRunA, 0, nil)
 			m.plant(m.f.Records.RunPath(mergedRunB), "{")
-		}, FailToPassLook{Answer: FailToPassNotKnown, Err: errors.New(mergedRunB)}},
+		}, FailToPassLook{Answer: FailToPassDue, Commands: 1, Unread: []FailToPassUnread{{File: filepath.Join("runs", mergedRunB+".json")}}}},
 		"the run's own copy not readable": {func(m *merged) {
 			m.ran(mergedRunA, 0, nil)
 			m.plant(filepath.Join(m.f.Paths.Run(mergedRunA), localRecordFile), "{")
@@ -227,6 +277,9 @@ func TestALookAnswersWhetherAMergedTicketsTestsNeedTheCheck(t *testing.T) {
 			}
 			if (got.Err == nil) != (c.want.Err == nil) || got.Err != nil && !strings.Contains(got.Err.Error(), c.want.Err.Error()) {
 				t.Errorf("the look's error is %v, want one that holds %v", got.Err, c.want.Err)
+			}
+			if !sameFiles(got.Unread, c.want.Unread) {
+				t.Errorf("the look says it could not read %v, want %v", got.Unread, c.want.Unread)
 			}
 			if after := m.tree(); !slices.Equal(before, after) || len(m.specs) != 0 {
 				t.Errorf("the look wrote or ran something: %d paths, then %d; %d runs", len(before), len(after), len(m.specs))
@@ -277,6 +330,10 @@ func TestAMergedTicketIsJudgedByItsLastRunHereWhoseGatePassed(t *testing.T) {
 				}
 			})
 		}, mergedRunA, ""},
+		"not the last where an earlier one was merged": {func(m *merged) {
+			m.ran(mergedRunA, 5, verifiedAt("a"))
+			m.ran(mergedRunB, 9, all(func(rec *ticket.RunRecord, _ bool) { rec.VerifiedCommit = strings.Repeat("d", 40) }, headAt("a")))
+		}, mergedRunA, CannotEarlierMerged},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -285,6 +342,135 @@ func TestAMergedTicketIsJudgedByItsLastRunHereWhoseGatePassed(t *testing.T) {
 			got := m.f.Look(t.Context(), m.tk)
 			if got.run == nil || got.run.RunID != c.run || got.Cannot != c.why || (got.Answer == FailToPassDue) != (c.why == "") {
 				t.Errorf("the look answers %q, %q, by %+v; want run %s", got.Answer, got.Cannot, got.run, c.run)
+			}
+		})
+	}
+}
+
+func sameFiles(got, want []FailToPassUnread) bool {
+	return slices.EqualFunc(got, want, func(a, b FailToPassUnread) bool { return a.File == b.File && a.Err != nil })
+}
+
+// The merged commit is the head the records give for the merge, compared with
+// the commits of the ticket's runs. Where it is not the last one passed here,
+// the look says which of the causes holds, asked in their order, or that
+// another machine made it; and the gate asked whether it judged the tests on
+// the base already is that of the run that made it.
+func TestALookComparesTheMergedCommitWithTheRunsThatCouldHaveMadeIt(t *testing.T) {
+	t.Parallel()
+	other := func(rec *ticket.RunRecord, _ bool) { rec.VerifiedCommit = strings.Repeat("d", 40) }
+	refused := func(rec *ticket.RunRecord, _ bool) {
+		rec.Gate, rec.VerifiedCommit, rec.RefusedCommit = []ticket.GateResult{}, "", strings.Repeat("a", 40)
+	}
+	failedOnBase := func(mend string) func(rec *ticket.RunRecord, _ bool) {
+		return func(rec *ticket.RunRecord, _ bool) {
+			check := "anti-cheat"
+			if len(rec.Gate) > 1 {
+				check = "anti-cheat-tier-1"
+			}
+			rec.Gate = append(rec.Gate, ticket.GateResult{Check: check, Mend: mend})
+		}
+	}
+	recordsSay := func(verified, head string) func(rec *ticket.RunRecord, own bool) {
+		return func(rec *ticket.RunRecord, own bool) {
+			if !own {
+				rec.VerifiedCommit, rec.BaseCommit, rec.MergedHead = strings.Repeat(verified, 40), strings.Repeat("f", 40), strings.Repeat(head, 40)
+			}
+		}
+	}
+	for name, c := range map[string]struct {
+		first, second func(rec *ticket.RunRecord, own bool)
+		want          FailToPassAnswer
+		why           FailToPassCannot
+		run           string
+	}{
+		"the last one passed here":                            {verifiedAt("d"), nil, FailToPassDue, "", mergedRunB},
+		"the last one passed, the merge named by a later run": {nil, all(failedGate, other, headAt("a")), FailToPassDue, "", mergedRunA},
+		"not known": {verifiedAt("d"), headAt(""), FailToPassCannotJudge, CannotMergedUnknown, ""},
+		"not known, the last passed gate's run on the base":     {verifiedAt("d"), all(onBase, headAt("")), FailToPassJudged, "", mergedRunB},
+		"not known, an earlier gate's run on the base":          {all(onBase, verifiedAt("d")), headAt(""), FailToPassCannotJudge, CannotMergedUnknown, ""},
+		"an earlier one passed here":                            {verifiedAt("a"), all(other, headAt("a")), FailToPassCannotJudge, CannotEarlierMerged, mergedRunA},
+		"an earlier one, its gate's run on the base":            {all(onBase, verifiedAt("a")), all(other, headAt("a")), FailToPassJudged, "", mergedRunA},
+		"an earlier one, the last gate's run on the base":       {verifiedAt("a"), all(onBase, other, headAt("a")), FailToPassCannotJudge, CannotEarlierMerged, mergedRunA},
+		"one that failed here":                                  {verifiedAt("d"), failedGate, FailToPassCannotJudge, CannotUngatedMerged, mergedRunB},
+		"one whose gate never ended here":                       {verifiedAt("d"), neverEnded, FailToPassCannotJudge, CannotUngatedMerged, mergedRunB},
+		"one collected here and refused":                        {verifiedAt("d"), all(refused, headAt("a")), FailToPassCannotJudge, CannotUngatedMerged, mergedRunB},
+		"a pass beside a failure on the base":                   {verifiedAt("d"), all(onBase, failedOnBase(ticket.MendWork)), FailToPassJudged, "", mergedRunB},
+		"a work failure alone on the base":                      {verifiedAt("d"), failedOnBase(ticket.MendWork), FailToPassCannotJudge, CannotUngatedMerged, mergedRunB},
+		"a failure with no mender on the base":                  {verifiedAt("d"), failedOnBase(""), FailToPassCannotJudge, CannotUngatedMerged, mergedRunB},
+		"a work failure beside a time-out":                      {verifiedAt("d"), all(failedOnBase(ticket.MendWork), failedOnBase(ticket.MendChief)), FailToPassCannotJudge, CannotUngatedMerged, mergedRunB},
+		"one that failed here, its run on the base the fault's": {verifiedAt("d"), failedOnBase(ticket.MendMachine), FailToPassCannotJudge, CannotUngatedMerged, mergedRunB},
+		"one that failed, and passed when judged again":         {all(failedGate, verifiedAt("a")), nil, FailToPassDue, "", mergedRunB},
+		"an earlier one passed, and failed by another run":      {verifiedAt("a"), all(failedGate, headAt("a")), FailToPassDue, "", mergedRunA},
+		"another machine's":                                     {verifiedAt("d"), elsewhere, FailToPassElsewhere, "", ""},
+		"another machine's, its gate's run on the base":         {verifiedAt("d"), all(onBase, elsewhere), FailToPassJudged, "", mergedRunB},
+		"one that failed here and another machine passed":       {all(failedGate, verifiedAt("a")), elsewhere, FailToPassCannotJudge, CannotUngatedMerged, mergedRunA},
+		"no run's": {verifiedAt("d"), headAt("e"), FailToPassCannotJudge, CannotNoRunMade, ""},
+		"the last one passed, by this machine's own copy":     {verifiedAt("d"), recordsSay("e", "a"), FailToPassDue, "", mergedRunB},
+		"the last one passed, by the records and not by ours": {verifiedAt("d"), recordsSay("e", "e"), FailToPassCannotJudge, CannotNoRunMade, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMerged(t)
+			m.ran(mergedRunA, 5, c.first)
+			m.ran(mergedRunB, 9, c.second)
+			got := m.f.Look(t.Context(), m.tk)
+			run := ""
+			if got.run != nil {
+				run = got.run.RunID
+			}
+			if got.Answer != c.want || got.Cannot != c.why || run != c.run {
+				t.Fatalf("the look answers %q, %q, %v by run %q; want %q, %q by %q", got.Answer, got.Cannot, got.Err, run, c.want, c.why, c.run)
+			}
+			checked := m.f.Check(t.Context(), m.tk)
+			kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", mergedTicket)
+			if verdict := c.want == FailToPassCannotJudge || c.want == FailToPassDue; err != nil || (kept != nil) != verdict || !verdict && checked.End != FailToPassNone {
+				t.Fatalf("the check ended as %q, %v, and the file holds %+v, %v", checked.End, checked.Err, kept, err)
+			}
+			if kept != nil && (kept.Cannot != c.why || kept.Run != c.run) {
+				t.Errorf("the file holds %+v", kept)
+			}
+			// The records' word is compared, and never run.
+			for _, spec := range m.specs {
+				if c := spec.Collected; c.Tip != strings.Repeat("a", 40) || c.Branch.Base != strings.Repeat("b", 40) {
+					t.Errorf("the check ran %+v", c)
+				}
+			}
+		})
+	}
+}
+
+// A run's record that cannot be read leaves a ticket not known only where
+// what was read does not hold its merge and a run here whose gate passed and
+// which the answer goes by: it may be the one the ticket lacks.
+func TestARecordThatCannotBeReadLeavesOnlyATicketItMayBeOfNotKnown(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		change func(rec *ticket.RunRecord, own bool)
+		want   FailToPassAnswer
+		why    FailToPassCannot
+	}{
+		"the merged commit's own run read":                        {nil, FailToPassDue, ""},
+		"the run's own copy gone":                                 {copyGone(""), FailToPassCannotJudge, CannotCopyGone},
+		"the merged commit not said":                              {headAt(""), FailToPassCannotJudge, CannotMergedUnknown},
+		"the merge not found":                                     {verifiedAt("a"), FailToPassNotKnown, ""},
+		"only a run whose gate failed":                            {failedGate, FailToPassNotKnown, ""},
+		"only another machine's run":                              {elsewhere, FailToPassNotKnown, ""},
+		"no run that made the merged commit":                      {headAt("e"), FailToPassNotKnown, ""},
+		"another machine's run that judged the tests on the base": {all(onBase, elsewhere), FailToPassJudged, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMerged(t)
+			m.ran(mergedRunA, 0, c.change)
+			m.plant(m.f.Records.RunPath(mergedRunB), "{")
+			got := m.f.Look(t.Context(), m.tk)
+			var missing *MissingRecordError
+			if got.Answer != c.want || got.Cannot != c.why || errors.As(got.Err, &missing) != (c.want == FailToPassNotKnown) {
+				t.Errorf("the look answers %q, %q, %v; want %q, %q", got.Answer, got.Cannot, got.Err, c.want, c.why)
+			}
+			if !sameFiles(got.Unread, []FailToPassUnread{{File: filepath.Join("runs", mergedRunB+".json")}}) {
+				t.Errorf("the look says it could not read %v", got.Unread)
 			}
 		})
 	}
@@ -332,12 +518,21 @@ func TestALookStopsBetweenTwoReadsOnceItsContextEnds(t *testing.T) {
 		// A read too far encounters bad JSON. Allow that one more read as
 		// a control, so checking for a stop too early fails here too.
 		m.plant(path, "{")
-		if got := look(i); got.Answer != FailToPassNotKnown || !errors.Is(got.Err, context.Canceled) {
-			t.Errorf("stopped before %s, the look answers %q, %v", path, got.Answer, got.Err)
+		if got := look(i); got.Answer != FailToPassNotKnown || !errors.Is(got.Err, context.Canceled) || len(got.Unread) != 0 {
+			t.Errorf("stopped before %s, the look answers %q, %v, and could not read %v", path, got.Answer, got.Err, got.Unread)
+		}
+		// One of the records' is given beside the answer, and one of this
+		// machine's own copies is the look's error.
+		got := look(i + 1)
+		err = got.Err
+		if i < 2 {
+			if err = nil; len(got.Unread) == 1 {
+				err = got.Unread[0].Err
+			}
 		}
 		var syntax *json.SyntaxError
-		if got := look(i + 1); got.Answer != FailToPassNotKnown || !errors.As(got.Err, &syntax) {
-			t.Errorf("allowed to read %s, the look answers %q, %v", path, got.Answer, got.Err)
+		if got.Answer != FailToPassNotKnown || !errors.As(err, &syntax) {
+			t.Errorf("allowed to read %s, the look answers %q, %v, and could not read %v", path, got.Answer, got.Err, got.Unread)
 		}
 		m.plant(path, string(raw))
 	}
@@ -436,7 +631,9 @@ func TestACheckOfATicketNotDueRunsNothing(t *testing.T) {
 		cannot FailToPassCannot
 	}{
 		"skipped":          {t.Context(), func(m *merged) { merge(m); m.look = gate.BaseLook{Skip: gate.SkipNoTestFile} }, FailToPassSkipped, gate.SkipNoTestFile, ""},
-		"no run here":      {t.Context(), func(m *merged) { m.ran(mergedRunA, 0, failedGate) }, FailToPassNotJudged, "", CannotNoRun},
+		"no run made it":   {t.Context(), func(m *merged) { m.ran(mergedRunA, 0, headAt("e")) }, FailToPassNotJudged, "", CannotNoRunMade},
+		"no passed gate":   {t.Context(), func(m *merged) { m.ran(mergedRunA, 0, failedGate) }, FailToPassNotJudged, "", CannotUngatedMerged},
+		"elsewhere":        {t.Context(), func(m *merged) { m.ran(mergedRunA, 0, elsewhere) }, FailToPassNone, "", ""},
 		"no builder":       {t.Context(), func(m *merged) { merge(m); delete(m.f.Charter.Builders, "api") }, FailToPassNotJudged, "", CannotNoBuilder},
 		"not held":         {t.Context(), func(m *merged) { merge(m); m.unred = &vcs.NotVerifiedError{Why: vcs.NotVerifiedYet} }, FailToPassNotJudged, "", CannotNotHeld},
 		"not merged":       {t.Context(), func(m *merged) {}, FailToPassNone, "", ""},
@@ -453,7 +650,7 @@ func TestACheckOfATicketNotDueRunsNothing(t *testing.T) {
 			if got.End != c.want || err != nil || (kept != nil) != (c.skip != "" || c.cannot != "") {
 				t.Fatalf("the check ended as %q (%v) and the file holds %+v, %v; want %q", got.End, got.Err, kept, err, c.want)
 			}
-			if kept != nil && (kept.Verdict != c.want || kept.Skip != c.skip || kept.Cannot != c.cannot || (kept.Run == "") != (c.cannot == CannotNoRun)) {
+			if kept != nil && (kept.Verdict != c.want || kept.Skip != c.skip || kept.Cannot != c.cannot || (kept.Run == "") != (c.cannot == CannotNoRunMade)) {
 				t.Errorf("the file holds %+v", kept)
 			}
 			if _, err := os.Lstat(filepath.Join(m.f.Paths.FailToPass("proj"), "tries")); !errors.Is(err, os.ErrNotExist) || len(m.specs) != 0 || got.Folder != "" {

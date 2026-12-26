@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/config"
@@ -22,13 +19,17 @@ import (
 // A gate runs a ticket's tests with its change and never without it, so a test
 // that proves nothing passes it. After the merge, the fail-to-pass check runs
 // the tests on the code from before the change (gate.Gate.RunOnBase), where
-// at least one should fail. Look tells whether a ticket needs the check.
-// Check runs it and keeps its verdict (FailToPassVerdict). Nothing in saasy
-// starts either yet.
+// at least one should fail. Look tells whether a ticket needs the check, and
+// Check runs it and keeps its verdict (FailToPassVerdict). A night of checks
+// takes its tickets from Night, tests the machine for each group of them
+// (MachineTest), counts the nights that gave no verdict (CountEnd), and tells
+// each verdict (TellFailToPass). Nothing in saasy starts any of it yet.
 
-// BaseRunner is the gate as the check uses it; *gate.Gate is it.
+// BaseRunner is the gate as the check and its machine test use it; *gate.Gate
+// is it.
 type BaseRunner interface {
 	RunOnBase(ctx context.Context, spec gate.Spec) (gate.BaseReport, error)
+	MachineTest(ctx context.Context, spec gate.Spec) (gate.MachineReport, error)
 }
 
 // FailToPass checks a project's merged tickets on this machine. It holds no
@@ -42,15 +43,19 @@ type FailToPass struct {
 	Records ticket.Store
 	Machine string
 	Gate    BaseRunner
+	// Redact removes secrets from text for a person before it is shortened.
+	Redact FailToPassRedact
 	// Warn says what stops nothing; nil says it to no one.
 	Warn func(format string, args ...any)
 
 	// Replaced by tests, each its own default when nil.
-	now        func() time.Time
-	newID      func() (string, error)
-	appleTools func() (policy.AppleTools, error)
-	lookOnBase func(ctx context.Context, repo gate.Repo, c vcs.Collected) (gate.BaseLook, error)
-	bound      func(commands int, checkTimeout time.Duration) time.Duration
+	verdictLimit int
+	now          func() time.Time
+	newID        func() (string, error)
+	appleTools   func() (policy.AppleTools, error)
+	lookOnBase   func(ctx context.Context, repo gate.Repo, c vcs.Collected) (gate.BaseLook, error)
+	bound        func(commands int, checkTimeout time.Duration) time.Duration
+	readRun      func(runID string) (*ticket.RunRecord, error)
 }
 
 // FailToPassAnswer is what a look answers of a ticket.
@@ -61,7 +66,7 @@ const (
 	// merge.
 	FailToPassNotMerged FailToPassAnswer = "not merged"
 	// FailToPassJudged is one judged already: its verdict's file stands, or its
-	// run's own gate ran the tests on the base (gate.OnBase).
+	// run's gate recorded a pass on the base (gate.OnBase).
 	FailToPassJudged FailToPassAnswer = "judged already"
 	// FailToPassSkip is one with nothing to judge, for FailToPassLook.Skip.
 	FailToPassSkip FailToPassAnswer = "skipped"
@@ -70,6 +75,10 @@ const (
 	FailToPassCannotJudge FailToPassAnswer = "cannot be judged"
 	// FailToPassDue is one to check.
 	FailToPassDue FailToPassAnswer = "due"
+	// FailToPassElsewhere is one whose merged commit another machine's run
+	// made, by the records. That machine holds the commit and judges it, so
+	// this one gives no verdict and writes no file.
+	FailToPassElsewhere FailToPassAnswer = "another machine's"
 	// FailToPassNotKnown is one a read of which failed, with FailToPassLook.Err:
 	// a later look may tell.
 	FailToPassNotKnown FailToPassAnswer = "not known now"
@@ -79,9 +88,14 @@ const (
 type FailToPassCannot string
 
 const (
-	// CannotNoRun is no real run of the ticket on this machine whose gate
-	// passed.
-	CannotNoRun FailToPassCannot = "no run here whose gate passed"
+	// The merged commit is not the one of this machine's last run whose gate
+	// passed, in the order they are asked: the records do not say which it is;
+	// an earlier run here made it, whose gate passed; a run here made it whose
+	// gate failed or never ended; and no run made it.
+	CannotMergedUnknown FailToPassCannot = "the merged commit not known"
+	CannotEarlierMerged FailToPassCannot = "an earlier run's commit merged"
+	CannotUngatedMerged FailToPassCannot = "a commit merged whose gate did not pass"
+	CannotNoRunMade     FailToPassCannot = "a commit merged that no run made"
 	// CannotCopyGone is this machine's own copy of the run's record gone.
 	CannotCopyGone FailToPassCannot = "the run's own copy of its record gone"
 	// CannotNotHeld is a commit the daemon's checkout does not hold any more as
@@ -91,6 +105,10 @@ const (
 	CannotNoBuilder FailToPassCannot = "the run's builder not in the charter"
 	// CannotSettings is gate settings at the base that cannot be used.
 	CannotSettings FailToPassCannot = "the base's gate settings not usable"
+	// CannotMachine is a due ticket whose check the machine's own faults, or
+	// the check's bound, kept from a verdict on as many nights as are allowed
+	// (FailToPass.CountEnd). No look answers it.
+	CannotMachine FailToPassCannot = "the machine's faults on three nights"
 )
 
 // FailToPassLook is what a look answers of a ticket, with what stands beside
@@ -104,54 +122,102 @@ type FailToPassLook struct {
 	// own limit (FailToPass.Check).
 	Commands int
 	Bound    time.Duration
+	// Verdict is what the ticket's file holds, for one judged already by it.
+	Verdict *FailToPassVerdict
 	// Err is the read that failed.
 	Err error
+	// Unread are the run records that could not be read, whatever the answer.
+	// The looks of a night's tickets leave it out, since the call that makes
+	// them gives each once (FailToPassNight.Unread).
+	Unread []FailToPassUnread
 
-	// run is the record the ticket is judged by, once the look found one, and
-	// builder and spec what the check runs it with.
+	// run is the maker of the merged commit when known. With no head,
+	// a judgement on the base names the last passed run here instead.
+	// pull is the address from the record naming the merge. builder and
+	// spec are the settings for a due ticket.
 	run     *ticket.RunRecord
+	pull    string
 	builder config.Builder
 	spec    gate.Spec
 }
 
-// Look answers whether merged ticket t needs the check. It goes by the real run
-// of the ticket on this machine that started last among those whose gate
-// passed, as this machine's own copy of its record has it: the records are
-// written by every machine of the project, and a commit to run is taken from
-// none of them. Where that copy is gone, the records can still say that the
-// run's own gate judged the tests, since nothing is run by that answer. It
-// reads the records, the charter, and the daemon's checkout, runs no command
-// of the repository's, and writes nothing. A context that ends stops it
-// between two reads.
+// Look answers whether merged ticket t needs the check. It is due where the
+// commit that was merged is the verified one of the real run on this machine
+// that started last among those whose gate passed, as this machine's own copy
+// of its record has it: the records are written by every machine of the
+// project, so the merged commit they hold is compared, and a commit to run is
+// taken from none of them. Where that copy is gone, the records can still say
+// that the run's own gate judged the tests, since nothing is run by that
+// answer. It reads the records, the charter, and the daemon's checkout, runs
+// no command of the repository's, and writes nothing. A context that ends
+// stops it between two reads.
+//
+// A run record that cannot be read is given in Unread, and leaves the ticket
+// not known only where what was read does not settle it.
 func (f *FailToPass) Look(ctx context.Context, t *ticket.Ticket) FailToPassLook {
-	unknown := func(err error) FailToPassLook { return FailToPassLook{Answer: FailToPassNotKnown, Err: err} }
 	// First, so that a ticket with a verdict costs one read, and nothing in
 	// the records hides its answer.
-	switch v, err := ReadFailToPassVerdict(f.Paths, f.Charter.Project, t.ID); {
-	case err != nil:
-		return unknown(err)
-	case v != nil:
-		return FailToPassLook{Answer: FailToPassJudged}
+	if look, told := f.lookAtVerdict(t.ID); told {
+		return look
 	}
-	runs, err := f.realRuns(ctx, t.ID)
+	runs, unread, err := f.readRuns(ctx)
+	if err != nil {
+		return FailToPassLook{Answer: FailToPassNotKnown, Err: err, Unread: unread}
+	}
+	look := f.lookAtRuns(ctx, t, runs[t.ID], len(unread))
+	look.Unread = unread
+	return look
+}
+
+// lookAtVerdict is the look at ticket id by its verdict's file, and whether
+// that settles it.
+func (f *FailToPass) lookAtVerdict(id string) (FailToPassLook, bool) {
+	switch v, err := ReadFailToPassVerdict(f.Paths, f.Charter.Project, id); {
+	case err != nil:
+		return FailToPassLook{Answer: FailToPassNotKnown, Err: err}, true
+	case v != nil:
+		return FailToPassLook{Answer: FailToPassJudged, Verdict: v}, true
+	}
+	return FailToPassLook{}, false
+}
+
+// lookAtRuns is the look at ticket t, which has no verdict, by runs, its real
+// runs in the records, where unread more of the project's run records could
+// not be read. A verdict is final, so none is given for something not found
+// while the record that cannot be read may be the one that holds it.
+func (f *FailToPass) lookAtRuns(ctx context.Context, t *ticket.Ticket, runs []*ticket.RunRecord, unread int) FailToPassLook {
+	unknown := func(err error) FailToPassLook { return FailToPassLook{Answer: FailToPassNotKnown, Err: err} }
+	merge := mergeOf(runs)
+	if merge == nil {
+		if unread > 0 {
+			return unknown(&MissingRecordError{Unread: unread})
+		}
+		return FailToPassLook{Answer: FailToPassNotMerged}
+	}
+	whose, err := f.whose(ctx, t.ID, runs)
 	if err != nil {
 		return unknown(err)
 	}
-	if !slices.ContainsFunc(runs, func(r *ticket.RunRecord) bool { return r.MergedCommit != "" }) {
-		return FailToPassLook{Answer: FailToPassNotMerged}
+	made, why := madeMerged(merge.MergedHead, whose)
+	var rec *ticket.RunRecord
+	if made != nil && why != CannotMergedUnknown {
+		rec = made.rec
 	}
-	rec, gone, err := f.judgedBy(ctx, t.ID, runs)
 	cannot := func(why FailToPassCannot) FailToPassLook {
-		return FailToPassLook{Answer: FailToPassCannotJudge, Cannot: why, run: rec}
+		return FailToPassLook{Answer: FailToPassCannotJudge, Cannot: why, run: rec, pull: merge.PRURL}
 	}
 	switch {
-	case err != nil:
-		return unknown(err)
-	case rec == nil:
-		return cannot(CannotNoRun)
-	case slices.ContainsFunc(rec.Gate, func(g ticket.GateResult) bool { return gate.OnBase(g.Check) }):
-		return FailToPassLook{Answer: FailToPassJudged, run: rec}
-	case gone:
+	case made != nil && made.judgedOnBase():
+		return FailToPassLook{Answer: FailToPassJudged, run: made.rec}
+	case unread > 0 && (made == nil || !made.passed()):
+		// The run found, if any, is not one here whose gate passed, and what
+		// would be said is said for want of one.
+		return unknown(&MissingRecordError{Unread: unread})
+	case why != "":
+		return cannot(why)
+	case made.elsewhere:
+		return FailToPassLook{Answer: FailToPassElsewhere}
+	case made.gone:
 		return cannot(CannotCopyGone)
 	}
 	builder, known := f.Charter.Builders[rec.Builder]
@@ -184,75 +250,9 @@ func (f *FailToPass) Look(ctx context.Context, t *ticket.Ticket) FailToPassLook 
 	case err != nil:
 		return unknown(err)
 	case on.Skip != "":
-		return FailToPassLook{Answer: FailToPassSkip, Skip: on.Skip, run: rec}
+		return FailToPassLook{Answer: FailToPassSkip, Skip: on.Skip, run: rec, pull: merge.PRURL}
 	}
-	return FailToPassLook{Answer: FailToPassDue, Commands: on.Commands, Bound: f.boundOf(on.Commands, spec.Limits.CheckTimeout), run: rec, builder: builder, spec: spec}
-}
-
-// realRuns are the records' real runs of ticket id. A run file that cannot be
-// read or is not valid may be one of them, the merge's or the newest, so it is
-// an error whose ticket it is not known to be.
-func (f *FailToPass) realRuns(ctx context.Context, id string) ([]*ticket.RunRecord, error) {
-	entries, err := os.ReadDir(f.Records.Runs())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("the records' runs cannot be listed: %w", err)
-	}
-	var runs []*ticket.RunRecord
-	for _, e := range entries {
-		name, isRun := strings.CutSuffix(e.Name(), ".json")
-		if !isRun || e.IsDir() {
-			continue
-		}
-		if ctx.Err() != nil {
-			return nil, context.Cause(ctx)
-		}
-		r, err := f.Records.ReadRun(name)
-		if err != nil {
-			return nil, fmt.Errorf("a run's record cannot be read: %w", err)
-		}
-		if r.Ticket == id && !r.IsShadow() {
-			runs = append(runs, r)
-		}
-	}
-	return runs, nil
-}
-
-// judgedBy is the run ticket id is judged by: of runs, its real runs in the
-// records, the one of this machine's that started last among those whose gate
-// passed, nil where there is none. A run is this machine's where its own copy
-// is here, whose word is then taken for all of it, or where the records name
-// this machine. The copy of such a one can be gone, and rec is then the
-// records' own: an earlier run is not judged in its place, since its commit is
-// not the one that was merged.
-func (f *FailToPass) judgedBy(ctx context.Context, id string, runs []*ticket.RunRecord) (rec *ticket.RunRecord, gone bool, err error) {
-	for _, r := range runs {
-		if !runIDRe.MatchString(r.RunID) {
-			// No run of saasy's: a row kept by hand and brought in.
-			continue
-		}
-		if ctx.Err() != nil {
-			return nil, false, context.Cause(ctx)
-		}
-		own, err := kept(f.Paths, r.RunID)
-		lost := errors.Is(err, os.ErrNotExist)
-		switch {
-		case lost && r.Machine != f.Machine:
-			continue
-		case lost:
-			own = r
-		case err != nil:
-			return nil, false, fmt.Errorf("this machine's own copy of run %s's record cannot be read: %w", r.RunID, err)
-		case own.Ticket != id || own.IsShadow():
-			return nil, false, fmt.Errorf("this machine's own copy of run %s's record is not of a real run of ticket %s, as the records have it", r.RunID, id)
-		}
-		if len(own.Gate) == 0 || slices.ContainsFunc(own.Gate, func(g ticket.GateResult) bool { return !g.Passed }) {
-			continue
-		}
-		if rec == nil || own.StartedAt.After(rec.StartedAt) || own.StartedAt.Equal(rec.StartedAt) && own.RunID > rec.RunID {
-			rec, gone = own, lost
-		}
-	}
-	return rec, gone, nil
+	return FailToPassLook{Answer: FailToPassDue, Commands: on.Commands, Bound: f.boundOf(on.Commands, spec.Limits.CheckTimeout), run: rec, pull: merge.PRURL, builder: builder, spec: spec}
 }
 
 // checkoutOf is the name of a Builder's repository's checkout, "" for a remote
@@ -322,8 +322,8 @@ const (
 	FailToPassMachine FailToPassEnd = "the machine's"
 	FailToPassBound   FailToPassEnd = "the bound's"
 	FailToPassCaller  FailToPassEnd = "the caller's"
-	// FailToPassNone is a ticket with nothing to check: not merged, or judged
-	// already.
+	// FailToPassNone is a ticket with nothing to check here: not merged, judged
+	// already, or another machine's.
 	FailToPassNone FailToPassEnd = "nothing to check"
 )
 
@@ -337,6 +337,10 @@ type FailToPassChecked struct {
 	// was kept for a person to read.
 	Report gate.BaseReport
 	Folder string
+	// BeganAt is when the check began, and Opened the paths its stages opened
+	// for Apple's build tools.
+	BeganAt time.Time
+	Opened  []string
 	// Err is why there is no verdict, for the ends with none. A run on the base
 	// that began and could not judge its commands gives the machine's end or
 	// the bound's with no error here: the reason is then in Report.
@@ -388,14 +392,9 @@ func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChec
 	look := f.Look(lookCtx, t)
 	late := lookCtx.Err() != nil
 	cancel()
-	out := FailToPassChecked{Look: look}
+	out := FailToPassChecked{Look: look, BeganAt: began}
 	v := &FailToPassVerdict{Version: failToPassVersion, Ticket: t.ID, Skip: look.Skip, Cannot: look.Cannot, BeganAt: began}
-	if rec := look.run; rec != nil {
-		v.Run, v.Builder = rec.RunID, rec.Builder
-		if ticket.IsCommit(rec.BaseCommit) && ticket.IsCommit(rec.VerifiedCommit) {
-			v.Base, v.Verified = rec.BaseCommit, rec.VerifiedCommit
-		}
-	}
+	v.isOf(look)
 	switch {
 	case ctx.Err() != nil:
 		return out.noVerdict(ctx, FailToPassCaller, nil)
@@ -418,7 +417,7 @@ func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChec
 	runCtx, stop := context.WithDeadline(ctx, started.Add(look.Bound))
 	defer stop()
 	out.Report, err = f.Gate.RunOnBase(runCtx, spec)
-	out.Folder = spec.RunDir
+	out.Folder, out.Opened = spec.RunDir, spec.Apple.Openings()
 	// The caller's stop is looked at first: the run on the base reads it as a
 	// failure of the machine's.
 	end := endOfFailToPass(ctx.Err() != nil, runCtx.Err() != nil, out.Report, err)
@@ -426,15 +425,7 @@ func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChec
 	case FailToPassCaller, FailToPassMachine, FailToPassBound:
 		return out.noVerdict(ctx, end, err)
 	}
-	v.AppleBuildTools = spec.Apple.Openings()
-	for _, name := range out.Report.LaidOver {
-		// A path in git is any bytes, and JSON's text is not: what it cannot
-		// hold is written as the mark for it, as a reader gets it back.
-		v.LaidOver = append(v.LaidOver, strings.ToValidUTF8(name, string(utf8.RuneError)))
-	}
-	for _, c := range out.Report.Commands {
-		v.Commands = append(v.Commands, FailToPassCommand{Line: c.Line, End: c.End, Mend: c.Mender()})
-	}
+	v.found(out)
 	if end != FailToPassMet {
 		v.Folder = spec.RunDir
 	}
@@ -442,19 +433,42 @@ func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChec
 	// Only once the verdict stands: where it could not be written, the folder
 	// is all there is to read of the try.
 	if out.End == FailToPassMet {
-		if err := safefs.RemoveTree(f.Paths.FailToPassTries(f.Charter.Project, t.ID)); err != nil {
-			f.warn("the folder of the check of ticket %s's tests was not removed whole, and is still at %s: %v", t.ID, spec.RunDir, err)
-		} else {
+		if f.removeMet(t.ID, spec.RunDir) {
 			out.Folder = ""
 		}
 	}
 	return out
 }
 
+func (f *FailToPass) removeMet(id, folder string) bool {
+	if err := safefs.RemoveTree(f.Paths.FailToPassTries(f.Charter.Project, id)); err != nil {
+		f.warn("the folder of the check of ticket %s's tests was not removed whole, and is still at %s: %v", id, folder, err)
+		return false
+	}
+	return true
+}
+
 // try makes a new try's folder for a due ticket, the folders of the tries
 // before it removed, and gives the gate's spec for it.
 func (f *FailToPass) try(id string, look FailToPassLook) (gate.Spec, error) {
-	spec, project := look.spec, f.Charter.Project
+	project := f.Charter.Project
+	spec, err := f.ready(look)
+	if err != nil {
+		return spec, err
+	}
+	tries := f.Paths.FailToPassTries(project, id)
+	if err := safefs.RemoveTree(tries); err != nil {
+		f.warn("the folder of an earlier check of ticket %s's tests was not removed whole, and is still under %s: %v", id, tries, err)
+	}
+	spec.RunDir = f.Paths.FailToPassTry(project, id, spec.RunID)
+	return spec, os.MkdirAll(spec.RunDir, 0o700)
+}
+
+// ready is a due ticket's spec with what each run of its commands has of its
+// own but the folder: its Builder's preset, what Apple's build tools need, and
+// an ID.
+func (f *FailToPass) ready(look FailToPassLook) (gate.Spec, error) {
+	spec := look.spec
 	var err error
 	if spec.Preset, err = policy.LoadPreset(f.Charter.Templates, look.builder.Policy); err != nil {
 		return spec, fmt.Errorf("builder %s: %w", look.run.Builder, err)
@@ -466,15 +480,8 @@ func (f *FailToPass) try(id string, look FailToPassLook) (gate.Spec, error) {
 	if newID == nil {
 		newID = newRunID
 	}
-	if spec.RunID, err = newID(); err != nil {
-		return spec, err
-	}
-	tries := f.Paths.FailToPassTries(project, id)
-	if err := safefs.RemoveTree(tries); err != nil {
-		f.warn("the folder of an earlier check of ticket %s's tests was not removed whole, and is still under %s: %v", id, tries, err)
-	}
-	spec.RunDir = f.Paths.FailToPassTry(project, id, spec.RunID)
-	return spec, os.MkdirAll(spec.RunDir, 0o700)
+	spec.RunID, err = newID()
+	return spec, err
 }
 
 // endOfFailToPass is how a run on the base ended the check: rep and err are the
@@ -521,7 +528,7 @@ func (f *FailToPass) keepVerdict(ctx context.Context, out FailToPassChecked, v *
 		// The machine's clock was set back while the check ran.
 		v.EndedAt = v.BeganAt
 	}
-	if err := v.write(f.Paths, f.Charter.Project); err != nil {
+	if err := f.writeVerdict(v); err != nil {
 		return out.noVerdict(ctx, FailToPassMachine, err)
 	}
 	out.End, out.Verdict = end, v

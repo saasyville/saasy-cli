@@ -231,6 +231,10 @@ func TestTheFailToPassFolderIsUnderTheProjectAndMadeByNoLayout(t *testing.T) {
 		"FailToPassVerdict": {p.FailToPassVerdict("p", "ex-3f9a1c2"), "/r/projects/p/fail-to-pass/ex-3f9a1c2.json"},
 		"FailToPassTries":   {p.FailToPassTries("p", "ex-3f9a1c2"), "/r/projects/p/fail-to-pass/tries/ex-3f9a1c2"},
 		"FailToPassTry":     {p.FailToPassTry("p", "ex-3f9a1c2", "try"), "/r/projects/p/fail-to-pass/tries/ex-3f9a1c2/try"},
+
+		"FailToPassMachineTests": {p.FailToPassMachineTests("p", "0a1b"), "/r/projects/p/fail-to-pass/machine/0a1b"},
+		"FailToPassMachineTest":  {p.FailToPassMachineTest("p", "0a1b", "test"), "/r/projects/p/fail-to-pass/machine/0a1b/test"},
+		"FailToPassNights":       {p.FailToPassNights("p"), "/r/projects/p/fail-to-pass/nights.json"},
 	} {
 		if filepath.ToSlash(c.got) != c.want {
 			t.Errorf("%s = %q, want %q", name, c.got, c.want)

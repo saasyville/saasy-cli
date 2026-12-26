@@ -87,8 +87,17 @@ func TestAFailToPassVerdictsFileIsReadStrictly(t *testing.T) {
 		"skipped":              {bare(FailToPassSkipped, func(v *FailToPassVerdict) { v.Skip = gate.SkipOnlyTests }), true},
 		"nothing can judge it": {bare(FailToPassNotJudged, func(v *FailToPassVerdict) { v.Cannot = CannotSettings }), true},
 		"no run to judge it by": {bare(FailToPassNotJudged, func(v *FailToPassVerdict) {
-			v.Cannot, v.Run, v.Builder, v.Base, v.Verified = CannotNoRun, "", "", "", ""
+			v.Cannot, v.Run, v.Builder, v.Base, v.Verified = CannotNoRunMade, "", "", "", ""
 		}), true},
+		"the merged commit not known": {bare(FailToPassNotJudged, func(v *FailToPassVerdict) {
+			v.Cannot, v.Run, v.Builder, v.Base, v.Verified = CannotMergedUnknown, "", "", "", ""
+		}), true},
+		"the merged commit not known, and a run named": {bare(FailToPassNotJudged, func(v *FailToPassVerdict) { v.Cannot = CannotMergedUnknown }), false},
+		"an earlier commit merged":                     {bare(FailToPassNotJudged, func(v *FailToPassVerdict) { v.Cannot = CannotEarlierMerged }), true},
+		"an earlier commit merged, and no run named":   {bare(FailToPassNotJudged, func(v *FailToPassVerdict) { v.Cannot, v.Run, v.Builder = CannotEarlierMerged, "", "" }), false},
+		"a commit merged whose gate failed":            {bare(FailToPassNotJudged, func(v *FailToPassVerdict) { v.Cannot, v.Base, v.Verified = CannotUngatedMerged, "", "" }), true},
+
+		"a pull request on two lines":          {changed(func(v *FailToPassVerdict) { v.Pull = "https://host-a.example/o/r/pull/1\nmet" }), false},
 		"no builder left, and no commit named": {bare(FailToPassNotJudged, func(v *FailToPassVerdict) { v.Cannot, v.Base, v.Verified = CannotNoBuilder, "", "" }), true},
 		"empty":                                {"", false},
 		"null":                                 {"null", false},
@@ -129,7 +138,7 @@ func TestAFailToPassVerdictsFileIsReadStrictly(t *testing.T) {
 		"skipped for a reason not known":       {bare(FailToPassSkipped, func(v *FailToPassVerdict) { v.Skip = "tired" }), false},
 		"skipped with a command":               {changed(func(v *FailToPassVerdict) { v.Verdict, v.Skip = FailToPassSkipped, gate.SkipNoTestFile }), false},
 		"cannot be judged, with a command":     {changed(func(v *FailToPassVerdict) { v.Verdict, v.Cannot = FailToPassNotJudged, CannotSettings }), false},
-		"no run to judge it by, and one named": {bare(FailToPassNotJudged, func(v *FailToPassVerdict) { v.Cannot = CannotNoRun }), false},
+		"no run to judge it by, and one named": {bare(FailToPassNotJudged, func(v *FailToPassVerdict) { v.Cannot = CannotNoRunMade }), false},
 		"a folder that is no absolute path":    {changed(func(v *FailToPassVerdict) { v.Folder = "try" }), false},
 	} {
 		t.Run(name, func(t *testing.T) {

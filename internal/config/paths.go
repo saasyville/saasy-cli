@@ -457,9 +457,10 @@ func (p Paths) ShadowPullsOf(project, ticket string) string {
 	return filepath.Join(p.ShadowPulls(project), ticket)
 }
 
-// FailToPass holds the fail-to-pass check's verdicts and tries. Each merged
-// ticket has its own verdict file (FailToPassVerdict). The check makes the
-// folder on its first write.
+// FailToPass holds what the fail-to-pass check keeps. Each merged ticket has
+// its own verdict file (FailToPassVerdict) and tries, and beside them are the
+// machine tests and the file of the nights (FailToPassNights). The first write
+// makes the folder.
 func (p Paths) FailToPass(project string) string {
 	return filepath.Join(p.Project(project), "fail-to-pass")
 }
@@ -478,6 +479,25 @@ func (p Paths) FailToPassTries(project, ticket string) string {
 
 func (p Paths) FailToPassTry(project, ticket, try string) string {
 	return filepath.Join(p.FailToPassTries(project, ticket), try)
+}
+
+// FailToPassMachineTests is the folder of the machine tests of one group of
+// tickets under FailToPass, each in a folder of its own named by its ID
+// (FailToPassMachineTest): apart from the tickets' tries, so that no try
+// removes it.
+func (p Paths) FailToPassMachineTests(project, group string) string {
+	return filepath.Join(p.FailToPass(project), "machine", group)
+}
+
+func (p Paths) FailToPassMachineTest(project, group, test string) string {
+	return filepath.Join(p.FailToPassMachineTests(project, group), test)
+}
+
+// FailToPassNights is the file under FailToPass that holds the night's
+// machine tests and the count of nights, under a name that no ticket's ID,
+// which holds a dash, can give a verdict's file.
+func (p Paths) FailToPassNights(project string) string {
+	return filepath.Join(p.FailToPass(project), "nights.json")
 }
 
 // Runs is the parent of per-run working directories (settings, transcripts,

@@ -53,6 +53,42 @@ func (c *checkedOut) RunOnBase(ctx context.Context, spec gate.Spec) (gate.BaseRe
 	return rep, nil
 }
 
+// MachineTest makes the real checkout of the verified commit and passes both
+// commands there.
+func (c *checkedOut) MachineTest(ctx context.Context, spec gate.Spec) (gate.MachineReport, error) {
+	dir := filepath.Join(spec.RunDir, "checkout")
+	if err := spec.Repo.Snapshot(ctx, spec.Collected, spec.Collected.Tip, dir, nil); err != nil {
+		return gate.MachineReport{}, err
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "thing.txt"))
+	c.files["thing.txt"] = string(raw)
+	return gate.MachineReport{Verdict: gate.MachinePassed, Commands: []gate.BaseCommand{{Line: "sh thing_test.sh", End: gate.BasePassed}, {Line: "sh tier.sh", End: gate.BasePassed}}}, nil
+}
+
+// A night over a real repository gives its merged ticket as due, tests the
+// machine on the ticket's own commit, with its change, and takes the ticket
+// as judged once it was checked.
+func TestANightTestsTheMachineOnTheMergedTicketsOwnCommit(t *testing.T) {
+	t.Parallel()
+	_, f, tk, _ := mergedRun(t)
+	ran := &checkedOut{files: map[string]string{}}
+	f.Gate = ran
+	night, err := f.Night(t.Context())
+	groups := night.Groups()
+	if err != nil || len(groups) != 1 || !slices.Equal(idsOf(groups[0].Tickets), []string{tk.ID}) {
+		t.Fatalf("the night gives %+v, %v", night, err)
+	}
+	if got := f.MachineTest(t.Context(), groups[0]); got.End != MachineTestPassed || len(got.Tests) != 1 || ran.files["thing.txt"] == "" {
+		t.Fatalf("the machine test came to %+v over %q", got, ran.files)
+	}
+	if got := f.Check(t.Context(), night.Due[0].Ticket); got.End != FailToPassMet {
+		t.Fatalf("the check ended as %q, %v", got.End, got.Err)
+	}
+	if night, err := f.Night(t.Context()); err != nil || len(night.Due) != 0 || !slices.Equal(idsOf(night.Judged), []string{tk.ID}) {
+		t.Errorf("after the check the night gives %+v, %v", night, err)
+	}
+}
+
 // mergedRun runs a ticket whose base names a test command and a tier, its gate
 // a stand-in that passes, and writes its merge into the records as the
 // daemon's poll does.
@@ -74,7 +110,7 @@ func mergedRun(t *testing.T) (*scratch, *FailToPass, *ticket.Ticket, Result) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec.Status, rec.MergedCommit = ticket.StatusDone, strings.Repeat("f", 40)
+	rec.Status, rec.MergedCommit, rec.MergedHead = ticket.StatusDone, strings.Repeat("f", 40), rec.VerifiedCommit
 	if err := s.svc.Store.WriteRun(rec); err != nil {
 		t.Fatal(err)
 	}
