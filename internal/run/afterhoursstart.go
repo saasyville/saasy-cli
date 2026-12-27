@@ -18,8 +18,27 @@ import (
 )
 
 // afterHoursNow is the machine's own clock for the commands that go by its
-// after hours; tests replace it.
-var afterHoursNow = time.Now
+// after hours, and machineZone the zone it is in, by which the daemons go too;
+// tests replace both.
+var (
+	afterHoursNow = time.Now
+	machineZone   = config.MachineZone
+)
+
+// ShellsZoneStandsIn is what a command on after hours says that it goes by
+// while the machine's zone cannot be read: a daemon keeps the zone it read last,
+// and may end the night at another time.
+const ShellsZoneStandsIn = "so the after hours are taken by the zone of this shell, and the daemon may go by another"
+
+// machineNow is now by the machine's clock. While its zone cannot be read the
+// process's own stands in, which is warned of.
+func machineNow(out *cli.Output) time.Time {
+	zone, err := machineZone()
+	if err != nil {
+		out.Warnf("the machine's time zone could not be read, %s: %s", ShellsZoneStandsIn, cli.WrittenOut(err.Error()))
+	}
+	return afterHoursNow().In(zone)
+}
 
 // StartOutcome is what `saasy after-hours start` came to for one project.
 type StartOutcome string
@@ -57,7 +76,7 @@ type ProjectStarted struct {
 func (s ProjectStarted) said(until time.Time) string {
 	switch s.Outcome {
 	case StartAsked:
-		return "asked: its daemon was woken, and the request stands until nothing is left, or until " + until.Format(minuteLayout)
+		return "asked: its daemon was woken, and the request stands until nothing is left, or until " + until.Format(config.ClockLayout)
 	case StartNoDaemon:
 		return "not asked: no daemon of it serves on this machine"
 	case StartPaused:
@@ -67,9 +86,6 @@ func (s ProjectStarted) said(until time.Time) string {
 	}
 	return "not asked: " + s.Reason
 }
-
-// minuteLayout is a moment as these commands say it, by the machine's clock.
-const minuteLayout = "2006-01-02 15:04"
 
 func newAfterHoursStartCmd(out *cli.Output) *cobra.Command {
 	return &cobra.Command{
@@ -99,12 +115,12 @@ It is refused wherever SAASY_SESSION is set to any value but the empty one.`,
 			if err != nil {
 				return err
 			}
-			now := afterHoursNow()
+			now := machineNow(out)
 			switch pause, err := ReadAfterHoursPause(p, now); {
 			case err != nil:
 				return err
 			case pause != nil:
-				return fmt.Errorf("after hours is %s; nothing was asked to start. `saasy after-hours unpause` lifts the pause", pause)
+				return fmt.Errorf("after hours is %s; nothing was asked to start. `saasy after-hours unpause` lifts the pause", pause.byTheMachine())
 			}
 			cfg, err := config.Read(p)
 			if err != nil {
@@ -165,7 +181,7 @@ func startProject(ctx context.Context, p config.Paths, name string, proj config.
 	case err != nil:
 		return came(StartFailed, err.Error())
 	case pause != nil:
-		return came(StartPaused, pause.String())
+		return came(StartPaused, pause.Said(pause.At.In(request.Night.Location()).Format(config.ClockLayout)))
 	}
 	ch, err := charter.At(p, name, proj).Quiet().Open(ctx)
 	switch {

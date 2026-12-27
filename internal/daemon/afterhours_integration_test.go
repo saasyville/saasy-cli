@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -238,6 +239,50 @@ func TestANightChecksEveryMergedTicketAndTellsEachFindingOnce(t *testing.T) {
 	}
 	if got := said(n.logged.String(), "job=fail-to-pass", "night=2026-10-08"); got != 4 {
 		t.Errorf("%d pieces were started, want 4\n%s", got, n.logged.String())
+	}
+}
+
+// The status over real repositories, beside a daemon that serves: it reads the
+// charter, the lease, and the merged tickets as this machine holds them, asks
+// the records' origin nothing, and leaves every file of the machine as it was.
+func TestTheStatusReadsARealMachineAndWritesNothingOnIt(t *testing.T) {
+	n := newNight(t)
+	n.merged("waits", "a_test.sh")
+	n.put("hold-machine")
+	n.start()
+	n.through("the machine test", func() bool { return n.there("in-machine") })
+	files := func() map[string]string {
+		found := map[string]string{}
+		must(t, filepath.WalkDir(n.p.Root, func(path string, d os.DirEntry, err error) error {
+			if err == nil {
+				info, ierr := d.Info()
+				if err = ierr; err == nil {
+					found[path] = fmt.Sprint(info.Mode(), info.Size(), info.ModTime())
+				}
+			}
+			return err
+		}))
+		return found
+	}
+	before := files()
+	cfg, err := config.Read(n.p)
+	must(t, err)
+	// With no origin to ask, as in a session that has no network.
+	origin := cfg.Projects["p"].RecordsRemote
+	must(t, os.Rename(origin, origin+"-away"))
+	st := afterHoursStatus(t.Context(), n.p, cfg, looksHere(n.p, cfg), n.opts.Machine, n.clock.Now())
+	must(t, os.Rename(origin+"-away", origin))
+	if after := files(); !maps.Equal(before, after) {
+		t.Errorf("the status changed the machine's files, from %d to %d", len(before), len(after))
+	}
+	p := st.Projects[0]
+	if len(st.Pieces) != 1 || st.Pieces[0].Work != run.WorkMachineTest || st.Pieces[0].Night != "2026-10-08" || !p.DaemonSays || p.HeldBack == nil || p.HeldBack.Why != holdGoing ||
+		p.LastNight == nil || p.Merged == nil || p.Merged.Waiting != 1 || p.Merged.NotKnown != 0 || len(st.Unread)+len(p.Unread) != 0 {
+		t.Errorf("the status is %+v, with %+v waiting", st, p.Merged)
+	}
+	n.forget("hold-machine")
+	if err := n.stop(); err != nil {
+		t.Errorf("serve ended with: %v", err)
 	}
 }
 

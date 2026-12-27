@@ -38,7 +38,7 @@ func counted(t *testing.T) (*merged, FailToPassTicket) {
 // made.
 func (m *merged) begin(n int, due FailToPassTicket, end FailToPassMachineEnd) {
 	m.t.Helper()
-	if _, err := m.f.BeginNight(aNight(n)); err != nil {
+	if _, err := m.f.BeginNight(aNight(n), aNight(n)); err != nil {
 		m.t.Fatal(err)
 	}
 	if end != "" {
@@ -339,6 +339,34 @@ func TestANewNightKeepsTheCountAndForgetsTheMachineTests(t *testing.T) {
 	}
 }
 
+// The file says when the night's first call began, by that call's own start and
+// not by the end of its look, whatever calls follow; and which night before it
+// saw work begin, across a night in which none did.
+func TestTheFileOfTheNightsSaysWhenItsNightsFirstCallBeganAndWhichNightWasBefore(t *testing.T) {
+	t.Parallel()
+	m := working(t)
+	m.merge(1, 10, nil)
+	for i, row := range []struct {
+		night, day, hour int
+		began            time.Time
+		before           string
+	}{
+		{1, 2, 3, time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC), ""},
+		{1, 2, 5, time.Date(2026, 12, 2, 3, 0, 0, 0, time.UTC), ""},
+		{2, 2, 20, time.Date(2026, 12, 2, 20, 0, 0, 0, time.UTC), "2026-12-01"},
+		{4, 5, 4, time.Date(2026, 12, 5, 4, 0, 0, 0, time.UTC), "2026-12-02"},
+	} {
+		now := m.at(row.day, row.hour)
+		m.f.now = func() time.Time { now = now.Add(time.Second); return now.Add(-time.Second) }
+		if got := m.work(t.Context(), row.night); got.Why != "" {
+			t.Fatalf("call %d: %+v", i+1, got)
+		}
+		if n := m.nights(); n.Night != aNight(row.night).Format(time.DateOnly) || !n.BeganAt.Equal(row.began) || n.NightBefore != row.before {
+			t.Errorf("after call %d the night %s began at %s, after the night %q; want it begun at %s, after %q", i+1, n.Night, n.BeganAt, n.NightBefore, row.began, row.before)
+		}
+	}
+}
+
 // Nothing is kept of a night that has not begun, and a machine test that its
 // caller stopped is kept as none.
 func TestAStoppedMachineTestIsKeptAsNone(t *testing.T) {
@@ -363,7 +391,7 @@ func TestAStoppedMachineTestIsKeptAsNone(t *testing.T) {
 func TestTheFileOfTheNightsIsReadStrictly(t *testing.T) {
 	t.Parallel()
 	valid := func() *FailToPassNights {
-		return &FailToPassNights{Version: failToPassVersion, Night: "2026-12-03",
+		return &FailToPassNights{Version: failToPassVersion, Night: "2026-12-03", BeganAt: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC), NightBefore: "2026-12-02",
 			Groups: []FailToPassGroupNight{
 				{FailToPassShare: FailToPassShare{Repository: "/srv/git/api", Preset: "go", ExtraEnv: map[string]string{"A": "1", "B": "2"}, AppleBuildTools: true}, Test: MachineTestPassed},
 				{FailToPassShare: FailToPassShare{Repository: "/srv/git/api", Preset: "go"}, Told: true},
@@ -403,6 +431,10 @@ func TestTheFileOfTheNightsIsReadStrictly(t *testing.T) {
 		"another version":                    changed(func(n *FailToPassNights) { n.Version = 2 }),
 		"no night":                           changed(func(n *FailToPassNights) { n.Night = "" }),
 		"a night that is no date":            changed(func(n *FailToPassNights) { n.Night = "2026-12-32" }),
+		"no start of the night's work":       changed(func(n *FailToPassNights) { n.BeganAt = time.Time{} }),
+		"a file that has no such key":        strings.Replace(whole, "  \"began_at\": \"2026-12-03T10:00:00Z\",\n", "", 1),
+		"a night before that is no date":     changed(func(n *FailToPassNights) { n.NightBefore = "yesterday" }),
+		"a night before that is the night":   changed(func(n *FailToPassNights) { n.NightBefore = n.Night }),
 		"a group with no repository":         changed(func(n *FailToPassNights) { n.Groups[0].Repository = "" }),
 		"a group twice":                      changed(func(n *FailToPassNights) { n.Groups[1] = n.Groups[0] }),
 		"a machine test that was stopped":    changed(func(n *FailToPassNights) { n.Groups[1].Test = MachineTestStopped }),
@@ -448,7 +480,7 @@ func TestTheFileOfTheNightsIsReadStrictly(t *testing.T) {
 			path := m.f.Paths.FailToPassNights("proj")
 			m.plant(path, content)
 			_, read := ReadFailToPassNights(m.f.Paths, "proj")
-			_, began := m.f.BeginNight(aNight(4))
+			_, began := m.f.BeginNight(aNight(4), aNight(4))
 			_, count := m.f.CountEnd(due, FailToPassChecked{End: FailToPassMachine})
 			for what, err := range map[string]error{"read": read, "a night begun": began, "a check counted": count, "a machine test kept": m.f.KeepMachineTest(due.Look.share(), FailToPassMachineTest{End: MachineTestPassed})} {
 				if err == nil || !strings.Contains(err.Error(), path) {

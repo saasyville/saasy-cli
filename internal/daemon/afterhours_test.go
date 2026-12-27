@@ -183,7 +183,7 @@ func nightHolds() map[string]nightHold {
 		"nothing":            {func(*nightWorld) {}, "", 1},
 		"a piece goes on":    {func(w *nightWorld) { w.put("going", ""); w.starts() }, holdGoing, 1},
 		"the day":            {func(w *nightWorld) { w.clk.Advance(9 * time.Hour) }, holdHours, 0},
-		"the last half hour": {func(w *nightWorld) { w.clk.Advance(150 * time.Minute) }, holdHours, 0},
+		"the last half hour": {func(w *nightWorld) { w.clk.Advance(150 * time.Minute) }, holdLate, 0},
 		"a stop": {func(w *nightWorld) {
 			c, stop := context.WithCancel(w.ctx)
 			stop()
@@ -217,8 +217,21 @@ func nightHolds() map[string]nightHold {
 			w.t.Cleanup(func() { f.Close() })
 			must(w.t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX))
 		}, holdRun, 0},
-		"run locks that cannot be listed": {plant(ofP(config.Paths.Locks), ""), holdRun, 0},
-		"nights that do not read":         {plant(ofP(config.Paths.FailToPassNights), "{"), holdNights, 0},
+		"run locks that cannot be listed": {plant(ofP(config.Paths.Locks), ""), holdRunUnread, 0},
+		"a run lock that cannot be looked at": {func(w *nightWorld) {
+			must(w.t, os.MkdirAll(filepath.Join(w.p.Locks("p"), "b.lock"), 0o700))
+			w.s.lookAtLock("b")
+		}, holdRunUnread, 0},
+		"a run beside a lock that cannot be looked at": {func(w *nightWorld) {
+			must(w.t, os.MkdirAll(filepath.Join(w.p.Locks("p"), "b.lock"), 0o700))
+			w.s.lookAtLock("b")
+			w.t.Cleanup(goingChild(w.t, w.s, "ex-0000001", "c"))
+		}, holdRun, 0},
+		"a project's pause that cannot be looked for": {func(w *nightWorld) {
+			w.s.svc.Store.Dir = filepath.Join(w.record, "file")
+			w.put("file", "")
+		}, holdProjectUnread, 0},
+		"nights that do not read": {plant(ofP(config.Paths.FailToPassNights), "{"), holdNights, 0},
 		"a failure not told": {func(w *nightWorld) {
 			w.keepNights("2026-10-08", failedGroup("api", "2026-10-08", w.merged("one").ID))
 		}, holdUntold, 0},
@@ -230,7 +243,7 @@ func nightHolds() map[string]nightHold {
 		"the lock held": {func(w *nightWorld) { holdCheckLock(w.t, w.p, "") }, holdLocked, 0},
 		"a lock that cannot be looked at": {func(w *nightWorld) {
 			must(w.t, os.Mkdir(w.p.FailToPassLock(), 0o700))
-		}, holdLocked, 0},
+		}, holdLockUnread, 0},
 		"a charter that does not open": {func(w *nightWorld) {
 			w.opens = func() (*charter.Charter, error) { return nil, errors.New("no network") }
 		}, holdCharter, 1},

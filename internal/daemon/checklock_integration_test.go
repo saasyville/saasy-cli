@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
@@ -37,12 +39,13 @@ func TestARunThatIsDueStartsWhereNothingOfTheCheckIsOnTheMachine(t *testing.T) {
 	}
 }
 
-// The command itself says what runs wait for, in its text and in its JSON,
-// where a daemon of this machine holds the lease. Not parallel: it sets the
-// config root.
-func TestServeStatusItselfSaysTheCheckRunsWaitFor(t *testing.T) {
+// leasedHere is a machine whose project p has its lease held by this process,
+// and what `saasy serve status` prints there. Not for a parallel test: it sets
+// the config root.
+func leasedHere(t *testing.T) (p config.Paths, status func(asJSON bool) string) {
+	t.Helper()
 	remote := recordsRemote(t)
-	p := machineRoot(t, remote)
+	p = machineRoot(t, remote)
 	cfg, err := config.Read(p)
 	if err != nil {
 		t.Fatal(err)
@@ -56,9 +59,7 @@ func TestServeStatusItselfSaysTheCheckRunsWaitFor(t *testing.T) {
 	if err := (&Lease{Store: store, Machine: config.Machine(), PID: os.Getpid(), Version: "t", Now: time.Now}).Take(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
-	h := checkHolder(os.Getpid(), time.Now())
-	release := holdCheckLock(t, p, holderLine(t, h))
-	status := func(asJSON bool) string {
+	return p, func(asJSON bool) string {
 		t.Helper()
 		var stdout bytes.Buffer
 		cmd := newStatusCmd(&cli.Output{Stdout: &stdout, Stderr: io.Discard, JSON: asJSON})
@@ -69,6 +70,45 @@ func TestServeStatusItselfSaysTheCheckRunsWaitFor(t *testing.T) {
 		}
 		return stdout.String()
 	}
+}
+
+// The command itself prints the machine's pause for after hours, a request that
+// stands, and the daemon's own piece, and holds each in its JSON, the request
+// with the start of its night.
+func TestServeStatusItselfSaysThePauseTheRequestAndTheDaemonsPiece(t *testing.T) {
+	p, status := leasedHere(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	r := run.AfterHoursRequest{By: "a-person", At: now, Night: now.Add(time.Hour), Until: now.Add(5 * time.Hour)}
+	piece := AfterHoursPiece{Night: "2026-10-08", Process: os.Getpid(), Since: now}
+	for _, err := range []error{
+		run.SetAfterHoursPause(p, run.Pause{By: "mayor", Reason: "building here", At: now}), run.SetAfterHoursRequest(p, "p", r),
+		writeHolds(p.Holds("p"), HoldsWritten{At: now, PID: os.Getpid(), AfterHours: &AfterHoursWritten{Piece: &piece}}),
+	} {
+		must(t, err)
+	}
+	text := status(false)
+	for _, facts := range [][]string{{"paused", "by mayor", "building here"}, {"asked for", "by a-person", r.Until.Format(time.RFC3339)}, {"being set up", piece.Night, fmt.Sprintf("process %d", piece.Process)}} {
+		if countLines(text, facts...) != 1 {
+			t.Errorf("serve status does not say %q on one line:\n%s", facts, text)
+		}
+	}
+	var said struct {
+		Pause   *run.Pause             `json:"after_hours_pause"`
+		Request *run.AfterHoursRequest `json:"after_hours_request"`
+		Piece   *AfterHoursOwnPiece    `json:"after_hours_piece"`
+	}
+	raw := status(true)
+	if err := json.Unmarshal([]byte(raw), &said); err != nil || said.Pause == nil || said.Pause.Reason != "building here" || said.Request == nil || !said.Request.Night.Equal(r.Night) || said.Piece == nil || *said.Piece != (AfterHoursOwnPiece{piece, StageSettingUp}) {
+		t.Errorf("serve status --json: %v\n%s", err, raw)
+	}
+}
+
+// The command itself says what runs wait for, in its text and in its JSON,
+// where a daemon of this machine holds the lease.
+func TestServeStatusItselfSaysTheCheckRunsWaitFor(t *testing.T) {
+	p, status := leasedHere(t)
+	h := checkHolder(os.Getpid(), time.Now())
+	release := holdCheckLock(t, p, holderLine(t, h))
 	if countLines(status(false), h.Project, h.Ticket, p.FailToPassLock()) != 1 {
 		t.Errorf("serve status beside a check:\n%s", status(false))
 	}

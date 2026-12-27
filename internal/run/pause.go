@@ -30,12 +30,26 @@ type Pause struct {
 	Until time.Time `json:"until,omitzero"`
 }
 
-// String is the pause as a refusal names it.
-func (p Pause) String() string {
-	s := fmt.Sprintf("paused by %s on %s", p.By, p.At.Local().Format(minuteLayout))
+// minuteLayout is a moment as a Builder's pause says it, by this shell's clock.
+const minuteLayout = "2006-01-02 15:04"
+
+// String is a Builder's pause as a refusal names it.
+func (p Pause) String() string { return p.said(p.At.Local().Format(minuteLayout)) }
+
+// byTheMachine is the machine's pause for after hours as a refusal names it,
+// its times by the machine's clock, which its end is of.
+func (p Pause) byTheMachine() string {
+	// Beside an error is the process's own zone, and the command warned of that.
+	zone, _ := machineZone()
+	at := p.At.In(zone).Format(config.ClockLayout)
 	if !p.Until.IsZero() {
-		s += " until " + p.Until.Local().Format(minuteLayout)
+		at += " until " + p.Until.In(zone).Format(config.ClockLayout)
 	}
+	return p.said(at)
+}
+
+func (p Pause) said(at string) string {
+	s := fmt.Sprintf("paused by %s on %s", p.By, at)
 	if p.Reason != "" {
 		s += ": " + p.Reason
 	}
@@ -76,7 +90,7 @@ func SetAfterHoursPause(p config.Paths, pause Pause) error {
 	case rerr != nil || was == nil:
 		return fmt.Errorf("after hours is already paused (%s is there); `saasy after-hours unpause` lifts it", path)
 	case was.Until.IsZero():
-		return fmt.Errorf("after hours is already %s; `saasy after-hours unpause` lifts it", was)
+		return fmt.Errorf("after hours is already %s; `saasy after-hours unpause` lifts it", was.byTheMachine())
 	}
 	return replaceFlag(path, pause)
 }

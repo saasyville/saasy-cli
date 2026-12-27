@@ -40,11 +40,12 @@ const (
 // (lockBeforeClaim, lockHandRun, lockUnknown), as the last look found it:
 // the Builder is busy until it frees. why says what was not confirmed, for
 // an unknown; shadow is set where this machine's record says the run is a
-// shadow's, which holds back no real run of its repository.
+// shadow's, which holds back no real run of its repository; unread is a lock
+// that is taken for held because it could not be probed.
 type heldLock struct {
 	kind, runID, why string
 	pid              int
-	shadow           bool
+	shadow, unread   bool
 }
 
 // reconcile is the pass at start, after the lease is taken and before the
@@ -125,7 +126,7 @@ func (s *server) lookAtLock(builder string) {
 	held, line, err := run.ProbeLock(s.o.Paths.BuilderLock(s.o.Project, builder))
 	switch {
 	case err != nil:
-		s.keepLock(builder, heldLock{kind: lockUnknown, why: err.Error()})
+		s.keepLock(builder, heldLock{kind: lockUnknown, why: err.Error(), unread: !held})
 		return
 	case !held:
 		if was, ok := s.locks[builder]; ok {

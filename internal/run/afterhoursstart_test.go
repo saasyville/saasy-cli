@@ -15,7 +15,7 @@ import (
 )
 
 // startsAt gives this process a config root with the projects named, and the
-// after-hours commands a clock that stands at now.
+// after-hours commands a clock that stands at now, in now's own zone.
 func startsAt(t *testing.T, now time.Time, projects ...string) config.Paths {
 	t.Helper()
 	p := config.Paths{Root: testutil.TempHome(t)}
@@ -26,9 +26,10 @@ func startsAt(t *testing.T, now time.Time, projects ...string) config.Paths {
 	if err := config.Save(p, cfg); err != nil {
 		t.Fatal(err)
 	}
-	was := afterHoursNow
-	t.Cleanup(func() { afterHoursNow = was })
+	wasNow, wasZone := afterHoursNow, machineZone
+	t.Cleanup(func() { afterHoursNow, machineZone = wasNow, wasZone })
 	afterHoursNow = func() time.Time { return now }
+	machineZone = func() (*time.Location, error) { return now.Location(), nil }
 	return p
 }
 

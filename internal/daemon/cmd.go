@@ -25,15 +25,17 @@ import (
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/servelock"
-	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
-// RegisterCommands adds `serve` and `serve status` to the root. version is
-// saasy's own, written into the lease.
+// RegisterCommands adds `serve` and `serve status` to the root, and
+// `after-hours status` to the root's group of the after-hours commands, which
+// shows the same alone (addAfterHoursStatus). version is saasy's own, written
+// into the lease.
 func RegisterCommands(root *cobra.Command, out *cli.Output, version string) {
 	serve := newServeCmd(out, version)
 	serve.AddCommand(newStatusCmd(out))
 	root.AddCommand(serve)
+	addAfterHoursStatus(root, out)
 }
 
 func newServeCmd(out *cli.Output, version string) *cobra.Command {
@@ -585,12 +587,17 @@ of which project, what the check is doing, on which ticket, since when, and
 until when at the latest, and that this is past where it is, or that the
 check's lock names nobody and how to find what holds it, with the lock's
 path; and one warning where that lock cannot be looked at, as from a
-session. While after-hours work is paused on this machine (saasy after-hours
-pause), it says who paused it, when, and why, and until when where the pause
-has an end. While a person's request to begin the project's after-hours work
-now stands on this machine (saasy after-hours start), it says who asked, when,
-and until when it stands. Then the holds this
-machine's daemon of the project wrote: each in force, with its server,
+session. The runs of the project wait for a piece of its own after-hours work
+from its start, before it holds that lock: it says that piece's night, its
+process, and since when, and that it is still being set up, or, where the lock
+does not tell, that this is not known. While after-hours work is paused on
+this machine (saasy after-hours pause), it says who paused it, when, and why,
+and until when where the pause has an end. While a person's request to begin
+the project's after-hours work now stands on this machine (saasy after-hours
+start), it says who asked, when, and until when it stands. saasy after-hours
+status says the rest of that work: what the last night did, which tickets
+still wait, and what holds the next piece back. Then it says the holds that
+this machine's daemon of the project wrote: each in force, with its server,
 account, kind, and until when, a refused login naming the sign-in that
 lifts it, and a ChatGPT plan's limit with OpenAI's message, its next test
 request, and when the tries end, while that daemon holds the lease; otherwise
@@ -651,6 +658,7 @@ Architect's requests for changes with no person's look at them.`,
 			return out.Emit(full, func(w io.Writer) {
 				printStatus(w, out.Color, st, now)
 				printCheckWait(w, out.Color, full.Check, now)
+				printOwnPiece(w, out.Color, full)
 				printAfterHoursPause(w, out.Color, full.AfterHoursPause)
 				printAfterHoursRequest(w, out.Color, full.AfterHoursRequest)
 				printHolds(w, out.Color, full)
@@ -673,11 +681,7 @@ Architect's requests for changes with no person's look at them.`,
 // readStatus opens the project's records as a held repository and reads the
 // lease, as last fetched where origin cannot be fetched from.
 func readStatus(ctx context.Context, p config.Paths, name string, proj config.Project) (LeaseStatus, error) {
-	actor, machine := config.Actor(), config.Machine()
-	repo := &vcs.Repo{
-		Dir: p.Records(name), Name: actor, Email: actor + "@" + machine, Timeout: leaseSyncTimeout,
-		Held: true, Origin: proj.RecordsRemote,
-	}
+	repo := recordsRepo(p, name, proj)
 	if err := repo.Guard(ctx); err != nil {
 		return LeaseStatus{}, fmt.Errorf("the records of project %s: %w", name, err)
 	}
@@ -707,6 +711,10 @@ type ServeStatus struct {
 	// for, or that could not be looked at; nil where neither is so, or where the
 	// lease is no daemon's of this machine (checkWaitOf).
 	Check *CheckWait `json:"fail_to_pass_wait,omitempty"`
+	// AfterHoursPiece is the piece of after-hours work of the daemon whose holds
+	// are in force, from its start to its end: runs wait for it from before it
+	// holds that lock. Nil at any other time.
+	AfterHoursPiece *AfterHoursOwnPiece `json:"after_hours_piece,omitempty"`
 	// AfterHoursPause is the machine's pause for after hours, nil where none
 	// stands.
 	AfterHoursPause *AfterHoursPause `json:"after_hours_pause,omitempty"`
@@ -810,12 +818,41 @@ func serveStatus(st LeaseStatus, p config.Paths, project, machine string, now ti
 		return full
 	}
 	full.HoldsWrittenAt, full.PassedOver, full.Problems = written.At, written.PassedOver, written.Problems
-	if h := st.Holder; st.Held && !st.Expired && h != nil && h.Machine == machine && h.PID == written.PID {
+	if st.heldBy(machine, written.PID) {
 		full.Holds, full.HoldsInForce = written.InForce(now), true
+		if p := written.AfterHours.goes(); p != nil {
+			// With no wait for the check, its lock is free.
+			var holder *run.FailToPassHolder
+			if full.Check != nil {
+				holder = full.Check.Holder
+			}
+			full.AfterHoursPiece = &AfterHoursOwnPiece{*p, stageOf(full.Check == nil || holder != nil, holder, p.Process)}
+		}
 		return full
 	}
 	full.Holds = written.Holds
 	return full
+}
+
+// AfterHoursOwnPiece is a daemon's own piece of after-hours work, with how far
+// it has come.
+type AfterHoursOwnPiece struct {
+	AfterHoursPiece
+	Stage AfterHoursStage `json:"stage"`
+}
+
+// printOwnPiece is the daemon's own piece of after-hours work for a person,
+// where the check's lock does not name it already.
+func printOwnPiece(w io.Writer, c cli.Palette, st ServeStatus) {
+	p := st.AfterHoursPiece
+	if p == nil || p.Stage == StageAtWork {
+		return
+	}
+	stage := "which is being set up"
+	if p.Stage == StageNotKnown {
+		stage = "and whether it is still being set up is not known"
+	}
+	fmt.Fprintf(w, "%s the project's runs wait for its own piece of after-hours work of the night of %s, %s: process %d, since %s\n", c.Yellow("waiting"), cli.WrittenOut(p.Night), stage, p.Process, p.Since.UTC().Format(time.RFC3339))
 }
 
 // printHolds is the holds for a person: each in force with its server, its

@@ -146,7 +146,7 @@ func failedGroup(repository, night, id string) run.FailToPassGroupNight {
 
 func (w *toldWorld) keepNights(night string, groups ...run.FailToPassGroupNight) {
 	w.t.Helper()
-	w.keep(w.p.FailToPassNights("p"), &run.FailToPassNights{Version: 1, Night: night, Groups: groups})
+	w.keep(w.p.FailToPassNights("p"), &run.FailToPassNights{Version: 1, Night: night, BeganAt: w.s.now().UTC(), Groups: groups})
 }
 
 func (w *toldWorld) untoldGroups() []run.FailToPassGroupNight {

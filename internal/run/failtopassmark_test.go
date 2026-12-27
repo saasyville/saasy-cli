@@ -686,7 +686,7 @@ func TestAPieceOfWorkIsBegunOnlyOnceItIsKept(t *testing.T) {
 	m := working(t)
 	m.merge(1, 10, nil)
 	dir := m.f.Paths.FailToPass("proj")
-	if _, err := m.f.BeginNight(aNight(1)); err != nil {
+	if _, err := m.f.BeginNight(aNight(1), aNight(1)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -719,7 +719,7 @@ func TestAPieceOfWorkThatGoesOnIsReadStrictly(t *testing.T) {
 	check := func(change func(w *FailToPassMark)) error {
 		w := &FailToPassMark{Work: WorkCheck, Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), BeganAt: aNight(1)}
 		change(w)
-		return (&FailToPassNights{Version: failToPassVersion, Night: "2026-12-01", Working: w}).check()
+		return (&FailToPassNights{Version: failToPassVersion, Night: "2026-12-01", BeganAt: aNight(1), Working: w}).check()
 	}
 	for name, c := range map[string]struct {
 		change func(w *FailToPassMark)
@@ -740,7 +740,7 @@ func TestAPieceOfWorkThatGoesOnIsReadStrictly(t *testing.T) {
 			t.Errorf("%s: %v, want it taken: %v", name, err, c.taken)
 		}
 	}
-	cut := &FailToPassNights{Version: failToPassVersion, Night: "2026-12-01", Groups: []FailToPassGroupNight{{FailToPassShare: share, Test: MachineTestNone,
+	cut := &FailToPassNights{Version: failToPassVersion, Night: "2026-12-01", BeganAt: aNight(1), Groups: []FailToPassGroupNight{{FailToPassShare: share, Test: MachineTestNone,
 		Pending: []FailToPassFailure{{Night: "2026-12-01", Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Cut: true}}}}}
 	if err := cut.check(); err != nil {
 		t.Errorf("a machine test cut short is refused: %v", err)

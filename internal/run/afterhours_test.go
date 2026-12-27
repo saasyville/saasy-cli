@@ -3,7 +3,9 @@ package run
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/testutil"
+	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
 // afterHours runs one `saasy after-hours` command, which needs no project and
@@ -160,6 +163,52 @@ func TestAPauseForTonightEndsWithTheNightAndIsNoneFromThenOn(t *testing.T) {
 	}
 }
 
+// The commands take the hours by the machine's own zone, and print each time
+// with its offset from UTC: the pause's end, a refusal's pause, and a paused
+// project's. While the zone cannot be read the process's own stands in, which
+// each command that goes by it warns of.
+func TestTheAfterHoursCommandsGoByTheMachinesZoneAndSayTheirOffset(t *testing.T) {
+	now := time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)
+	for name, row := range map[string]struct {
+		zone  *time.Location
+		fault error
+		until string
+	}{
+		"the machine's":        {time.FixedZone("EAST", 9*60*60), nil, "2026-12-02 06:00 +09:00"},
+		"one that is not read": {time.FixedZone("OWN", -3*60*60), errors.New("a broken zone"), "2026-12-02 06:00 -03:00"},
+	} {
+		p := startsAt(t, now, "p")
+		machineZone = func() (*time.Location, error) { return row.zone, row.fault }
+		text, err := afterHours(t, "pause", "--tonight")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, refused := afterHours(t, "start")
+		if refused == nil {
+			t.Fatalf("%s: started beside the pause", name)
+		}
+		at := "on " + now.In(row.zone).Format("2006-01-02 15:04 -07:00")
+		testutil.SaysEach(t, name+", the pause", text, "until "+row.until)
+		testutil.SaysEach(t, name+", the refused start", refused.Error(), at, "until "+row.until)
+		if warned := strings.Count(text, "warning:"); warned != 0 && row.fault == nil || row.fault != nil && (warned != 1 || !strings.Contains(text, "a broken zone")) {
+			t.Errorf("%s: the pause warned %d times: %s", name, warned, text)
+		}
+		if _, err := ClearAfterHoursPause(p); err != nil {
+			t.Fatal(err)
+		}
+		daemonServes(t, p, "p")
+		if err := errors.Join(os.MkdirAll(p.Records("p"), 0o755), os.WriteFile(filepath.Join(p.Records("p"), ticket.PauseFile), []byte("{"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if text, _ := afterHours(t, "start"); !strings.Contains(text, row.until[len(row.until)-6:]+": ") || !strings.Contains(text, "paused by unknown@unknown on ") {
+			t.Errorf("%s: a paused project is said as %q", name, text)
+		}
+		if said := (ProjectStarted{Outcome: StartAsked}).said(now.In(row.zone)); !strings.Contains(said, now.In(row.zone).Format("2006-01-02 15:04 -07:00")) {
+			t.Errorf("%s: a project that was asked is said as %q", name, said)
+		}
+	}
+}
+
 // A pause with no end stays, whichever pause comes after it, and is named. One
 // with an end, or that is over, gives way to the next. A flag that cannot be
 // read is a pause with no end.
@@ -291,7 +340,6 @@ func TestTheAfterHoursHelpTellsItsPauseFromTheProjects(t *testing.T) {
 		help := strings.Join(strings.Fields(command.Long), " ")
 		testutil.SaysEach(t, "the help of after-hours "+command.Name(), help, "holds back no ordinary run", "saasy pause does that", "a project paused with it starts no after-hours work either")
 	}
-	if group := newAfterHoursCmd(&cli.Output{}); group.Runnable() {
-		t.Error("saasy after-hours alone does more than print its help")
-	}
+	group := strings.Join(strings.Fields(newAfterHoursCmd(&cli.Output{}).Long), " ")
+	testutil.SaysEach(t, "the help of after-hours", group, "pause holds", "unpause lifts", "what the last night did", "what waits")
 }

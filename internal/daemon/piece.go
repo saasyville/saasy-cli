@@ -20,6 +20,8 @@ import (
 // piece is one such process.
 type piece struct {
 	pid int
+	// night is the night it is of, by the date the night starts on.
+	night string
 	// merges is how many merges the records named before it began, started when
 	// it did, and request the person's request that stood then, or nil.
 	merges  int

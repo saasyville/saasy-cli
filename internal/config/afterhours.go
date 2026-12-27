@@ -93,9 +93,13 @@ func (c *Config) Hours() Hours {
 }
 
 // String is the hours as a person reads them.
-func (h Hours) String() string {
-	return fmt.Sprintf("%02d:%02d to %02d:%02d", h.start/60, h.start%60, h.end/60, h.end%60)
-}
+func (h Hours) String() string { return h.Start() + " to " + h.End() }
+
+// Start and End are the hours' two times of day, as the config writes them.
+func (h Hours) Start() string { return clockOf(h.start) }
+func (h Hours) End() string   { return clockOf(h.end) }
+
+func clockOf(minute int) string { return fmt.Sprintf("%02d:%02d", minute/60, minute%60) }
 
 // minutesTo is how long it is on the clock from the minute of the day to the
 // end of the hours, a day at most.
@@ -147,6 +151,28 @@ func (h Hours) OnOrNext(now time.Time) WholeNight {
 			return night
 		}
 	}
+}
+
+// LastPassed is the night whose hours ended last at now, by the clock of now's
+// own location, as OnOrNext goes by it: one that is on has not ended. Hours
+// never read have none.
+func (h Hours) LastPassed(now time.Time) WholeNight {
+	if h.start == h.end {
+		return WholeNight{}
+	}
+	for day := now.Day(); ; day-- {
+		if night := h.nightOf(noonOf(now, day)); !night.End.After(now) {
+			return night
+		}
+	}
+}
+
+// Date names a night by the date it starts on, "" for none.
+func (n WholeNight) Date() string {
+	if n.Start.IsZero() {
+		return ""
+	}
+	return n.Start.Format(time.DateOnly)
 }
 
 // minuteOn is the minute of the day on t's clock.

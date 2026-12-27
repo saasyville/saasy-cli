@@ -101,7 +101,7 @@ const WakeSignal = syscall.SIGUSR1
 // unless the lock is still held: a shared lock that can be taken says the
 // file's number is nobody's now.
 func Wake(p config.Paths, project string) bool {
-	f := heldLock(p, project)
+	f, _ := heldLock(p, project)
 	if f == nil {
 		return false
 	}
@@ -121,25 +121,39 @@ func Wake(p config.Paths, project string) bool {
 // serve lock, and wakes nothing. Where the lock cannot be looked at, it says
 // that none does, as Wake wakes none.
 func Serving(p config.Paths, project string) bool {
-	f := heldLock(p, project)
+	serving, _ := Look(p, project)
+	return serving
+}
+
+// Look is Serving for a reader that says why the lock could not be looked at.
+func Look(p config.Paths, project string) (serving bool, err error) {
+	f, err := heldLock(p, project)
 	if f == nil {
-		return false
+		return false, err
 	}
 	f.Close()
-	return true
+	return true, nil
 }
 
 // heldLock is the project's serve lock, open to read, where another holds it,
-// and nil where nobody does or it cannot be looked at.
-func heldLock(p config.Paths, project string) *os.File {
-	f, err := os.OpenFile(p.ServeLock(project), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+// and nil where nobody does. The error is a lock that cannot be looked at.
+func heldLock(p config.Paths, project string) (*os.File, error) {
+	path := p.ServeLock(project)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("the serve lock: %w", err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
-		// Taken, so nobody held it, and closing it lets go of it.
-		f.Close()
-		return nil
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return f, nil
 	}
-	return f
+	// Taken, so nobody held it, and closing it lets go of it.
+	f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("the serve lock %s: %w", path, err)
+	}
+	return nil, nil
 }

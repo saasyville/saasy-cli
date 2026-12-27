@@ -12,15 +12,21 @@ import (
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
-// newAfterHoursCmd is the group of the commands on the work saasy does after
-// hours.
+// AfterHoursGroup is the name of the group of the commands on the work saasy
+// does after hours.
+const AfterHoursGroup = "after-hours"
+
+// newAfterHoursCmd is that group. Its status, which it shows alone too, is added
+// where what the daemon wrote can be read.
 func newAfterHoursCmd(out *cli.Output) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "after-hours",
-		Short: "Start or hold the work saasy does after hours on this machine",
+		Use:   AfterHoursGroup,
+		Short: "Show, start, or hold the work saasy does after hours on this machine",
 		Long: `The daemon does the work a project's charter lists for after hours, in the
 hours that this machine's config gives. start has it begin the night's work
-now, pause holds that work back on this machine, and unpause lifts the pause.`,
+now, pause holds that work back on this machine, and unpause lifts the pause.
+status says what the last night did, what waits, and what holds the next work
+back. Alone, saasy after-hours shows what status shows.`,
 	}
 	cmd.AddCommand(newAfterHoursStartCmd(out), newAfterHoursPauseCmd(out), newAfterHoursUnpauseCmd(out),
 		NewFailToPassCmd(out, func(pinned config.Pin) BaseRunner { return pinnedGate(pinned) }))
@@ -59,7 +65,7 @@ the work now (saasy after-hours start) is over once a pause is set.
 			if err != nil {
 				return err
 			}
-			now, command, until := afterHoursNow(), "after-hours pause", ""
+			now, command, until := machineNow(out), "after-hours pause", ""
 			pause := Pause{Reason: reason, By: ticket.Actor(), At: now.UTC()}
 			if tonight {
 				cfg, err := config.Read(p)
@@ -67,7 +73,7 @@ the work now (saasy after-hours start) is over once a pause is set.
 					return fmt.Errorf("when the night ends is in this machine's config, which could not be read. `saasy after-hours pause` without --tonight does not need it: %w", err)
 				}
 				pause.Until = cfg.Hours().OnOrNext(now).End
-				command, until = command+" --tonight", " until "+pause.Until.Format(minuteLayout)
+				command, until = command+" --tonight", " until "+pause.Until.Format(config.ClockLayout)
 			}
 			if err := SetAfterHoursPause(p, pause); err != nil {
 				return flagsClosed(err, "the pause flag for after hours could not be written", command, filepath.Dir(p.AfterHoursPause()))

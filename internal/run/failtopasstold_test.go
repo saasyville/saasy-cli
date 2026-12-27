@@ -300,7 +300,7 @@ func TestAGroupsFailedMachineTestsAreToldOnceUntilOnePasses(t *testing.T) {
 	}
 	restarted := &FailToPass{Paths: m.f.Paths, Charter: m.f.Charter}
 	for _, day := range []int{1, 2} {
-		n, err := restarted.BeginNight(aNight(day))
+		n, err := restarted.BeginNight(aNight(day), aNight(day))
 		if err != nil || len(n.UntoldGroups()) != 1 {
 			t.Fatalf("night %d after restart: %+v, %v", day, n, err)
 		}

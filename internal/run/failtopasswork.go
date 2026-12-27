@@ -170,7 +170,9 @@ func (f *FailToPass) Work(ctx context.Context, start time.Time) FailToPassWorked
 	case ctx.Err() != nil:
 		return FailToPassWorked{Did: DidStop}
 	}
-	n, err := f.BeginNight(start)
+	// From the call's own start, so that a verdict it settled above counts among
+	// this night's.
+	n, err := f.BeginNight(start, lock.says.Since)
 	if err != nil {
 		return f.hindered(HinderedFiles, err)
 	}

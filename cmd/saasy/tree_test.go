@@ -69,10 +69,10 @@ func TestTheCommandTreeIsExactlyTheCommandsWrittenHere(t *testing.T) {
 		"pin", "pin set",
 		"login claude", "login chatgpt",
 		"credentials list", "credentials encrypt", "credentials decrypt",
-		"serve", "serve status", "pause", "unpause", "paused", "after-hours start", "after-hours pause", "after-hours unpause",
+		"serve", "serve status", "pause", "unpause", "paused", "after-hours", "after-hours status", "after-hours start", "after-hours pause", "after-hours unpause",
 		"run", "review", "publish", "scan", "bridge", "tally",
 		// The groups that only hold commands.
-		"project", "ticket", "spec", "records", "studio", "charter", "templates", "login", "credentials", "after-hours",
+		"project", "ticket", "spec", "records", "studio", "charter", "templates", "login", "credentials",
 		// cobra's own.
 		"help", "completion", "completion bash", "completion fish", "completion powershell", "completion zsh",
 	} {
@@ -81,7 +81,7 @@ func TestTheCommandTreeIsExactlyTheCommandsWrittenHere(t *testing.T) {
 	for _, path := range []string{"hook", "hook size-budget", "hook guard", "hook loaded", "gate-exec", "confine-check", "start-in", "mcp-bridge", "after-hours fail-to-pass", "__complete"} {
 		want[path] = true
 	}
-	for _, group := range []string{"project", "ticket", "spec", "records", "studio", "charter", "templates", "hook", "login", "credentials", "after-hours"} {
+	for _, group := range []string{"project", "ticket", "spec", "records", "studio", "charter", "templates", "hook", "login", "credentials"} {
 		if c, _, err := root.Find(strings.Fields(group)); err != nil || c.Name() != group || c.Runnable() {
 			t.Errorf("the group %s: %v, runnable %v; want a group that only holds its commands", group, err, c.Runnable())
 		}

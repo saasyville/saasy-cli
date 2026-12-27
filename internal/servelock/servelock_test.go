@@ -79,6 +79,32 @@ func TestALookSaysADaemonServesOnlyWhileTheLockIsHeld(t *testing.T) {
 	}
 }
 
+// A lock that cannot be looked at is an error that names it, and never no
+// daemon; to a reader that asks for no reason it is none.
+func TestALookThatFailsSaysWhyAndNotThatNoDaemonServes(t *testing.T) {
+	p := config.Paths{Root: t.TempDir()}
+	if serving, err := Look(p, "p"); serving || err != nil {
+		t.Errorf("with no lock file: %v, %v", serving, err)
+	}
+	release, err := Acquire(p, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serving, err := Look(p, "p"); !serving || err != nil {
+		t.Errorf("with the lock held: %v, %v", serving, err)
+	}
+	release()
+	if serving, err := Look(p, "p"); serving || err != nil {
+		t.Errorf("with the lock free: %v, %v", serving, err)
+	}
+	if err := errors.Join(os.Remove(p.ServeLock("p")), os.Symlink(filepath.Join(p.Root, "elsewhere"), p.ServeLock("p"))); err != nil {
+		t.Fatal(err)
+	}
+	if serving, err := Look(p, "p"); serving || err == nil || !strings.Contains(err.Error(), p.ServeLock("p")) || Serving(p, "p") {
+		t.Errorf("with a link in its place: %v, %v", serving, err)
+	}
+}
+
 // A link planted at the serve lock's path is refused, never followed: what it
 // points at is neither written nor made.
 func TestALinkAtTheServeLocksPathIsRefused(t *testing.T) {

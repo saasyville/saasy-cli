@@ -387,21 +387,34 @@ func (redact FailToPassRedact) spans(list []string) string {
 
 // said is a verdict in a sentence or two.
 func (v *FailToPassVerdict) said() string {
+	name := string(v.Verdict)
+	if v.Verdict == FailToPassFinding {
+		name = "a finding"
+	}
+	if cause := v.decidedBy(); cause != "" {
+		return name + ". " + cause
+	}
+	return name
+}
+
+// decidedBy is what decided a verdict, in a sentence or two of its own, "" for
+// a verdict that is none of them.
+func (v *FailToPassVerdict) decidedBy() string {
 	const base = "on the code from before the change, with the ticket's test files laid over it"
 	switch v.Verdict {
 	case FailToPassMet:
-		return "met. At least one test command failed " + base + ", as tests of the change should. A build that fails there counts too."
+		return "At least one test command failed " + base + ", as tests of the change should. A build that fails there counts too."
 	case FailToPassFinding:
-		return "a finding. Every test command passed " + base + ", so nothing shows that the tests need the change."
+		return "Every test command passed " + base + ", so nothing shows that the tests need the change."
 	case FailToPassSkipped:
-		return "skipped. There was nothing to judge: " + string(v.Skip) + "."
+		return "There was nothing to judge: " + string(v.Skip) + "."
 	case FailToPassNotJudged:
 		if v.Cannot == "" {
-			return "not judged. No test command failed " + base + ", and not every one ran to its end."
+			return "No test command failed " + base + ", and not every one ran to its end."
 		}
-		return "not judged. " + v.Cannot.said()
+		return v.Cannot.said()
 	}
-	return string(v.Verdict)
+	return ""
 }
 
 // heading is a verdict that brings a note, in a few words for the note's

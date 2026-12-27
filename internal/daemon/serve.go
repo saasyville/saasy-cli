@@ -219,7 +219,7 @@ func Serve(ctx context.Context, o Options) error {
 		o.serverSet(s)
 	}
 	// No hold stands at a start: what a daemon before this one wrote of its
-	// holds for serve status is written over.
+	// holds and of its after-hours work is written over.
 	s.holds.changed = true
 	s.sayHolds()
 	// The runs a daemon before this one left going here, found before the
@@ -532,8 +532,10 @@ type server struct {
 	// after is the daemon's memory of the project's after-hours work
 	// (afterhours.go), and winding is set as the daemon ends, which stops a
 	// piece of it. The tick's goroutine's alone.
-	after   afterHours
-	winding bool
+	// charterAsHeld, where a test sets it, reads the charter for charterHere.
+	after         afterHours
+	winding       bool
+	charterAsHeld func(context.Context) (*charter.Charter, error)
 	// deadSaid is what was said of each ticket a dead run left (dead.go),
 	// once until it changes, by key (child.key), so that a dead shadow's and
 	// its real run's never replace each other; rule 3 and a child's end both
@@ -635,9 +637,9 @@ func (s *server) now() time.Time {
 // where due and the plans' limits tried where their time has come, each on a
 // goroutine of its own (signin.go), the lease, then the dispatcher's steps
 // while the lease lets the daemon dispatch, the tickets passed over told why
-// among them, and the Builders passed over and the project's problems written
-// beside the holds for serve status (waits.go). A lease found lost at the
-// tick's start writes nothing. An error ends the daemon's loop:
+// among them, and the Builders passed over, the project's problems, and what is
+// known of the after-hours work written beside the holds (sayView). A lease
+// found lost at the tick's start writes nothing. An error ends the daemon's loop:
 // the lease lost. A tick after that looks at the locks, holds the children to
 // their bounds and the check to its time, renews and tries, and does nothing
 // else (wind).
@@ -681,8 +683,9 @@ func (s *server) tick(ctx context.Context) error {
 		return nil
 	}
 	s.dispatch(ctx)
-	// The Builders passed over and the project's problems, beside the holds
-	// for serve status.
+	// The Builders passed over, the project's problems, and what is known of the
+	// after-hours work, a piece that this tick started among it, beside the holds
+	// for serve status and after-hours status.
 	s.sayView()
 	return nil
 }

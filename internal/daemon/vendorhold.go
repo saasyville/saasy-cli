@@ -42,10 +42,11 @@ import (
 // judged from its own record, drawn from its stream; a Codex run from its
 // broker's record, never from Codex's own lines; a run whose broker was gone
 // is saasy's own failure, held by no server. The holds are the daemon's memory
-// only, so a restart tries at once; it writes those in force for
-// `saasy serve status`, with the Builders its pick passes over and the
-// problems of the whole project beside them (waits.go), empty at its start
-// and at a clean stop, and never reads them back. The pick asks an account's
+// only, so a restart tries at once; it writes those in force for the two
+// commands that say them (HoldsWritten), with the Builders its pick passes
+// over, the problems of the whole project (waits.go), and what it knows of its
+// after-hours work (afterhourswritten.go) beside them, empty at its start and
+// at a clean stop, and never reads them back. The pick asks an account's
 // holds before and after a Builder's readiness, so that a held account is
 // said by its hold, its token never renewed by the pick meanwhile. The
 // pull, the take from the Architect's clone, the lease, the project's pause,
@@ -121,10 +122,11 @@ type holds struct {
 	changed   bool
 	ownedSaid map[string]bool
 	// view is what the tick last judged beside the holds, the Builders it
-	// passes over and the project's problems (setView), written with them.
+	// passes over, the project's problems, and what it knows of the
+	// after-hours work (setView), written with them.
 	view statusView
-	// written is held while the holds in force are written for serve
-	// status, which a child's end and the tick both do (sayHolds).
+	// written is held while the holds in force are written, which a
+	// child's end and the tick both do (sayHolds).
 	written sync.Mutex
 }
 
@@ -751,8 +753,8 @@ func (s *server) weigh(rec *ticket.RunRecord) {
 	}
 }
 
-// sayHolds writes the holds in force, where they changed, for `saasy serve
-// status` (config.Paths.Holds): a write that fails is said, and costs
+// sayHolds writes the holds in force and the view beside them, where one
+// changed (config.Paths.Holds): a write that fails is said, and costs
 // nothing else.
 func (s *server) sayHolds() {
 	s.holds.written.Lock()
@@ -764,35 +766,39 @@ func (s *server) sayHolds() {
 }
 
 // sayNoHolds writes, at a clean stop, that no hold stands, no Builder is
-// passed over, and no problem of the project stands: they are the daemon's
-// memory only, and a daemon started again holds nothing.
+// passed over, no problem of the project stands, and nothing of its after-hours
+// work: they are the daemon's memory only, and a daemon started again holds
+// nothing.
 func (s *server) sayNoHolds() {
 	s.holds.written.Lock()
 	defer s.holds.written.Unlock()
 	s.writeHolds(nil, statusView{})
 }
 
-// writeHolds writes list and view for serve status, with the time and the
+// writeHolds writes list and view (HoldsWritten), with the time and the
 // daemon's process; the caller holds written.
 func (s *server) writeHolds(list []Hold, view statusView) {
 	if s.o.Paths.Root == "" || s.o.Project == "" {
 		return
 	}
-	if err := writeHolds(s.o.Paths.Holds(s.o.Project), HoldsWritten{At: s.now().UTC(), PID: os.Getpid(), Holds: list, PassedOver: view.passed, Problems: view.problems}); err != nil {
-		s.log.Warn("the holds in force could not be written for saasy serve status", "error", err.Error())
+	if err := writeHolds(s.o.Paths.Holds(s.o.Project), HoldsWritten{At: s.now().UTC(), PID: os.Getpid(), Holds: list, PassedOver: view.passed, Problems: view.problems, AfterHours: view.afterHours}); err != nil {
+		s.log.Warn("the holds in force could not be written for saasy serve status and saasy after-hours status", "error", err.Error())
 	}
 }
 
 // HoldsWritten is what a daemon last wrote of its holds for `saasy serve
-// status`: when, by which process, the holds then in force, the Builders its
-// pick passed over then (PassedOver), and the problems of the whole project
-// that stood (Problem). A file written before the last two read as none.
+// status` and `saasy after-hours status`: when, by which process, the holds
+// then in force, the Builders its pick passed over then (PassedOver), the
+// problems of the whole project that stood (Problem), and what it knew of its
+// after-hours work, nil for nothing (AfterHoursWritten). A file written before
+// the last three reads as none of them.
 type HoldsWritten struct {
-	At         time.Time    `json:"written_at"`
-	PID        int          `json:"pid"`
-	Holds      []Hold       `json:"holds"`
-	PassedOver []PassedOver `json:"passed_over"`
-	Problems   []Problem    `json:"problems"`
+	At         time.Time          `json:"written_at"`
+	PID        int                `json:"pid"`
+	Holds      []Hold             `json:"holds"`
+	PassedOver []PassedOver       `json:"passed_over"`
+	Problems   []Problem          `json:"problems"`
+	AfterHours *AfterHoursWritten `json:"after_hours,omitempty"`
 }
 
 // InForce is the holds written whose end has not passed at now: a plan's

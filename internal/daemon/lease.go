@@ -711,6 +711,51 @@ func ReadLeaseStatusAsFetched(ctx context.Context, store FetchedLeaseStore, now 
 	return st, err
 }
 
+// ReadLeaseStatusHere is the lease as this clone holds it, for a reader that
+// asks origin nothing and writes nothing. It is this machine's daemon's own as
+// that last landed it, and another machine's as last fetched.
+func ReadLeaseStatusHere(ctx context.Context, store FetchedLeaseStore, now time.Time) (LeaseStatus, error) {
+	id, err := store.FetchedRef(ctx, LeaseRef)
+	if err != nil || id == "" {
+		return LeaseStatus{}, err
+	}
+	id, holder, err := (&Lease{Store: store}).readAt(ctx, id)
+	return leaseStatus(id, holder, err, now)
+}
+
+// heldBy reports whether the lease is held, and not run out, by the process pid
+// of the machine: only then is what a daemon wrote the running one's.
+func (st LeaseStatus) heldBy(machine string, pid int) bool {
+	return st.notHeldBy(machine, pid) == ""
+}
+
+// leaseNotHeld is why a lease is not held by one process, "" where it is.
+type leaseNotHeld string
+
+const (
+	leaseNone         leaseNotHeld = "nobody holds the project's lease"
+	leaseUnreadable   leaseNotHeld = "what stands in the place of the project's lease is none"
+	leaseRunOut       leaseNotHeld = "the project's lease ran out"
+	leaseOtherMachine leaseNotHeld = "another machine holds the project's lease"
+	leaseOtherProcess leaseNotHeld = "another process holds the project's lease"
+)
+
+func (st LeaseStatus) notHeldBy(machine string, pid int) leaseNotHeld {
+	switch h := st.Holder; {
+	case !st.Held:
+		return leaseNone
+	case h == nil:
+		return leaseUnreadable
+	case st.Expired:
+		return leaseRunOut
+	case h.Machine != machine:
+		return leaseOtherMachine
+	case h.PID != pid:
+		return leaseOtherProcess
+	}
+	return ""
+}
+
 // leaseStatus is what a read of the lease says, as `saasy serve status` has
 // it.
 func leaseStatus(id string, holder *LeaseBlob, err error, now time.Time) (LeaseStatus, error) {

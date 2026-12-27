@@ -43,10 +43,13 @@ import (
 // what was told already, and which name every merge. After-hours work comes
 // last, so that no run that could start waits for it.
 func (s *server) dispatch(ctx context.Context) {
-	if s.dispatchRuns(ctx) {
-		s.tellCheck(ctx)
-		s.startAfterHours(ctx)
+	s.after.fault(holdUnpulled, "origin did not answer the fetch, as the daemon's log says")
+	if !s.dispatchRuns(ctx) {
+		s.heldBackBy(holdUnpulled)
+		return
 	}
+	s.tellCheck(ctx)
+	s.startAfterHours(ctx)
 }
 
 // dispatchRuns is the tick's steps up to the last start and the comments of
@@ -58,6 +61,7 @@ func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 	fetched, err := pullAtTick(s.svc, ctx)
 	if err != nil {
 		s.sayOnce(&s.recordsSaid, "the records could not be brought up to date; nothing is dispatched until they are", err.Error())
+		s.after.fault(holdUnpulled, err.Error())
 		s.found(problemRecords)
 		s.pullFailed = true
 		return false
@@ -106,6 +110,7 @@ func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 	candidates, busy, err := s.candidates()
 	if err != nil {
 		s.sayOnce(&s.recordsSaid, "the records could not be read; nothing is dispatched until they can", err.Error())
+		s.after.fault(holdUnpulled, err.Error())
 		s.found(problemRecords)
 		return false
 	}

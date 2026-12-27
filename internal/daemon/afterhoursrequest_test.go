@@ -144,7 +144,7 @@ func TestARequestCountsAnyTimeAsInsideTheHoursAndLiftsNothingElse(t *testing.T) 
 			w.s.o.AfterHours = hours
 			night := hours.OnOrNext(w.clk.Now())
 			must(t, run.SetAfterHoursRequest(w.p, "p", run.AfterHoursRequest{By: "a-person", At: w.clk.Now(), Night: night.Start, Until: night.End}))
-			if hold.want == holdHours {
+			if hold.want == holdHours || hold.want == holdLate {
 				wait := hold.hinder
 				hold = nightHold{func(w *nightWorld) { wait(w); must(t, w.s.lease.Renew(t.Context())) }, "", 1}
 			}

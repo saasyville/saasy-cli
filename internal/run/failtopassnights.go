@@ -28,8 +28,15 @@ const nightsAllowed = 3
 // Work kept.
 type FailToPassNights struct {
 	Version int `json:"version"`
-	// Night is the night the file is of, by the date the night starts on.
-	Night string `json:"night"`
+	// Night is the night the file is of, by the date the night starts on, and
+	// BeganAt when its first call began, which may be before its hours do, since a
+	// person can ask for the work early.
+	Night   string    `json:"night"`
+	BeganAt time.Time `json:"began_at"`
+	// NightBefore is the night before it in which work began, absent where none
+	// did. Without it, once a night has begun early, nothing would tell whether
+	// the night whose hours passed last saw any work.
+	NightBefore string `json:"night_before,omitempty"`
 	// Working is the piece of work that goes on, written before it begins and
 	// gone in the write that keeps its end. One that a later call finds is of a
 	// call whose process ended before the work did.
@@ -181,6 +188,10 @@ func (n *FailToPassNights) check() error {
 		return fmt.Errorf("its version is %d, and this saasy reads %d", n.Version, failToPassVersion)
 	case !isNight(n.Night):
 		return fmt.Errorf("its night %q is no date", printable(n.Night))
+	case n.BeganAt.IsZero():
+		return errors.New("it does not say when its night's first call began")
+	case n.NightBefore != "" && (!isNight(n.NightBefore) || n.NightBefore == n.Night):
+		return fmt.Errorf("its night before %q is no date of another night", printable(n.NightBefore))
 	case n.Working != nil && !n.Working.whole():
 		return errors.New("the piece of work it says goes on is not one with its ticket, its commit, and when it began")
 	}
@@ -239,12 +250,13 @@ func (n *FailToPassNights) Test(s FailToPassShare) FailToPassMachineEnd {
 	return ""
 }
 
-// BeginNight begins the night that starts at start, by the date there, or goes
-// on with it where it began already. A new night has no machine test yet; each
-// group's failures and each ticket's count go on from the last, but for a
-// ticket that has its verdict. Work settles a piece of work cut short before
-// it calls this: a check left so would be counted for the new night.
-func (f *FailToPass) BeginNight(start time.Time) (*FailToPassNights, error) {
+// BeginNight begins the night that starts at start, by the date there, for a
+// call that began at began, or goes on with it where it began already. A new
+// night has no machine test yet; each group's failures and each ticket's count
+// go on from the last, but for a ticket that has its verdict. Work settles a
+// piece of work cut short before it calls this: a check left so would be counted
+// for the new night.
+func (f *FailToPass) BeginNight(start, began time.Time) (*FailToPassNights, error) {
 	project := f.Charter.Project
 	n, err := ReadFailToPassNights(f.Paths, project)
 	if err != nil {
@@ -257,7 +269,7 @@ func (f *FailToPass) BeginNight(start time.Time) (*FailToPassNights, error) {
 	case n.Night == night:
 		return n, nil
 	}
-	n.Night = night
+	n.Night, n.NightBefore, n.BeganAt = night, n.Night, began.UTC()
 	n.Groups = slices.DeleteFunc(n.Groups, func(g FailToPassGroupNight) bool { return g.Test == MachineTestPassed })
 	for i := range n.Groups {
 		n.Groups[i].Test = ""

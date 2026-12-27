@@ -392,8 +392,9 @@ func (p Paths) CheckoutLock(project, repo string) string {
 }
 
 // Holds is the project's daemon's word on its holds in force on this
-// machine, per server and per account, which `saasy serve status` prints; the
-// daemon writes it and never reads it, its holds being its memory alone.
+// machine, per server and per account, which `saasy serve status` prints, and
+// on its after-hours work, which `saasy after-hours status` prints too; the
+// daemon writes it and never reads it, all of it being its memory alone.
 func (p Paths) Holds(project string) string { return filepath.Join(p.Project(project), "holds.json") }
 
 // Paused is the parent of the project's pause flags, and Pause the flag file

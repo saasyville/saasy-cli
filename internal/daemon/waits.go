@@ -511,17 +511,19 @@ const (
 	problemArchitect = "architect_records"
 )
 
-// statusView is what the daemon writes beside its holds for serve status.
+// statusView is what the daemon writes beside its holds for serve status and
+// after-hours status.
 type statusView struct {
-	passed   []PassedOver
-	problems []Problem
+	passed     []PassedOver
+	problems   []Problem
+	afterHours *AfterHoursWritten
 }
 
-// sayView keeps the Builders the pick passes over and the problems that
-// stand as the view written beside the holds, and writes it where it
-// changed. On the tick's goroutine.
+// sayView keeps the Builders the pick passes over, the problems that stand,
+// and what the daemon knows of its after-hours work as the view written beside
+// the holds, and writes it where it changed. On the tick's goroutine.
 func (s *server) sayView() {
-	s.holds.setView(statusView{passed: s.passedOverNow(), problems: s.problemsNow()})
+	s.holds.setView(statusView{passed: s.passedOverNow(), problems: s.problemsNow(), afterHours: s.afterHoursNow()})
 	s.sayHolds()
 }
 

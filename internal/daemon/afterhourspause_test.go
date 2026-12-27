@@ -3,6 +3,8 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -20,10 +22,60 @@ func TestTheHelpOfServeSaysHowAPersonStartsOrHoldsAfterHoursWork(t *testing.T) {
 	serve := strings.Join(strings.Fields(newServeCmd(nil, "test").Long), " ")
 	testutil.SaysEach(t, "serve's help", serve, "saasy after-hours start", "--tonight", "time zone read again each tick")
 	status := strings.Join(strings.Fields(newStatusCmd(&cli.Output{}).Long), " ")
-	testutil.SaysEach(t, "serve status's help", status, "saasy after-hours start", "until when where the pause has an end", "fetches the lease's ref into this machine's clone of the records")
+	testutil.SaysEach(t, "serve status's help", status, "saasy after-hours start", "until when where the pause has an end", "a piece of its own after-hours work from its start", "saasy after-hours status says the rest", "fetches the lease's ref into this machine's clone of the records")
 	if strings.Contains(status, "change nothing") {
 		t.Errorf("serve status's help says that it changes nothing:\n%s", status)
 	}
+}
+
+// serve status says the piece of the daemon that holds the lease from its start
+// to its end: while it is set up on a line of its own, and once the check's lock
+// names it on that lock's line alone. Its JSON holds it for as long, and at no
+// other time.
+func TestServeStatusSaysTheDaemonsOwnPieceOnceFromItsStartToItsEnd(t *testing.T) {
+	w := newNightWorld(t)
+	holds := func(machine string) LeaseStatus {
+		return LeaseStatus{Held: true, Holder: &LeaseBlob{Machine: machine, PID: os.Getpid()}}
+	}
+	says := func(lease LeaseStatus) (text string, piece map[string]any) {
+		t.Helper()
+		st := serveStatus(lease, w.p, "p", "host-a", w.clk.Now())
+		var out bytes.Buffer
+		printCheckWait(&out, cli.Palette{}, st.Check, w.clk.Now())
+		printOwnPiece(&out, cli.Palette{}, st)
+		raw, err := json.Marshal(st)
+		must(t, err)
+		var all map[string]any
+		must(t, json.Unmarshal(raw, &all))
+		piece, _ = all["after_hours_piece"].(map[string]any)
+		return out.String(), piece
+	}
+	none := func(when string, lease LeaseStatus) {
+		t.Helper()
+		if text, piece := says(lease); text != "" || piece != nil {
+			t.Errorf("%s serve status says %q, %v", when, text, piece)
+		}
+	}
+	none("before a piece", holds("host-a"))
+	w.put("going", "")
+	w.answers(run.FailToPassWorked{Did: run.DidCheck})
+	p := w.starts()
+	process, since := fmt.Sprintf("process %d", p.pid), w.clk.Now().Format(time.RFC3339)
+	whole := func(when string, stage AfterHoursStage, facts ...string) {
+		t.Helper()
+		text, piece := says(holds("host-a"))
+		testutil.SaysEach(t, when+" serve status", text, append(facts, process, "since "+since)...)
+		if strings.Count(text, "\n") != 1 || piece["stage"] != string(stage) || piece["night"] != "2026-10-08" || piece["process"] != float64(p.pid) || piece["since"] != since {
+			t.Errorf("%s serve status says %q, %v", when, text, piece)
+		}
+	}
+	whole("while the piece is set up", StageSettingUp, "being set up", "2026-10-08", "runs wait")
+	none("by another machine's lease", holds("host-b"))
+	release := holdCheckLock(t, w.p, holderLine(t, run.FailToPassHolder{Project: "p", Work: run.WorkLook, Process: p.pid, Since: w.clk.Now(), Until: w.clk.Now().Add(time.Hour)}))
+	whole("while the piece holds the lock", StageAtWork, w.p.FailToPassLock())
+	release()
+	w.ends(p)
+	none("once the piece has ended", holds("host-a"))
 }
 
 // serve status says who paused after hours on this machine, when, why, and until

@@ -40,9 +40,14 @@ type ProjectPause struct {
 	Reason        string    `json:"reason"`
 }
 
-// String is the pause as a refusal and a listing name it.
-func (p ProjectPause) String() string {
-	return fmt.Sprintf("paused by %s@%s on %s: %s", p.By, p.Machine, p.At.Local().Format("2006-01-02 15:04"), p.Reason)
+// String is the pause as a refusal and a listing name it, by this shell's
+// clock.
+func (p ProjectPause) String() string { return p.Said(p.At.Local().Format("2006-01-02 15:04")) }
+
+// Said is String with the pause's time as the caller writes it, for a command
+// that goes by another clock than the shell's.
+func (p ProjectPause) Said(at string) string {
+	return fmt.Sprintf("paused by %s@%s on %s: %s", p.By, p.Machine, at, p.Reason)
 }
 
 // PausePath is the project's pause record.

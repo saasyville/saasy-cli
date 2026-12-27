@@ -276,6 +276,75 @@ func TestTheNightThatIsOnOrComesNextHasItsStartAndItsEndByTheClock(t *testing.T)
 	}
 }
 
+// The night whose hours ended last, with its date, its start, and its end, for a
+// moment before, inside, and after the hours, for hours that cross midnight, and
+// over both changes of the clock in a year. It is the one that OnOrNext gave up
+// to its end, and none has ended between its end and the moment.
+func TestTheNightThatPassedLastIsTheOneWhoseHoursEndedLastByTheClock(t *testing.T) {
+	at := func(loc *time.Location, text string) time.Time {
+		moment, err := time.ParseInLocation("2006-01-02 15:04:05", text, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return moment
+	}
+	zone := func(name string) *time.Location {
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loc
+	}
+	newYork, berlin := zone("America/New_York"), zone("Europe/Berlin")
+	early, late := AfterHours{}, AfterHours{Start: "22:00", End: "01:00"}
+	for name, row := range map[string]struct {
+		hours            AfterHours
+		now              time.Time
+		date, start, end string
+	}{
+		"before the hours":        {early, at(newYork, "2026-12-01 01:59:59"), "2026-11-30", "2026-11-30 02:00 EST", "2026-11-30 06:00 EST"},
+		"inside them":             {early, at(newYork, "2026-12-02 04:10:20"), "2026-12-01", "2026-12-01 02:00 EST", "2026-12-01 06:00 EST"},
+		"in their last second":    {early, at(newYork, "2026-12-02 05:59:59"), "2026-12-01", "2026-12-01 02:00 EST", "2026-12-01 06:00 EST"},
+		"at their end":            {early, at(newYork, "2026-12-02 06:00:00"), "2026-12-02", "2026-12-02 02:00 EST", "2026-12-02 06:00 EST"},
+		"after them":              {early, at(newYork, "2026-12-02 23:00:00"), "2026-12-02", "2026-12-02 02:00 EST", "2026-12-02 06:00 EST"},
+		"on a year's first day":   {early, at(newYork, "2027-01-01 01:00:00"), "2026-12-31", "2026-12-31 02:00 EST", "2026-12-31 06:00 EST"},
+		"before a late start":     {late, at(newYork, "2026-12-31 12:00:00"), "2026-12-30", "2026-12-30 22:00 EST", "2026-12-31 01:00 EST"},
+		"before midnight, inside": {late, at(newYork, "2026-12-31 23:59:59"), "2026-12-30", "2026-12-30 22:00 EST", "2026-12-31 01:00 EST"},
+		"past midnight, inside":   {late, at(newYork, "2027-01-01 00:59:59"), "2026-12-30", "2026-12-30 22:00 EST", "2026-12-31 01:00 EST"},
+		"at an end past midnight": {late, at(newYork, "2027-01-01 01:00:00"), "2026-12-31", "2026-12-31 22:00 EST", "2027-01-01 01:00 EST"},
+		// 2026-03-08: from 01:59 EST the clock goes on at 03:00 EDT.
+		"spring, after the change":      {early, at(newYork, "2026-03-08 06:00:00"), "2026-03-08", "2026-03-08 03:00 EDT", "2026-03-08 06:00 EDT"},
+		"spring, that night going on":   {early, at(newYork, "2026-03-08 03:00:00"), "2026-03-07", "2026-03-07 02:00 EST", "2026-03-07 06:00 EST"},
+		"spring, an end it leaves out":  {AfterHours{Start: "23:00", End: "02:30"}, at(newYork, "2026-03-08 03:00:00"), "2026-03-07", "2026-03-07 23:00 EST", "2026-03-08 03:00 EDT"},
+		"autumn, after the change":      {early, at(newYork, "2026-11-01 06:00:00"), "2026-11-01", "2026-11-01 02:00 EST", "2026-11-01 06:00 EST"},
+		"autumn, a start it has twice":  {AfterHours{Start: "01:30", End: "05:00"}, at(newYork, "2026-11-01 05:00:00"), "2026-11-01", "2026-11-01 01:30 EDT", "2026-11-01 05:00 EST"},
+		"autumn, past its end but once": {AfterHours{Start: "23:00", End: "02:30"}, at(time.UTC, "2026-10-25 00:45:00").In(berlin), "2026-10-23", "2026-10-23 23:00 CEST", "2026-10-24 02:30 CEST"},
+		"autumn, past its end for good": {AfterHours{Start: "23:00", End: "02:30"}, at(time.UTC, "2026-10-25 01:30:00").In(berlin), "2026-10-24", "2026-10-24 23:00 CEST", "2026-10-25 02:30 CET"},
+		"a day of hours but for a minute": {AfterHours{Start: "02:00", End: "01:59"}, at(newYork, "2026-12-01 01:59:30"),
+			"2026-11-30", "2026-11-30 02:00 EST", "2026-12-01 01:59 EST"},
+	} {
+		hours, err := row.hours.Hours()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		night := hours.LastPassed(row.now)
+		const minute = "2006-01-02 15:04 MST"
+		if start, end := night.Start.Format(minute), night.End.Format(minute); start != row.start || end != row.end || night.Date() != row.date {
+			t.Errorf("%s: at %s the night that passed last is %s, %s to %s, want %s, %s to %s", name, row.now, night.Date(), start, end, row.date, row.start, row.end)
+			continue
+		}
+		if was := hours.OnOrNext(night.End.Add(-time.Second)); was != night {
+			t.Errorf("%s: before its end the night was %+v, and is %+v", name, was, night)
+		}
+		if next := hours.OnOrNext(night.End); !next.End.After(row.now) {
+			t.Errorf("%s: the night of %s ended since", name, next.Start)
+		}
+	}
+	if night := (Hours{}).LastPassed(at(newYork, "2026-12-01 12:00:00")); night != (WholeNight{}) || night.Date() != "" {
+		t.Errorf("hours never read have the night %+v", night)
+	}
+}
+
 // The starter config's comments show the [after_hours] table and both its
 // keys, by the defaults.
 func TestTheStarterConfigDescribesTheAfterHours(t *testing.T) {
