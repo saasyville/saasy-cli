@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,6 +42,18 @@ func TestTheAfterHoursAreTheMachines(t *testing.T) {
 		}
 		if cfg, err = loadFile(path); err != nil || cfg.AfterHours != given {
 			t.Errorf("%s: rewritten as %+v, was %+v: %v", name, cfg.AfterHours, given, err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The comments a config starts with show the table; a line of its own is
+		// what the file holds.
+		holds := slices.ContainsFunc(strings.Split(string(raw), "\n"), func(line string) bool {
+			return strings.Contains(line, "after_hours") && !strings.HasPrefix(line, "#")
+		})
+		if holds != (given != AfterHours{}) {
+			t.Errorf("%s: the file written holds after_hours %v:\n%s", name, holds, raw)
 		}
 	}
 	if got := (&Config{AfterHours: AfterHours{Start: "soon"}}).Hours().String(); got != "02:00 to 06:00" {
@@ -173,6 +187,92 @@ func TestAMomentIsJudgedByTheClockAgainstTheAfterHours(t *testing.T) {
 		if start := night.Start.Format("2006-01-02 15:04 MST"); night.In && !strings.HasPrefix(start, row.start) {
 			t.Errorf("%s: the night of %s started at %s, want %s", name, row.now, start, row.start)
 		}
+	}
+}
+
+// The night that is on, or else the next one, with its start and its end, for
+// a moment before, inside, and after the hours, for hours that cross midnight,
+// and over both changes of the clock in a year. Its start is the one At gives
+// for each moment it holds inside the hours, and a moment before its end is
+// answered with it still.
+func TestTheNightThatIsOnOrComesNextHasItsStartAndItsEndByTheClock(t *testing.T) {
+	zone := func(name string) *time.Location {
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loc
+	}
+	newYork, berlin, havana := zone("America/New_York"), zone("Europe/Berlin"), zone("America/Havana")
+	at := func(loc *time.Location, text string) time.Time {
+		moment, err := time.ParseInLocation("2006-01-02 15:04:05", text, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return moment
+	}
+	// utc is a moment given in UTC, for a clock that shows it twice.
+	utc := func(loc *time.Location, text string) time.Time { return at(time.UTC, text).In(loc) }
+	early, late := AfterHours{}, AfterHours{Start: "22:00", End: "01:00"}
+	for name, row := range map[string]struct {
+		hours      AfterHours
+		now        time.Time
+		start, end string
+	}{
+		"before the hours":           {early, at(newYork, "2026-12-01 01:59:59"), "2026-12-01 02:00 EST", "2026-12-01 06:00 EST"},
+		"at their start":             {early, at(newYork, "2026-12-01 02:00:00"), "2026-12-01 02:00 EST", "2026-12-01 06:00 EST"},
+		"inside them":                {early, at(newYork, "2026-12-01 04:10:20"), "2026-12-01 02:00 EST", "2026-12-01 06:00 EST"},
+		"in their last second":       {early, at(newYork, "2026-12-01 05:59:59"), "2026-12-01 02:00 EST", "2026-12-01 06:00 EST"},
+		"at their end":               {early, at(newYork, "2026-12-01 06:00:00"), "2026-12-02 02:00 EST", "2026-12-02 06:00 EST"},
+		"after them":                 {early, at(newYork, "2026-12-31 21:00:00"), "2027-01-01 02:00 EST", "2027-01-01 06:00 EST"},
+		"before a late start":        {late, at(newYork, "2026-12-31 12:00:00"), "2026-12-31 22:00 EST", "2027-01-01 01:00 EST"},
+		"before midnight, inside":    {late, at(newYork, "2026-12-31 23:59:59"), "2026-12-31 22:00 EST", "2027-01-01 01:00 EST"},
+		"past midnight, inside":      {late, at(newYork, "2027-01-01 00:59:59"), "2026-12-31 22:00 EST", "2027-01-01 01:00 EST"},
+		"at an end past midnight":    {late, at(newYork, "2027-01-01 01:00:00"), "2027-01-01 22:00 EST", "2027-01-02 01:00 EST"},
+		"an end at midnight, before": {AfterHours{Start: "21:00", End: "00:00"}, at(newYork, "2026-12-31 20:00:00"), "2026-12-31 21:00 EST", "2027-01-01 00:00 EST"},
+
+		// 2026-03-08: from 01:59 EST the clock goes on at 03:00 EDT.
+		"spring, the day before, a day of 23 hours": {early, at(newYork, "2026-03-07 06:00:00"), "2026-03-08 03:00 EDT", "2026-03-08 06:00 EDT"},
+		"spring, the minute before the change":      {early, utc(newYork, "2026-03-08 06:59:59"), "2026-03-08 03:00 EDT", "2026-03-08 06:00 EDT"},
+		"spring, the day after":                     {early, at(newYork, "2026-03-08 06:00:00"), "2026-03-09 02:00 EDT", "2026-03-09 06:00 EDT"},
+		"spring, an end the clock leaves out":       {AfterHours{Start: "23:00", End: "02:30"}, at(newYork, "2026-03-07 23:30:00"), "2026-03-07 23:00 EST", "2026-03-08 03:00 EDT"},
+		// 2026-03-08 in Havana: from 23:59 the clock goes on at 01:00.
+		"spring, an end at the midnight left out": {AfterHours{Start: "21:00", End: "00:00"}, at(havana, "2026-03-07 12:00:00"), "2026-03-07 21:00 CST", "2026-03-08 01:00 CDT"},
+		// 2026-11-01: from 01:59 EDT the clock goes back to 01:00 EST.
+		"autumn, the day before, a day of 25 hours": {early, at(newYork, "2026-10-31 06:00:00"), "2026-11-01 02:00 EST", "2026-11-01 06:00 EST"},
+		"autumn, a start that comes twice":          {AfterHours{Start: "01:30", End: "05:00"}, utc(newYork, "2026-11-01 05:00:00"), "2026-11-01 01:30 EDT", "2026-11-01 05:00 EST"},
+		"autumn, back before that start":            {AfterHours{Start: "01:30", End: "05:00"}, utc(newYork, "2026-11-01 06:00:00"), "2026-11-01 01:30 EDT", "2026-11-01 05:00 EST"},
+		// 2026-10-25 in Berlin: from 02:59 CEST the clock goes back to 02:00 CET.
+		"autumn, an end that comes twice":  {AfterHours{Start: "23:00", End: "02:30"}, at(berlin, "2026-10-24 20:00:00"), "2026-10-24 23:00 CEST", "2026-10-25 02:30 CET"},
+		"autumn, past that end once":       {AfterHours{Start: "23:00", End: "02:30"}, utc(berlin, "2026-10-25 00:45:00"), "2026-10-24 23:00 CEST", "2026-10-25 02:30 CET"},
+		"autumn, past it for good":         {AfterHours{Start: "23:00", End: "02:30"}, utc(berlin, "2026-10-25 01:30:00"), "2026-10-25 23:00 CET", "2026-10-26 02:30 CET"},
+		"autumn, a start the clock is in":  {early, utc(berlin, "2026-10-25 01:00:00"), "2026-10-25 02:00 CEST", "2026-10-25 06:00 CET"},
+		"a day of hours but for a minute":  {AfterHours{Start: "02:00", End: "01:59"}, at(newYork, "2026-12-01 01:59:30"), "2026-12-01 02:00 EST", "2026-12-02 01:59 EST"},
+		"a leap day, by the calendar's":    {early, at(newYork, "2028-02-28 12:00:00"), "2028-02-29 02:00 EST", "2028-02-29 06:00 EST"},
+		"a machine that goes by UTC alone": {early, at(time.UTC, "2026-03-08 07:00:00"), "2026-03-09 02:00 UTC", "2026-03-09 06:00 UTC"},
+	} {
+		hours, err := row.hours.Hours()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		night := hours.OnOrNext(row.now)
+		const minute = "2006-01-02 15:04 MST"
+		if start, end := night.Start.Format(minute), night.End.Format(minute); start != row.start || end != row.end || night.Start.Second()+night.End.Second() != 0 {
+			t.Errorf("%s: at %s the night is %s to %s, want %s to %s", name, row.now, start, end, row.start, row.end)
+			continue
+		}
+		if in := hours.At(row.now); in.In && !in.Start.Equal(night.Start) {
+			t.Errorf("%s: the night %s is in started at %s by the one, and %s by the other", name, row.now, in.Start, night.Start)
+		}
+		if last := hours.At(night.End.Add(-time.Second)); !last.In || !last.Start.Equal(night.Start) || hours.At(night.End).Start.Equal(night.Start) {
+			t.Errorf("%s: %s is not where the night of %s ends", name, night.End, night.Start)
+		}
+		if again := hours.OnOrNext(night.End.Add(-time.Second)); !again.Start.Equal(night.Start) || !again.End.Equal(night.End) {
+			t.Errorf("%s: in its last second the night is %+v, and was %+v", name, again, night)
+		}
+	}
+	if night := (Hours{}).OnOrNext(at(newYork, "2026-12-01 12:00:00")); night != (WholeNight{}) {
+		t.Errorf("hours never read have the night %+v", night)
 	}
 }
 

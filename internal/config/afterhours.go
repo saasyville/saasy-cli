@@ -120,27 +120,93 @@ type Night struct {
 // to be met, because a change of the clock leaves out some and brings others
 // twice, and a machine that slept wakes at any. Hours never read hold no moment.
 func (h Hours) At(now time.Time) Night {
+	noon, in := h.dayOf(now)
+	if !in {
+		return Night{}
+	}
+	return Night{In: true, Start: firstOf(noon, h.start), MayStart: h.minutesTo(minuteOn(now)) > lastMinutes}
+}
+
+// WholeNight is one night's hours, from the first minute in them up to the
+// minute they end at.
+type WholeNight struct{ Start, End time.Time }
+
+// OnOrNext is the night that is on at now, or else the one that comes next, by
+// the clock of now's own location, as At goes by it. A night is on up to its
+// End, also in the minutes for which a clock set back takes it out of the
+// hours. Hours never read have none.
+func (h Hours) OnOrNext(now time.Time) WholeNight {
 	if h.start == h.end {
-		return Night{}
+		return WholeNight{}
 	}
-	minute := now.Hour()*60 + now.Minute()
-	day := now.Day()
-	if h.start < h.end {
-		if minute < h.start || minute >= h.end {
-			return Night{}
+	if noon, in := h.dayOf(now); in {
+		return h.nightOf(noon)
+	}
+	for day := now.Day() - 1; ; day++ {
+		if night := h.nightOf(noonOf(now, day)); night.End.After(now) {
+			return night
 		}
-	} else if minute < h.end {
-		day--
-	} else if minute < h.start {
-		return Night{}
 	}
-	// The first minute of the day at or past the start: looked for a minute at
-	// a time from the evening before, so that a start the clock leaves out is
-	// the minute it goes on from, and one it brings twice is the first.
-	noon := time.Date(now.Year(), now.Month(), day, 12, 0, 0, 0, now.Location())
-	start := noon.Add(-14 * time.Hour)
-	for start.Day() != noon.Day() || start.Hour()*60+start.Minute() < h.start {
-		start = start.Add(time.Minute)
+}
+
+// minuteOn is the minute of the day on t's clock.
+func minuteOn(t time.Time) int { return t.Hour()*60 + t.Minute() }
+
+// noonOf is the noon of a day of now's month, which may be one before its
+// first or past its last. Every day has a noon, whatever a change of the clock
+// takes out of it.
+func noonOf(now time.Time, day int) time.Time {
+	return time.Date(now.Year(), now.Month(), day, 12, 0, 0, 0, now.Location())
+}
+
+// dayOf is the day whose night t is in, as its noon, and false for a moment
+// outside the hours.
+func (h Hours) dayOf(t time.Time) (noon time.Time, in bool) {
+	minute, day := minuteOn(t), t.Day()
+	switch {
+	case h.start == h.end:
+		return time.Time{}, false
+	case h.start < h.end:
+		in = minute >= h.start && minute < h.end
+	case minute < h.end:
+		in, day = true, day-1
+	default:
+		in = minute >= h.start
 	}
-	return Night{In: true, Start: start, MayStart: h.minutesTo(minute) > lastMinutes}
+	if !in {
+		return time.Time{}, false
+	}
+	return noonOf(t, day), true
+}
+
+// firstOf is the first minute of the day of noon that is at or past a minute
+// on the clock: looked for a minute at a time from the evening before, so that
+// one the clock leaves out is the minute it goes on from, and one it brings
+// twice is the first.
+func firstOf(noon time.Time, minute int) time.Time {
+	t := noon.Add(-14 * time.Hour)
+	for t.Day() != noon.Day() || minuteOn(t) < minute {
+		t = t.Add(time.Minute)
+	}
+	return t
+}
+
+// clockBack is more than any clock is set back by at once.
+const clockBack = 3 * time.Hour
+
+// nightOf is the night that starts on the day of noon. Its end is looked for a
+// minute at a time past the first one, because a clock set back brings a part
+// of the night again.
+func (h Hours) nightOf(noon time.Time) WholeNight {
+	last := noon
+	if h.start > h.end {
+		last = noonOf(noon, noon.Day()+1)
+	}
+	night := WholeNight{Start: firstOf(noon, h.start), End: firstOf(last, h.end)}
+	for t, until := night.End, night.End.Add(clockBack); t.Before(until); t = t.Add(time.Minute) {
+		if day, in := h.dayOf(t); in && day.Equal(noon) {
+			night.End = t.Add(time.Minute)
+		}
+	}
+	return night
 }

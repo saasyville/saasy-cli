@@ -188,6 +188,59 @@ func TestAPiecesSetupEndsAtAStopAndAtItsTimeLimit(t *testing.T) {
 	}
 }
 
+// A pause that stands once the piece is set up, of after hours or of the
+// project, has it begin nothing and say so. One of after hours that has ended
+// by then holds nothing back.
+func TestAPieceBeginsNothingUnderAPauseSetWhileItWasSetUp(t *testing.T) {
+	s, _ := nightly(t)
+	args := FailToPassArgs("proj", time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC))
+	pauses := func(until time.Time) error {
+		return SetAfterHoursPause(s.p, Pause{By: "a-person", At: time.Now().Add(-time.Hour), Until: until})
+	}
+	for _, row := range []struct {
+		name  string
+		pause func() error
+		lift  func() error
+	}{
+		{"after hours", func() error { return pauses(time.Time{}) }, func() error { _, err := ClearAfterHoursPause(s.p); return err }},
+		{"after hours, with an end", func() error { return pauses(time.Now().Add(time.Hour)) }, func() error { _, err := ClearAfterHoursPause(s.p); return err }},
+		{"the project", func() error { _, err := s.svc.Pause(t.Context(), "away"); return err }, func() error { _, err := s.svc.Unpause(t.Context()); return err }},
+	} {
+		pinVerifies(t, row.pause)
+		ran := &checkedOut{files: map[string]string{}}
+		stdout, _, err := piece(t.Context(), ran, args...)
+		if got := answered(t, stdout, err); got.Did != DidPaused {
+			t.Errorf("under the pause of %s the piece did %+v", row.name, got)
+		}
+		if n, err := ReadFailToPassNights(s.p, "proj"); err != nil || n != nil || len(ran.files) != 0 {
+			t.Errorf("under the pause of %s a night began: %+v, %v", row.name, n, err)
+		}
+		if err := row.lift(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pinVerifies(t, func() error { return pauses(time.Now().Add(-time.Minute)) })
+	stdout, _, err := piece(t.Context(), &checkedOut{files: map[string]string{}}, args...)
+	if got := answered(t, stdout, err); got.Did != DidMachineTest {
+		t.Errorf("under a pause that is over the piece did %+v", got)
+	}
+}
+
+func TestTheHiddenCommandIsRefusedFromEverySession(t *testing.T) {
+	s, _ := nightly(t)
+	for _, session := range []string{config.SessionArchitect, "builder"} {
+		t.Setenv(config.EnvSession, session)
+		stdout, _, err := piece(t.Context(), &checkedOut{}, FailToPassArgs("proj", time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC))...)
+		if err == nil || stdout != "" {
+			t.Fatalf("%s=%s: printed %q, %v; want an error alone", config.EnvSession, session, stdout, err)
+		}
+		testutil.SaysEach(t, "the refusal", err.Error(), "saasy after-hours fail-to-pass", config.EnvSession)
+		if n, err := ReadFailToPassNights(s.p, "proj"); err != nil || n != nil {
+			t.Errorf("%s=%s: a refused piece began a night: %+v, %v", config.EnvSession, session, n, err)
+		}
+	}
+}
+
 // waitsForStop is a gate whose machine test goes on until its context ends.
 type waitsForStop struct {
 	*checkedOut

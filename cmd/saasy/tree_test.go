@@ -69,7 +69,7 @@ func TestTheCommandTreeIsExactlyTheCommandsWrittenHere(t *testing.T) {
 		"pin", "pin set",
 		"login claude", "login chatgpt",
 		"credentials list", "credentials encrypt", "credentials decrypt",
-		"serve", "serve status", "pause", "unpause", "paused", "after-hours pause", "after-hours unpause",
+		"serve", "serve status", "pause", "unpause", "paused", "after-hours start", "after-hours pause", "after-hours unpause",
 		"run", "review", "publish", "scan", "bridge", "tally",
 		// The groups that only hold commands.
 		"project", "ticket", "spec", "records", "studio", "charter", "templates", "login", "credentials", "after-hours",

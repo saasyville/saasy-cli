@@ -459,8 +459,9 @@ func (p Paths) ShadowPullsOf(project, ticket string) string {
 
 // FailToPass holds what the fail-to-pass check keeps. Each merged ticket has
 // its own verdict file (FailToPassVerdict) and tries, and beside them are the
-// machine tests and the file of the nights (FailToPassNights). The first write
-// makes the folder.
+// machine tests, the file of the nights (FailToPassNights), and a person's
+// request to begin the work now (AfterHoursRequest). The first write makes the
+// folder.
 func (p Paths) FailToPass(project string) string {
 	return filepath.Join(p.Project(project), "fail-to-pass")
 }
@@ -498,6 +499,14 @@ func (p Paths) FailToPassMachineTest(project, group, test string) string {
 // every ticket ID contains a dash.
 func (p Paths) FailToPassNights(project string) string {
 	return filepath.Join(p.FailToPass(project), "nights.json")
+}
+
+// AfterHoursRequest is a person's request that the project's daemon begin the
+// night's after-hours work now. It is in the check's folder because that is
+// closed to the Architect's session already, and it has no dash in its name, so
+// that it is no verdict's file.
+func (p Paths) AfterHoursRequest(project string) string {
+	return filepath.Join(p.FailToPass(project), "requested.json")
 }
 
 // FailToPassLock is the machine's one lock of the fail-to-pass check, the same

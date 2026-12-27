@@ -33,7 +33,8 @@ const (
 	DidCheck FailToPassDid = "a check"
 	// DidSettle is a machine test cut short, found and kept as failed, and
 	// nothing after it: the failure is there to be told before the group's next
-	// test can clear it or take its place.
+	// test can clear it or take its place. A call that finds a failed machine
+	// test waiting to be told answers the same.
 	DidSettle FailToPassDid = "a machine test cut short, kept as failed"
 	// DidAll means no work remains this night, every merged ticket was looked at
 	// to its end, and every verdict owed was kept.
@@ -48,6 +49,9 @@ const (
 	// the call's lock gave: the piece was stuck. Its mark stays, and the next call
 	// counts it as a piece whose process ended.
 	DidCutShort FailToPassDid = "stopped past its time"
+	// DidPaused is a process that found after hours or the project paused once
+	// it was set up, and made no call.
+	DidPaused FailToPassDid = "paused, so nothing was begun"
 	// DidNothing is a call that could not do its work, for
 	// FailToPassWorked.Why.
 	DidNothing FailToPassDid = "nothing could be done"
@@ -55,7 +59,7 @@ const (
 
 // FailToPassDids are all of them, for a reader of an answer that another saasy
 // may have given.
-var FailToPassDids = []FailToPassDid{DidMachineTest, DidCheck, DidSettle, DidAll, DidWait, DidStop, DidCutShort, DidNothing}
+var FailToPassDids = []FailToPassDid{DidMachineTest, DidCheck, DidSettle, DidAll, DidWait, DidStop, DidCutShort, DidPaused, DidNothing}
 
 // FailToPassHindrance is why a call of Work could not do its work.
 type FailToPassHindrance string
@@ -106,7 +110,8 @@ func (f *FailToPass) hindered(why FailToPassHindrance, err error) FailToPassWork
 const nightLimit = 10 * time.Minute
 
 // Work does at most one piece of the work of the night that starts at start, a
-// machine test or a check, and returns what it did. It looks at the merged
+// machine test or a check, and returns what it did. While a failed machine test
+// waits to be told it does nothing (DidSettle). It looks at the merged
 // tickets once, settles a piece of work that an earlier call's process left
 // unfinished, and ends there where that leaves a failure to tell (DidSettle).
 // Otherwise it begins the night or goes on with it, and gives each ticket that
@@ -138,6 +143,15 @@ func (f *FailToPass) Work(ctx context.Context, start time.Time) FailToPassWorked
 	// By when the stop came, since a piece of work can take a while to end
 	// after it.
 	cutShort := func() bool { return ctx.Err() != nil && stopped().After(lock.says.Until) }
+	// Asked under the lock: a call let in as the one before it ended may have been
+	// started before that one kept its failure, which the group's next test would
+	// clear or take the place of.
+	switch n, err := ReadFailToPassNights(f.Paths, f.Charter.Project); {
+	case err != nil:
+		return f.hindered(HinderedFiles, err)
+	case n != nil && len(n.UntoldGroups()) > 0:
+		return FailToPassWorked{Did: DidSettle}
+	}
 	night, hindered := f.nightHeld(ctx)
 	switch {
 	case ctx.Err() != nil:

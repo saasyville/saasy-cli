@@ -194,16 +194,20 @@ left alone, and the log says how to find it.
 
 The daemon starts such work itself where the project's charter lists it in an
 [[after_hours]] table: in the machine's after hours, which the config's
-[after_hours] table gives as start and end by this machine's own clock and
-which are read again each tick, and not in their last half hour. It starts
+[after_hours] table gives as start and end by this machine's own clock, the
+hours and its time zone read again each tick, and not in their last half hour.
+A person who does not want to wait for them asks for the night's work now
+(saasy after-hours start): the time then counts as inside the hours until
+nothing is left, until that night's hours end, until after hours are paused,
+or until the charter lists no such work, and the log says which. It starts
 one piece at a time, as a tick's last step, in a process of its own that is
 no run and gets no secret, only while no run of the project goes on this
 machine, and leaves a whole tick after each. While one goes, no run of the
 project starts. Nothing starts while the project or the machine's after
-hours are paused (saasy after-hours pause). Where a piece could do nothing,
-the log says why and the next waits ten minutes, twice as long each time that
-comes again in the night. Stopping the daemon stops the piece with it, and
-what it did not finish is done again.
+hours are paused (saasy after-hours pause, for one night with --tonight).
+Where a piece could do nothing, the log says why and the next waits ten
+minutes, twice as long each time that comes again in the night. Stopping the
+daemon stops the piece with it, and what it did not finish is done again.
 
 What the check found in this project the daemon tells: in a comment on each
 merged ticket that had something to judge, one that could not be judged among
@@ -569,9 +573,10 @@ func newStatusCmd(out *cli.Output) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Say who holds the project's lease, since when, and until when",
-		Long: `Read the project's lease at the records remote, from any machine, and
-change nothing: whether it is held, by which machine and process, since when,
-and until when, and whether it has run out on this machine's clock. A records
+		Long: `Read the project's lease at the records remote, from any machine: whether it
+is held, by which machine and process, since when, and until when, and
+whether it has run out on this machine's clock. It fetches the lease's ref
+into this machine's clone of the records, and changes nothing else. A records
 repo with no remote has its lease here. Where the remote cannot be reached or
 the lease fetched, as from the Architect's session, it warns and says the
 lease as this machine's records last fetched it. Where a daemon of this
@@ -581,7 +586,10 @@ until when at the latest, and that this is past where it is, or that the
 check's lock names nobody and how to find what holds it, with the lock's
 path; and one warning where that lock cannot be looked at, as from a
 session. While after-hours work is paused on this machine (saasy after-hours
-pause), it says who paused it, when, and why. Then the holds this
+pause), it says who paused it, when, and why, and until when where the pause
+has an end. While a person's request to begin the project's after-hours work
+now stands on this machine (saasy after-hours start), it says who asked, when,
+and until when it stands. Then the holds this
 machine's daemon of the project wrote: each in force, with its server,
 account, kind, and until when, a refused login naming the sign-in that
 lifts it, and a ChatGPT plan's limit with OpenAI's message, its next test
@@ -644,6 +652,7 @@ Architect's requests for changes with no person's look at them.`,
 				printStatus(w, out.Color, st, now)
 				printCheckWait(w, out.Color, full.Check, now)
 				printAfterHoursPause(w, out.Color, full.AfterHoursPause)
+				printAfterHoursRequest(w, out.Color, full.AfterHoursRequest)
 				printHolds(w, out.Color, full)
 				for _, said := range full.UnseenRequests {
 					fmt.Fprintf(w, "%s %s\n", out.Color.Yellow("warning:"), said)
@@ -701,6 +710,9 @@ type ServeStatus struct {
 	// AfterHoursPause is the machine's pause for after hours, nil where none
 	// stands.
 	AfterHoursPause *AfterHoursPause `json:"after_hours_pause,omitempty"`
+	// AfterHoursRequest is a person's request to begin the project's
+	// after-hours work now, nil where none stands.
+	AfterHoursRequest *AfterHoursRequest `json:"after_hours_request,omitempty"`
 	// SignIns are the warnings of this machine's subscription accounts that
 	// need a sign-in, and of the Claude logins of the layout before
 	// logins/claude/ (signInsSaid).
@@ -786,9 +798,12 @@ func signInsSaid(p config.Paths, cfg *config.Config, now time.Time) []string {
 // process, holds the lease unexpired; a file that cannot be read, as from a
 // session, whose boundary closes the project's folder, said with its reason;
 // and beside them the fail-to-pass check that runs here wait for, by its lock,
-// and the machine's pause for after hours.
+// the machine's pause for after hours, and a person's request for that work.
 func serveStatus(st LeaseStatus, p config.Paths, project, machine string, now time.Time) ServeStatus {
-	full := ServeStatus{LeaseStatus: st, Holds: []Hold{}, PassedOver: []PassedOver{}, Problems: []Problem{}, Check: checkWaitOf(st, p, machine), AfterHoursPause: afterHoursPauseOf(p)}
+	full := ServeStatus{
+		LeaseStatus: st, Holds: []Hold{}, PassedOver: []PassedOver{}, Problems: []Problem{},
+		Check: checkWaitOf(st, p, machine), AfterHoursPause: afterHoursPauseOf(p, now), AfterHoursRequest: afterHoursRequestOf(p, project, now),
+	}
 	written, err := ReadHolds(p, project)
 	if err != nil {
 		full.HoldsUnread = err.Error()

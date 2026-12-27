@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"slices"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/run"
 )
@@ -55,21 +55,30 @@ type afterHours struct {
 	// is how many merges the records named before that piece began.
 	nothingLeft bool
 	merges      int
+	// unlisted is set once a charter was read this night that does not list the
+	// job, for whatever the daemon read it.
+	unlisted bool
 	// failures counts the pieces that could do nothing, one after another this
 	// night, next is when one may start again, and failed the reason as last
 	// said.
 	failures int
 	next     time.Time
 	failed   string
-	// taken is since when each piece found the lock taken that a look had found
-	// free, zero where the last did not, and takenSaid whether that was warned
-	// of.
+	// taken is since when each piece of this night found the lock taken that a
+	// look had found free, with nothing else in the way in between, zero where
+	// the last did not, and takenSaid whether that was warned of. looked is
+	// whether this tick came to the start of a piece.
 	taken     time.Time
 	takenSaid bool
+	looked    bool
 	// said is what stands in the way of a start for a fault, as last said.
 	said map[afterHoursHold]string
 	// held is what held the last start back, for the log.
-	held  afterHoursHold
+	held afterHoursHold
+	// zone is the machine's time zone as last read, nil before the first.
+	zone *time.Location
+	// asked is a person's request for the work (afterhoursrequest.go).
+	asked asked
 	lines nightLines
 }
 
@@ -97,6 +106,10 @@ const (
 	holdUnlisted    afterHoursHold = "the charter does not list the job"
 )
 
+// lookZone is the look at the machine's time zone, which holds nothing back
+// where it fails (lookedAt).
+const lookZone afterHoursHold = "the machine's time zone could not be read"
+
 // startAfterHours starts one piece of the project's after-hours work where
 // nothing stands in the way. It is a tick's last step, so that every run that
 // waits is started and what is untold told before it, and is only taken at a
@@ -104,6 +117,11 @@ const (
 func (s *server) startAfterHours(ctx context.Context) {
 	a := &s.after
 	night, merges, held := s.afterHoursHeld(ctx)
+	switch a.looked = true; held {
+	case "", holdGoing, holdTick:
+	default:
+		a.forgetTaken()
+	}
 	if held != a.held {
 		a.held = held
 		if held != "" {
@@ -115,6 +133,10 @@ func (s *server) startAfterHours(ctx context.Context) {
 	}
 	date := a.night
 	p := &piece{merges: merges, started: s.wall()}
+	if a.asked.stands() {
+		request := a.asked.last
+		p.request = &request
+	}
 	args := append(run.FailToPassArgs(s.o.Project, night.Start), "--root", s.o.Paths.Root)
 	err := s.children.startPiece(s.program.Path, p, args, childEnv(os.Environ()), s.o.Paths.Project(s.o.Project), s.wall, func(line string) {
 		if line, ok := a.lines.first(date, line); ok {
@@ -122,7 +144,7 @@ func (s *server) startAfterHours(ctx context.Context) {
 		}
 	})
 	if err != nil {
-		s.didNothing("a piece of after-hours work could not be started", err.Error(), p.started)
+		s.didNothing(p, "a piece of after-hours work could not be started", err.Error(), p.started)
 		return
 	}
 	s.log.Info("a piece of after-hours work started; the project's runs wait until it has ended", "job", string(charter.JobFailToPass), "night", date, "pid", p.pid)
@@ -131,45 +153,95 @@ func (s *server) startAfterHours(ctx context.Context) {
 // afterHoursHeld is what keeps a piece of work from starting now, "" where one
 // may, with the night it would be of and how many merges the records name. The
 // charter is read last, since each read asks its origin: a day, a paused night,
-// or one whose work is done reads none.
+// or one whose work is done reads none. That can take a while, so what this
+// machine itself holds is asked again after it.
 func (s *server) afterHoursHeld(ctx context.Context) (night config.Night, merges int, held afterHoursHold) {
-	a, p := &s.after, s.o.Paths
+	a := &s.after
+	if night, held = s.heldHere(ctx); held != "" {
+		return night, 0, held
+	}
+	if a.nothingLeft {
+		if merges, held = s.countMerges(); held == "" && merges == a.merges {
+			held = holdNothingLeft
+		}
+		if held != "" {
+			return night, 0, held
+		}
+	}
+	_, err := s.openCharter(ctx)
+	switch {
+	case !s.lookedAt(holdCharter, "the charter could not be opened; no after-hours work starts until it can", err):
+		return night, 0, holdCharter
+	case a.unlisted:
+		// Before the night is asked for again, since one that has begun by then
+		// forgets this.
+		return night, 0, holdUnlisted
+	}
+	if night, held = s.heldHere(ctx); held != "" {
+		return night, 0, held
+	}
+	merges, held = s.countMerges()
+	return night, merges, held
+}
+
+// countMerges is how many merges the records name. They are counted only where
+// that decides something: as a piece starts, and where nothing was left.
+func (s *server) countMerges() (int, afterHoursHold) {
+	merges, err := s.svc.Index.MergedRuns(s.o.Project)
+	if !s.lookedAt(holdMerges, "the merges in the records could not be counted; no after-hours work starts until they can", err) {
+		return 0, holdMerges
+	}
+	return merges, ""
+}
+
+// ownHold is what the last piece of the work itself holds back, "" for nothing.
+// A whole tick is left free after each: by the tick and by the time, since a
+// command that writes the records has the daemon tick again at once, and every
+// other daemon of the machine then had a tick with no piece going.
+func (s *server) ownHold() afterHoursHold {
+	a := &s.after
 	switch {
 	case s.children.piece() != nil:
-		return night, 0, holdGoing
+		return holdGoing
+	case a.justEnded || s.wall().Before(a.endedAt.Add(Tick)):
+		return holdTick
+	}
+	return ""
+}
+
+// heldHere is what keeps a piece from starting that this machine tells by
+// itself, "" for nothing, with the night it would be of.
+func (s *server) heldHere(ctx context.Context) (night config.Night, held afterHoursHold) {
+	a, p, own := &s.after, s.o.Paths, s.ownHold()
+	switch {
+	case own == holdGoing:
+		return night, holdGoing
 	case ctx.Err() != nil:
-		return night, 0, holdStopping
+		return night, holdStopping
 	}
-	if night = s.nightNow(); !night.MayStart {
-		return night, 0, holdHours
+	night = s.nightNow()
+	switch {
+	case !night.MayStart:
+		return night, holdHours
+	case a.unlisted:
+		return night, holdUnlisted
+	case own != "":
+		return night, own
 	}
-	// By the tick and by the time, since a command that writes the records has
-	// the daemon tick again at once: every other daemon of the machine then had
-	// a tick with no piece going.
-	if a.justEnded || s.wall().Before(a.endedAt.Add(Tick)) {
-		return night, 0, holdTick
-	}
-	pause, err := run.ReadAfterHoursPause(p)
+	pause, err := run.ReadAfterHoursPause(p, s.localTime())
 	if !s.lookedAt(holdPause, "whether after hours is paused could not be looked at; no after-hours work starts until it can", err) || pause != nil {
-		return night, 0, holdPause
+		return night, holdPause
 	}
 	if paused, err := s.svc.Store.ReadPause(); err != nil || paused != nil {
-		return night, 0, holdProject
+		return night, holdProject
 	}
 	switch {
 	case s.staleSaid:
-		return night, 0, holdStale
+		return night, holdStale
 	case !s.lease.Dispatching():
-		return night, 0, holdLease
-	}
-	merges, err = s.svc.Index.MergedRuns(s.o.Project)
-	switch {
-	case !s.lookedAt(holdMerges, "the merges in the records could not be counted; no after-hours work starts until they can", err):
-		return night, 0, holdMerges
-	case a.nothingLeft && merges == a.merges:
-		return night, 0, holdNothingLeft
+		return night, holdLease
 	case s.wall().Before(a.next):
-		return night, 0, holdNothingDone
+		return night, holdNothingDone
 	}
 	// Looked at again: a run by hand may have begun since the tick did. A folder
 	// that cannot be listed hides one.
@@ -179,40 +251,33 @@ func (s *server) afterHoursHeld(ctx context.Context) (night config.Night, merges
 		err = nil
 	}
 	if !s.lookedAt(holdRun, "the project's run locks could not be listed; no after-hours work starts until they can", err) || s.children.Count() > 0 || len(s.locks) > 0 {
-		return night, 0, holdRun
+		return night, holdRun
 	}
 	// By the file, where it stands after a restart too. A failure not told yet
 	// could be cleared by the group's next test, or lose its place to it.
 	nights, err := run.ReadFailToPassNights(p, s.o.Project)
 	switch {
 	case !s.lookedAt(holdNights, "the fail-to-pass check's file of the nights could not be read; no after-hours work starts until it can", err):
-		return night, 0, holdNights
+		return night, holdNights
 	case nights != nil && len(nights.UntoldGroups()) > 0:
-		return night, 0, holdUntold
+		return night, holdUntold
+	case run.ReadFailToPassLock(p).State != run.LockFree:
+		return night, holdLocked
 	}
-	if run.ReadFailToPassLock(p).State != run.LockFree {
-		a.taken, a.takenSaid = time.Time{}, false
-		return night, 0, holdLocked
-	}
-	ch, err := s.openCharter(ctx)
-	switch {
-	case !s.lookedAt(holdCharter, "the charter could not be opened; no after-hours work starts until it can", err):
-		return night, 0, holdCharter
-	case !slices.Contains(ch.AfterHours, charter.JobFailToPass):
-		return night, 0, holdUnlisted
-	case ctx.Err() != nil:
-		return night, 0, holdStopping
-	}
-	return night, merges, ""
+	return night, ""
 }
 
 // lookedAt reports whether a look at one of the things that hold a start back
-// succeeded, and says one that did not, once until its reason changes.
+// succeeded, and says one that did not, once until its reason changes. Of a
+// project whose charter does not list the job, nothing is said.
 func (s *server) lookedAt(what afterHoursHold, msg string, err error) bool {
 	a := &s.after
 	if err == nil {
 		delete(a.said, what)
 		return true
+	}
+	if a.unlisted {
+		return false
 	}
 	if a.said == nil {
 		a.said = map[afterHoursHold]string{}
@@ -223,10 +288,52 @@ func (s *server) lookedAt(what afterHoursHold, msg string, err error) bool {
 	return false
 }
 
+// zoneFile holds the machine's time zone, and machineZone reads it. Go reads it
+// once, as a process starts, and a daemon goes on for weeks on a machine that
+// may be carried to another zone. A TZ that the daemon was given is no zone of
+// the machine's, and goes on deciding. Tests replace both.
+var (
+	zoneFile    = "/etc/localtime"
+	machineZone = readZone
+)
+
+func readZone() (*time.Location, error) {
+	if _, given := os.LookupEnv("TZ"); given {
+		return time.Local, nil
+	}
+	raw, err := os.ReadFile(zoneFile)
+	if err != nil {
+		return nil, err
+	}
+	zone, err := time.LoadLocationFromTZData("Local", raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", zoneFile, err)
+	}
+	return zone, nil
+}
+
+// localTime is now by the machine's own clock in the zone it has now, which the
+// after hours and what ends with them are of. While the zone cannot be read,
+// the one read last holds.
+func (s *server) localTime() time.Time {
+	if s.o.localNow != nil {
+		return s.o.localNow()
+	}
+	a := &s.after
+	zone, err := machineZone()
+	if s.lookedAt(lookZone, "the machine's time zone could not be read; the after hours go by the one read last", err) {
+		a.zone = zone
+	} else if a.zone == nil {
+		a.zone = time.Local
+	}
+	return localNow().In(a.zone)
+}
+
 // nightNow is where the machine's own clock is in its after hours, which are
 // read again each time, so that a change needs no restart. While the config
-// cannot be read, those read last hold. A night that begins forgets what the
-// one before it left.
+// cannot be read, those read last hold. While a person's request stands, the
+// time is inside the hours of the night it asks for, and work may start. A
+// night that begins forgets what the one before it left.
 func (s *server) nightNow() config.Night {
 	a := &s.after
 	cfg, err := config.Read(s.o.Paths)
@@ -235,16 +342,29 @@ func (s *server) nightNow() config.Night {
 	} else if a.hours == (config.Hours{}) {
 		a.hours = s.o.AfterHours
 	}
-	clock := s.o.localNow
-	if clock == nil {
-		clock = localNow
+	now := s.localTime()
+	night := a.hours.At(now)
+	if r := s.request(now); r != nil {
+		night = config.Night{In: true, Start: r.Night, MayStart: true}
 	}
-	night := a.hours.At(clock())
 	if date := night.Start.Format(time.DateOnly); night.In && date != a.night {
 		a.night = date
-		a.nothingLeft, a.failures, a.next = false, 0, time.Time{}
+		a.nothingLeft, a.unlisted, a.failures, a.next = false, false, 0, time.Time{}
+		a.forgetTaken()
 	}
 	return night
+}
+
+// forgetTaken begins the count of the pieces that find the lock taken anew.
+func (a *afterHours) forgetTaken() { a.taken, a.takenSaid = time.Time{}, false }
+
+// missedStart is a tick's end for the count of the pieces that find the lock
+// taken: where the tick never came to a start, as one whose pull did not reach
+// origin, something else held the work back.
+func (s *server) missedStart() {
+	if !s.after.looked && s.ownHold() == "" {
+		s.after.forgetTaken()
+	}
 }
 
 // followPiece looks at the piece of work this daemon started, at each tick:
@@ -288,30 +408,45 @@ func (s *server) followPiece() {
 }
 
 // pieceEnded acts on what a piece of work answered: whether the next may start
-// at once, waits, or has nothing to do this night.
+// at once, waits, or has nothing to do this night. An answer that leaves nothing
+// to do ends the request the piece began under, and only that one.
 func (s *server) pieceEnded(p *piece) {
 	a := &s.after
 	w := p.worked
 	if w == nil {
-		s.didNothing("a piece of after-hours work ended with no answer", p.why, p.endedAt)
+		s.didNothing(p, "a piece of after-hours work ended with no answer", p.why, p.endedAt)
 		return
 	}
 	attrs := []any{"did", string(w.Did)}
 	if w.Machine != nil {
 		attrs = append(attrs, "machine_test", string(w.Machine.End))
+		if w.Machine.Reason != "" {
+			attrs = append(attrs, "machine_test_why", cli.WrittenOut(cutLine(w.Machine.Reason)))
+		}
 	}
 	if w.Check != nil {
 		attrs = append(attrs, "ticket", w.Ticket, "check", string(w.Check.End))
+		if w.Check.Reason != "" {
+			attrs = append(attrs, "check_why", cli.WrittenOut(cutLine(w.Check.Reason)))
+		}
 	}
 	s.log.Info("a piece of after-hours work ended", attrs...)
+	since := a.asked.since(p)
+	switch {
+	case since || !a.asked.stands():
+	case w.Did == run.DidAll:
+		s.endRequest(requestDone)
+	case w.Did == run.DidNothing && w.Why == run.HinderedNotKnown:
+		s.endRequest(requestNotKnown)
+	}
 	if w.Did == run.DidNothing {
-		s.didNothing("a piece of after-hours work could do nothing", string(w.Why)+": "+w.Reason, p.endedAt)
+		s.didNothing(p, "a piece of after-hours work could do nothing", string(w.Why)+": "+w.Reason, p.endedAt)
 		return
 	}
 	a.failures, a.next, a.failed = 0, time.Time{}, ""
-	a.nothingLeft, a.merges = w.Did == run.DidAll, p.merges
+	a.nothingLeft, a.merges = w.Did == run.DidAll && !since, p.merges
 	if w.Did != run.DidWait {
-		a.taken, a.takenSaid = time.Time{}, false
+		a.forgetTaken()
 		return
 	}
 	if a.taken.IsZero() {
@@ -326,10 +461,16 @@ func (s *server) pieceEnded(p *piece) {
 // didNothing holds the next piece back after one that ended at ended and could
 // do nothing, for why, which is said once until it changes. The wait doubles
 // each time in the night. A piece's end that stands beside it changes nothing,
-// since what the check keeps could not be kept.
-func (s *server) didNothing(msg, why string, ended time.Time) {
+// since what the check keeps could not be kept. A piece that a request came
+// after holds back nothing, since a request begins the waits anew.
+func (s *server) didNothing(p *piece, msg, why string, ended time.Time) {
 	a := &s.after
-	a.taken, a.takenSaid, a.nothingLeft = time.Time{}, false, false
+	a.nothingLeft = false
+	a.forgetTaken()
+	if a.asked.since(p) {
+		s.log.Warn(msg+"; a person asked for the work since it began, so the next starts with no wait", "why", why)
+		return
+	}
 	wait := afterNothing << a.failures
 	a.failures++
 	a.next = ended.Add(wait)
@@ -371,6 +512,14 @@ const (
 	maxLineSaid   = 2000
 )
 
+// cutLine is line, or its start where it is longer than maxLineSaid.
+func cutLine(line string) string {
+	if runes := []rune(line); len(runes) > maxLineSaid {
+		return string(runes[:maxLineSaid]) + "..."
+	}
+	return line
+}
+
 // nightLines are the lines that pieces of work said this night, each logged
 // once: every piece of a night warns of the same record that cannot be read.
 type nightLines struct {
@@ -388,9 +537,7 @@ func (l *nightLines) first(night, line string) (string, bool) {
 	if l.said == nil || l.night != night {
 		l.night, l.said = night, map[string]bool{}
 	}
-	if runes := []rune(line); len(runes) > maxLineSaid {
-		line = string(runes[:maxLineSaid]) + "..."
-	}
+	line = cutLine(line)
 	if l.said[line] || len(l.said) > maxNightLines {
 		return "", false
 	}

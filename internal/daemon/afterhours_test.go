@@ -22,17 +22,20 @@ import (
 )
 
 // It is always midday for a daemon of these tests that is given no clock for
-// its after hours, so that none starts the work because of when the tests run.
+// its after hours, so that none starts the work because of when the tests run,
+// or where.
 func init() {
 	localNow = func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+	machineZone = func() (*time.Location, error) { return time.UTC, nil }
 }
 
 // nightWorld is a daemon with its lease at 03:00 of a night, after hours being
 // from 02:00 to 06:00, whose project lists the fail-to-pass check. Its program
 // stands in for a piece of the work (nightProgram). reads counts the reads of
-// the charter, and opens is what one gives.
+// the charter, and opens is what one gives. ctx is the daemon's in holdsBack.
 type nightWorld struct {
 	*toldWorld
+	ctx    context.Context
 	store  *releaseWatch
 	record string
 	reads  int
@@ -42,10 +45,12 @@ type nightWorld struct {
 // nightProgram notes under the record folder what it was started as, prints the
 // file says on its standard error, goes on while there is a file going, and
 // answers with the file answer. The stop signal ends it unless there is a file
-// deaf.
+// deaf. Where there is a file leaves, a command it started outlives it, and
+// holds its pipes.
 const nightProgram = `#!/bin/sh
 rec='%s'
 trap 'echo term >> "$rec/term"; [ -f "$rec/deaf" ] || exit 0' TERM
+[ -f "$rec/leaves" ] && sleep 60 &
 pwd -P > "$rec/dir"
 cat > "$rec/stdin"
 env > "$rec/env"
@@ -62,18 +67,7 @@ func newNightWorld(t *testing.T) *nightWorld {
 	w.opens = func() (*charter.Charter, error) {
 		return &charter.Charter{Project: "p", AfterHours: []charter.Job{charter.JobFailToPass}}, nil
 	}
-	w.s.o.AfterHours, w.s.o.localNow = (&config.Config{}).Hours(), w.clk.Now
-	w.s.charterOf = func(context.Context) (*charter.Charter, error) { w.reads++; return w.opens() }
-	w.clk.Advance(15 * time.Hour)
-	w.s.lease = newLease(w.store, "host-a", w.clk)
-	w.s.lease.Log = w.s.log
-	must(t, w.s.lease.Take(t.Context(), false))
-	folder, err := filepath.EvalSymlinks(t.TempDir())
-	must(t, err)
-	program := filepath.Join(folder, "saasy")
-	must(t, os.WriteFile(program, fmt.Appendf(nil, nightProgram, w.record), 0o755))
-	w.s.program, err = rememberProgram(program)
-	must(t, err)
+	w.serves(15 * time.Hour)
 	t.Cleanup(func() {
 		if p := w.s.children.piece(); p != nil {
 			w.s.children.signalPiece(p, syscall.SIGKILL)
@@ -81,6 +75,33 @@ func newNightWorld(t *testing.T) *nightWorld {
 		}
 	})
 	return w
+}
+
+// serves gives a daemon just made its hours, its lease, and the stand-in, with
+// its clock moved on by past.
+func (w *nightWorld) serves(past time.Duration) {
+	w.t.Helper()
+	w.s.o.AfterHours, w.s.o.localNow = (&config.Config{}).Hours(), w.clk.Now
+	w.s.charterOf = func(context.Context) (*charter.Charter, error) { w.reads++; return w.opens() }
+	w.clk.Advance(past)
+	w.s.lease = newLease(w.store, "host-a", w.clk)
+	w.s.lease.Log = w.s.log
+	must(w.t, w.s.lease.Take(w.t.Context(), false))
+	folder, err := filepath.EvalSymlinks(w.t.TempDir())
+	must(w.t, err)
+	program := filepath.Join(folder, "saasy")
+	must(w.t, os.WriteFile(program, fmt.Appendf(nil, nightProgram, w.record), 0o755))
+	w.s.program, err = rememberProgram(program)
+	must(w.t, err)
+}
+
+// restarts has another daemon take over at the same time, which knows nothing
+// but what is in the files.
+func (w *nightWorld) restarts() {
+	w.t.Helper()
+	past := w.clk.Now().Sub(newClock().Now())
+	w.again()
+	w.serves(past)
 }
 
 func must(t *testing.T, err error) {
@@ -139,7 +160,16 @@ func (w *nightWorld) ends(p *piece) {
 	await(w.t, w.logged, "the piece's end", p.hasEnded)
 }
 
-func TestEachThingInTheWayHoldsAfterHoursWorkBackAndTheCharterIsReadLast(t *testing.T) {
+// nightHold is one thing that may be in the way of a start: hinder puts it
+// there, and want and reads are what then holds the work back and how often the
+// charter was read.
+type nightHold struct {
+	hinder func(w *nightWorld)
+	want   afterHoursHold
+	reads  int
+}
+
+func nightHolds() map[string]nightHold {
 	plant := func(path func(config.Paths) string, text string) func(w *nightWorld) {
 		return func(w *nightWorld) {
 			must(w.t, os.MkdirAll(filepath.Dir(path(w.p)), 0o700))
@@ -149,24 +179,19 @@ func TestEachThingInTheWayHoldsAfterHoursWorkBackAndTheCharterIsReadLast(t *test
 	ofP := func(path func(config.Paths, string) string) func(config.Paths) string {
 		return func(p config.Paths) string { return path(p, "p") }
 	}
-	ctx := t.Context()
-	for name, row := range map[string]struct {
-		hinder func(w *nightWorld)
-		want   afterHoursHold
-		reads  int
-	}{
+	return map[string]nightHold{
 		"nothing":            {func(*nightWorld) {}, "", 1},
 		"a piece goes on":    {func(w *nightWorld) { w.put("going", ""); w.starts() }, holdGoing, 1},
 		"the day":            {func(w *nightWorld) { w.clk.Advance(9 * time.Hour) }, holdHours, 0},
 		"the last half hour": {func(w *nightWorld) { w.clk.Advance(150 * time.Minute) }, holdHours, 0},
 		"a stop": {func(w *nightWorld) {
-			c, stop := context.WithCancel(ctx)
+			c, stop := context.WithCancel(w.ctx)
 			stop()
-			ctx = c
+			w.ctx = c
 		}, holdStopping, 0},
 		"a stop as the charter is read": {func(w *nightWorld) {
-			c, stop := context.WithCancel(ctx)
-			ctx = c
+			c, stop := context.WithCancel(w.ctx)
+			w.ctx = c
 			open := w.opens
 			w.opens = func() (*charter.Charter, error) { stop(); return open() }
 		}, holdStopping, 1},
@@ -212,17 +237,25 @@ func TestEachThingInTheWayHoldsAfterHoursWorkBackAndTheCharterIsReadLast(t *test
 		"a charter that lists nothing": {func(w *nightWorld) {
 			w.opens = func() (*charter.Charter, error) { return &charter.Charter{Project: "p"}, nil }
 		}, holdUnlisted, 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx = t.Context()
-			w := newNightWorld(t)
-			row.hinder(w)
-			before := w.s.children.piece()
-			w.s.startAfterHours(ctx)
-			if w.s.after.held != row.want || (w.s.children.piece() != before) != (row.want == "") || w.reads != row.reads {
-				t.Errorf("held back by %q with %d reads of the charter, want %q with %d; started %v\n%s", w.s.after.held, w.reads, row.want, row.reads, w.s.children.piece() != before, w.logged.String())
-			}
-		})
+	}
+}
+
+// holdsBack hinders the start of a piece as hold does, and holds what comes of
+// it to the rest of hold.
+func (w *nightWorld) holdsBack(hold nightHold) {
+	w.t.Helper()
+	w.ctx = w.t.Context()
+	hold.hinder(w)
+	before := w.s.children.piece()
+	w.s.startAfterHours(w.ctx)
+	if w.s.after.held != hold.want || (w.s.children.piece() != before) != (hold.want == "") || w.reads != hold.reads {
+		w.t.Errorf("held back by %q with %d reads of the charter, want %q with %d; started %v\n%s", w.s.after.held, w.reads, hold.want, hold.reads, w.s.children.piece() != before, w.logged.String())
+	}
+}
+
+func TestEachThingInTheWayHoldsAfterHoursWorkBackAndTheCharterIsReadLast(t *testing.T) {
+	for name, hold := range nightHolds() {
+		t.Run(name, func(t *testing.T) { newNightWorld(t).holdsBack(hold) })
 	}
 }
 
@@ -314,6 +347,7 @@ func TestWhatFollowsEachAnswerOfAPieceOfAfterHoursWork(t *testing.T) {
 		"a wait":         {run.FailToPassWorked{Did: run.DidWait}, ""},
 		"a stop":         {run.FailToPassWorked{Did: run.DidStop}, ""},
 		"a piece stuck":  {run.FailToPassWorked{Did: run.DidCutShort}, ""},
+		"a pause":        {run.FailToPassWorked{Did: run.DidPaused}, ""},
 		"a hindrance":    {run.FailToPassWorked{Did: run.DidNothing, Why: run.HinderedRecords, Reason: "disk full"}, holdNothingDone},
 		"a check whose end was not kept": {run.FailToPassWorked{
 			Did: run.DidNothing, Why: run.HinderedFiles, Ticket: "ex-1111111", Check: &run.FailToPassResult{End: run.FailToPassMet}}, holdNothingDone},
@@ -446,10 +480,15 @@ func TestALockThatEachPieceFindsTakenIsWarnedOfOnceAfterTenMinutes(t *testing.T)
 	waited(10, 1)
 	waited(1, 2)
 	// A look that finds the lock held before a start begins it anew.
+	must(t, w.s.lease.Renew(t.Context()))
 	release := holdCheckLock(t, w.p, "")
 	w.s.startAfterHours(t.Context())
+	if w.s.after.held != holdLocked {
+		t.Errorf("with the lock held the work is held back by %q", w.s.after.held)
+	}
 	release()
 	waited(10, 2)
+	waited(1, 3)
 }
 
 // A piece that does not hold the machine's lock ten minutes after its start is
@@ -569,9 +608,10 @@ func TestALineOfAfterHoursWorkIsLoggedOnceANight(t *testing.T) {
 // read last, or those the daemon started with where it never could be.
 func TestTheAfterHoursAreReadAgainAtEachTickAndTheLastReadHold(t *testing.T) {
 	w := newNightWorld(t)
+	const noFile = "no file"
 	during := func(what, hours string, want bool) {
 		t.Helper()
-		if hours != "" {
+		if hours != noFile {
 			must(t, os.MkdirAll(filepath.Dir(w.p.Config()), 0o700))
 			must(t, os.WriteFile(w.p.Config(), []byte("schema_version = 1\n"+hours), 0o600))
 		}
@@ -579,15 +619,17 @@ func TestTheAfterHoursAreReadAgainAtEachTickAndTheLastReadHold(t *testing.T) {
 			t.Errorf("%s: at 03:00 work may start %v, want %v\n%s", what, got, want, w.logged.String())
 		}
 	}
-	during("no config", "", true)
+	during("no config", noFile, true)
 	during("other hours", "[after_hours]\nstart = \"12:00\"\nend = \"14:00\"\n", false)
 	during("a config that does not read", "[after_hours]\nstart = 12\n", false)
 	during("the hours around it", "[after_hours]\nstart = \"23:30\"\nend = \"04:00\"\n", true)
 	during("a config that does not read again", "[after_hours\n", true)
+	during("other hours again", "[after_hours]\nstart = \"12:00\"\nend = \"14:00\"\n", false)
 	during("none given", "", true)
 	testutil.SaysEach(t, "the log", w.logged.String(), "level=WARN", "config")
 
 	// A daemon given no hours at all has no night.
+	during("a config that does not read at last", "[after_hours\n", true)
 	w.s.after.hours, w.s.o.AfterHours = config.Hours{}, config.Hours{}
-	during("no hours known", "", false)
+	during("no hours known", noFile, false)
 }

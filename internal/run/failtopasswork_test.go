@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -57,6 +58,19 @@ func (m *merged) did(got FailToPassWorked, want FailToPassDid, ticket string, en
 	if got.Did != want || got.Ticket != ticket || ended != end || got.Why != "" {
 		m.t.Errorf("the call did %+v, ended as %q; want %q of ticket %q, ended as %q", got, ended, want, ticket, end)
 	}
+}
+
+// told marks every failed machine test that waits to be told as told, as a
+// caller does before its next call, and gives them as they waited.
+func (m *merged) told() []FailToPassGroupNight {
+	m.t.Helper()
+	waited := m.nights().UntoldGroups()
+	for _, g := range waited {
+		if err := m.f.MachineNoted(g.FailToPassShare); err != nil {
+			m.t.Fatal(err)
+		}
+	}
+	return waited
 }
 
 // notKnown holds a call to having done nothing because the merged ticket id
@@ -148,6 +162,7 @@ func TestAFailedGroupAndATriedTicketWaitForTheNextNight(t *testing.T) {
 	m.unjudged()
 	const none, passed, machine = string(MachineTestNone), string(MachineTestPassed), string(FailToPassMachine)
 	m.did(m.work(t.Context(), 1), DidMachineTest, "", none)
+	m.told()
 	m.did(m.work(t.Context(), 1), DidMachineTest, "", passed)
 	m.did(m.work(t.Context(), 1), DidCheck, nightTicket(2), machine)
 	m.did(m.work(t.Context(), 1), DidCheck, nightTicket(3), machine)
@@ -157,6 +172,31 @@ func TestAFailedGroupAndATriedTicketWaitForTheNextNight(t *testing.T) {
 	m.did(m.work(t.Context(), 2), DidCheck, nightTicket(1), machine)
 	m.did(m.work(t.Context(), 2), DidMachineTest, "", passed)
 	m.did(m.work(t.Context(), 2), DidCheck, nightTicket(2), machine)
+}
+
+// While a failed machine test waits to be told no call begins anything, though
+// another group's work waits or the next night has begun, and what waits stays
+// as it is. Once it was told the work goes on.
+func TestNoCallBeginsAnythingWhileAFailedMachineTestWaitsToBeTold(t *testing.T) {
+	t.Parallel()
+	m := working(t)
+	m.merge(1, 10, nil)
+	m.merge(2, 20, by("other"))
+	passes := m.onTip
+	m.onTip = func(context.Context, gate.Spec) (gate.MachineReport, error) {
+		return machineReported(gate.MachineFailed, gate.BaseFailed, ""), nil
+	}
+	m.did(m.work(t.Context(), 1), DidMachineTest, "", string(MachineTestNone))
+	waits := m.nights()
+	m.specs, m.onTip = nil, passes
+	for _, night := range []int{1, 2} {
+		m.did(m.work(t.Context(), night), DidSettle, "", "")
+		if got := m.nights(); len(m.specs) != 0 || len(got.UntoldGroups()) != 1 || !reflect.DeepEqual(got, waits) {
+			t.Errorf("a call of night %d ran %d commands and left %+v", night, len(m.specs), got)
+		}
+	}
+	m.told()
+	m.did(m.work(t.Context(), 2), DidMachineTest, "", string(MachineTestPassed))
 }
 
 // A stop by the caller ends the commands and counts for nothing, wherever it

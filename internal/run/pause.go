@@ -25,11 +25,17 @@ type Pause struct {
 	Reason  string    `json:"reason,omitempty"`
 	By      string    `json:"by"`
 	At      time.Time `json:"at"`
+	// Until is when a pause for after hours ends by itself, zero for one that
+	// stands until it is lifted. A Builder's has no end.
+	Until time.Time `json:"until,omitzero"`
 }
 
 // String is the pause as a refusal names it.
 func (p Pause) String() string {
-	s := fmt.Sprintf("paused by %s on %s", p.By, p.At.Local().Format("2006-01-02 15:04"))
+	s := fmt.Sprintf("paused by %s on %s", p.By, p.At.Local().Format(minuteLayout))
+	if !p.Until.IsZero() {
+		s += " until " + p.Until.Local().Format(minuteLayout)
+	}
 	if p.Reason != "" {
 		s += ": " + p.Reason
 	}
@@ -56,28 +62,39 @@ func SetPause(p config.Paths, project string, pause Pause) error {
 	return err
 }
 
-// SetAfterHoursPause writes the machine's flag file for after hours. Where one
-// is there it stays as it was, and the error names the pause in place.
+// SetAfterHoursPause writes the machine's flag file for after hours. A pause
+// with no end that is there stays as it was, and the error names it. One with
+// an end, over or not, gives way to the new one, which takes its place in one
+// step: in between, a daemon would find none and start the work.
 func SetAfterHoursPause(p config.Paths, pause Pause) error {
 	path := p.AfterHoursPause()
 	err := writeFlag(path, pause)
-	if errors.Is(err, fs.ErrExist) {
-		if was, rerr := ReadAfterHoursPause(p); rerr == nil && was != nil {
-			return fmt.Errorf("after hours is already %s; `saasy after-hours unpause` lifts it", was)
-		}
-		return fmt.Errorf("after hours is already paused (%s is there); `saasy after-hours unpause` lifts it", path)
+	if !errors.Is(err, fs.ErrExist) {
+		return err
 	}
-	return err
+	switch was, rerr := readFlag(path); {
+	case rerr != nil || was == nil:
+		return fmt.Errorf("after hours is already paused (%s is there); `saasy after-hours unpause` lifts it", path)
+	case was.Until.IsZero():
+		return fmt.Errorf("after hours is already %s; `saasy after-hours unpause` lifts it", was)
+	}
+	return replaceFlag(path, pause)
 }
 
-// writeFlag writes a pause's flag file at path, its reason on one line. One
-// that is there is never written over: the error is then fs.ErrExist.
-func writeFlag(path string, pause Pause) error {
+// flagText is what a pause's flag file holds, its reason on one line.
+func flagText(pause Pause) ([]byte, error) {
 	pause.Reason = strings.Join(strings.Fields(pause.Reason), " ")
 	if len(pause.Reason) > 500 {
-		return errors.New("the reason is longer than 500 characters; say it in a line")
+		return nil, errors.New("the reason is longer than 500 characters; say it in a line")
 	}
 	raw, err := json.MarshalIndent(pause, "", "  ")
+	return append(raw, '\n'), err
+}
+
+// writeFlag writes a pause's flag file at path. One that is there is never
+// written over: the error is then fs.ErrExist.
+func writeFlag(path string, pause Pause) error {
+	raw, err := flagText(pause)
 	if err != nil {
 		return err
 	}
@@ -85,12 +102,31 @@ func writeFlag(path string, pause Pause) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
+	if _, err := f.Write(raw); err != nil {
 		f.Close()
 		_ = os.Remove(path)
 		return err
 	}
 	return f.Close()
+}
+
+// replaceFlag puts a pause's flag file in the place of the one at path, which
+// is there whole, the old one or the new, at every moment.
+func replaceFlag(path string, pause Pause) error {
+	raw, err := flagText(pause)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".paused-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(raw)
+	if err = errors.Join(err, tmp.Chmod(0o644), tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // ReadPause returns the Builder's pause, or nil when it is not paused. A flag
@@ -102,19 +138,23 @@ func ReadPause(p config.Paths, project, builder string) (*Pause, error) {
 		return nil, fmt.Errorf("reading the pause flag of %s: %w", builder, err)
 	}
 	if pause != nil {
-		pause.Builder = builder
+		pause.Builder, pause.Until = builder, time.Time{}
 	}
 	return pause, nil
 }
 
-// ReadAfterHoursPause returns the machine's pause for after hours, or nil when
-// there is none. As with a Builder's, a flag file that is there and cannot be
-// read is a pause; the error is of one that could not be looked for at all,
-// which starts no work either.
-func ReadAfterHoursPause(p config.Paths) (*Pause, error) {
+// ReadAfterHoursPause returns the machine's pause for after hours that stands
+// at now, or nil when none does. A flag file whose pause has ended by then is
+// none, and stays where it is. As with a Builder's, one that is there and
+// cannot be read is a pause, with no end; the error is of one that could not be
+// looked for at all, which starts no work either.
+func ReadAfterHoursPause(p config.Paths, now time.Time) (*Pause, error) {
 	pause, err := readFlag(p.AfterHoursPause())
 	if err != nil {
 		return nil, fmt.Errorf("reading the pause flag for after hours: %w", err)
+	}
+	if pause != nil && !pause.Until.IsZero() && !now.Before(pause.Until) {
+		return nil, nil
 	}
 	return pause, nil
 }
@@ -139,7 +179,7 @@ func readFlag(path string) (*Pause, error) {
 	if err := json.Unmarshal(raw, &pause); err != nil || pause.By == "" {
 		return unread, nil
 	}
-	return &Pause{Reason: printable(pause.Reason), By: printable(pause.By), At: pause.At}, nil
+	return &Pause{Reason: printable(pause.Reason), By: printable(pause.By), At: pause.At, Until: pause.Until}, nil
 }
 
 // ListPauses returns the pauses of the named Builders, sorted by name, and

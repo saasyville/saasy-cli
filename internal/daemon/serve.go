@@ -644,6 +644,8 @@ func (s *server) now() time.Time {
 func (s *server) tick(ctx context.Context) error {
 	s.tickAt = s.now()
 	defer func() { s.tickAt = time.Time{} }()
+	s.after.looked = false
+	defer s.missedStart()
 	if stale, err := s.program.Stale(); stale || err != nil {
 		s.found(problemStale)
 		if !s.staleSaid {
@@ -661,6 +663,9 @@ func (s *server) tick(ctx context.Context) error {
 	s.recheckLocks()
 	s.backstop()
 	s.stopStuckCheck()
+	// The request first: what a piece that has ended found is of the one it
+	// began under.
+	s.followRequest()
 	s.followPiece()
 	s.renewSignIns()
 	s.planTries()

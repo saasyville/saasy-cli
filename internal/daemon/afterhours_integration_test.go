@@ -3,7 +3,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -31,7 +33,8 @@ import (
 // asPiece is saasy as the daemon starts it for a piece of after-hours work: the
 // real command, its files and its repository real, with a stand-in for the gate,
 // whose sandbox no test has. Where the record folder holds a file mute it ends
-// with no answer, once.
+// with no answer, once. While there is a file hold-setup its setup goes on,
+// noted by a file in-setup.
 func asPiece() int {
 	record := os.Getenv(recordVar)
 	if os.Remove(filepath.Join(record, "mute")) == nil {
@@ -41,7 +44,10 @@ func asPiece() int {
 	defer stop()
 	root, group := &cobra.Command{Use: "saasy", SilenceUsage: true}, &cobra.Command{Use: "after-hours"}
 	root.PersistentFlags().StringVar(&config.RootOverride, "root", "", "")
-	group.AddCommand(run.NewFailToPassCmd(&cli.Output{Stdout: os.Stdout, Stderr: os.Stderr}, func(config.Pin) run.BaseRunner { return nightGate(record) }))
+	group.AddCommand(run.NewFailToPassCmd(&cli.Output{Stdout: os.Stdout, Stderr: os.Stderr}, func(config.Pin) run.BaseRunner {
+		nightGate(record).runs(ctx, "setup", "")
+		return nightGate(record)
+	}))
 	root.AddCommand(group)
 	if root.ExecuteContext(ctx) != nil {
 		return 1
@@ -51,7 +57,8 @@ func asPiece() int {
 
 // nightGate notes in its folder that a command runs, in-machine or in-check,
 // and goes on while there is a file hold-machine or hold-check, or until it is
-// stopped. A check fails on the base unless there is a file finding-<ticket>.
+// stopped. A check fails on the base unless there is a file finding-<ticket>,
+// and a machine test passes unless there is a file fail-machine.
 type nightGate string
 
 func (g nightGate) there(name string) bool {
@@ -68,7 +75,11 @@ func (g nightGate) runs(ctx context.Context, what string, end gate.BaseEnd) []ga
 }
 
 func (g nightGate) MachineTest(ctx context.Context, _ gate.Spec) (gate.MachineReport, error) {
-	return gate.MachineReport{Verdict: gate.MachinePassed, Commands: g.runs(ctx, "machine", gate.BasePassed)}, ctx.Err()
+	verdict, end := gate.MachinePassed, gate.BasePassed
+	if g.there("fail-machine") {
+		verdict, end = gate.MachineFailed, gate.BaseFailed
+	}
+	return gate.MachineReport{Verdict: verdict, Commands: g.runs(ctx, "machine", end)}, ctx.Err()
 }
 
 func (g nightGate) RunOnBase(ctx context.Context, spec gate.Spec) (gate.BaseReport, error) {
@@ -300,6 +311,57 @@ func TestANightGoesOnAfterAKilledProcessAndAStopWhileAnotherProjectsRunWaits(t *
 	n.through("the check told", func() bool { return n.counts(one)[0] == 1 })
 	if err := n.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)
+	}
+}
+
+// A process let in before another one kept its failed machine test finds that
+// failure once it holds the machine's lock, and begins nothing: its own test of
+// the group, in the next night, would pass and clear what nobody was told.
+func TestAProcessLetInBeforeAFailureWasKeptLeavesItToBeTold(t *testing.T) {
+	n := newNight(t)
+	one := n.merged("one", "a_test.sh")
+	testutil.Git(t, n.p.Records("p"), "pull", "-q", "--ff-only", "origin", "main")
+	// starts has a process of its own do a piece of the night that starts at
+	// night, and gives its answer once it has ended.
+	starts := func(night time.Time) (answer func() run.FailToPassWorked) {
+		t.Helper()
+		var printed, said bytes.Buffer
+		cmd := exec.Command(n.opts.Program.Path, append(run.FailToPassArgs("p", night), "--root", n.p.Root)...)
+		cmd.Stdout, cmd.Stderr = &printed, &said
+		must(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		return func() (worked run.FailToPassWorked) {
+			t.Helper()
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("the process ended with %v\n%s", err, said.String())
+			}
+			must(t, json.Unmarshal(printed.Bytes(), &worked))
+			return worked
+		}
+	}
+	comesTo := func(name string) { t.Helper(); n.await(name, func() bool { return n.there(name) }) }
+
+	n.put("fail-machine")
+	n.put("hold-machine")
+	first := starts(n.clock.Now())
+	comesTo("in-machine")
+	n.forget("in-setup")
+	n.put("hold-setup")
+	second := starts(n.clock.Now().Add(24 * time.Hour))
+	comesTo("in-setup")
+	n.forget("hold-machine")
+	if got := first(); got.Did != run.DidMachineTest || got.Machine == nil || got.Machine.End != run.MachineTestNone {
+		t.Fatalf("the first process did %+v", got)
+	}
+	n.forget("fail-machine")
+	n.forget("in-machine")
+	n.forget("hold-setup")
+	if got := second(); got.Did != run.DidSettle || n.there("in-machine") {
+		t.Errorf("the second process did %+v, and began a machine test %v", got, n.there("in-machine"))
+	}
+	kept, err := run.ReadFailToPassNights(n.p, "p")
+	if err != nil || kept == nil || len(kept.UntoldGroups()) != 1 || kept.UntoldGroups()[0].Pending[0].Ticket != one.ID || kept.Night != "2026-10-08" {
+		t.Errorf("after the second process the nights hold %+v, %v", kept, err)
 	}
 }
 

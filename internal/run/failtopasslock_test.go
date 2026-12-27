@@ -146,8 +146,8 @@ func TestASecondMachineTryChangesOnlyTheLocksTicketAndKeepsTheFirstFailure(t *te
 	}
 	m.untilKilled(1)
 	m.did(m.work(t.Context(), 1), DidSettle, "", "")
+	g := m.told()
 	m.did(m.work(t.Context(), 1), DidAll, "", "")
-	g := m.nights().UntoldGroups()
 	if len(g) != 1 || len(g[0].Pending) != 2 || g[0].Pending[0].Ticket != nightTicket(2) ||
 		!slices.Equal(g[0].Pending[0].Commands, []FailToPassCommand{{Line: "make test", End: gate.BaseFailed}}) ||
 		g[0].Pending[1].Ticket != nightTicket(1) || !g[0].Pending[1].Cut {

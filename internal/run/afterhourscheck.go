@@ -64,6 +64,9 @@ func NewFailToPassCmd(out *cli.Output, runner func(pinned config.Pin) BaseRunner
 			// Before anything is written: the pipes are the daemon's, and a
 			// piece of work outlives a daemon that is gone.
 			cli.KeepOnBrokenPipe()
+			if _, err := afterHoursPaths(string(charter.JobFailToPass), "it does the daemon's after-hours work, and no session does that"); err != nil {
+				return err
+			}
 			start, err := time.Parse(time.RFC3339, night)
 			if err != nil {
 				return fmt.Errorf("--%s is when the night started, such as 2026-12-01T02:00:00Z: %w", nightFlag, err)
@@ -85,7 +88,7 @@ func NewFailToPassCmd(out *cli.Output, runner func(pinned config.Pin) BaseRunner
 
 // failToPassPiece sets the check up and makes the one call of Work. A stop that
 // comes during the setup is answered as Work answers one, since nothing was
-// begun.
+// begun. Nothing is begun either while after hours or the project is paused.
 func failToPassPiece(ctx context.Context, out *cli.Output, project string, night time.Time, runner func(config.Pin) BaseRunner) (FailToPassWorked, error) {
 	type made struct {
 		f   *FailToPass
@@ -119,6 +122,18 @@ func failToPassPiece(ctx context.Context, out *cli.Output, project string, night
 		return FailToPassWorked{}, got.err
 	}
 	cancel()
+	// Asked here, since a pause may have been set while the check was set up.
+	pause, err := ReadAfterHoursPause(got.f.Paths, afterHoursNow())
+	if err != nil {
+		return FailToPassWorked{}, err
+	}
+	paused, err := got.f.Records.ReadPause()
+	switch {
+	case err != nil:
+		return FailToPassWorked{}, err
+	case pause != nil || paused != nil:
+		return FailToPassWorked{Did: DidPaused}, nil
+	}
 	return got.f.Work(ctx, night), nil
 }
 

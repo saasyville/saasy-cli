@@ -20,10 +20,11 @@ import (
 // piece is one such process.
 type piece struct {
 	pid int
-	// merges is how many merges the records named before it began, and started
-	// when it did.
+	// merges is how many merges the records named before it began, started when
+	// it did, and request the person's request that stood then, or nil.
 	merges  int
 	started time.Time
+	request *run.AfterHoursRequest
 	// holding is the last look that found it holding the machine's lock of the
 	// check, stopped when it got the stop signal for going on without it, and
 	// killed whether it was killed after that. The tick's goroutine's alone.
@@ -60,8 +61,9 @@ func (p *piece) endsWithin(d time.Duration) bool {
 }
 
 // pieceDrain is how long the pipes of a piece that has ended are read on. A
-// test's command that outlives a killed piece may hold them open for good.
-const pieceDrain = 10 * time.Second
+// test's command that outlives a killed piece may hold them open for good. A
+// test shortens it.
+var pieceDrain = 10 * time.Second
 
 // piece is the set's piece of after-hours work, one that has ended and was not
 // dropped yet among them, or nil.

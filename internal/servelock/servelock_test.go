@@ -53,6 +53,32 @@ func TestASecondServeOnThisMachineRefuses(t *testing.T) {
 	}
 }
 
+// A look says that a daemon serves while the project's lock is held, and at no
+// other time, whatever the file that a daemon left there names. It leaves the
+// lock free to take, and makes no file.
+func TestALookSaysADaemonServesOnlyWhileTheLockIsHeld(t *testing.T) {
+	p := config.Paths{Root: t.TempDir()}
+	if Serving(p, "p") {
+		t.Error("a daemon serves with no lock file")
+	}
+	if _, err := os.Lstat(p.Project("p")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the look made the project's folder: %v", err)
+	}
+	for range 2 {
+		release, err := Acquire(p, "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !Serving(p, "p") || Serving(p, "q") {
+			t.Errorf("with the lock of p held, a daemon of p serves: %v, and one of q: %v", Serving(p, "p"), Serving(p, "q"))
+		}
+		release()
+		if Serving(p, "p") {
+			t.Error("a daemon serves by the file that the last one left")
+		}
+	}
+}
+
 // A link planted at the serve lock's path is refused, never followed: what it
 // points at is neither written nor made.
 func TestALinkAtTheServeLocksPathIsRefused(t *testing.T) {

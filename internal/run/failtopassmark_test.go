@@ -194,8 +194,8 @@ func TestInterruptedWorkNamesItsOutputOrRemovesMetTries(t *testing.T) {
 			m.f.Paths.Root = long
 			m.killed(4)
 			m.did(m.work(t.Context(), 4), DidSettle, "", "")
+			failed := m.told()[0].Pending[0]
 			m.did(m.work(t.Context(), 4), DidAll, "", "")
-			failed := m.nights().UntoldGroups()[0].Pending[0]
 			if !failed.Cut || failed.Folder != m.specs[0].RunDir || len(failed.Folder) <= toldRunes {
 				t.Errorf("interrupted machine test left %+v", failed)
 			}
@@ -226,8 +226,8 @@ func TestInterruptedWorkNamesItsOutputOrRemovesMetTries(t *testing.T) {
 // A machine test whose process was killed counts as one that did not pass that
 // night, and its note says that the process ended first. The next call keeps
 // that and does nothing else, whichever night it comes in, so that the failure
-// can be told first. The call after it leaves the group alone in that night,
-// and makes the test again in the next.
+// can be told first. Once it was told, the call after it leaves the group alone
+// in that night, and makes the test again in the next.
 func TestAKilledMachineTestCountsAsOneThatDidNotPassThatNight(t *testing.T) {
 	t.Parallel()
 	for name, sameNight := range map[string]bool{"the next call in the same night": true, "the next call in the next night": false} {
@@ -248,6 +248,10 @@ func TestAKilledMachineTestCountsAsOneThatDidNotPassThatNight(t *testing.T) {
 			if kept := m.nights(); len(m.specs) != 0 || kept.Working != nil || kept.Night != "2026-12-01" || len(kept.UntoldGroups()) != 1 {
 				t.Errorf("the call after the killed one ran %d commands and left %+v", len(m.specs), kept)
 			}
+			untold := m.told()
+			if len(untold) != 1 {
+				t.Fatalf("the killed machine test does not wait to be told: %+v", untold)
+			}
 			var n *FailToPassNights
 			if sameNight {
 				m.did(m.work(t.Context(), 1), DidAll, "", "")
@@ -266,9 +270,8 @@ func TestAKilledMachineTestCountsAsOneThatDidNotPassThatNight(t *testing.T) {
 					t.Fatalf("as the next night's test goes on the nights hold %+v", n)
 				}
 			}
-			untold := n.UntoldGroups()
-			if len(untold) != 1 {
-				t.Fatalf("the killed machine test is not told: %+v", n)
+			if g := n.Groups[0]; !g.Told || !g.ToldCut || !g.is(untold[0].FailToPassShare) {
+				t.Errorf("the next call does not keep that the killed machine test was told: %+v", n)
 			}
 			body := untold[0].MachineNote(nil).Body
 			for _, fact := range []string{nightTicket(1), "1111111111", "2026-12-01", "the process ended before the test did"} {
@@ -345,8 +348,10 @@ func TestAKilledPieceCountsThroughAnUnknownLookButOnlyForItsCommit(t *testing.T)
 					m.look = gate.BaseLook{Skip: gate.SkipNoTestFile}
 				}
 				unknown := cause == "look failed" || cause == "ticket unreadable"
+				var failed []FailToPassGroupNight
 				if unknown && work == WorkMachineTest {
 					m.did(m.work(t.Context(), 1), DidSettle, "", "")
+					failed = m.told()
 				}
 				if got := m.work(t.Context(), 1); unknown {
 					m.notKnown(got, id)
@@ -354,7 +359,8 @@ func TestAKilledPieceCountsThroughAnUnknownLookButOnlyForItsCommit(t *testing.T)
 					m.did(got, did, checked, end)
 				}
 				n := m.nights()
-				if n.Working != nil || (len(n.UntoldGroups()) == 1) != (unknown && work == WorkMachineTest) ||
+				failed = append(failed, n.UntoldGroups()...)
+				if n.Working != nil || (len(failed) == 1) != (unknown && work == WorkMachineTest) ||
 					slices.Contains(n.Tickets[id], "2026-12-01") != (unknown && work == WorkCheck) {
 					t.Errorf("after recovery got %+v", n)
 				}
@@ -401,9 +407,14 @@ func TestAKilledPieceOfWorkIsOfTheSettingsItBeganWith(t *testing.T) {
 	m.killed(1)
 	change(m)
 	m.did(m.work(t.Context(), 1), DidSettle, "", "")
+	g := m.told()
 	m.did(m.work(t.Context(), 1), DidMachineTest, "", string(MachineTestPassed))
-	if g := m.nights().UntoldGroups(); len(g) != 1 || g[0].Repository != "api" {
-		t.Errorf("the killed machine test is kept as %+v", g)
+	if len(g) != 1 || g[0].Repository != "api" {
+		t.Fatalf("the killed machine test is kept as %+v", g)
+	}
+	// The pass is another group's, and clears nothing of this one.
+	if kept := m.nights().group(g[0].FailToPassShare); kept == nil || !kept.Told {
+		t.Errorf("after another group's pass the killed machine test is kept as %+v", kept)
 	}
 }
 
@@ -411,15 +422,6 @@ func TestANotedInterruptionAllowsOneLaterFailureNoteAndNoMoreInterruptions(t *te
 	t.Parallel()
 	m := working(t)
 	m.merge(1, 10, nil)
-	// The next call ends with the interruption only where it is kept to be told.
-	interrupt := func(n int, kept bool) {
-		t.Helper()
-		m.killed(n)
-		if kept {
-			m.did(m.work(t.Context(), n), DidSettle, "", "")
-		}
-		m.did(m.work(t.Context(), n), DidAll, "", "")
-	}
 	note := func(cut bool) {
 		t.Helper()
 		groups := m.nights().UntoldGroups()
@@ -434,8 +436,18 @@ func TestANotedInterruptionAllowsOneLaterFailureNoteAndNoMoreInterruptions(t *te
 			t.Fatal(err)
 		}
 	}
+	// The next call ends with the interruption only where it is kept to be told,
+	// and the one after it goes on once it was.
+	interrupt := func(n int, kept bool) {
+		t.Helper()
+		m.killed(n)
+		if kept {
+			m.did(m.work(t.Context(), n), DidSettle, "", "")
+			note(true)
+		}
+		m.did(m.work(t.Context(), n), DidAll, "", "")
+	}
 	interrupt(1, true)
-	note(true)
 	interrupt(2, false)
 	if g := m.nights().UntoldGroups(); len(g) != 0 {
 		t.Errorf("a second interruption brings %+v", g)

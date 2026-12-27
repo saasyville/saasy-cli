@@ -143,6 +143,7 @@ func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 		s.charterCommit = ch.Commit
 	}
 	s.lastCharter = ch
+	s.noteJobs(ch)
 	s.lookAtRules(ctx, ch)
 	// The turns again: the ticket holds are judged after the charter and the
 	// project's rules, either of which may have let them go.

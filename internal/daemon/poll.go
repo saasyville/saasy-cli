@@ -1027,6 +1027,9 @@ func (s *server) openCharter(ctx context.Context) (*charter.Charter, error) {
 		s.log.Info("the charter reads again", "commit", ch.Commit)
 		s.charterSaid = ""
 	}
+	if err == nil {
+		s.noteJobs(ch)
+	}
 	return ch, err
 }
 
