@@ -176,6 +176,24 @@ func TestTheDueTicketsComeInTheOrderTheirMergedRunsEnded(t *testing.T) {
 	}
 }
 
+// Of two merges whose runs ended in the other order than they began, the one
+// that ended first comes first, though it began last and its ID is the greater.
+func TestTwoMergesComeInTheOrderTheirRunsEndedAndNotBegan(t *testing.T) {
+	t.Parallel()
+	m := newMerged(t)
+	beganAt := func(minute int) func(rec *ticket.RunRecord, own bool) {
+		return func(rec *ticket.RunRecord, _ bool) {
+			rec.StartedAt = rec.StartedAt.Add(time.Duration(minute) * time.Minute)
+		}
+	}
+	m.merge(1, 50, beganAt(0))
+	m.merge(2, 20, beganAt(10))
+	night, err := m.f.Night(t.Context())
+	if want := []string{nightTicket(2), nightTicket(1)}; err != nil || !slices.Equal(idsOf(night.Due), want) {
+		t.Errorf("due: %v, %v; want %v", idsOf(night.Due), err, want)
+	}
+}
+
 // A ticket the night's call gives as due is checked, though another ticket's
 // run record cannot be read then either.
 func TestADueTicketIsCheckedWhateverAnotherTicketsRecordIs(t *testing.T) {

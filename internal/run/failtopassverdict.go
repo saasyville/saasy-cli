@@ -58,9 +58,9 @@ type FailToPassVerdict struct {
 	BeganAt  time.Time           `json:"began_at"`
 	EndedAt  time.Time           `json:"ended_at"`
 	// AppleBuildTools are the paths opened for Apple's build tools, and Folder
-	// the try's folder, kept for a person to read. A verdict of met keeps none
-	// and names none: its folder is removed once the file is written, and one
-	// that could not be removed then is not named here.
+	// the try's folder or, after an interruption, the ticket's folder of tries.
+	// A verdict of met names no folder. Its folder is removed once the file
+	// is written, and a failed removal is reported separately.
 	AppleBuildTools []string `json:"apple_build_tools,omitempty"`
 	Folder          string   `json:"folder,omitempty"`
 	// CommentedAt is when the comment the verdict brings was written on the

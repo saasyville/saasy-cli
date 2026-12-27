@@ -20,10 +20,11 @@ import (
 // that proves nothing passes it. After the merge, the fail-to-pass check runs
 // the tests on the code from before the change (gate.Gate.RunOnBase), where
 // at least one should fail. Look tells whether a ticket needs the check, and
-// Check runs it and keeps its verdict (FailToPassVerdict). A night of checks
-// takes its tickets from Night, tests the machine for each group of them
-// (MachineTest), counts the nights that gave no verdict (CountEnd), and tells
-// each verdict (TellFailToPass). Nothing in saasy starts any of it yet.
+// Check runs it and keeps its verdict (FailToPassVerdict). Work does a night's
+// work, one piece a call: it takes the tickets from Night, tests the machine
+// for each group (machineTest), and checks due tickets (check). These calls
+// keep a mark during the work. CountEnd counts nights that gave no verdict,
+// and TellFailToPass builds the messages. Nothing in saasy starts any of it yet.
 
 // BaseRunner is the gate as the check and its machine test use it; *gate.Gate
 // is it.
@@ -50,6 +51,7 @@ type FailToPass struct {
 
 	// Replaced by tests, each its own default when nil.
 	verdictLimit int
+	nightLimit   time.Duration
 	now          func() time.Time
 	newID        func() (string, error)
 	appleTools   func() (policy.AppleTools, error)
@@ -131,8 +133,8 @@ type FailToPassLook struct {
 	// them gives each once (FailToPassNight.Unread).
 	Unread []FailToPassUnread
 
-	// run is the maker of the merged commit when known. With no head,
-	// a judgement on the base names the last passed run here instead.
+	// run is the maker of the merged commit when known. With no head, a
+	// judgement on the base names the last passed run of any machine's instead.
 	// pull is the address from the record naming the merge. builder and
 	// spec are the settings for a due ticket.
 	run     *ticket.RunRecord
@@ -208,6 +210,10 @@ func (f *FailToPass) lookAtRuns(ctx context.Context, t *ticket.Ticket, runs []*t
 	}
 	switch {
 	case made != nil && made.judgedOnBase():
+		if why == CannotMergedUnknown && unread > 0 {
+			// Without a head only the last pass can speak. A missing run may be later.
+			return unknown(&MissingRecordError{Unread: unread})
+		}
 		return FailToPassLook{Answer: FailToPassJudged, run: made.rec}
 	case unread > 0 && (made == nil || !made.passed()):
 		// The run found, if any, is not one here whose gate passed, and what
@@ -387,14 +393,16 @@ func (f *FailToPass) boundOf(commands int, checkTimeout time.Duration) time.Dura
 // ticket's next try. The caller makes one check of a ticket at a time: a try
 // removes the folders of those before it.
 func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChecked {
+	return f.check(ctx, t, false)
+}
+
+func (f *FailToPass) check(ctx context.Context, t *ticket.Ticket, marked bool) FailToPassChecked {
 	started, began := time.Now(), f.clock()
 	lookCtx, cancel := context.WithTimeout(ctx, lookLimit)
 	look := f.Look(lookCtx, t)
 	late := lookCtx.Err() != nil
 	cancel()
-	out := FailToPassChecked{Look: look, BeganAt: began}
-	v := &FailToPassVerdict{Version: failToPassVersion, Ticket: t.ID, Skip: look.Skip, Cannot: look.Cannot, BeganAt: began}
-	v.isOf(look)
+	out, v := checkOf(t.ID, look, began)
 	switch {
 	case ctx.Err() != nil:
 		return out.noVerdict(ctx, FailToPassCaller, nil)
@@ -402,10 +410,8 @@ func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChec
 		return out.noVerdict(ctx, FailToPassBound, look.Err)
 	case look.Answer == FailToPassNotKnown:
 		return out.noVerdict(ctx, FailToPassMachine, look.Err)
-	case look.Answer == FailToPassSkip:
-		return f.keepVerdict(ctx, out, v, FailToPassSkipped)
-	case look.Answer == FailToPassCannotJudge:
-		return f.keepVerdict(ctx, out, v, FailToPassNotJudged)
+	case look.Answer == FailToPassSkip || look.Answer == FailToPassCannotJudge:
+		return f.unrun(ctx, t.ID, look, began)
 	case look.Answer != FailToPassDue:
 		out.End = FailToPassNone
 		return out
@@ -414,10 +420,16 @@ func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChec
 	if err != nil {
 		return out.noVerdict(ctx, FailToPassMachine, err)
 	}
+	opened := spec.Apple.Openings()
+	if marked && len(opened) > 0 {
+		if err := f.markPrepared(WorkCheck, "", opened); err != nil {
+			return out.noVerdict(ctx, FailToPassMachine, err)
+		}
+	}
 	runCtx, stop := context.WithDeadline(ctx, started.Add(look.Bound))
 	defer stop()
 	out.Report, err = f.Gate.RunOnBase(runCtx, spec)
-	out.Folder, out.Opened = spec.RunDir, spec.Apple.Openings()
+	out.Folder, out.Opened = spec.RunDir, opened
 	// The caller's stop is looked at first: the run on the base reads it as a
 	// failure of the machine's.
 	end := endOfFailToPass(ctx.Err() != nil, runCtx.Err() != nil, out.Report, err)
@@ -438,6 +450,25 @@ func (f *FailToPass) Check(ctx context.Context, t *ticket.Ticket) FailToPassChec
 		}
 	}
 	return out
+}
+
+// checkOf is the check of ticket id that began with look, with no end yet, and
+// the verdict it may come to, with what the look alone says of it.
+func checkOf(id string, look FailToPassLook, began time.Time) (FailToPassChecked, *FailToPassVerdict) {
+	v := &FailToPassVerdict{Version: failToPassVersion, Ticket: id, Skip: look.Skip, Cannot: look.Cannot, BeganAt: began}
+	v.isOf(look)
+	return FailToPassChecked{Look: look, BeganAt: began}, v
+}
+
+// unrun gives ticket id its verdict where its look says that nothing is to be
+// judged, or can be: with no command run.
+func (f *FailToPass) unrun(ctx context.Context, id string, look FailToPassLook, began time.Time) FailToPassChecked {
+	out, v := checkOf(id, look, began)
+	end := FailToPassSkipped
+	if look.Answer == FailToPassCannotJudge {
+		end = FailToPassNotJudged
+	}
+	return f.keepVerdict(ctx, out, v, end)
 }
 
 func (f *FailToPass) removeMet(id, folder string) bool {

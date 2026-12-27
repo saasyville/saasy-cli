@@ -105,10 +105,13 @@ type ticketRun struct {
 	gone, elsewhere bool
 }
 
-// passed tells whether the run is this machine's and its gate passed.
-func (r ticketRun) passed() bool {
-	return !r.elsewhere && len(r.rec.Gate) > 0 && !slices.ContainsFunc(r.rec.Gate, func(g ticket.GateResult) bool { return !g.Passed })
+// gatePassed tells whether the run's gate passed, whatever machine made it.
+func (r ticketRun) gatePassed() bool {
+	return len(r.rec.Gate) > 0 && !slices.ContainsFunc(r.rec.Gate, func(g ticket.GateResult) bool { return !g.Passed })
 }
+
+// passed tells whether the run is this machine's and its gate passed.
+func (r ticketRun) passed() bool { return !r.elsewhere && r.gatePassed() }
 
 // made tells whether the run made commit: collected it as its verified one, or
 // as one it refused, which origin may hold all the same.
@@ -160,9 +163,10 @@ func (f *FailToPass) whose(ctx context.Context, id string, runs []*ticket.RunRec
 // ticket's: this machine's last run whose gate passed where it is that one's,
 // with no cause, or else another, with why the ticket cannot be judged by it,
 // a run of another machine's having no cause either. Where head is not known,
-// the last passed run is given beside the cause, for what its gate judged. The
-// causes are asked in order, since two runs can have made one commit: a gate
-// judged again is a run of its own.
+// the last run whose gate passed, whatever machine made it, is given beside
+// the cause, for what its gate judged: nothing is run by that. The causes are
+// asked in order, since two runs can have made one commit: a gate judged again
+// is a run of its own.
 func madeMerged(head string, runs []ticketRun) (*ticketRun, FailToPassCannot) {
 	last := func(is func(r ticketRun) bool) *ticketRun {
 		var last *ticketRun
@@ -173,11 +177,10 @@ func madeMerged(head string, runs []ticketRun) (*ticketRun, FailToPassCannot) {
 		}
 		return last
 	}
-	passed := last(ticketRun.passed)
-	switch {
-	case head == "":
-		return passed, CannotMergedUnknown
-	case passed != nil && passed.made(head):
+	if head == "" {
+		return last(ticketRun.gatePassed), CannotMergedUnknown
+	}
+	if passed := last(ticketRun.passed); passed != nil && passed.made(head) {
 		return passed, ""
 	}
 	if r := last(func(r ticketRun) bool { return r.passed() && r.made(head) }); r != nil {

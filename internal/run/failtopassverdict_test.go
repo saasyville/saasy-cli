@@ -166,6 +166,32 @@ func TestAFailToPassVerdictsFileIsReadStrictly(t *testing.T) {
 	}
 }
 
+// A verdict's file with a cause saasy does not know is refused, whatever else
+// it holds: with its run and commits, with none, and beside a command that ran.
+func TestAVerdictsFileWithACauseNotKnownIsRefused(t *testing.T) {
+	t.Parallel()
+	named, none := verdictOf(FailToPassNotJudged, CannotSettings), verdictOf(FailToPassNotJudged, CannotNoRunMade)
+	ran := verdictOf(FailToPassNotJudged, "", commandEnded(gate.BaseTimedOut, gate.MenderChief))
+	for name, v := range map[string]*FailToPassVerdict{"a run named": named, "no run named": none, "a command that ran": ran} {
+		p := config.Paths{Root: t.TempDir()}
+		for _, known := range []bool{true, false} {
+			if !known {
+				v.Cannot = "the moon was full"
+			}
+			raw, err := v.encode()
+			if err == nil {
+				err = writeKept(p.FailToPassVerdict("proj", mergedTicket), raw)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := ReadFailToPassVerdict(p, "proj", mergedTicket); (got != nil) != known || (err == nil) != known {
+				t.Errorf("%s, its cause known: %v: read as %+v, %v", name, known, got, err)
+			}
+		}
+	}
+}
+
 // A verdict is written whole or not at all: one the reader would refuse, and
 // one whose place cannot be written, leave no file and no part of one, and the
 // check whose verdict it was ends as the machine's, with none, its try's

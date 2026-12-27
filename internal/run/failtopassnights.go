@@ -22,12 +22,18 @@ const nightsAllowed = 3
 // file for the project (config.Paths.FailToPassNights), which holds one JSON
 // object that saasy writes and decides by.
 //
-// Each call that changes it reads the file, and writes it whole. No lock keeps
-// two apart: one process works a project's night at a time.
+// Each call that changes it reads the file, and writes it whole. The machine's
+// lock keeps two calls of Work apart, and nothing else: a change made by
+// another caller while Work goes on (MachineNoted) can be undone by it, or
+// undo what it kept.
 type FailToPassNights struct {
 	Version int `json:"version"`
 	// Night is the night the file is of, by the date the night starts on.
 	Night string `json:"night"`
+	// Working is the piece of work that goes on, written before it begins and
+	// gone in the write that keeps its end. One that a later call finds is of a
+	// call whose process ended before the work did.
+	Working *FailToPassMark `json:"working,omitempty"`
 	// Groups are those whose machine test was made this night, or whose failed
 	// tests still await a pass, whether told of or not.
 	Groups []FailToPassGroupNight `json:"groups,omitempty"`
@@ -36,13 +42,47 @@ type FailToPassNights struct {
 	Tickets map[string][]string `json:"tickets,omitempty"`
 }
 
+// FailToPassMark is a piece of work that goes on: a machine test or a check,
+// the ticket and the verified commit it runs on, and since when. A machine
+// test holds what its group shares too, since the settings may have changed by
+// the time the mark is read.
+type FailToPassMark struct {
+	Work    FailToPassWork      `json:"work"`
+	Ticket  string              `json:"ticket"`
+	Commit  string              `json:"commit"`
+	Share   *FailToPassShare    `json:"share,omitempty"`
+	BeganAt time.Time           `json:"began_at"`
+	Opened  []string            `json:"apple_build_tools,omitempty"`
+	Earlier []FailToPassFailure `json:"earlier,omitempty"`
+	TestID  string              `json:"test_id,omitempty"`
+}
+
+// whole tells whether the mark holds what one must.
+func (m *FailToPassMark) whole() bool {
+	switch m.Work {
+	case WorkMachineTest:
+		if m.Share == nil || m.Share.Repository == "" || m.Share.Preset == "" {
+			return false
+		}
+	case WorkCheck:
+		if m.Share != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	return ticket.ValidID(m.Ticket) && ticket.IsCommit(m.Commit) && !m.BeganAt.IsZero()
+}
+
 // FailToPassGroupNight is one group's machine test this night: Test is what it
-// came to, empty where none was made yet, and Told whether a note of failed
-// tests was written and no test of the group has passed since.
+// came to, empty where none was made yet. Told means a note was written that
+// still covers this failure.
 type FailToPassGroupNight struct {
 	FailToPassShare
 	Test FailToPassMachineEnd `json:"test,omitempty"`
 	Told bool                 `json:"told,omitempty"`
+	// ToldCut leaves the first failure with a known cause still to be told.
+	ToldCut bool `json:"told_cut,omitempty"`
 	// Pending holds the facts of the failed tests until a note or a pass.
 	Pending []FailToPassFailure `json:"pending,omitempty"`
 }
@@ -53,7 +93,14 @@ type FailToPassFailure struct {
 	Commit   string              `json:"commit"`
 	Commands []FailToPassCommand `json:"commands,omitempty"`
 	Reason   string              `json:"reason,omitempty"`
-	Folder   string              `json:"folder,omitempty"`
+	// Cut is a test whose process ended before the test did, so that nothing
+	// more is known of it.
+	Cut    bool   `json:"cut_short,omitempty"`
+	Folder string `json:"folder,omitempty"`
+}
+
+func onlyCut(failures []FailToPassFailure) bool {
+	return len(failures) > 0 && !slices.ContainsFunc(failures, func(f FailToPassFailure) bool { return !f.Cut })
 }
 
 // UntoldGroups gives the entries whose failed tests still need a note.
@@ -114,11 +161,15 @@ func (n *FailToPassNights) check() error {
 		return fmt.Errorf("its version is %d, and this saasy reads %d", n.Version, failToPassVersion)
 	case !isNight(n.Night):
 		return fmt.Errorf("its night %q is no date", printable(n.Night))
+	case n.Working != nil && !n.Working.whole():
+		return errors.New("the piece of work it says goes on is not one with its ticket, its commit, and when it began")
 	}
 	for i, g := range n.Groups {
 		switch {
 		case g.Repository == "" || g.Preset == "":
 			return fmt.Errorf("its group %d names no repository or no preset", i+1)
+		case g.ToldCut && !g.Told:
+			return fmt.Errorf("its group %d names an interruption note without a note", i+1)
 		case n.group(g.FailToPassShare) != &n.Groups[i]:
 			return fmt.Errorf("its group %d is there twice", i+1)
 		case g.Test == MachineTestPassed:
@@ -132,7 +183,8 @@ func (n *FailToPassNights) check() error {
 		}
 		for _, failed := range g.Pending {
 			if !ticket.ValidID(failed.Ticket) || !ticket.IsCommit(failed.Commit) ||
-				failed.Reason != boundedLine(failed.Reason) || failed.Folder != boundedLine(failed.Folder) {
+				failed.Reason != boundedLine(failed.Reason) || failed.Folder != boundedLine(failed.Folder) ||
+				failed.Cut && (len(failed.Commands) > 0 || failed.Reason != "") {
 				return fmt.Errorf("its group %d has an invalid failed test", i+1)
 			}
 			for _, c := range failed.Commands {
@@ -177,7 +229,8 @@ func (n *FailToPassNights) Test(s FailToPassShare) FailToPassMachineEnd {
 // BeginNight begins the night that starts at start, by the date there, or goes
 // on with it where it began already. A new night has no machine test yet; each
 // group's failures and each ticket's count go on from the last, but for a
-// ticket that has its verdict.
+// ticket that has its verdict. Work settles a piece of work cut short before
+// it calls this: a check left so would be counted for the new night.
 func (f *FailToPass) BeginNight(start time.Time) (*FailToPassNights, error) {
 	project := f.Charter.Project
 	n, err := ReadFailToPassNights(f.Paths, project)
@@ -215,33 +268,152 @@ func (f *FailToPass) begun() (*FailToPassNights, error) {
 	return n, err
 }
 
-// KeepMachineTest keeps what a group's machine test came to this night. One
-// that the caller stopped says nothing of the machine and is not kept. One
-// that passed ends what was told of the group's failed ones.
-func (f *FailToPass) KeepMachineTest(share FailToPassShare, test FailToPassMachineTest) error {
+// mark keeps that a piece of work begins now on ticket t's verified commit: a
+// check, or the machine test of the group that shares share.
+func (f *FailToPass) mark(work FailToPassWork, t FailToPassTicket, share *FailToPassShare, earlier []FailToPassFailure) error {
 	n, err := f.begun()
-	if err != nil || test.End == MachineTestStopped {
+	if err != nil {
 		return err
 	}
+	n.Working = &FailToPassMark{Work: work, Ticket: t.Ticket.ID, Commit: t.Look.spec.Collected.Tip, Share: share, BeganAt: f.clock(), Earlier: earlier}
+	return n.write(f.Paths, f.Charter.Project)
+}
+
+// Keep the machine test's folder ID before creating it, or the check's
+// actual openings before the stages start. The next call may have different
+// settings or a different temp folder.
+func (f *FailToPass) markPrepared(work FailToPassWork, testID string, opened []string) error {
+	n, err := f.begun()
+	if err != nil {
+		return err
+	}
+	if n.Working == nil || n.Working.Work != work {
+		return fmt.Errorf("the %s has no mark for its paths", work)
+	}
+	n.Working.TestID, n.Working.Opened = testID, opened
+	return n.write(f.Paths, f.Charter.Project)
+}
+
+// unmark keeps that no piece of work goes on.
+func (f *FailToPass) unmark() error {
+	n, err := f.begun()
+	if err != nil || n.Working == nil {
+		return err
+	}
+	n.Working = nil
+	return n.write(f.Paths, f.Charter.Project)
+}
+
+// cutShortError is a piece of work whose process ended before it.
+type cutShortError struct{ work FailToPassWork }
+
+func (e *cutShortError) Error() string {
+	return "the process ended before the " + string(e.work) + " did"
+}
+
+func existingFolder(path string) string {
+	if info, err := os.Lstat(path); err == nil && info.IsDir() {
+		return path
+	}
+	return ""
+}
+
+// settle ends the piece of work that an earlier call's process left unfinished,
+// for the night in the file. Only a verdict needs a fresh look at the commit.
+func (f *FailToPass) settle(night *FailToPassNight) error {
+	n, err := ReadFailToPassNights(f.Paths, f.Charter.Project)
+	if err != nil || n == nil || n.Working == nil {
+		return err
+	}
+	mark, cut := *n.Working, &cutShortError{n.Working.Work}
+	f.warn("the last piece of work of the fail-to-pass check was a %s on ticket %s, and %v", mark.Work, mark.Ticket, cut)
+	match := func(t FailToPassTicket) bool { return t.Ticket.ID == mark.Ticket }
+	tries := f.Paths.FailToPassTries(f.Charter.Project, mark.Ticket)
+	i := slices.IndexFunc(night.Due, match)
+	if i >= 0 {
+		if night.Due[i].Look.spec.Collected.Tip != mark.Commit {
+			return f.unmark()
+		}
+	} else if j := slices.IndexFunc(night.Judged, match); j >= 0 {
+		// The verdict may have reached disk just before the process ended.
+		if v := night.Judged[j].Look.Verdict; v != nil && v.Verdict == FailToPassMet {
+			f.removeMet(mark.Ticket, tries)
+		}
+		return f.unmark()
+	} else if slices.ContainsFunc(night.Unrun, match) ||
+		slices.ContainsFunc(night.Elsewhere, match) || len(night.Unread) == 0 && !slices.ContainsFunc(night.NotKnown, match) {
+		return f.unmark()
+	}
+	if mark.Work == WorkMachineTest {
+		failed := FailToPassFailure{Ticket: mark.Ticket, Commit: mark.Commit, Cut: true}
+		if runIDRe.MatchString(mark.TestID) {
+			path := f.Paths.FailToPassMachineTest(f.Charter.Project, mark.Share.folder(), mark.TestID)
+			failed.Folder = f.Redact.line(existingFolder(path))
+		}
+		return f.keepMachineTest(n, *mark.Share, MachineTestNone, append(mark.Earlier, failed))
+	}
+	// A check begins only once its group's machine test passed, so the night
+	// counts whatever group the ticket is of by now.
+	if i < 0 {
+		// Leave room for another try when a verdict would be due.
+		n.Working = nil
+		n.count(mark.Ticket)
+		return n.write(f.Paths, f.Charter.Project)
+	}
+	c := FailToPassChecked{End: FailToPassMachine, BeganAt: mark.BeganAt, Opened: mark.Opened, Folder: existingFolder(tries), Err: cut}
+	v, err := f.countEnd(n, night.Due[i], c, true)
+	if v != nil {
+		night.Due = slices.Delete(night.Due, i, i+1)
+	}
+	return err
+}
+
+// KeepMachineTest keeps what a group's machine test came to this night. One
+// that the caller stopped says nothing of the machine and is not kept. One
+// that passed ends what was told of the group's failed ones. The mark of the
+// work goes with each.
+func (f *FailToPass) KeepMachineTest(share FailToPassShare, test FailToPassMachineTest) error {
+	n, err := f.begun()
+	if err != nil {
+		return err
+	}
+	return f.keepMachineTest(n, share, test.End, f.failures(test.Tests))
+}
+
+func (f *FailToPass) failures(tries []FailToPassMachineTry) []FailToPassFailure {
+	var out []FailToPassFailure
+	for _, try := range tries {
+		failed := FailToPassFailure{Ticket: try.Ticket, Commit: try.Commit, Folder: f.Redact.line(try.Folder), Commands: commandsOf(try.Report.Commands)}
+		for i, c := range failed.Commands {
+			failed.Commands[i].Line = f.Redact.line(c.Line)
+		}
+		if try.Err != nil || len(failed.Commands) == 0 {
+			failed.Reason = f.reportReason(try.Err, try.Report.Results)
+		}
+		out = append(out, failed)
+	}
+	return out
+}
+
+func (f *FailToPass) keepMachineTest(n *FailToPassNights, share FailToPassShare, end FailToPassMachineEnd, failures []FailToPassFailure) error {
+	if end == MachineTestStopped {
+		return f.unmark()
+	}
+	n.Working = nil
 	g := n.group(share)
 	if g == nil {
 		n.Groups = append(n.Groups, FailToPassGroupNight{FailToPassShare: share})
 		g = &n.Groups[len(n.Groups)-1]
 	}
-	if g.Test = test.End; test.End == MachineTestPassed {
-		g.Told, g.Pending = false, nil
-	} else if !g.Told {
-		g.Pending = nil
-		for _, try := range test.Tests {
-			failed := FailToPassFailure{Ticket: try.Ticket, Commit: try.Commit, Folder: f.Redact.line(try.Folder), Commands: commandsOf(try.Report.Commands)}
-			for i, c := range failed.Commands {
-				failed.Commands[i].Line = f.Redact.line(c.Line)
-			}
-			if try.Err != nil || len(failed.Commands) == 0 {
-				failed.Reason = f.reportReason(try.Err, try.Report.Results)
-			}
-			g.Pending = append(g.Pending, failed)
+	if g.Test = end; end == MachineTestPassed {
+		g.Told, g.ToldCut, g.Pending = false, false, nil
+	} else if onlyCut(failures) {
+		// An interruption cannot replace an explanation still awaiting its note.
+		if !g.Told && len(g.Pending) == 0 {
+			g.Pending = failures
 		}
+	} else if !g.Told || g.ToldCut {
+		g.Told, g.ToldCut, g.Pending = false, false, failures
 	}
 	return n.write(f.Paths, f.Charter.Project)
 }
@@ -255,31 +427,49 @@ func (f *FailToPass) KeepMachineTest(share FailToPassShare, test FailToPassMachi
 //
 // At the last night allowed the ticket gets the report's answer if it has
 // one, otherwise CannotMachine. It is written before the count goes, so that
-// a stop between the two loses neither.
+// a stop between the two loses neither. The mark of the work goes with each.
 func (f *FailToPass) CountEnd(t FailToPassTicket, c FailToPassChecked) (*FailToPassVerdict, error) {
 	n, err := f.begun()
-	if err != nil || c.End == FailToPassCaller {
+	if err != nil {
 		return nil, err
 	}
+	return f.countEnd(n, t, c, n.Test(t.Look.share()) == MachineTestPassed)
+}
+
+// count adds this night once, leaving the last night for a verdict.
+func (n *FailToPassNights) count(id string) {
+	nights := n.Tickets[id]
+	if len(nights)+1 < nightsAllowed && !slices.Contains(nights, n.Night) {
+		if n.Tickets == nil {
+			n.Tickets = map[string][]string{}
+		}
+		n.Tickets[id] = append(nights, n.Night)
+	}
+}
+
+// countEnd is CountEnd in the nights n, tested being whether the machine test
+// of the ticket's group passed that night.
+func (f *FailToPass) countEnd(n *FailToPassNights, t FailToPassTicket, c FailToPassChecked, tested bool) (*FailToPassVerdict, error) {
 	project, id := f.Charter.Project, t.Ticket.ID
+	nights, counted := n.Tickets[id]
+	marked := n.Working != nil
+	n.Working = nil
 	uncounted := func(v *FailToPassVerdict) (*FailToPassVerdict, error) {
-		if _, counted := n.Tickets[id]; !counted {
+		if !counted && !marked {
 			return v, nil
 		}
 		delete(n.Tickets, id)
 		return v, n.write(f.Paths, project)
 	}
-	nights := n.Tickets[id]
 	switch {
+	case c.End == FailToPassCaller:
+		return nil, f.unmark()
 	case c.End != FailToPassMachine && c.End != FailToPassBound:
 		return uncounted(nil)
-	case n.Test(t.Look.share()) != MachineTestPassed || slices.Contains(nights, n.Night):
-		return nil, nil
+	case !tested || slices.Contains(nights, n.Night):
+		return nil, f.unmark()
 	case len(nights)+1 < nightsAllowed:
-		if n.Tickets == nil {
-			n.Tickets = map[string][]string{}
-		}
-		n.Tickets[id] = append(nights, n.Night)
+		n.count(id)
 		return nil, n.write(f.Paths, project)
 	}
 	// Never over a verdict that stands, or a file that cannot be read.

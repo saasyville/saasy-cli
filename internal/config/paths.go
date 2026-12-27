@@ -493,12 +493,18 @@ func (p Paths) FailToPassMachineTest(project, group, test string) string {
 	return filepath.Join(p.FailToPassMachineTests(project, group), test)
 }
 
-// FailToPassNights is the file under FailToPass that holds the night's
-// machine tests and the count of nights, under a name that no ticket's ID,
-// which holds a dash, can give a verdict's file.
+// FailToPassNights holds the work in progress, the night's machine tests and
+// the count of nights. Its name cannot collide with a verdict's file because
+// every ticket ID contains a dash.
 func (p Paths) FailToPassNights(project string) string {
 	return filepath.Join(p.FailToPass(project), "nights.json")
 }
+
+// FailToPassLock is the machine's one lock of the fail-to-pass check, the same
+// for every project: while a call works on the check, no other does on this
+// machine. It is held on the open file, which is never replaced or removed,
+// since a new file at this path would be a second lock.
+func (p Paths) FailToPassLock() string { return filepath.Join(p.Root, "fail-to-pass.lock") }
 
 // Runs is the parent of per-run working directories (settings, transcripts,
 // gate output).

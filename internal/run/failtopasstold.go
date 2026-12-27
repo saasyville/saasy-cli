@@ -118,7 +118,12 @@ func (g FailToPassGroupNight) MachineNote(redact FailToPassRedact) *FailToPassNo
 	}
 	share := g.FailToPassShare
 	var b strings.Builder
-	fmt.Fprintf(&b, "The machine test of repository %s did not pass, so none of its merged tickets with these settings was checked, and they wait. A machine test runs the repository's test commands on a merged ticket's own commit, where its gate saw them pass, so the machine may no longer be able to run them. It is made again each night, and no further note comes until one with these settings has passed.\n\n", redact.span(share.Repository))
+	fmt.Fprintf(&b, "The machine test of repository %s did not pass, so none of its merged tickets with these settings was checked, and they wait. A machine test runs the repository's test commands on a merged ticket's own commit, where its gate saw them pass, so the machine may no longer be able to run them. It is made again each night. ", redact.span(share.Repository))
+	if onlyCut(g.Pending) {
+		b.WriteString("Another interruption brings no note. A failure with a known cause will be reported.\n\n")
+	} else {
+		b.WriteString("There will be no further note until one with these settings has passed.\n\n")
+	}
 	fmt.Fprintf(&b, "- The builders' preset: %s\n", redact.span(share.Preset))
 	if len(share.ExtraEnv) > 0 {
 		b.WriteString("- Their extra variables: " + redact.spans(slices.Sorted(maps.Keys(share.ExtraEnv))) + "\n")
@@ -130,6 +135,8 @@ func (g FailToPassGroupNight) MachineNote(redact FailToPassRedact) *FailToPassNo
 		fmt.Fprintf(&b, "- On ticket %s's commit `%s`: ", try.Ticket, shortCommit(try.Commit))
 		if len(try.Commands) > 0 {
 			b.WriteString(redact.commandsSaid(try.Commands, "nights.json"))
+		} else if try.Cut {
+			b.WriteString("the process ended before the test did, so how its commands ended is not known")
 		} else {
 			b.WriteString("no test command was run")
 			if try.Reason != "" {
@@ -155,7 +162,7 @@ func (f *FailToPass) MachineNoted(share FailToPassShare) error {
 	if g == nil || len(g.Pending) == 0 {
 		return errors.New("the group has no failed machine test awaiting a note")
 	}
-	g.Told, g.Pending = true, nil
+	g.Told, g.ToldCut, g.Pending = true, onlyCut(g.Pending), nil
 	return n.write(f.Paths, f.Charter.Project)
 }
 

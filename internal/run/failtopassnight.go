@@ -69,7 +69,8 @@ func (f *FailToPass) Night(ctx context.Context) (FailToPassNight, error) {
 	return night, nil
 }
 
-// Each ticket gets its own limit so a stalled git leaves time for the rest.
+// Each ticket has its own limit within the time left for the whole look.
+// Two stalled git calls can exhaust that time.
 func (f *FailToPass) nightLook(ctx context.Context, t *ticket.Ticket, runs []*ticket.RunRecord, unread int) FailToPassLook {
 	if look, told := f.lookAtVerdict(t.ID); told {
 		return look

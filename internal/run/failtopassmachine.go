@@ -129,38 +129,54 @@ const machineTests = 2
 // newest's. Each is held to the bound of a check of as many commands, whose
 // stages are the same.
 func (f *FailToPass) MachineTest(ctx context.Context, group FailToPassGroup) FailToPassMachineTest {
+	out, _ := f.machineTest(ctx, group, nil)
+	return out
+}
+
+// tested are the group's tickets that a machine test may be made on, in the
+// order it takes them.
+func (g FailToPassGroup) tested() []FailToPassTicket {
+	newest := slices.Clone(g.Tickets[max(0, len(g.Tickets)-machineTests):])
+	slices.Reverse(newest)
+	return newest
+}
+
+// Before each try, begins can keep the ticket and any earlier failures.
+func (f *FailToPass) machineTest(ctx context.Context, group FailToPassGroup, begins func(FailToPassTicket, []FailToPassMachineTry) error) (FailToPassMachineTest, error) {
 	out := FailToPassMachineTest{End: MachineTestNone}
 	tests := f.Paths.FailToPassMachineTests(f.Charter.Project, group.Share.folder())
-	if ctx.Err() == nil {
-		if err := safefs.RemoveTree(tests); err != nil {
-			f.warn("the folder of an earlier machine test was not removed whole, and is still under %s: %v", tests, err)
-		}
-	}
-	for _, t := range slices.Backward(group.Tickets) {
-		if len(out.Tests) == machineTests {
-			break
-		}
+	for i, t := range group.tested() {
 		if ctx.Err() != nil {
 			out.End = MachineTestStopped
-			return out
+			return out, nil
 		}
-		try := f.machineTry(ctx, group.Share, t)
+		if begins != nil {
+			if err := begins(t, out.Tests); err != nil {
+				return out, err
+			}
+		}
+		if i == 0 {
+			if err := safefs.RemoveTree(tests); err != nil {
+				f.warn("the folder of an earlier machine test was not removed whole, and is still under %s: %v", tests, err)
+			}
+		}
+		try := f.machineTry(ctx, group.Share, t, begins != nil)
 		out.Tests = append(out.Tests, try)
 		switch {
 		case ctx.Err() != nil:
 			// Whatever the test said: a stop makes a command fail as a fault does.
 			out.End = MachineTestStopped
-			return out
+			return out, nil
 		case try.Err == nil && try.Report.Verdict == gate.MachinePassed:
 			out.End = MachineTestPassed
-			return out
+			return out, nil
 		}
 	}
-	return out
+	return out, nil
 }
 
 // machineTry makes one test of the machine on due ticket t's verified commit.
-func (f *FailToPass) machineTry(ctx context.Context, share FailToPassShare, t FailToPassTicket) FailToPassMachineTry {
+func (f *FailToPass) machineTry(ctx context.Context, share FailToPassShare, t FailToPassTicket, marked bool) FailToPassMachineTry {
 	try := FailToPassMachineTry{Ticket: t.Ticket.ID, Commit: t.Look.spec.Collected.Tip}
 	spec, err := f.ready(t.Look)
 	if err != nil {
@@ -168,6 +184,11 @@ func (f *FailToPass) machineTry(ctx context.Context, share FailToPassShare, t Fa
 		return try
 	}
 	spec.RunDir = f.Paths.FailToPassMachineTest(f.Charter.Project, share.folder(), spec.RunID)
+	if marked {
+		if try.Err = f.markPrepared(WorkMachineTest, spec.RunID, nil); try.Err != nil {
+			return try
+		}
+	}
 	if try.Err = os.MkdirAll(spec.RunDir, 0o700); try.Err != nil {
 		return try
 	}

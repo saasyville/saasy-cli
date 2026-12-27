@@ -440,6 +440,76 @@ func TestALookComparesTheMergedCommitWithTheRunsThatCouldHaveMadeIt(t *testing.T
 	}
 }
 
+// Where the records do not say which commit was merged, a ticket is judged
+// already if the gate of its last passed run judged the tests on the base,
+// whatever machine made that run: by this machine's own copy of its record, or
+// by the records where it has none. Otherwise its verdict is that the merged
+// commit is not known, and nothing is run either way.
+func TestATicketOfAnUnknownMergedCommitIsJudgedByItsLastPassedRunOfAnyMachine(t *testing.T) {
+	t.Parallel()
+	unsaid := func(changes ...func(rec *ticket.RunRecord, own bool)) func(rec *ticket.RunRecord, own bool) {
+		return all(append(changes, headAt(""))...)
+	}
+	recordsAlone := func(rec *ticket.RunRecord, own bool) {
+		if !own {
+			onBase(rec, own)
+		}
+	}
+	for name, c := range map[string]struct {
+		first, second func(rec *ticket.RunRecord, own bool)
+		judged        bool
+		run           string
+	}{
+		"another machine's judged them":                         {verifiedAt("d"), unsaid(onBase, elsewhere), true, mergedRunB},
+		"another machine's judged them, no run being here":      {all(verifiedAt("d"), elsewhere), unsaid(onBase, elsewhere), true, mergedRunB},
+		"another machine's judged them, and a later one failed": {all(onBase, verifiedAt("d"), elsewhere), unsaid(failedGate), true, mergedRunA},
+		"this machine's, its copy gone, judged them":            {verifiedAt("d"), unsaid(copyGone("anti-cheat")), true, mergedRunB},
+		"another machine's judged none, after one here did":     {all(onBase, verifiedAt("d")), unsaid(elsewhere), false, ""},
+		"another machine's judged them, and a later one none":   {all(onBase, verifiedAt("d"), elsewhere), unsaid(), false, ""},
+		"another machine's judged them and failed":              {verifiedAt("d"), unsaid(onBase, failedGate, elsewhere), false, ""},
+		"judged by the records, and not by this machine's copy": {verifiedAt("d"), unsaid(recordsAlone), false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMerged(t)
+			m.ran(mergedRunA, 5, c.first)
+			m.ran(mergedRunB, 9, c.second)
+			got := m.f.Look(t.Context(), m.tk)
+			run := ""
+			if got.run != nil {
+				run = got.run.RunID
+			}
+			want, why := FailToPassJudged, FailToPassCannot("")
+			if !c.judged {
+				want, why = FailToPassCannotJudge, CannotMergedUnknown
+			}
+			if got.Answer != want || got.Cannot != why || run != c.run {
+				t.Errorf("the look answers %q, %q, %v by run %q; want %q, %q by %q", got.Answer, got.Cannot, got.Err, run, want, why, c.run)
+			}
+			checked := m.f.Check(t.Context(), m.tk)
+			if kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", mergedTicket); err != nil || (kept == nil) != c.judged || len(m.specs) != 0 {
+				t.Errorf("the check ended as %q, ran %d, and the file holds %+v, %v", checked.End, len(m.specs), kept, err)
+			}
+		})
+	}
+}
+
+func TestAnUnknownMergedCommitCannotUseAnOlderJudgementWhileARunIsUnread(t *testing.T) {
+	t.Parallel()
+	m := newMerged(t)
+	m.ran(mergedRunA, 0, all(headAt(""), onBase, elsewhere))
+	m.plant(m.f.Records.RunPath(mergedRunB), "{")
+	got := m.f.Look(t.Context(), m.tk)
+	var missing *MissingRecordError
+	if got.Answer != FailToPassNotKnown || !errors.As(got.Err, &missing) || missing.Unread != 1 {
+		t.Errorf("with a later record unread got %q, %v", got.Answer, got.Err)
+	}
+	m.ran(mergedRunB, 1, headAt(""))
+	if got := m.f.Look(t.Context(), m.tk); got.Answer != FailToPassCannotJudge || got.Cannot != CannotMergedUnknown {
+		t.Errorf("with the later record read got %q, %q", got.Answer, got.Cannot)
+	}
+}
+
 // A run's record that cannot be read leaves a ticket not known only where
 // what was read does not hold its merge and a run here whose gate passed and
 // which the answer goes by: it may be the one the ticket lacks.

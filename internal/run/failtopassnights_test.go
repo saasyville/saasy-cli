@@ -184,6 +184,89 @@ func TestTheThirdNightKeepsTheReportsAnswerAfterAFailedWrite(t *testing.T) {
 	}
 }
 
+// A verdict of met keeps no folder of tries, also where only the third night's
+// count could write it.
+func TestAMetVerdictOfTheThirdNightHasItsFolderOfTriesRemoved(t *testing.T) {
+	t.Parallel()
+	m, due := thirdNight(t)
+	path, tries := m.f.Paths.FailToPassVerdict("proj", due.Ticket.ID), m.f.Paths.FailToPassTries("proj", due.Ticket.ID)
+	m.onRun = func(context.Context, gate.Spec) (gate.BaseReport, error) {
+		m.plant(filepath.Join(path, "in the way"), "")
+		return baseReported(string(gate.BaseFailed), ""), nil
+	}
+	c := m.f.Check(t.Context(), due.Ticket)
+	if _, err := os.Lstat(tries); err != nil || c.End != FailToPassMachine {
+		t.Fatalf("the check whose verdict was not written ended as %q, its tries: %v", c.End, err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.f.CountEnd(due, c); err != nil || got == nil || got.Verdict != FailToPassMet {
+		t.Fatalf("the third night gave %+v, %v", got, err)
+	}
+	if _, err := os.Lstat(tries); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder of tries is still there: %v", err)
+	}
+}
+
+// The third night's verdict that is too large for its file lets go of its lists
+// first and of the pull request's address last, and is kept.
+func TestAVerdictTooLargeForItsFileDropsThePullRequestLast(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		short int
+		pull  bool
+	}{"with room for the address": {0, true}, "one byte short of it": {1, false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, due := thirdNight(t)
+			at := time.Date(2026, 12, 4, 3, 0, 0, 0, time.UTC)
+			m.f.now = func() time.Time { return at }
+			due.Look.pull = "https://host-a.example/" + strings.Repeat("o", 100)
+			end := FailToPassChecked{End: FailToPassMachine, BeganAt: at, Report: baseReported(string(gate.BasePassed), "", string(gate.BaseNotRun), gate.MendMachine)}
+			// What is left once the lists are gone, by a check that ran nothing.
+			bare := m.f.lastVerdict(due, FailToPassChecked{End: end.End, BeganAt: end.BeganAt})
+			raw, err := bare.encode()
+			if err != nil || bare.Pull == "" {
+				t.Fatalf("the bare verdict is %+v, %v", bare, err)
+			}
+			limit := len(raw)
+			for bare.fits(limit) != nil {
+				limit++
+			}
+			m.f.verdictLimit = limit - c.short
+			got, err := m.f.CountEnd(due, end)
+			kept, read := ReadFailToPassVerdict(m.f.Paths, "proj", due.Ticket.ID)
+			if err != nil || read != nil || kept == nil || !reflect.DeepEqual(got, kept) || kept.Cannot != CannotMachine {
+				t.Fatalf("the third night gave %+v, %v, and the file holds %+v, %v", got, err, kept, read)
+			}
+			if len(kept.LaidOver)+len(kept.Commands) != 0 || (kept.Pull != "") != c.pull || c.pull && kept.Pull != due.Look.pull {
+				t.Errorf("the file holds %+v", kept)
+			}
+		})
+	}
+}
+
+// A machine test that its caller stopped says nothing of the machine, so an
+// earlier failure of the group is still to be told, the same night and after.
+func TestAStoppedMachineTestLeavesAnEarlierFailureToBeTold(t *testing.T) {
+	t.Parallel()
+	m, due := counted(t)
+	m.begin(1, due, MachineTestNone)
+	want := m.nights().UntoldGroups()
+	if len(want) != 1 {
+		t.Fatalf("the failed machine test is not to be told: %+v", want)
+	}
+	m.begin(1, due, MachineTestStopped)
+	if got := m.nights().UntoldGroups(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a stop the same night there is left to tell %+v, want %+v", got, want)
+	}
+	m.begin(2, due, MachineTestStopped)
+	if got := m.nights().UntoldGroups(); len(got) != 1 || !reflect.DeepEqual(got[0].Pending, want[0].Pending) {
+		t.Errorf("after a stop the next night there is left to tell %+v, want %+v", got, want)
+	}
+}
+
 func TestAThirdNightWhoseVerdictCannotBeWrittenIsCountedAgain(t *testing.T) {
 	t.Parallel()
 	m, due := thirdNight(t)

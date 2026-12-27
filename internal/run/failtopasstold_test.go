@@ -423,6 +423,21 @@ func TestTheTwentyFirstCommandThatExplainsAVerdictIsNamed(t *testing.T) {
 	}
 }
 
+// A command's line longer than the bound is cut in a note, a finding's and a
+// failed machine test's.
+func TestACommandsLineLongerThanTheBoundIsCutInANote(t *testing.T) {
+	t.Parallel()
+	line := strings.Repeat("c", toldRunes+1)
+	finding := TellFailToPass(verdictOf(FailToPassFinding, "", FailToPassCommand{Line: line, End: gate.BasePassed}), &ticket.Ticket{ID: mergedTicket}, nil)
+	machine := FailToPassGroupNight{FailToPassShare: FailToPassShare{Repository: "api", Preset: "go"}, Test: MachineTestNone,
+		Pending: []FailToPassFailure{{Ticket: nightTicket(1), Commit: strings.Repeat("1", 40), Commands: []FailToPassCommand{{Line: line, End: gate.BaseFailed}}}}}
+	for name, note := range map[string]*FailToPassNote{"a finding's": finding.Note, "a machine test's": machine.MachineNote(nil)} {
+		if note == nil || !strings.Contains(note.Body, "`"+strings.Repeat("c", toldRunes)+"...`") || strings.Contains(note.Body, line) {
+			t.Errorf("%s note is %+v", name, note)
+		}
+	}
+}
+
 func TestSecretsAreRemovedAfterCleaningAndBeforeAnyCut(t *testing.T) {
 	t.Parallel()
 	m, due := thirdNight(t)
