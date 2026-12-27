@@ -13,8 +13,11 @@
 // (ticket.Service.TakeJudging), fails the dead runs the start could not look at
 // when its pull is the first to reach origin (rule 2, owed while deadOwed),
 // fails the runs past their bounds on any machine, and then, unless the
-// project's pause (pause.json in the records) stands, and only when there is
-// something to start and room for it, reads the charter at origin's commit,
+// project's pause (pause.json in the records) stands or a fail-to-pass check,
+// of whatever project, holds the machine's lock (checklock.go), asked again
+// right before each start, and only when
+// there is something to start and room for it, reads the charter at origin's
+// commit,
 // starts the gate-again runs owed, and picks each Builder's turn (turns), its
 // ticket at changes_requested before any at ready, its dependencies done, for
 // a Builder that is free, registered, not paused, held by no hold on its
@@ -25,11 +28,15 @@
 // is held, or the charter does not register it or refuses a shadow's mark or
 // entry, has its ticket told why in one comment as the machine, written at
 // origin after every start of the tick, once while its reason stands
-// (waits.go).
+// (waits.go). Last, and also at a tick that started nothing, but not at one
+// that could not bring the records up to date or read them, one thing that the
+// fail-to-pass check found is told, by a comment or a note (checktold.go).
 //
 // The backstop (backstop.go) sends the stop signal to a child still going
 // backstopGrace past its bound, kills it with its session childStopBound
-// after that, and records the failure the killed run could not. A child's
+// after that, and records the failure the killed run could not; a fail-to-pass
+// check that holds the machine's lock past its time is stopped in the same way
+// (checklock.go). A child's
 // end is read from this machine's copy of its run's record, and a failure is
 // judged by its stage, the cause of a stop, the Builder's declaration, and
 // the vendor's fields (retry.go): one that is not the work's is tried again,

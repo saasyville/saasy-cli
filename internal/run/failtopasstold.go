@@ -6,7 +6,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
 
+	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -88,6 +93,13 @@ func (v *FailToPassVerdict) Untold(t *ticket.Ticket, redact FailToPassRedact) Fa
 	return left
 }
 
+// Owes is whether something of the verdict may be left to tell, by its file
+// alone. Its ticket may still say that no note is (Untold).
+func (v *FailToPassVerdict) Owes() bool {
+	comment, note := v.tells()
+	return comment && v.CommentedAt.IsZero() || note && v.NotedAt.IsZero()
+}
+
 // Commented keeps in ticket id's verdict that its comment was written now, and
 // Noted that its note was, as the note of the ID note.
 func (f *FailToPass) Commented(id string) error {
@@ -132,7 +144,7 @@ func (g FailToPassGroupNight) MachineNote(redact FailToPassRedact) *FailToPassNo
 		b.WriteString("- Apple's build tools are on (`apple_build_tools`)\n")
 	}
 	for _, try := range g.Pending {
-		fmt.Fprintf(&b, "- On ticket %s's commit `%s`: ", try.Ticket, shortCommit(try.Commit))
+		fmt.Fprintf(&b, "- In the night of %s, on ticket %s's commit `%s`: ", try.Night, try.Ticket, shortCommit(try.Commit))
 		if len(try.Commands) > 0 {
 			b.WriteString(redact.commandsSaid(try.Commands, "nights.json"))
 		} else if try.Cut {
@@ -166,6 +178,106 @@ func (f *FailToPass) MachineNoted(share FailToPassShare) error {
 	return n.write(f.Paths, f.Charter.Project)
 }
 
+// FailToPassTold is one comment or one note that was written, with what it told
+// as the check's files held it then.
+type FailToPassTold struct {
+	// Verdict is the verdict that was told, nil where Group's failed machine
+	// tests were.
+	Verdict *FailToPassVerdict
+	Group   *FailToPassGroupNight
+	// Note is the note's ID, "" where a verdict's comment was written.
+	Note string
+}
+
+// FailToPassMarked is what became of the mark of something told.
+type FailToPassMarked string
+
+const (
+	// ToldMarked is a mark that stands in the file.
+	ToldMarked FailToPassMarked = "marked"
+	// ToldLockHeld is the machine's lock held by another: nothing is marked, and
+	// a later try may.
+	ToldLockHeld FailToPassMarked = "the machine's lock is held"
+	// ToldReplaced is a file that no longer holds what was told, so that there
+	// is nothing to mark.
+	ToldReplaced FailToPassMarked = "what was told is not there any more"
+)
+
+// MarkFailToPassTold marks in a project's files of the check that told was
+// written. It takes the machine's lock for an instant, since a call of Work
+// writes the same files, and leaves the lock's text as it is, which goes on
+// naming the last call. It marks the file as it stands then, and only where
+// that holds what was told: another failure that took its place is still to be
+// told.
+func MarkFailToPassTold(p config.Paths, project string, told FailToPassTold) (FailToPassMarked, error) {
+	lock, _, err := takeLockFile(p.FailToPassLock(), workLockWhat, fewTries())
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return ToldLockHeld, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	f := &FailToPass{Paths: p, Charter: &charter.Charter{Project: project}}
+	if told.Verdict == nil {
+		return f.markGroup(*told.Group)
+	}
+	return f.markVerdict(told.Verdict, told.Note)
+}
+
+func (f *FailToPass) markGroup(told FailToPassGroupNight) (FailToPassMarked, error) {
+	n, err := ReadFailToPassNights(f.Paths, f.Charter.Project)
+	if err != nil {
+		return "", err
+	}
+	if n == nil {
+		return ToldReplaced, nil
+	}
+	g := n.group(told.FailToPassShare)
+	if g == nil || len(g.Pending) == 0 || (FailToPassTold{Group: g}).Facts() != (FailToPassTold{Group: &told}).Facts() {
+		return ToldReplaced, nil
+	}
+	return ToldMarked, f.MachineNoted(told.FailToPassShare)
+}
+
+func (f *FailToPass) markVerdict(told *FailToPassVerdict, note string) (FailToPassMarked, error) {
+	v, err := ReadFailToPassVerdict(f.Paths, f.Charter.Project, told.Ticket)
+	if err != nil {
+		return "", err
+	}
+	if v == nil || (FailToPassTold{Verdict: v}).Facts() != (FailToPassTold{Verdict: told}).Facts() {
+		return ToldReplaced, nil
+	}
+	if note == "" {
+		return ToldMarked, f.Commented(told.Ticket)
+	}
+	return ToldMarked, f.Noted(told.Ticket, note)
+}
+
+// FailToPassFacts are the facts of something told, as the check's files hold
+// them: a verdict but for what its file says was told of it, or a group with
+// its failed machine tests. What has the same facts is the same thing, whatever
+// words it was told in, and what took its place has others.
+type FailToPassFacts string
+
+// Facts are what a mark compares.
+func (t FailToPassTold) Facts() FailToPassFacts {
+	var facts any
+	if t.Verdict != nil {
+		v := *t.Verdict
+		v.CommentedAt, v.NotedAt, v.Note = time.Time{}, time.Time{}, ""
+		facts = v
+	} else {
+		facts = FailToPassGroupNight{FailToPassShare: t.Group.FailToPassShare, Pending: t.Group.Pending}
+	}
+	raw, err := encodeKept(facts)
+	if err != nil {
+		// Both were read from a file that holds them so: neither can fail.
+		panic(err)
+	}
+	return FailToPassFacts(raw)
+}
+
 // The bounds of what a comment or a note names. A comment and a note go into
 // the records of every machine, and a branch can lay over any number of files
 // by names of any length.
@@ -174,25 +286,67 @@ const (
 	toldItems = 20
 )
 
-// FailToPassRedact removes secrets from one printable line. A nil function
-// leaves the line alone. Cutting first could leave part of a secret visible.
+// FailToPassRedact removes secrets from a text. A nil function leaves the text
+// alone. It is given each text whole, as it was found: a cut leaves the first
+// part of a secret, which nothing knows for one, and a token that stands over
+// two lines is known by its form only while it does.
 type FailToPassRedact func(string) string
 
-func (redact FailToPassRedact) line(text string) string {
-	text = oneLine(text)
-	if redact != nil {
-		text = oneLine(redact(text))
+// whole is text with its secrets removed and its line breaks kept. A text that
+// holds one still once it is one line, broken by what oneLine takes out, is
+// that line with the secret removed.
+func (redact FailToPassRedact) whole(text string) string {
+	if redact == nil {
+		return text
 	}
-	return clipRunes(text, toldRunes, "...")
+	text = redact(text)
+	if line := oneLine(text); redact(line) != line {
+		return redact(line)
+	}
+	return text
+}
+
+// line is text for a person: its secrets removed, then made one line that
+// prints, then cut.
+func (redact FailToPassRedact) line(text string) string {
+	return clipRunes(oneLine(redact.whole(text)), toldRunes, "...")
 }
 
 func boundedLine(text string) string { return FailToPassRedact(nil).line(text) }
+
+// keptRunes is how long a text that saasy did not write may be for the check's
+// files to keep it, and tooLongToKeep what they hold in a longer one's place. No
+// part of it is kept, since the end of the part could be the start of a secret.
+const (
+	keptRunes     = 4096
+	tooLongToKeep = "(too long to keep, over 4096 characters)"
+)
+
+// kept is text as a file of the check's keeps it until it is told: whole, or
+// tooLongToKeep. A text with nothing that prints is kept as none.
+func (redact FailToPassRedact) kept(text string) string {
+	// JSON's text is not any bytes, as an error's may be.
+	text = strings.ToValidUTF8(redact.whole(text), string(utf8.RuneError))
+	switch {
+	case oneLine(text) == "":
+		return ""
+	case utf8.RuneCountInString(text) > keptRunes:
+		return tooLongToKeep
+	}
+	return text
+}
+
+// isKept is whether text is one that kept gives.
+func isKept(text string) bool { return FailToPassRedact(nil).kept(text) == text }
 
 // span is text that saasy did not write as a code span: one printable line
 // with no backtick, cut to a bound, so that it reads as a name and never as
 // saasy's own words. Text with nothing left to show is said so, since two
 // backticks with nothing between them would open a span and not make one.
 func (redact FailToPassRedact) span(text string) string {
+	if text == tooLongToKeep {
+		return text
+	}
 	text = redact.line(text)
 	if text == "" {
 		return "(a name with nothing that prints)"

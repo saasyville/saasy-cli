@@ -22,10 +22,10 @@ const nightsAllowed = 3
 // file for the project (config.Paths.FailToPassNights), which holds one JSON
 // object that saasy writes and decides by.
 //
-// Each call that changes it reads the file, and writes it whole. The machine's
-// lock keeps two calls of Work apart, and nothing else: a change made by
-// another caller while Work goes on (MachineNoted) can be undone by it, or
-// undo what it kept.
+// Each change reads the file, and writes it whole, so each is made under the
+// machine's lock: by a call of Work, or by a daemon that keeps what it told
+// (MarkFailToPassTold). One made without it can be undone by Work, or undo what
+// Work kept.
 type FailToPassNights struct {
 	Version int `json:"version"`
 	// Night is the night the file is of, by the date the night starts on.
@@ -71,7 +71,8 @@ func (m *FailToPassMark) whole() bool {
 	default:
 		return false
 	}
-	return ticket.ValidID(m.Ticket) && ticket.IsCommit(m.Commit) && !m.BeganAt.IsZero()
+	return ticket.ValidID(m.Ticket) && ticket.IsCommit(m.Commit) && !m.BeganAt.IsZero() &&
+		!slices.ContainsFunc(m.Earlier, func(failed FailToPassFailure) bool { return failed.Night != "" || !failed.whole() })
 }
 
 // FailToPassGroupNight is one group's machine test this night: Test is what it
@@ -87,8 +88,14 @@ type FailToPassGroupNight struct {
 	Pending []FailToPassFailure `json:"pending,omitempty"`
 }
 
-// FailToPassFailure keeps what a machine test's note needs after a restart.
+// FailToPassFailure keeps what a machine test's note needs after a restart: its
+// commands' lines, its reason, and its folder whole (FailToPassRedact.kept).
 type FailToPassFailure struct {
+	// Night is the night of the test, by the date it starts on, absent while the
+	// group's other test goes on (FailToPassMark.Earlier). It keeps the notes of
+	// two failures from having the same words, since a note whose words are in
+	// the records already is taken for written.
+	Night    string              `json:"night,omitempty"`
 	Ticket   string              `json:"ticket"`
 	Commit   string              `json:"commit"`
 	Commands []FailToPassCommand `json:"commands,omitempty"`
@@ -97,6 +104,14 @@ type FailToPassFailure struct {
 	// more is known of it.
 	Cut    bool   `json:"cut_short,omitempty"`
 	Folder string `json:"folder,omitempty"`
+}
+
+// whole tells whether a failure holds what the writer gives one, but for its
+// night.
+func (failed FailToPassFailure) whole() bool {
+	return ticket.ValidID(failed.Ticket) && ticket.IsCommit(failed.Commit) && isKept(failed.Reason) && isKept(failed.Folder) &&
+		!(failed.Cut && (len(failed.Commands) > 0 || failed.Reason != "")) &&
+		!slices.ContainsFunc(failed.Commands, func(c FailToPassCommand) bool { return !isKept(c.Line) || !c.End.MendedBy(c.Mend) })
 }
 
 func onlyCut(failures []FailToPassFailure) bool {
@@ -182,15 +197,8 @@ func (n *FailToPassNights) check() error {
 			return fmt.Errorf("its group %d does not say which failed tests remain to be told", i+1)
 		}
 		for _, failed := range g.Pending {
-			if !ticket.ValidID(failed.Ticket) || !ticket.IsCommit(failed.Commit) ||
-				failed.Reason != boundedLine(failed.Reason) || failed.Folder != boundedLine(failed.Folder) ||
-				failed.Cut && (len(failed.Commands) > 0 || failed.Reason != "") {
+			if !isNight(failed.Night) || !failed.whole() {
 				return fmt.Errorf("its group %d has an invalid failed test", i+1)
-			}
-			for _, c := range failed.Commands {
-				if c.Line != boundedLine(c.Line) || !c.End.MendedBy(c.Mend) {
-					return fmt.Errorf("its group %d has an invalid command", i+1)
-				}
 			}
 		}
 	}
@@ -320,10 +328,11 @@ func existingFolder(path string) string {
 
 // settle ends the piece of work that an earlier call's process left unfinished,
 // for the night in the file. Only a verdict needs a fresh look at the commit.
-func (f *FailToPass) settle(night *FailToPassNight) error {
+// failed is whether it was a machine test whose failure is kept to be told.
+func (f *FailToPass) settle(night *FailToPassNight) (failed bool, err error) {
 	n, err := ReadFailToPassNights(f.Paths, f.Charter.Project)
 	if err != nil || n == nil || n.Working == nil {
-		return err
+		return false, err
 	}
 	mark, cut := *n.Working, &cutShortError{n.Working.Work}
 	f.warn("the last piece of work of the fail-to-pass check was a %s on ticket %s, and %v", mark.Work, mark.Ticket, cut)
@@ -332,25 +341,25 @@ func (f *FailToPass) settle(night *FailToPassNight) error {
 	i := slices.IndexFunc(night.Due, match)
 	if i >= 0 {
 		if night.Due[i].Look.spec.Collected.Tip != mark.Commit {
-			return f.unmark()
+			return false, f.unmark()
 		}
 	} else if j := slices.IndexFunc(night.Judged, match); j >= 0 {
 		// The verdict may have reached disk just before the process ended.
 		if v := night.Judged[j].Look.Verdict; v != nil && v.Verdict == FailToPassMet {
 			f.removeMet(mark.Ticket, tries)
 		}
-		return f.unmark()
+		return false, f.unmark()
 	} else if slices.ContainsFunc(night.Unrun, match) ||
 		slices.ContainsFunc(night.Elsewhere, match) || len(night.Unread) == 0 && !slices.ContainsFunc(night.NotKnown, match) {
-		return f.unmark()
+		return false, f.unmark()
 	}
 	if mark.Work == WorkMachineTest {
-		failed := FailToPassFailure{Ticket: mark.Ticket, Commit: mark.Commit, Cut: true}
+		last := FailToPassFailure{Ticket: mark.Ticket, Commit: mark.Commit, Cut: true}
 		if runIDRe.MatchString(mark.TestID) {
 			path := f.Paths.FailToPassMachineTest(f.Charter.Project, mark.Share.folder(), mark.TestID)
-			failed.Folder = f.Redact.line(existingFolder(path))
+			last.Folder = f.Redact.kept(existingFolder(path))
 		}
-		return f.keepMachineTest(n, *mark.Share, MachineTestNone, append(mark.Earlier, failed))
+		return f.keepMachineTest(n, *mark.Share, MachineTestNone, append(mark.Earlier, last))
 	}
 	// A check begins only once its group's machine test passed, so the night
 	// counts whatever group the ticket is of by now.
@@ -358,14 +367,14 @@ func (f *FailToPass) settle(night *FailToPassNight) error {
 		// Leave room for another try when a verdict would be due.
 		n.Working = nil
 		n.count(mark.Ticket)
-		return n.write(f.Paths, f.Charter.Project)
+		return false, n.write(f.Paths, f.Charter.Project)
 	}
 	c := FailToPassChecked{End: FailToPassMachine, BeganAt: mark.BeganAt, Opened: mark.Opened, Folder: existingFolder(tries), Err: cut}
 	v, err := f.countEnd(n, night.Due[i], c, true)
 	if v != nil {
 		night.Due = slices.Delete(night.Due, i, i+1)
 	}
-	return err
+	return false, err
 }
 
 // KeepMachineTest keeps what a group's machine test came to this night. One
@@ -377,29 +386,36 @@ func (f *FailToPass) KeepMachineTest(share FailToPassShare, test FailToPassMachi
 	if err != nil {
 		return err
 	}
-	return f.keepMachineTest(n, share, test.End, f.failures(test.Tests))
+	_, err = f.keepMachineTest(n, share, test.End, f.failures(test.Tests))
+	return err
 }
 
 func (f *FailToPass) failures(tries []FailToPassMachineTry) []FailToPassFailure {
 	var out []FailToPassFailure
 	for _, try := range tries {
-		failed := FailToPassFailure{Ticket: try.Ticket, Commit: try.Commit, Folder: f.Redact.line(try.Folder), Commands: commandsOf(try.Report.Commands)}
+		failed := FailToPassFailure{Ticket: try.Ticket, Commit: try.Commit, Folder: f.Redact.kept(try.Folder), Commands: commandsOf(try.Report.Commands)}
 		for i, c := range failed.Commands {
-			failed.Commands[i].Line = f.Redact.line(c.Line)
+			failed.Commands[i].Line = f.Redact.kept(c.Line)
 		}
 		if try.Err != nil || len(failed.Commands) == 0 {
-			failed.Reason = f.reportReason(try.Err, try.Report.Results)
+			failed.Reason = f.Redact.kept(reportReason(try.Err, try.Report.Results))
 		}
 		out = append(out, failed)
 	}
 	return out
 }
 
-func (f *FailToPass) keepMachineTest(n *FailToPassNights, share FailToPassShare, end FailToPassMachineEnd, failures []FailToPassFailure) error {
+// keepMachineTest is KeepMachineTest in the nights n. untold is whether these
+// failures are kept to be told, which they are not where the group's note still
+// covers them, or an earlier failure waits for its own.
+func (f *FailToPass) keepMachineTest(n *FailToPassNights, share FailToPassShare, end FailToPassMachineEnd, failures []FailToPassFailure) (untold bool, err error) {
 	if end == MachineTestStopped {
-		return f.unmark()
+		return false, f.unmark()
 	}
 	n.Working = nil
+	for i := range failures {
+		failures[i].Night = n.Night
+	}
 	g := n.group(share)
 	if g == nil {
 		n.Groups = append(n.Groups, FailToPassGroupNight{FailToPassShare: share})
@@ -409,13 +425,13 @@ func (f *FailToPass) keepMachineTest(n *FailToPassNights, share FailToPassShare,
 		g.Told, g.ToldCut, g.Pending = false, false, nil
 	} else if onlyCut(failures) {
 		// An interruption cannot replace an explanation still awaiting its note.
-		if !g.Told && len(g.Pending) == 0 {
+		if untold = !g.Told && len(g.Pending) == 0; untold {
 			g.Pending = failures
 		}
-	} else if !g.Told || g.ToldCut {
+	} else if untold = !g.Told || g.ToldCut; untold {
 		g.Told, g.ToldCut, g.Pending = false, false, failures
 	}
-	return n.write(f.Paths, f.Charter.Project)
+	return untold, n.write(f.Paths, f.Charter.Project)
 }
 
 // CountEnd keeps how the check of due ticket t, as the night's call gave it,
@@ -515,7 +531,7 @@ func (f *FailToPass) lastVerdict(t FailToPassTicket, c FailToPassChecked) *FailT
 		}
 	}
 	setReason := func() {
-		v.Reason = f.CheckResult(c).Reason
+		v.Reason = f.Redact.kept(checkReason(c))
 		if v.Reason == "" {
 			v.Reason = "the machine could not complete the check or keep its report"
 		}

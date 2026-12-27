@@ -31,6 +31,10 @@ const (
 	DidMachineTest FailToPassDid = "a machine test"
 	// DidCheck is a ticket's check, for FailToPassWorked.Check.
 	DidCheck FailToPassDid = "a check"
+	// DidSettle is a machine test cut short, found and kept as failed, and
+	// nothing after it: the failure is there to be told before the group's next
+	// test can clear it or take its place.
+	DidSettle FailToPassDid = "a machine test cut short, kept as failed"
 	// DidAll means no work remains this night and every verdict owed was kept.
 	DidAll FailToPassDid = "nothing left this night"
 	// DidWait is a call that found the machine's lock held, and wrote nothing,
@@ -39,6 +43,10 @@ const (
 	// DidStop is a stop by the caller, which counts for nothing: the piece of
 	// work it ended may be taken up again the same night.
 	DidStop FailToPassDid = "stopped by the caller"
+	// DidCutShort is a stop of a piece of work that had its mark, after the time
+	// the call's lock gave: the piece was stuck. Its mark stays, and the next call
+	// counts it as a piece whose process ended.
+	DidCutShort FailToPassDid = "stopped past its time"
 	// DidNothing is a call that could not do its work, for
 	// FailToPassWorked.Why.
 	DidNothing FailToPassDid = "nothing could be done"
@@ -92,7 +100,8 @@ const nightLimit = 10 * time.Minute
 // Work does at most one piece of the work of the night that starts at start, a
 // machine test or a check, and returns what it did. It looks at the merged
 // tickets once, settles a piece of work that an earlier call's process left
-// unfinished, begins the night or goes on with it, and gives each ticket that
+// unfinished, and ends there where that leaves a failure to tell (DidSettle).
+// Otherwise it begins the night or goes on with it, and gives each ticket that
 // needs no command run its verdict. It then takes the first due ticket that
 // was not tried this night and whose group's machine test did not fail this
 // night: where the group has none yet it makes that test, and otherwise it
@@ -116,6 +125,11 @@ func (f *FailToPass) Work(ctx context.Context, start time.Time) FailToPassWorked
 		return f.hindered(HinderedLock, err)
 	}
 	defer lock.release()
+	stopped, done := f.stopTime(ctx)
+	defer done()
+	// By when the stop came, since a piece of work can take a while to end
+	// after it.
+	cutShort := func() bool { return ctx.Err() != nil && stopped().After(lock.says.Until) }
 	night, hindered := f.nightHeld(ctx)
 	switch {
 	case ctx.Err() != nil:
@@ -125,8 +139,14 @@ func (f *FailToPass) Work(ctx context.Context, start time.Time) FailToPassWorked
 	}
 	// Before the night begins: one that begins drops the machine tests of the
 	// one before it, and takes its place in the file.
-	if err = f.settle(&night); err != nil {
+	switch failed, err := f.settle(&night); {
+	case err != nil:
 		return f.hindered(HinderedFiles, err)
+	case failed:
+		// Stopped or not: the failure is kept, and is there to be told.
+		return FailToPassWorked{Did: DidSettle}
+	case ctx.Err() != nil:
+		return FailToPassWorked{Did: DidStop}
 	}
 	n, err := f.BeginNight(start)
 	if err != nil {
@@ -154,9 +174,9 @@ func (f *FailToPass) Work(ctx context.Context, start time.Time) FailToPassWorked
 			continue
 		case test == "":
 			groups := night.Groups()
-			return f.testMachine(ctx, lock, groups[slices.IndexFunc(groups, func(g FailToPassGroup) bool { return g.Share.is(share) })])
+			return f.testMachine(ctx, lock, cutShort, groups[slices.IndexFunc(groups, func(g FailToPassGroup) bool { return g.Share.is(share) })])
 		}
-		return f.checkDue(ctx, lock, t)
+		return f.checkDue(ctx, lock, cutShort, t)
 	}
 	if unkept != nil {
 		return f.hindered(HinderedFiles, unkept)
@@ -191,19 +211,30 @@ func (f *FailToPass) nightHeld(ctx context.Context) (FailToPassNight, *FailToPas
 	return night, nil
 }
 
-// testMachine makes a group's machine test and keeps its end.
-func (f *FailToPass) testMachine(ctx context.Context, lock *workLock, group FailToPassGroup) FailToPassWorked {
+// testMachine makes a group's machine test and keeps its end. One stopped where
+// cutShort holds leaves its mark for the next call. One stopped before its first
+// mark makes none, and is a plain stop.
+func (f *FailToPass) testMachine(ctx context.Context, lock *workLock, cutShort func() bool, group FailToPassGroup) FailToPassWorked {
 	tested, bound := group.tested(), time.Duration(0)
 	for _, t := range tested {
 		bound += t.Look.Bound
 	}
 	var lockErr error
+	marked, stopped := false, false
 	test, err := f.machineTest(ctx, group, func(t FailToPassTicket, earlier []FailToPassMachineTry) error {
 		if lockErr = lock.works(WorkMachineTest, t.Ticket.ID, bound); lockErr != nil {
 			return lockErr
 		}
-		return f.mark(WorkMachineTest, t, &group.Share, f.failures(earlier))
+		if stopped = !marked && ctx.Err() != nil; stopped {
+			return ctx.Err()
+		}
+		err := f.mark(WorkMachineTest, t, &group.Share, f.failures(earlier))
+		marked = marked || err == nil
+		return err
 	})
+	if stopped || !marked && test.End == MachineTestStopped {
+		return FailToPassWorked{Did: DidStop}
+	}
 	if err != nil {
 		out := f.worked(FailToPassWorked{}, false, err)
 		if lockErr != nil {
@@ -211,19 +242,30 @@ func (f *FailToPass) testMachine(ctx context.Context, lock *workLock, group Fail
 		}
 		return out
 	}
+	if test.End == MachineTestStopped && cutShort() {
+		return FailToPassWorked{Did: DidCutShort}
+	}
 	result := f.MachineResult(test)
 	return f.worked(FailToPassWorked{Did: DidMachineTest, Machine: &result}, test.End == MachineTestStopped, f.KeepMachineTest(group.Share, test))
 }
 
-// checkDue checks a due ticket and keeps the check's end.
-func (f *FailToPass) checkDue(ctx context.Context, lock *workLock, t FailToPassTicket) FailToPassWorked {
+// checkDue checks a due ticket and keeps the check's end. One stopped where
+// cutShort holds leaves its mark for the next call. One stopped before its mark
+// makes none, and is a plain stop.
+func (f *FailToPass) checkDue(ctx context.Context, lock *workLock, cutShort func() bool, t FailToPassTicket) FailToPassWorked {
 	if err := lock.works(WorkCheck, t.Ticket.ID, t.Look.Bound); err != nil {
 		return f.hindered(HinderedLock, err)
+	}
+	if ctx.Err() != nil {
+		return FailToPassWorked{Did: DidStop}
 	}
 	if err := f.mark(WorkCheck, t, nil, nil); err != nil {
 		return f.worked(FailToPassWorked{}, false, err)
 	}
 	c := f.check(ctx, t.Ticket, true)
+	if c.End == FailToPassCaller && cutShort() {
+		return FailToPassWorked{Did: DidCutShort}
+	}
 	_, err := f.CountEnd(t, c)
 	result := f.CheckResult(c)
 	return f.worked(FailToPassWorked{Did: DidCheck, Ticket: t.Ticket.ID, Check: &result}, c.End == FailToPassCaller, err)

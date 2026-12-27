@@ -221,6 +221,19 @@ const runUnwritten = "The line in it would not be this run's, and a daemon would
 // taken, in the place of a run's, a line that cannot be written refusing its
 // taker with unwritten.
 func takeLockLine(path, what string, line func() string, unwritten string, again func(who string) bool) (f *os.File, who string, err error) {
+	if f, who, err = takeLockFile(path, what, again); err != nil {
+		return nil, who, err
+	}
+	if err := writeLock(f, line()); err != nil {
+		f.Close()
+		return nil, "", fmt.Errorf("writing %s: %w. %s", what, err, unwritten)
+	}
+	return f, "", nil
+}
+
+// takeLockFile is takeLockLine with nothing written: the lock's line stays the
+// last holder's.
+func takeLockFile(path, what string, again func(who string) bool) (f *os.File, who string, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, "", fmt.Errorf("making the folder of %s: %w", what, err)
 	}
@@ -242,10 +255,6 @@ func takeLockLine(path, what string, line func() string, unwritten string, again
 			return nil, who, err
 		}
 		return nil, "", fmt.Errorf("taking %s: %w", what, err)
-	}
-	if err := writeLock(f, line()); err != nil {
-		f.Close()
-		return nil, "", fmt.Errorf("writing %s: %w. %s", what, err, unwritten)
 	}
 	return f, "", nil
 }

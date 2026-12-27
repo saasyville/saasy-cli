@@ -1,11 +1,13 @@
 package run
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 
@@ -65,8 +67,9 @@ func holderSaid(text string) *FailToPassHolder {
 }
 
 // heldBy is the holder of a lock that is held, by its text. Between a call's
-// taking of the lock and its writing of the file, the text is still the last
-// holder's, whose process is gone: that names nobody.
+// taking of the lock and its writing of the file, and while a daemon marks what
+// it told, which never names itself, the text is still the last call's. Where
+// that call's process is gone it names nobody.
 func heldBy(text string) *FailToPassHolder {
 	h := holderSaid(text)
 	if h != nil && errors.Is(syscall.Kill(h.Process, 0), syscall.ESRCH) {
@@ -84,8 +87,9 @@ const (
 	LockFree FailToPassLockState = "free"
 	// LockHeld is one held by FailToPassLock.Holder.
 	LockHeld FailToPassLockState = "held"
-	// LockHeldUnnamed is one held by a call that has not said who it is yet, or
-	// whose text does not read.
+	// LockHeldUnnamed is one held by a call that has not said who it is yet, by a
+	// daemon for the instant of a mark, or by whatever else took it, or whose text
+	// does not read.
 	LockHeldUnnamed FailToPassLockState = "held, not said by whom"
 	// LockNotKnown is one that cannot be looked at, for FailToPassLock.Err.
 	LockNotKnown FailToPassLockState = "not to be looked at"
@@ -166,20 +170,28 @@ type workLock struct {
 func (f *FailToPass) takeWorkLock() (l *workLock, holder *FailToPassHolder, err error) {
 	since := f.clock().UTC()
 	l = &workLock{says: FailToPassHolder{Project: f.Charter.Project, Work: WorkLook, Process: os.Getpid(), Since: since, Until: since.Add(besideWork)}}
-	tries := 0
 	var who string
-	l.f, who, err = takeLockLine(f.Paths.FailToPassLock(), "the machine's lock of the fail-to-pass check", l.says.line,
-		"The file would name another's work, so none is done", func(string) bool {
-			if tries++; tries == lockTries {
-				return false
-			}
-			lockWait()
-			return true
-		})
+	l.f, who, err = takeLockLine(f.Paths.FailToPassLock(), workLockWhat, l.says.line,
+		"The file would name another's work, so none is done", fewTries())
 	if err != nil {
 		return nil, heldBy(who), err
 	}
 	return l, nil, nil
+}
+
+// workLockWhat is the machine's lock in an error's words.
+const workLockWhat = "the machine's lock of the fail-to-pass check"
+
+// fewTries has a lock tried lockTries times in all, lockWait apart.
+func fewTries() func(who string) bool {
+	tries := 0
+	return func(string) bool {
+		if tries++; tries == lockTries {
+			return false
+		}
+		lockWait()
+		return true
+	}
 }
 
 // works writes into the lock's file the piece of work its call is about to do,
@@ -187,6 +199,19 @@ func (f *FailToPass) takeWorkLock() (l *workLock, holder *FailToPassHolder, err 
 func (l *workLock) works(work FailToPassWork, id string, bound time.Duration) error {
 	l.says.Work, l.says.Ticket, l.says.Until = work, id, l.says.Since.Add(besideWork+bound)
 	return writeLock(l.f, l.says.line())
+}
+
+// stopTime gives when ctx ended by the clock, for a caller that asks once it
+// has. done is called when nobody asks any more, and leaves nothing running.
+func (f *FailToPass) stopTime(ctx context.Context) (at func() time.Time, done func()) {
+	ended := make(chan time.Time, 1)
+	stop := context.AfterFunc(ctx, func() { ended <- f.clock() })
+	at = sync.OnceValue(func() time.Time { return <-ended })
+	return at, func() {
+		if !stop() {
+			at()
+		}
+	}
 }
 
 // release lets go of the lock. The file stays as it is, and so names the last

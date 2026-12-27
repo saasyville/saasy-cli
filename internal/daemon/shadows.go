@@ -264,7 +264,8 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 // the account's usage share (shadowUsageRefusal), so that a shadow on a held
 // account is said by its hold, the one look at the machine's run folders,
 // each record read whole, a history that only grows; and the holds once more
-// right before its child starts (heldAtLaunch). One that must wait stays
+// (heldAtLaunch) and the fail-to-pass check's lock (startWaits)
+// right before its child starts. One that must wait stays
 // owed; its refusal holds its own key alone, never the ticket's, and is said
 // once a ticket until it changes. One passed over for its Builder's
 // registration, its mark, its Builder's entry, its account, or its readiness
@@ -274,7 +275,7 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 	usage := map[config.AccountKey][]run.Reading{}
 	for _, o := range owed {
-		if s.running() >= s.cap {
+		if s.running() >= s.cap || s.check.found {
 			return
 		}
 		t, name, key := o.t, o.t.Shadow, keyOf(o.t.ID, true)
@@ -325,11 +326,14 @@ func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 			s.sayShadow(t.ID, "a ticket's shadow is not started now", why)
 			continue
 		}
-		// The holds once more, the last ask before the child starts: the read
+		// The holds once more, right before the child starts: the read
 		// of the usage may have outlasted a child's end that started one.
 		if why, held := s.heldAtLaunch(name, builder); held {
 			s.passOver(key, t, startShadow, why, heldBack)
 			continue
+		}
+		if s.startWaits() {
+			return
 		}
 		s.judgedWithout(key)
 		c := s.shadowChild(ch, o)

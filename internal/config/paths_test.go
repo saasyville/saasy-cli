@@ -189,7 +189,8 @@ func TestTheRootFlagWinsOverTheVariableAndNoHomeSaysToSetIt(t *testing.T) {
 }
 
 // The folders and files at the top of the root: the pinned tools, the
-// brokers' sockets, the credentials folder, and the daemon's log and socket.
+// brokers' sockets, the credentials folder, the daemon's log and socket, and
+// the pause flag for after hours.
 func TestTheRootsLayoutNamesItsToolsSocketsCredentialsAndDaemonFiles(t *testing.T) {
 	p := Paths{Root: "/r"}
 	for name, c := range map[string]struct{ got, want string }{
@@ -198,6 +199,8 @@ func TestTheRootsLayoutNamesItsToolsSocketsCredentialsAndDaemonFiles(t *testing.
 		"Credentials":   {p.Credentials(), "/r/credentials"},
 		"DaemonLog":     {p.DaemonLog(), "/r/daemon.log"},
 		"DaemonSocket":  {p.DaemonSocket(), "/r/daemon.sock"},
+
+		"AfterHoursPause": {p.AfterHoursPause(), "/r/after-hours-paused.json"},
 	} {
 		if filepath.ToSlash(c.got) != c.want {
 			t.Errorf("%s = %q, want %q", name, c.got, c.want)

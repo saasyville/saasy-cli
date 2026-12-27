@@ -49,7 +49,8 @@ type FailToPassVerdict struct {
 	// no answer that fits in a valid verdict with its marks.
 	Skip   gate.BaseSkip    `json:"skipped_for,omitempty"`
 	Cannot FailToPassCannot `json:"cannot_judge,omitempty"`
-	// Reason is the last night's explanation for CannotMachine.
+	// Reason is the last night's explanation for CannotMachine, whole
+	// (FailToPassRedact.kept).
 	Reason string `json:"reason,omitempty"`
 	// LaidOver are the test files laid over the base, and Commands each test
 	// command with how it ended there.
@@ -292,8 +293,8 @@ func (v *FailToPassVerdict) check(id string) error {
 		return errors.New("it does not say both when its note was written and which it is")
 	case !ticket.ValidID(v.Ticket) || v.Ticket != id:
 		return fmt.Errorf("it is of ticket %q, not of %q", printable(v.Ticket), id)
-	case (v.Cannot == CannotMachine) != (v.Reason != "") || v.Reason != boundedLine(v.Reason):
-		return errors.New("only a verdict due to the machine needs a reason in one bounded line")
+	case (v.Cannot == CannotMachine) != (v.Reason != "") || !isKept(v.Reason):
+		return fmt.Errorf("only a verdict due to the machine has a reason, which prints and is %d characters at most", keptRunes)
 	case !whole:
 		return fmt.Errorf("it does not hold what the verdict %q must, or holds more", printable(string(v.Verdict)))
 	case v.Pull != oneLine(v.Pull):

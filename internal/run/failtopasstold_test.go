@@ -3,6 +3,8 @@ package run
 import (
 	"errors"
 	"fmt"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/policy"
+	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -349,6 +352,91 @@ func TestAGroupsFailedMachineTestsAreToldOnceUntilOnePasses(t *testing.T) {
 	}
 }
 
+// Two failures of one group that are alike in everything but their nights,
+// with a pass between them, have notes in other words, so that the second is
+// not taken for the first.
+func TestAFailureAfterAPassHasANoteInWordsOfItsOwn(t *testing.T) {
+	t.Parallel()
+	m, due := counted(t)
+	share := due.Look.share()
+	var notes []FailToPassNote
+	for _, night := range []int{1, 3} {
+		m.begin(night, due, MachineTestNone)
+		note := m.nights().group(share).MachineNote(nil)
+		if note == nil || !strings.Contains(note.Body, aNight(night).Format(time.DateOnly)) {
+			t.Fatalf("the note does not name night %d: %+v", night, note)
+		}
+		notes = append(notes, *note)
+		m.begin(night+1, due, MachineTestPassed)
+	}
+	if notes[0] == notes[1] {
+		t.Errorf("two failures have one note's words: %+v", notes[0])
+	}
+}
+
+// What was told is marked in the file as it stands by then, and only where
+// that still holds what was told.
+func TestWhatWasToldIsMarkedOnlyWhereItStillStands(t *testing.T) {
+	t.Parallel()
+	verdict := func(m *merged, change func(v *FailToPassVerdict)) *FailToPassVerdict {
+		m.t.Helper()
+		v := aVerdict()
+		change(v)
+		if err := v.write(m.f.Paths, "proj"); err != nil {
+			m.t.Fatal(err)
+		}
+		read, err := ReadFailToPassVerdict(m.f.Paths, "proj", v.Ticket)
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		return read
+	}
+	mark := func(m *merged, told FailToPassTold, want FailToPassMarked) {
+		m.t.Helper()
+		if got, err := MarkFailToPassTold(m.f.Paths, "proj", told); got != want || err != nil {
+			m.t.Errorf("the mark came to %q, %v; want %q", got, err, want)
+		}
+	}
+	m, due := counted(t)
+
+	// The two marks of one verdict are each made on what the other left.
+	v := verdict(m, func(*FailToPassVerdict) {})
+	mark(m, FailToPassTold{Verdict: v}, ToldMarked)
+	mark(m, FailToPassTold{Verdict: v, Note: "ex-0000009"}, ToldMarked)
+	if got, err := ReadFailToPassVerdict(m.f.Paths, "proj", v.Ticket); err != nil || got.CommentedAt.IsZero() || got.NotedAt.IsZero() || got.Note != "ex-0000009" {
+		t.Errorf("with both told the file holds %+v, %v", got, err)
+	}
+	again := verdict(m, func(v *FailToPassVerdict) { v.EndedAt = v.EndedAt.Add(time.Hour) })
+	mark(m, FailToPassTold{Verdict: v}, ToldReplaced)
+	if got, err := ReadFailToPassVerdict(m.f.Paths, "proj", v.Ticket); err != nil || !reflect.DeepEqual(got, again) {
+		t.Errorf("another verdict in its place was changed to %+v, %v", got, err)
+	}
+	if err := os.Remove(m.f.Paths.FailToPassVerdict("proj", v.Ticket)); err != nil {
+		t.Fatal(err)
+	}
+	mark(m, FailToPassTold{Verdict: v}, ToldReplaced)
+
+	share := due.Look.share()
+	mark(m, FailToPassTold{Group: &FailToPassGroupNight{FailToPassShare: share}}, ToldReplaced)
+	m.begin(1, due, MachineTestNone)
+	first := m.nights().UntoldGroups()[0]
+	m.begin(2, due, MachineTestNone)
+	mark(m, FailToPassTold{Group: &first, Note: "ex-0000008"}, ToldReplaced)
+	second := m.nights().UntoldGroups()
+	if len(second) != 1 || second[0].Pending[0].Night != "2026-12-02" {
+		t.Fatalf("the failure that took the first one's place is %+v", second)
+	}
+	mark(m, FailToPassTold{Group: &second[0], Note: "ex-0000009"}, ToldMarked)
+	if g := m.nights().group(share); !g.Told || len(g.Pending) != 0 {
+		t.Errorf("with its note told the group is %+v", g)
+	}
+
+	m.plant(m.f.Paths.FailToPassNights("proj"), "{")
+	if got, err := MarkFailToPassTold(m.f.Paths, "proj", FailToPassTold{Group: &first}); err == nil || got == ToldMarked {
+		t.Errorf("a mark in a file that cannot be read came to %q, %v", got, err)
+	}
+}
+
 // A night's call gives as untold the judged tickets whose verdict has
 // something left to write, and no other.
 func TestANightGivesTheVerdictsNotToldYet(t *testing.T) {
@@ -482,6 +570,57 @@ func TestSecretsAreRemovedAfterCleaningAndBeforeAnyCut(t *testing.T) {
 	}
 	check(string(raw), 3)
 	check(g.MachineNote(nil).Body, 3)
+}
+
+// A text of another's goes whole from the call that keeps it, which holds no
+// secret, to the note and the comment of a daemon that holds them: a failed
+// machine test's command line, its folder, and its reason, and the reason of a
+// last night's verdict. So a secret that a cut would halve is taken out, and a
+// token that stands over two lines too. A text past 4,096 characters is kept in
+// no part, and said to have been too long.
+func TestATextTheCallKeepsLosesItsSecretsWhereTheDaemonTellsIt(t *testing.T) {
+	t.Parallel()
+	secret, token := "a-held-secret-of-the-daemon's", "sk-ant-api03-"+strings.Repeat("Qz", 20)
+	daemon := FailToPassRedact(Secrets{Accounts: map[string]runner.Secret{"PLAN_KEY": runner.Secret(secret)}}.Redact)
+	for name, c := range map[string]struct{ text, kept, says, never string }{
+		"a secret across the cut":  {strings.Repeat("x", 190) + secret, "", "xx[the accou", "a-he"},
+		"a token over two lines":   {"make login " + token[:25] + "\n" + token[25:], "", "an Anthropic token", "sk-ant"},
+		"a text at the bound":      {strings.Repeat("é", 4096), "", strings.Repeat("é", 200) + "...", tooLongToKeep},
+		"a text past the bound":    {strings.Repeat("y", 4097), tooLongToKeep, tooLongToKeep, "yy"},
+		"a secret past that bound": {strings.Repeat("y", 4090) + secret, tooLongToKeep, tooLongToKeep, "yy"},
+	} {
+		want := c.kept
+		if want == "" {
+			want = c.text
+		}
+		m, due := thirdNight(t)
+		if _, err := m.f.CountEnd(due, FailToPassChecked{End: FailToPassMachine, BeganAt: aNight(3), Err: errors.New(c.text)}); err != nil {
+			t.Fatal(err)
+		}
+		v, err := ReadFailToPassVerdict(m.f.Paths, "proj", due.Ticket.ID)
+		if err != nil || v == nil || v.Reason != want {
+			t.Fatalf("%s: the verdict's file holds %+v, %v", name, v, err)
+		}
+		if err := m.f.KeepMachineTest(due.Look.share(), FailToPassMachineTest{End: MachineTestNone, Tests: []FailToPassMachineTry{
+			{Ticket: nightTicket(1), Commit: strings.Repeat("1", 40), Folder: c.text, Report: gate.MachineReport{Commands: []gate.BaseCommand{{Line: c.text, End: gate.BaseFailed}}}},
+			{Ticket: nightTicket(2), Commit: strings.Repeat("2", 40), Err: errors.New(c.text)},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		g := m.nights().UntoldGroups()[0]
+		if first, second := g.Pending[0], g.Pending[1]; first.Folder != want || first.Commands[0].Line != want || second.Reason != want {
+			t.Errorf("%s: the nights' file holds %+v", name, g.Pending)
+		}
+		verdict := v.Untold(due.Ticket, daemon)
+		for where, told := range map[string]struct {
+			text  string
+			times int
+		}{"the comment": {verdict.Comment, 1}, "the verdict's note": {verdict.Note.Body, 1}, "the machine test's note": {g.MachineNote(daemon).Body, 3}} {
+			if strings.Count(told.text, c.says) != told.times || strings.Contains(told.text, c.never) {
+				t.Errorf("%s: %s says\n%s", name, where, told.text)
+			}
+		}
+	}
 }
 
 func TestAMachineNoteAndShareLeaveOutRemoteCredentials(t *testing.T) {

@@ -23,8 +23,9 @@ import (
 // that says what stops it and how it is mended or when it lifts (comment).
 // Every other wait is said on no ticket: a sign-in or a removal going, a
 // server's hold, a renewal not answered or still going, the ordinary waits
-// (a pause, a busy repository or Builder, the cap, a dependency not done, a
-// batch full or not begun, a shadow's share of the usage), a run or a shadow
+// (a pause, a fail-to-pass check going on the machine, a busy repository or
+// Builder, the cap, a dependency not done, a batch full or not begun, a
+// shadow's share of the usage), a run or a shadow
 // refused before its start, a child that cannot be started, the real
 // ticket's own entry where its shadow is asked, and a problem of the whole
 // project, which serve status says (statusView).
@@ -400,33 +401,39 @@ func (s *server) sayWaits(ctx context.Context) {
 	}
 }
 
-// say writes text, redacted, as the machine's comment on ticket id at
-// version, bounded as a retry is and whatever becomes of ctx, so that a stop
-// waits for it within that bound, its wait for the records lock and its
-// write under it, which ticket.Service.SayAtOrigin keeps inside a records
-// writer's wait for the lock; and reports whether it counts as said:
-// at origin, or where whether it landed could not be found out, or where it
-// could not undo itself, which stays in the records here; each said in the
-// log by what became of it.
+// say writes why ticket id waits as the machine's comment on it
+// (sayAtOrigin), and reports whether it counts as said; each said in the log
+// by what became of it.
 func (s *server) say(ctx context.Context, id string, version int, text string, attrs ...any) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retryTimeout)
-	defer cancel()
-	_, err := sayOnTicket(s.svc.As(config.ActorSaasy, ""), ctx, id, version, s.o.Secrets.Redact(text))
-	var unknown *ticket.CommentUnknownError
+	said, err := s.sayAtOrigin(ctx, id, version, text)
 	var kept *ticket.CommentKeptError
 	switch {
 	case err == nil:
 		s.log.Info("the ticket says why it waits", attrs...)
-		return true
-	case errors.As(err, &unknown):
-		s.log.Warn("the ticket may say why it waits: whether its comment landed at origin could not be found out, so it is counted as said and undone here", append(attrs, "error", err.Error())...)
-		return true
 	case errors.As(err, &kept):
 		s.log.Error("the ticket's comment could not undo itself: it stays in the records here, for the next write's push where it was committed, and is counted as said", append(attrs, "error", err.Error())...)
-		return true
+	case said:
+		s.log.Warn("the ticket may say why it waits: whether its comment landed at origin could not be found out, so it is counted as said and undone here", append(attrs, "error", err.Error())...)
+	default:
+		s.log.Warn("the ticket does not say why it waits; the next tick judges it afresh", append(attrs, "error", err.Error())...)
 	}
-	s.log.Warn("the ticket does not say why it waits; the next tick judges it afresh", append(attrs, "error", err.Error())...)
-	return false
+	return said
+}
+
+// sayAtOrigin writes text, redacted, as the machine's comment on ticket id at
+// version, bounded as a retry is and whatever becomes of ctx, so that a stop
+// waits for it within that bound, its wait for the records lock and its
+// write under it, which ticket.Service.SayAtOrigin keeps inside a records
+// writer's wait for the lock; and reports whether it counts as said: at
+// origin, or, with the error, where whether it landed could not be found out,
+// or where it could not undo itself, which stays in the records here.
+func (s *server) sayAtOrigin(ctx context.Context, id string, version int, text string) (said bool, err error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retryTimeout)
+	defer cancel()
+	_, err = sayOnTicket(s.svc.As(config.ActorSaasy, ""), ctx, id, version, s.o.Secrets.Redact(text))
+	var unknown *ticket.CommentUnknownError
+	var kept *ticket.CommentKeptError
+	return err == nil || errors.As(err, &unknown) || errors.As(err, &kept), err
 }
 
 // comment is the words of w's comment: the machine, what it does not start,

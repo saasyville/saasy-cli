@@ -172,13 +172,34 @@ addressed to another Builder than the one whose run it judges, is said in
 its tick beside it, the latter with both ways on. A run is told the Builder
 it was picked for, and one whose ticket is another's by the time it reads it
 is refused before its claim, for the next pick to take it for that one.
-A wait for a pause, a busy repository or Builder, the cap, a dependency
-not done, a batch full or not begun, a shadow's share of the usage, a
-sign-in or a removal going or its lock held, a renewal not answered or still
-going, or a server's passing trouble; a run refused before its claim or a
-shadow before its start; a child that cannot be started; and a problem of
-the whole project, are said on no ticket; serve status says the Builders
-passed over and the project's problems.
+A wait for a pause, a fail-to-pass check going on this machine, a busy
+repository or Builder, the cap, a dependency not done, a batch full or not
+begun, a shadow's share of the usage, a sign-in or a removal going or its
+lock held, a renewal not answered or still going, or a server's passing
+trouble; a run refused before its claim or a shadow before its start; a
+child that cannot be started; and a problem of the whole project, are said
+on no ticket; serve status says the Builders passed over and the project's
+problems.
+
+While a piece of the fail-to-pass check's work goes on this machine, which
+tests merged tickets again and fills the machine for minutes, no daemon here
+starts a run, a gate-again, or a shadow, whatever project the check is of.
+It goes by the check's lock, fail-to-pass.lock in the config root, looked at
+each tick after the project's pause and again right before each start; all
+else the tick does goes on, a run a person starts is not held back, and
+serve status says what is waited for. A piece of that work still going five
+minutes past its time, whatever project it is of, is sent the stop signal,
+and is killed five minutes later; one whose process cannot be confirmed is
+left alone, and the log says how to find it.
+
+What the check found in this project the daemon tells: in a comment on each
+merged ticket that had something to judge, one that could not be judged among
+them, in a note to the architect where they may have something to mend, and
+in one where the test of the machine itself did not pass. It writes one of
+these a tick at most, after every start, at any hour
+and while the project is paused, where the records were pulled and no piece of
+the check's work goes on. A write that fails is tried again at a later tick,
+after those not tried yet.
 
 Every tick, before the pick, and while the project is paused or a hold
 stands too, it reads the hosts table from the config again and asks the host
@@ -540,7 +561,13 @@ change nothing: whether it is held, by which machine and process, since when,
 and until when, and whether it has run out on this machine's clock. A records
 repo with no remote has its lease here. Where the remote cannot be reached or
 the lease fetched, as from the Architect's session, it warns and says the
-lease as this machine's records last fetched it. Then the holds this
+lease as this machine's records last fetched it. Where a daemon of this
+machine holds the lease and runs wait here for a fail-to-pass check, it says
+of which project, what the check is doing, on which ticket, since when, and
+until when at the latest, and that this is past where it is, or that the
+check's lock names nobody and how to find what holds it, with the lock's
+path; and one warning where that lock cannot be looked at, as from a
+session. Then the holds this
 machine's daemon of the project wrote: each in force, with its server,
 account, kind, and until when, a refused login naming the sign-in that
 lifts it, and a ChatGPT plan's limit with OpenAI's message, its next test
@@ -601,6 +628,7 @@ Architect's requests for changes with no person's look at them.`,
 			full.UnseenRequests = unseenRequests(cmd.Context(), p, cfg)
 			return out.Emit(full, func(w io.Writer) {
 				printStatus(w, out.Color, st, now)
+				printCheckWait(w, out.Color, full.Check, now)
 				printHolds(w, out.Color, full)
 				for _, said := range full.UnseenRequests {
 					fmt.Fprintf(w, "%s %s\n", out.Color.Yellow("warning:"), said)
@@ -651,6 +679,10 @@ type ServeStatus struct {
 	HoldsInForce   bool         `json:"holds_in_force"`
 	HoldsWrittenAt time.Time    `json:"holds_written_at,omitzero"`
 	HoldsUnread    string       `json:"holds_unread,omitempty"`
+	// Check is the machine's lock of the fail-to-pass check that runs here wait
+	// for, or that could not be looked at; nil where neither is so, or where the
+	// lease is no daemon's of this machine (checkWaitOf).
+	Check *CheckWait `json:"fail_to_pass_wait,omitempty"`
 	// SignIns are the warnings of this machine's subscription accounts that
 	// need a sign-in, and of the Claude logins of the layout before
 	// logins/claude/ (signInsSaid).
@@ -734,9 +766,10 @@ func signInsSaid(p config.Paths, cfg *config.Config, now time.Time) []string {
 // serveStatus is the lease st with the holds the project's daemon here last
 // wrote: in force only while the daemon that wrote them, of this machine and
 // process, holds the lease unexpired; a file that cannot be read, as from a
-// session, whose boundary closes the project's folder, said with its reason.
+// session, whose boundary closes the project's folder, said with its reason;
+// and beside them the fail-to-pass check that runs here wait for, by its lock.
 func serveStatus(st LeaseStatus, p config.Paths, project, machine string, now time.Time) ServeStatus {
-	full := ServeStatus{LeaseStatus: st, Holds: []Hold{}, PassedOver: []PassedOver{}, Problems: []Problem{}}
+	full := ServeStatus{LeaseStatus: st, Holds: []Hold{}, PassedOver: []PassedOver{}, Problems: []Problem{}, Check: checkWaitOf(st, p, machine)}
 	written, err := ReadHolds(p, project)
 	if err != nil {
 		full.HoldsUnread = err.Error()

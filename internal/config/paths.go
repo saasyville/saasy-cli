@@ -506,6 +506,12 @@ func (p Paths) FailToPassNights(project string) string {
 // since a new file at this path would be a second lock.
 func (p Paths) FailToPassLock() string { return filepath.Join(p.Root, "fail-to-pass.lock") }
 
+// AfterHoursPause is the machine's one pause flag for the work saasy does
+// after hours, the same for every project: while it is there, none of that work
+// is to start. Nothing writes or reads it yet. It is named already so that the
+// Architect's session, which it is closed to, finds no way to it later.
+func (p Paths) AfterHoursPause() string { return filepath.Join(p.Root, "after-hours-paused.json") }
+
 // Runs is the parent of per-run working directories (settings, transcripts,
 // gate output).
 func (p Paths) Runs() string { return filepath.Join(p.Root, "runs") }

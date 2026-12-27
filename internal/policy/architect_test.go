@@ -31,14 +31,16 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Fifty-five write paths: fourteen folders (the charter, the studio's
+	// Fifty-eight write paths: fifteen folders (the charter, the studio's
 	// git folder, the workspace's vendor folder, the records, the Builders'
 	// clones, the checkouts, the mirror's copy of the public repository, the
-	// cache, the run locks, the pause flags, the runs, the pinned tools, the
-	// config's own folder, and the machine's other project whole), then the
-	// config's old place, the two workspace files saasy writes, the two it
-	// never writes and the vendor would load, the three locks, the index and
-	// its three side files, the daemon's log and socket, the project's pulls
+	// cache, the run locks, the pause flags, the fail-to-pass check's folder,
+	// the runs, the pinned tools, the config's own folder, and the machine's
+	// other project whole), then the config's old place, the two workspace
+	// files saasy writes, the two it never writes and the vendor would load,
+	// the project's three locks, the machine's lock of the fail-to-pass check
+	// and its pause flag for after hours, the index and its three side files,
+	// the daemon's log and socket, the project's pulls
 	// folder, closed whole as a read, the twenty-four
 	// patterns of the agent folders in the four folders the session writes,
 	// the temp folder among them, its name's and its twin's for each of the
@@ -46,8 +48,8 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	// TestTheFloorClosesEveryAgentFolderTheSessionCouldWrite, holds them), the
 	// brokers' sockets' folder, and last the logins folder. The folders' rules
 	// end in /**, the files' do not; every rule is an Edit rule on an absolute
-	// path, which the vendor spells with two slashes. The write paths' 55 Edit
-	// rules come first of the 284 in Deny, then the read floor's 68, a Read
+	// path, which the vendor spells with two slashes. The write paths' 58 Edit
+	// rules come first of the 287 in Deny, then the read floor's 68, a Read
 	// rule and an Edit rule for each of its 34 paths, the logins folder last,
 	// then the command floor's 161: the git writes and the git keychain
 	// readers each in the three spellings a session uses, a twin with no
@@ -55,7 +57,7 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	// saasy records migrate's four patterns each, which the floor's other
 	// tests, here and in architect_floor_test.go and credentials_test.go, hold
 	// one by one.
-	if len(floor.DenyWrite) != 55 || len(floor.Deny) != 284 || len(floor.DenyRead) != 34 {
+	if len(floor.DenyWrite) != 58 || len(floor.Deny) != 287 || len(floor.DenyRead) != 34 {
 		t.Fatalf("floor (%d, %d, %d): %+v", len(floor.DenyWrite), len(floor.Deny), len(floor.DenyRead), floor)
 	}
 	// The paths are real: the temp folder on macOS is reached through a link.
@@ -68,10 +70,11 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	wantPaths := []string{
 		filepath.Join(realProject, "charter"), filepath.Join(realProject, "studio", ".git"), filepath.Join(realWorkspace, ".claude"), filepath.Join(realProject, "records"),
 		filepath.Join(realProject, "builders"), filepath.Join(realProject, "checkouts"), filepath.Join(realProject, "mirror"), filepath.Join(realProject, "cache"), filepath.Join(realProject, "locks"), filepath.Join(realProject, "paused"),
-		filepath.Join(realRoot, "runs"), filepath.Join(realRoot, "tools"), filepath.Join(realRoot, "config"), filepath.Join(realRoot, "projects", "q"),
+		filepath.Join(realProject, "fail-to-pass"), filepath.Join(realRoot, "runs"), filepath.Join(realRoot, "tools"), filepath.Join(realRoot, "config"), filepath.Join(realRoot, "projects", "q"),
 		filepath.Join(realRoot, "config.toml"), filepath.Join(realWorkspace, "AGENTS.md"), filepath.Join(realWorkspace, "CLAUDE.md"),
 		filepath.Join(realWorkspace, "CLAUDE.local.md"), filepath.Join(realWorkspace, ".mcp.json"),
 		filepath.Join(realProject, "serve.lock"), filepath.Join(realProject, "charter.lock"), filepath.Join(realProject, "records.lock"),
+		filepath.Join(realRoot, "fail-to-pass.lock"), filepath.Join(realRoot, "after-hours-paused.json"),
 		filepath.Join(realRoot, "index.db"), filepath.Join(realRoot, "index.db-wal"), filepath.Join(realRoot, "index.db-shm"), filepath.Join(realRoot, "index.db-journal"),
 		filepath.Join(realRoot, "daemon.log"), filepath.Join(realRoot, "daemon.sock"),
 		filepath.Join(realProject, "pulls"),
@@ -81,7 +84,7 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 			t.Errorf("denyWrite[%d] = %q, want %q", i, floor.DenyWrite[i], want)
 		}
 		rule := "Edit(/" + want + ")"
-		if i < 14 || i == len(wantPaths)-1 {
+		if i < 15 || i == len(wantPaths)-1 {
 			rule = "Edit(/" + want + "/**)"
 		}
 		if floor.Deny[i] != rule {
@@ -136,7 +139,7 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 		}, "sandbox.filesystem.denyWrite"},
 		{"a path respelled", func(s *settings) []byte {
 			paths := append([]string{}, floor.DenyWrite...)
-			paths[14] = "~/.saasy/config.toml"
+			paths[15] = "~/.saasy/config.toml"
 			s.Sandbox["filesystem"].(map[string]any)["denyWrite"] = paths
 			return asJSON(t, s)
 		}, "config.toml"},
@@ -267,8 +270,8 @@ func TestTheFloorResolvesLinksOnTheWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(realDir, "..", "projects", "p", "workspace", WorkspaceImport); floor.DenyWrite[15] != filepath.Clean(want) {
-		t.Errorf("the import's floor path is %q, want its own name %q", floor.DenyWrite[15], filepath.Clean(want))
+	if want := filepath.Join(realDir, "..", "projects", "p", "workspace", WorkspaceImport); floor.DenyWrite[16] != filepath.Clean(want) {
+		t.Errorf("the import's floor path is %q, want its own name %q", floor.DenyWrite[16], filepath.Clean(want))
 	}
 	if err := os.Symlink(filepath.Join(real, "other.toml"), p.OldConfig()); err != nil {
 		t.Fatal(err)

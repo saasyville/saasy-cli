@@ -23,18 +23,33 @@ import (
 // records clone taken into them; the dead runs the start could not look at are
 // failed once a pull reaches origin (rule 2), and the runs past their bounds
 // on any machine (rule 3); the open pull requests are asked of their hosts
-// (poll.go); then, unless the project's pause stands, the charter is read at
+// (poll.go); then, unless the project's pause stands or a fail-to-pass check
+// goes on this machine (checklock.go), which is asked here and again right
+// before each start, the charter is read at
 // origin's commit when there is something to start, the gate-again runs owed
 // are started, the pick made, a child started for each ticket picked, and the
-// shadows owed started, each Builder's holds asked at its start; last, a
+// shadows owed started, each Builder's holds asked at its start; then a
 // ticket passed over because its Builder cannot start here, its account is
 // held, or the charter does not register it or refuses a shadow's mark or
-// entry, is told why (waits.go).
+// entry, is told why (waits.go); last, and also at a tick that stopped short
+// of a start but for want of the records, one thing the fail-to-pass check
+// found is told (checktold.go).
 
 // dispatch is the tick's steps after the lease. Nothing here ends the
 // daemon: what fails is said, once until it changes, and tried again next
-// tick.
+// tick. What the fail-to-pass check found is told at a tick that started
+// nothing too, but only by records that are origin's and were read, which show
+// what was told already.
 func (s *server) dispatch(ctx context.Context) {
+	if s.dispatchRuns(ctx) {
+		s.tellCheck(ctx)
+	}
+}
+
+// dispatchRuns is the tick's steps up to the last start and the comments of
+// the tickets passed over, and reports whether the records are origin's as of
+// this tick, and were read where it came to that.
+func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 	// The records, as origin has them; a fetch origin did not answer is the
 	// service's warning, and the tick goes on from this machine's copy.
 	fetched, err := pullAtTick(s.svc, ctx)
@@ -42,7 +57,7 @@ func (s *server) dispatch(ctx context.Context) {
 		s.sayOnce(&s.recordsSaid, "the records could not be brought up to date; nothing is dispatched until they are", err.Error())
 		s.found(problemRecords)
 		s.pullFailed = true
-		return
+		return false
 	}
 	// A problem the pull found ends with a pull that succeeds, whether or
 	// not the tick reads the records after it; one the read found ends with
@@ -77,13 +92,19 @@ func (s *server) dispatch(ctx context.Context) {
 	paused := s.projectPaused()
 	s.heldFor("", "")
 	if paused {
-		return
+		return fetched
+	}
+	// A piece of the fail-to-pass check's work holds every start as the pause
+	// does, before any ticket is looked at, so none is held, judged, or told
+	// for it. The pick asks again right before each start (startWaits).
+	if s.waitsForCheck() {
+		return fetched
 	}
 	candidates, busy, err := s.candidates()
 	if err != nil {
 		s.sayOnce(&s.recordsSaid, "the records could not be read; nothing is dispatched until they can", err.Error())
 		s.found(problemRecords)
-		return
+		return false
 	}
 	s.recordsSaid = ""
 	owed := s.owedTickets()
@@ -93,7 +114,7 @@ func (s *server) dispatch(ctx context.Context) {
 	picked := turns(candidates, func(t *ticket.Ticket) bool { return s.isHeld(t.ID, t.Version) })
 	s.keepOnly(picked, owed, shadows)
 	if (len(candidates) == 0 && len(owed) == 0 && len(shadows) == 0) || s.staleSaid || s.running() >= s.cap {
-		return
+		return fetched
 	}
 	// The charter, at origin's commit, as run reads it: a charter that is
 	// uncommitted, diverged, or ahead of origin holds every dispatch, as it
@@ -105,7 +126,7 @@ func (s *server) dispatch(ctx context.Context) {
 	if err != nil {
 		s.sayOnce(&s.charterSaid, "the charter holds every dispatch until it is mended", err.Error())
 		s.found(problemCharter)
-		return
+		return fetched
 	}
 	if s.charterSaid != "" {
 		s.log.Info("the charter reads again; dispatching", "commit", ch.Commit)
@@ -124,6 +145,7 @@ func (s *server) dispatch(ctx context.Context) {
 	// project's rules, either of which may have let them go.
 	picked = turns(candidates, func(t *ticket.Ticket) bool { return s.isHeld(t.ID, t.Version) })
 	s.pick(ctx, ch, picked, owed, shadows, busy)
+	return fetched
 }
 
 // lookAtRules lets every held ticket go where the commit this machine keeps
@@ -169,8 +191,11 @@ func (s *server) keepOnly(picked []*ticket.Ticket, owed []string, shadows []shad
 
 // pick is the tick's starts under charter ch: the gate-agains owed, the
 // turns picked, and the shadows owed, with the Builders busy by the records;
-// then the tick's comments, after every start.
+// then the tick's comments, after every start. Right before each start the
+// machine's lock of the fail-to-pass check is looked at again (startWaits), and
+// one found held ends the starts: the tick then says what it judged before.
 func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket.Ticket, owed []string, shadows []shadowOwed, busy map[string]bool) {
+	s.check.found = false
 	// The gate-again runs owed first: they cost no session, and a Builder
 	// that takes one up is busy for the pick below. A Builder whose real
 	// ticket waits on a busy repository or Builder, here or at the pick,
@@ -185,7 +210,7 @@ func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket
 	// account, or its readiness is said on its ticket (waits.go). The ticket
 	// holds are judged after the charter, which may have let them go.
 	for _, t := range picked {
-		if s.running() >= s.cap {
+		if s.running() >= s.cap || s.check.found {
 			break
 		}
 		// One run per Builder, a shadow's among them, and one real run per
@@ -213,6 +238,9 @@ func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket
 		if !ok {
 			s.passOver(t.ID, t, startTurn, why, false)
 			continue
+		}
+		if s.startWaits() {
+			break
 		}
 		s.judgedWithout(t.ID)
 		// The child's bound is read here, from the ticket and the charter the
@@ -372,7 +400,8 @@ func (s *server) builderPaused(builder string) bool {
 // under the cap, for a Builder that is registered, on a repository with no run
 // going by the records and here (repositoryBusy), not paused, and ready to
 // start, its account's holds asked before and after its readiness
-// (readyToStart); one that must wait stays owed, and one passed over because
+// (readyToStart), the fail-to-pass check's lock last (startWaits); one that
+// must wait stays owed, and one passed over because
 // its Builder cannot start here or its account is held is said on its ticket
 // (waits.go). One whose Builder the charter does not register, asked before
 // anything else but the cap, is dropped at once, and its comment, that it is
@@ -415,6 +444,9 @@ func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]b
 		if !ok {
 			s.passOver(id, t, startGateAgain, why, false)
 			continue
+		}
+		if s.startWaits() {
+			return
 		}
 		s.judgedWithout(id)
 		s.paid(id)
@@ -838,11 +870,12 @@ func (s *server) Held() []string {
 	return ids
 }
 
-// sayOnce logs a problem once, until its text changes; said remembers it.
-func (s *server) sayOnce(said *string, msg, why string) {
+// sayOnce logs a problem once, with attrs beside why, until why changes; said
+// remembers it.
+func (s *server) sayOnce(said *string, msg, why string, attrs ...any) {
 	if *said == why {
 		return
 	}
 	*said = why
-	s.log.Warn(msg, "why", why)
+	s.log.Warn(msg, append([]any{"why", why}, attrs...)...)
 }

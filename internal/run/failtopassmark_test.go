@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,7 +87,7 @@ func TestThePieceOfWorkThatGoesOnIsKeptUntilItsEndIs(t *testing.T) {
 	want := []FailToPassMark{
 		{Work: WorkMachineTest, Ticket: nightTicket(2), Commit: two, Share: &share, BeganAt: began, TestID: mergedTry},
 		{Work: WorkMachineTest, Ticket: nightTicket(1), Commit: one, Share: &share, BeganAt: began, TestID: mergedTry, Earlier: []FailToPassFailure{{
-			Ticket: nightTicket(2), Commit: two, Folder: boundedLine(m.specs[0].RunDir),
+			Ticket: nightTicket(2), Commit: two, Folder: m.specs[0].RunDir,
 			Commands: []FailToPassCommand{{Line: "make test", End: gate.BaseFailed}},
 		}}},
 		{Work: WorkCheck, Ticket: nightTicket(1), Commit: one, BeganAt: began},
@@ -186,9 +187,10 @@ func TestInterruptedWorkNamesItsOutputOrRemovesMetTries(t *testing.T) {
 		tries := m.f.Paths.FailToPassTries("proj", id)
 		if kind == "machine" {
 			m.killed(4)
+			m.did(m.work(t.Context(), 4), DidSettle, "", "")
 			m.did(m.work(t.Context(), 4), DidAll, "", "")
 			failed := m.nights().UntoldGroups()[0].Pending[0]
-			if !failed.Cut || failed.Folder != boundedLine(m.specs[0].RunDir) {
+			if !failed.Cut || failed.Folder != m.specs[0].RunDir {
 				t.Errorf("interrupted machine test left %+v", failed)
 			}
 			continue
@@ -216,9 +218,10 @@ func TestInterruptedWorkNamesItsOutputOrRemovesMetTries(t *testing.T) {
 }
 
 // A machine test whose process was killed counts as one that did not pass that
-// night, and its note says that the process ended first, whether the next call
-// comes in that night, which leaves the group alone, or in the next, which
-// makes the test again.
+// night, and its note says that the process ended first. The next call keeps
+// that and does nothing else, whichever night it comes in, so that the failure
+// can be told first. The call after it leaves the group alone in that night,
+// and makes the test again in the next.
 func TestAKilledMachineTestCountsAsOneThatDidNotPassThatNight(t *testing.T) {
 	t.Parallel()
 	for name, sameNight := range map[string]bool{"the next call in the same night": true, "the next call in the next night": false} {
@@ -229,6 +232,15 @@ func TestAKilledMachineTestCountsAsOneThatDidNotPassThatNight(t *testing.T) {
 			m.killed(1)
 			if w := m.nights().Working; w == nil || w.Work != WorkMachineTest {
 				t.Fatalf("the killed machine test left %+v", w)
+			}
+			next := 1
+			if !sameNight {
+				next = 2
+			}
+			m.specs = nil
+			m.did(m.work(t.Context(), next), DidSettle, "", "")
+			if kept := m.nights(); len(m.specs) != 0 || kept.Working != nil || kept.Night != "2026-12-01" || len(kept.UntoldGroups()) != 1 {
+				t.Errorf("the call after the killed one ran %d commands and left %+v", len(m.specs), kept)
 			}
 			var n *FailToPassNights
 			if sameNight {
@@ -253,7 +265,7 @@ func TestAKilledMachineTestCountsAsOneThatDidNotPassThatNight(t *testing.T) {
 				t.Fatalf("the killed machine test is not told: %+v", n)
 			}
 			body := untold[0].MachineNote(nil).Body
-			for _, fact := range []string{nightTicket(1), "1111111111", "the process ended before the test did"} {
+			for _, fact := range []string{nightTicket(1), "1111111111", "2026-12-01", "the process ended before the test did"} {
 				if !strings.Contains(body, fact) {
 					t.Errorf("the note lacks %q:\n%s", fact, body)
 				}
@@ -326,9 +338,12 @@ func TestAKilledPieceCountsThroughAnUnknownLookButOnlyForItsCommit(t *testing.T)
 				case "no commands":
 					m.look = gate.BaseLook{Skip: gate.SkipNoTestFile}
 				}
+				unknown := cause == "look failed" || cause == "ticket unreadable"
+				if unknown && work == WorkMachineTest {
+					m.did(m.work(t.Context(), 1), DidSettle, "", "")
+				}
 				m.did(m.work(t.Context(), 1), did, checked, end)
 				n := m.nights()
-				unknown := cause == "look failed" || cause == "ticket unreadable"
 				if n.Working != nil || (len(n.UntoldGroups()) == 1) != (unknown && work == WorkMachineTest) ||
 					slices.Contains(n.Tickets[id], "2026-12-01") != (unknown && work == WorkCheck) {
 					t.Errorf("after recovery got %+v", n)
@@ -375,6 +390,7 @@ func TestAKilledPieceOfWorkIsOfTheSettingsItBeganWith(t *testing.T) {
 	m.merge(1, 10, nil)
 	m.killed(1)
 	change(m)
+	m.did(m.work(t.Context(), 1), DidSettle, "", "")
 	m.did(m.work(t.Context(), 1), DidMachineTest, "", string(MachineTestPassed))
 	if g := m.nights().UntoldGroups(); len(g) != 1 || g[0].Repository != "api" {
 		t.Errorf("the killed machine test is kept as %+v", g)
@@ -385,8 +401,13 @@ func TestANotedInterruptionAllowsOneLaterFailureNoteAndNoMoreInterruptions(t *te
 	t.Parallel()
 	m := working(t)
 	m.merge(1, 10, nil)
-	interrupt := func(n int) {
+	// The next call ends with the interruption only where it is kept to be told.
+	interrupt := func(n int, kept bool) {
+		t.Helper()
 		m.killed(n)
+		if kept {
+			m.did(m.work(t.Context(), n), DidSettle, "", "")
+		}
 		m.did(m.work(t.Context(), n), DidAll, "", "")
 	}
 	note := func(cut bool) {
@@ -403,9 +424,9 @@ func TestANotedInterruptionAllowsOneLaterFailureNoteAndNoMoreInterruptions(t *te
 			t.Fatal(err)
 		}
 	}
-	interrupt(1)
+	interrupt(1, true)
 	note(true)
-	interrupt(2)
+	interrupt(2, false)
 	if g := m.nights().UntoldGroups(); len(g) != 0 {
 		t.Errorf("a second interruption brings %+v", g)
 	}
@@ -450,6 +471,167 @@ func TestAStopByTheCallerLeavesNoPieceOfWorkGoingOn(t *testing.T) {
 		if work == WorkMachineTest {
 			m.did(m.work(t.Context(), 1), DidMachineTest, "", string(MachineTestPassed))
 		}
+	}
+}
+
+// stoppedAt makes a call of night n that is stopped in the middle of its piece
+// of work, stop past the time its lock gives, and whose piece ends as long
+// after that time as end.
+func (m *merged) stoppedAt(n int, stop, end time.Duration) FailToPassWorked {
+	m.t.Helper()
+	ctx, cancel := context.WithCancel(m.t.Context())
+	defer cancel()
+	now := m.f.now
+	defer func() { m.f.now = now }()
+	during := func() { m.stopNow(cancel, stop, end) }
+	onRun, onTip := m.onRun, m.onTip
+	defer func() { m.onRun, m.onTip = onRun, onTip }()
+	m.onRun = func(context.Context, gate.Spec) (gate.BaseReport, error) {
+		during()
+		return baseReported(string(gate.BaseUnjudged), gate.MendMachine), nil
+	}
+	m.onTip = func(context.Context, gate.Spec) (gate.MachineReport, error) {
+		during()
+		return machineReported(gate.MachineNotJudged, gate.BaseUnjudged, gate.MendMachine), nil
+	}
+	return m.work(ctx, n)
+}
+
+// stopNow stops a call in its middle by cancel, stop past the time its lock
+// gives, and sets the clock to end past that time from then on.
+func (m *merged) stopNow(cancel func(), stop, end time.Duration) {
+	m.t.Helper()
+	lock := ReadFailToPassLock(m.f.Paths)
+	if lock.State != LockHeld {
+		m.t.Fatalf("in the middle of the work the lock answers %+v", lock)
+	}
+	seen := make(chan struct{})
+	var once sync.Once
+	m.f.now = func() time.Time {
+		at := lock.Holder.Until.Add(end)
+		once.Do(func() {
+			at = lock.Holder.Until.Add(stop)
+			close(seen)
+		})
+		return at
+	}
+	cancel()
+	select {
+	case <-seen:
+	case <-time.After(10 * time.Second):
+		m.t.Error("the call did not note when it was stopped")
+	}
+}
+
+// A stop before the next piece has its mark, here while an earlier one is
+// settled, cuts no piece short however late it comes: it is a plain stop, and
+// leaves no mark. A machine test whose failure was kept is still answered.
+func TestAStopBeforeAPieceHasItsMarkIsAPlainStop(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		settled FailToPassWork
+		night   int
+		did     FailToPassDid
+	}{
+		"a check next":                  {WorkCheck, 1, DidStop},
+		"a machine test next":           {WorkCheck, 2, DidStop},
+		"a machine test's failure kept": {WorkMachineTest, 1, DidSettle},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := working(t)
+			m.merge(1, 10, nil)
+			m.merge(2, 20, nil)
+			if c.settled == WorkCheck {
+				m.did(m.work(t.Context(), 1), DidMachineTest, "", string(MachineTestPassed))
+			}
+			m.killed(1)
+			ran := len(m.specs)
+			ctx, cancel := context.WithCancel(t.Context())
+			m.f.Warn = func(string, ...any) { m.stopNow(cancel, 24*time.Hour, 24*time.Hour) }
+			m.did(m.work(ctx, c.night), c.did, "", "")
+			if n := m.nights(); ctx.Err() == nil || n.Working != nil || n.Night != "2026-12-01" || len(m.specs) != ran || (len(n.UntoldGroups()) == 1) != (c.did == DidSettle) {
+				t.Errorf("stopped: %v, with %d commands run, the call left %+v", ctx.Err(), len(m.specs)-ran, n)
+			}
+
+			// The same where the stop comes once the night has begun.
+			m.f.Warn = nil
+			night, err := m.f.Night(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock, _, err := m.f.takeWorkLock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.release()
+			late := func() bool { return true }
+			m.did(m.f.checkDue(ctx, lock, late, night.Due[0]), DidStop, "", "")
+			m.did(m.f.testMachine(ctx, lock, late, night.Groups()[0]), DidStop, "", "")
+			if n := m.nights(); n.Working != nil || len(m.specs) != ran {
+				t.Errorf("a stop right before the mark left %+v", n)
+			}
+		})
+	}
+}
+
+// A piece of work stopped after the time its lock gives was stuck, so it keeps
+// its mark, and the next call counts it as cut short. It goes by when the stop
+// came: one before that time counts for nothing, however late the work ends.
+func TestAStopPastTheLocksTimeLeavesThePieceToBeCountedAsCutShort(t *testing.T) {
+	t.Parallel()
+	for _, work := range []FailToPassWork{WorkMachineTest, WorkCheck} {
+		for name, c := range map[string]struct {
+			stop, end time.Duration
+			did       FailToPassDid
+		}{
+			"past it":                           {time.Second, time.Minute, DidCutShort},
+			"at it":                             {0, 0, DidStop},
+			"before it, and the end long after": {-time.Second, time.Hour, DidStop},
+		} {
+			t.Run(string(work)+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				m := working(t)
+				m.merge(1, 10, nil)
+				id := nightTicket(1)
+				if work == WorkCheck {
+					m.did(m.work(t.Context(), 1), DidMachineTest, "", string(MachineTestPassed))
+				}
+				m.did(m.stoppedAt(1, c.stop, c.end), c.did, "", "")
+				cut := c.did == DidCutShort
+				if w := m.nights().Working; (w != nil) != cut || cut && (w.Work != work || w.Ticket != id) {
+					t.Fatalf("the stop left the mark %+v", w)
+				}
+				m.work(t.Context(), 1)
+				n := m.nights()
+				if counted := len(n.Tickets[id]) == 1; counted != (cut && work == WorkCheck) {
+					t.Errorf("the next call left the counts %v", n.Tickets)
+				}
+				if untold := n.UntoldGroups(); (len(untold) == 1 && untold[0].Pending[0].Cut) != (cut && work == WorkMachineTest) {
+					t.Errorf("the next call left the failures %+v", untold)
+				}
+			})
+		}
+	}
+}
+
+// A check that is stuck every night has its verdict on the third, and the
+// ticket behind it has its check on the first.
+func TestACheckThatIsStuckEveryNightEndsOnTheThirdAndKeepsNoTicketWaiting(t *testing.T) {
+	t.Parallel()
+	m := working(t)
+	m.merge(1, 10, nil)
+	m.merge(2, 20, nil)
+	for n := 1; n <= 3; n++ {
+		m.did(m.work(t.Context(), n), DidMachineTest, "", string(MachineTestPassed))
+		m.did(m.stoppedAt(n, time.Second, time.Second), DidCutShort, "", "")
+		if n == 1 {
+			m.did(m.work(t.Context(), n), DidCheck, nightTicket(2), string(FailToPassMet))
+		}
+	}
+	m.did(m.work(t.Context(), 3), DidAll, "", "")
+	if v, err := ReadFailToPassVerdict(m.f.Paths, "proj", nightTicket(1)); err != nil || v == nil || v.Cannot != CannotMachine {
+		t.Errorf("the check that was stuck three nights has the verdict %+v, %v", v, err)
 	}
 }
 
@@ -537,10 +719,14 @@ func TestAPieceOfWorkThatGoesOnIsReadStrictly(t *testing.T) {
 		}
 	}
 	cut := &FailToPassNights{Version: failToPassVersion, Night: "2026-12-01", Groups: []FailToPassGroupNight{{FailToPassShare: share, Test: MachineTestNone,
-		Pending: []FailToPassFailure{{Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Cut: true}}}}}
+		Pending: []FailToPassFailure{{Night: "2026-12-01", Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Cut: true}}}}}
 	if err := cut.check(); err != nil {
 		t.Errorf("a machine test cut short is refused: %v", err)
 	}
+	if cut.Groups[0].Pending[0].Night = ""; cut.check() == nil {
+		t.Error("a machine test cut short is taken with no night")
+	}
+	cut.Groups[0].Pending[0].Night = "2026-12-01"
 	if cut.Groups[0].Pending[0].Reason = "disk full"; cut.check() == nil {
 		t.Error("a machine test cut short is taken with a reason of its own")
 	}

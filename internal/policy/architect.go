@@ -100,14 +100,18 @@ import (
 // own), the project's pulls folder (below), the Builders' clones, the
 // daemon's checkouts, the mirror's copy of
 // the public repository (config.Paths.Mirror), the project's dependency
-// cache, the run locks, the pause flags, the runs' working directories, the
-// pinned tools, the machine's config in its own folder, and the folder of
-// every other project of the machine (others, by name), whole. Files: the
+// cache, the run locks, the pause flags, what the fail-to-pass check keeps of
+// the project, which the daemon tells of in saasy's name, the runs' working
+// directories, the pinned tools, the machine's config in its own folder, and
+// the folder of every other project of the machine (others, by name), whole.
+// Files: the
 // config's old place, config.toml beside the folder, which a saasy before the
 // folder reads, the workspace files saasy writes and the two it never writes
 // but the vendor would load, the project's three locks (the serve lock, whose
 // process ID the session must not choose; the charter lock; the records
-// lock, which the daemon takes for every write), the machine's index with
+// lock, which the daemon takes for every write), the machine's lock of the
+// fail-to-pass check, whose text names the process that every daemon here may
+// stop, and its pause flag for after hours, the machine's index with
 // the files SQLite keeps beside it (the daemon and its runs read it as the
 // truth about status and dependencies), the daemon's log and socket. What the
 // session writes under the root is its own clone, its own index, the
@@ -150,8 +154,8 @@ func ArchitectFloor(p config.Paths, project string, others []string, credentials
 	workspace := p.Workspace(project)
 	folders := []string{
 		p.Charter(project), filepath.Join(p.Studio(project), ".git"), filepath.Join(workspace, WorkspaceSettingsDir), p.Records(project),
-		p.Builders(project), p.Checkouts(project), p.Mirror(project), p.Cache(project), p.Locks(project), p.Paused(project), p.Runs(), p.Tools(),
-		p.ConfigDir(),
+		p.Builders(project), p.Checkouts(project), p.Mirror(project), p.Cache(project), p.Locks(project), p.Paused(project), p.FailToPass(project),
+		p.Runs(), p.Tools(), p.ConfigDir(),
 	}
 	// Every other project of the machine, whole: its records, its locks, its
 	// Architect's clone, its workspace are that project's.
@@ -164,7 +168,7 @@ func ArchitectFloor(p config.Paths, project string, others []string, credentials
 	for _, name := range WorkspaceClosed {
 		files = append(files, filepath.Join(workspace, name))
 	}
-	files = append(files, p.ServeLock(project), p.CharterLock(project), p.RecordsLock(project))
+	files = append(files, p.ServeLock(project), p.CharterLock(project), p.RecordsLock(project), p.FailToPassLock(), p.AfterHoursPause())
 	files = append(files, p.IndexFiles()...)
 	files = append(files, p.DaemonLog(), p.DaemonSocket())
 	replaced := map[string]bool{

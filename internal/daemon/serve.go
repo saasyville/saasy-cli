@@ -126,7 +126,8 @@ type Options struct {
 // their reviewer Apps (askReviewers), the program file, the serve lock, the lease, the reconcile (reconcile.go), the
 // first tick. Each tick renews the lease when due, watches the program file,
 // looks again at the run locks of runs not adopted, holds the children to
-// their bounds, and dispatches (dispatch.go). On a stop the children are
+// their bounds, stops a fail-to-pass check stuck on this machine
+// (checklock.go), and dispatches (dispatch.go). On a stop the children are
 // stopped by their groups, bounded, and the lease is released; on a lost
 // lease the children end on their own, held to their bounds, and nothing new
 // starts (wind).
@@ -511,6 +512,10 @@ type server struct {
 	// confirms a run's process by; kernelProcs when nil.
 	locks map[string]heldLock
 	procs processTable
+	// check is the daemon's memory of the machine's lock of the fail-to-pass
+	// check (checklock.go), and checkTold of what the check found (checktold.go).
+	check     checkLock
+	checkTold checkTold
 	// deadSaid is what was said of each ticket a dead run left (dead.go),
 	// once until it changes, by key (child.key), so that a dead shadow's and
 	// its real run's never replace each other; rule 3 and a child's end both
@@ -606,7 +611,8 @@ func (s *server) now() time.Time {
 
 // tick is one pass: the program file, the run locks of runs not adopted
 // looked at again (one adopted is held to its bound in the same tick), the
-// children held to their bounds, the Sign in with ChatGPT sign-ins renewed
+// children held to their bounds and a fail-to-pass check to its time
+// (checklock.go), the Sign in with ChatGPT sign-ins renewed
 // where due and the plans' limits tried where their time has come, each on a
 // goroutine of its own (signin.go), the lease, then the dispatcher's steps
 // while the lease lets the daemon dispatch, the tickets passed over told why
@@ -614,7 +620,8 @@ func (s *server) now() time.Time {
 // beside the holds for serve status (waits.go). A lease found lost at the
 // tick's start writes nothing. An error ends the daemon's loop:
 // the lease lost. A tick after that looks at the locks, holds the children to
-// their bounds, renews and tries, and does nothing else (wind).
+// their bounds and the check to its time, renews and tries, and does nothing
+// else (wind).
 func (s *server) tick(ctx context.Context) error {
 	s.tickAt = s.now()
 	defer func() { s.tickAt = time.Time{} }()
@@ -634,6 +641,7 @@ func (s *server) tick(ctx context.Context) error {
 	}
 	s.recheckLocks()
 	s.backstop()
+	s.stopStuckCheck()
 	s.renewSignIns()
 	s.planTries()
 	if s.lease.State() == LeaseLost {

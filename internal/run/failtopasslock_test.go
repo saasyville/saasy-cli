@@ -145,6 +145,7 @@ func TestASecondMachineTryChangesOnlyTheLocksTicketAndKeepsTheFirstFailure(t *te
 		panic(processGone{})
 	}
 	m.untilKilled(1)
+	m.did(m.work(t.Context(), 1), DidSettle, "", "")
 	m.did(m.work(t.Context(), 1), DidAll, "", "")
 	g := m.nights().UntoldGroups()
 	if len(g) != 1 || len(g[0].Pending) != 2 || g[0].Pending[0].Ticket != nightTicket(2) ||
@@ -192,6 +193,39 @@ func TestACallThatFindsTheLockHeldWritesNothingAndNamesTheHolder(t *testing.T) {
 			t.Errorf("%s: with the lock let go the call did %+v after %d waits", name, got, waits)
 		}
 		lockWait = func() { waits++ }
+	}
+}
+
+// While another holds the lock nothing is marked as told. Once it is free the
+// mark is made, and the lock's file still names the last call.
+func TestAMarkOfWhatWasToldWaitsForTheLockAndLeavesItsText(t *testing.T) {
+	waits, wait := 0, lockWait
+	t.Cleanup(func() { lockWait = wait })
+	lockWait = func() { waits++ }
+	m := working(t)
+	v := aVerdict()
+	if err := v.write(m.f.Paths, "proj"); err != nil {
+		t.Fatal(err)
+	}
+	text := anotherCall().line()
+	release := heldLock(t, m.f.Paths, text)
+	before := m.tree()
+	got, err := MarkFailToPassTold(m.f.Paths, "proj", FailToPassTold{Verdict: v})
+	if got != ToldLockHeld || err != nil || waits != 2 || !slices.Equal(before, m.tree()) {
+		t.Errorf("with the lock held the mark came to %q, %v, after %d waits", got, err, waits)
+	}
+	if kept, err := ReadFailToPassVerdict(m.f.Paths, "proj", v.Ticket); err != nil || !kept.CommentedAt.IsZero() {
+		t.Errorf("with the lock held the verdict holds %+v, %v", kept, err)
+	}
+	release()
+	if got, err = MarkFailToPassTold(m.f.Paths, "proj", FailToPassTold{Verdict: v}); got != ToldMarked || err != nil {
+		t.Errorf("with the lock free the mark came to %q, %v", got, err)
+	}
+	if raw, err := os.ReadFile(m.f.Paths.FailToPassLock()); err != nil || string(raw) != text {
+		t.Errorf("after the mark the lock's file holds %q, %v", raw, err)
+	}
+	if got := ReadFailToPassLock(m.f.Paths); got.State != LockFree {
+		t.Errorf("after the mark the lock answers %+v", got)
 	}
 }
 

@@ -413,11 +413,27 @@ func TestTheFileOfTheNightsIsReadStrictly(t *testing.T) {
 		}),
 		"failure without a ticket or commit": changed(func(n *FailToPassNights) {
 			n.Groups[1].Told = false
-			n.Groups[1].Pending = []FailToPassFailure{{Reason: "disk full"}}
+			n.Groups[1].Pending = []FailToPassFailure{{Night: "2026-12-02", Reason: "disk full"}}
+		}),
+		"failure without its night": changed(func(n *FailToPassNights) {
+			n.Groups[1].Told = false
+			n.Groups[1].Pending = []FailToPassFailure{{Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Reason: "disk full"}}
 		}),
 		"pending failure with a bad command": changed(func(n *FailToPassNights) {
 			n.Groups[1].Told = false
-			n.Groups[1].Pending = []FailToPassFailure{{Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Commands: []FailToPassCommand{{Line: "test", End: "unknown"}}}}
+			n.Groups[1].Pending = []FailToPassFailure{{Night: "2026-12-02", Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Commands: []FailToPassCommand{{Line: "test", End: "unknown"}}}}
+		}),
+		"a failure's reason past the bound": changed(func(n *FailToPassNights) {
+			n.Groups[1].Told = false
+			n.Groups[1].Pending = []FailToPassFailure{{Night: "2026-12-02", Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Reason: strings.Repeat("x", 4097)}}
+		}),
+		"a failure's folder that does not print": changed(func(n *FailToPassNights) {
+			n.Groups[1].Told = false
+			n.Groups[1].Pending = []FailToPassFailure{{Night: "2026-12-02", Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Folder: "\n"}}
+		}),
+		"an earlier failure's command past the bound": changed(func(n *FailToPassNights) {
+			n.Working = &FailToPassMark{Work: WorkMachineTest, Ticket: nightTicket(1), Commit: strings.Repeat("a", 40), Share: &n.Groups[1].FailToPassShare, BeganAt: aNight(2),
+				Earlier: []FailToPassFailure{{Ticket: nightTicket(2), Commit: strings.Repeat("a", 40), Commands: []FailToPassCommand{{Line: strings.Repeat("x", 4097), End: gate.BaseFailed}}}}}
 		}),
 		"a count of no ticket": changed(func(n *FailToPassNights) { n.Tickets["nights"] = []string{"2026-12-01"} }),
 		"a count of no night":  changed(func(n *FailToPassNights) { n.Tickets[nightTicket(1)] = nil }),
@@ -540,14 +556,15 @@ func TestTheThirdNightKeepsAndTellsTheLastMachineReason(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, err := ReadFailToPassVerdict(m.f.Paths, "proj", due.Ticket.ID)
-		if err != nil || v == nil || !strings.Contains(v.Reason, want) {
+		// Kept as it was found, and told in one line.
+		if err != nil || v == nil || !strings.Contains(boundedLine(v.Reason), want) || c.Err != nil && v.Reason != c.Err.Error() {
 			t.Fatalf("verdict %+v, %v", v, err)
 		}
 		told := v.Untold(due.Ticket, nil)
-		if !strings.Contains(told.Comment, v.Reason) || told.Note == nil || !strings.Contains(told.Note.Body, v.Reason) {
+		if !strings.Contains(told.Comment, "`"+boundedLine(v.Reason)+"`") || told.Note == nil || !strings.Contains(told.Note.Body, "`"+boundedLine(v.Reason)+"`") {
 			t.Errorf("missing %q from comment or note", v.Reason)
 		}
-		for _, reason := range []string{"", "two\nlines", strings.Repeat("x", 300)} {
+		for _, reason := range []string{"", " \n" + string(rune(0x200b)), strings.Repeat("x", 4097)} {
 			v.Reason = reason
 			if v.check(v.Ticket) == nil {
 				t.Errorf("accepted reason %q", reason)

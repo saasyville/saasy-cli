@@ -24,7 +24,8 @@ import (
 // work, one piece a call: it takes the tickets from Night, tests the machine
 // for each group (machineTest), and checks due tickets (check). These calls
 // keep a mark during the work. CountEnd counts nights that gave no verdict,
-// and TellFailToPass builds the messages. Nothing in saasy starts any of it yet.
+// and TellFailToPass builds the messages, which the daemon writes and then
+// marks as told (MarkFailToPassTold). Nothing in saasy starts the work yet.
 
 // BaseRunner is the gate as the check and its machine test use it; *gate.Gate
 // is it.
