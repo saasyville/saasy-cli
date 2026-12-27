@@ -151,12 +151,12 @@ func (g FailToPassGroupNight) MachineNote(redact FailToPassRedact) *FailToPassNo
 			b.WriteString("the process ended before the test did, so how its commands ended is not known")
 		} else {
 			b.WriteString("no test command was run")
-			if try.Reason != "" {
-				b.WriteString(", for " + redact.span(try.Reason))
+			if try.Reason != "" || try.ReasonTooLong {
+				b.WriteString(", for " + redact.keptSpan(try.Reason, try.ReasonTooLong))
 			}
 		}
-		if try.Folder != "" {
-			b.WriteString("; its output is in " + redact.span(try.Folder) + " on that machine")
+		if try.Folder != "" || try.FolderTooLong {
+			b.WriteString("; its output is in " + redact.keptSpan(try.Folder, try.FolderTooLong) + " on that machine")
 		}
 		b.WriteString("\n")
 	}
@@ -315,38 +315,56 @@ func (redact FailToPassRedact) line(text string) string {
 func boundedLine(text string) string { return FailToPassRedact(nil).line(text) }
 
 // keptRunes is how long a text that saasy did not write may be for the check's
-// files to keep it, and tooLongToKeep what they hold in a longer one's place. No
-// part of it is kept, since the end of the part could be the start of a secret.
+// files to keep it, and tooLongToKeep the words for a longer one where it is
+// told. The files hold no such words, which a text could hold too, but a value
+// beside the text.
 const (
 	keptRunes     = 4096
 	tooLongToKeep = "(too long to keep, over 4096 characters)"
 )
 
 // kept is text as a file of the check's keeps it until it is told: whole, or
-// tooLongToKeep. A text with nothing that prints is kept as none.
-func (redact FailToPassRedact) kept(text string) string {
+// nothing of it and tooLong, since the end of a part could be the start of a
+// secret. A text with nothing that prints is kept as none.
+func (redact FailToPassRedact) kept(text string) (kept string, tooLong bool) {
+	// Asked of the text as it came, and again without its secrets, since what
+	// stands in a secret's place can be longer.
+	if utf8.RuneCountInString(text) > keptRunes {
+		return "", true
+	}
 	// JSON's text is not any bytes, as an error's may be.
 	text = strings.ToValidUTF8(redact.whole(text), string(utf8.RuneError))
 	switch {
-	case oneLine(text) == "":
-		return ""
 	case utf8.RuneCountInString(text) > keptRunes:
-		return tooLongToKeep
+		return "", true
+	case oneLine(text) == "":
+		return "", false
 	}
-	return text
+	return text, false
 }
 
-// isKept is whether text is one that kept gives.
-func isKept(text string) bool { return FailToPassRedact(nil).kept(text) == text }
+// isKept is whether text and tooLong are what kept gives.
+func isKept(text string, tooLong bool) bool {
+	if tooLong {
+		return text == ""
+	}
+	kept, over := FailToPassRedact(nil).kept(text)
+	return kept == text && !over
+}
+
+// keptSpan is what kept gave as it is told (span).
+func (redact FailToPassRedact) keptSpan(text string, tooLong bool) string {
+	if tooLong {
+		return tooLongToKeep
+	}
+	return redact.span(text)
+}
 
 // span is text that saasy did not write as a code span: one printable line
 // with no backtick, cut to a bound, so that it reads as a name and never as
 // saasy's own words. Text with nothing left to show is said so, since two
 // backticks with nothing between them would open a span and not make one.
 func (redact FailToPassRedact) span(text string) string {
-	if text == tooLongToKeep {
-		return text
-	}
 	text = redact.line(text)
 	if text == "" {
 		return "(a name with nothing that prints)"
@@ -457,7 +475,7 @@ func (redact FailToPassRedact) commandsSaid(commands []FailToPassCommand, file s
 	var said []string
 	for _, c := range commands {
 		if c.End != gate.BasePassed {
-			said = append(said, redact.span(c.Line)+" "+c.said())
+			said = append(said, redact.keptSpan(c.Line, c.LineTooLong)+" "+c.said())
 		}
 	}
 	for _, c := range commands {
@@ -465,7 +483,7 @@ func (redact FailToPassRedact) commandsSaid(commands []FailToPassCommand, file s
 			break
 		}
 		if c.End == gate.BasePassed {
-			said = append(said, redact.span(c.Line)+" "+c.said())
+			said = append(said, redact.keptSpan(c.Line, c.LineTooLong)+" "+c.said())
 		}
 	}
 	if left := len(commands) - len(said); left > 0 {
@@ -478,8 +496,8 @@ func (redact FailToPassRedact) commandsSaid(commands []FailToPassCommand, file s
 // verdict with no command run has none of them.
 func (v *FailToPassVerdict) facts(redact FailToPassRedact) string {
 	var b strings.Builder
-	if v.Reason != "" {
-		fmt.Fprintf(&b, "- On the last night: %s\n", redact.span(v.Reason))
+	if v.Reason != "" || v.ReasonTooLong {
+		fmt.Fprintf(&b, "- On the last night: %s\n", redact.keptSpan(v.Reason, v.ReasonTooLong))
 	}
 	if len(v.LaidOver) > 0 {
 		fmt.Fprintf(&b, "- Test files: %s", redact.spans(v.LaidOver))

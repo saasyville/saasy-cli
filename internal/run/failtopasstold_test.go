@@ -577,28 +577,36 @@ func TestSecretsAreRemovedAfterCleaningAndBeforeAnyCut(t *testing.T) {
 // machine test's command line, its folder, and its reason, and the reason of a
 // last night's verdict. So a secret that a cut would halve is taken out, and a
 // token that stands over two lines too. A text past 4,096 characters is kept in
-// no part, and said to have been too long.
+// no part, one with nothing that prints too, and said to have been too long,
+// which a text that holds those very words is not.
 func TestATextTheCallKeepsLosesItsSecretsWhereTheDaemonTellsIt(t *testing.T) {
 	t.Parallel()
 	secret, token := "a-held-secret-of-the-daemon's", "sk-ant-api03-"+strings.Repeat("Qz", 20)
 	daemon := FailToPassRedact(Secrets{Accounts: map[string]runner.Secret{"PLAN_KEY": runner.Secret(secret)}}.Redact)
-	for name, c := range map[string]struct{ text, kept, says, never string }{
-		"a secret across the cut":  {strings.Repeat("x", 190) + secret, "", "xx[the accou", "a-he"},
-		"a token over two lines":   {"make login " + token[:25] + "\n" + token[25:], "", "an Anthropic token", "sk-ant"},
-		"a text at the bound":      {strings.Repeat("é", 4096), "", strings.Repeat("é", 200) + "...", tooLongToKeep},
-		"a text past the bound":    {strings.Repeat("y", 4097), tooLongToKeep, tooLongToKeep, "yy"},
-		"a secret past that bound": {strings.Repeat("y", 4090) + secret, tooLongToKeep, tooLongToKeep, "yy"},
+	for name, c := range map[string]struct {
+		text        string
+		tooLong     bool
+		says, never string
+	}{
+		"a secret across the cut":     {strings.Repeat("x", 190) + secret, false, "xx[the accou", "a-he"},
+		"a token over two lines":      {"make login " + token[:25] + "\n" + token[25:], false, "an Anthropic token", "sk-ant"},
+		"two lines past a name's":     {strings.Repeat("z", 100) + "\n" + strings.Repeat("z", 100), false, "`" + strings.Repeat("z", 100) + " zz", tooLongToKeep},
+		"two lines at the bound":      {strings.Repeat("é", 2000) + "\n" + strings.Repeat("é", 2095), false, strings.Repeat("é", 200) + "...", tooLongToKeep},
+		"a text past the bound":       {strings.Repeat("y", 4097), true, tooLongToKeep, "yy"},
+		"a secret past that bound":    {strings.Repeat("y", 4090) + secret, true, tooLongToKeep, "yy"},
+		"nothing that prints past it": {strings.Repeat("\n", 4097), true, tooLongToKeep, "``"},
+		"the words for one too long":  {tooLongToKeep, false, "`" + tooLongToKeep + "`", "yy"},
 	} {
-		want := c.kept
-		if want == "" {
-			want = c.text
+		want := c.text
+		if c.tooLong {
+			want = ""
 		}
 		m, due := thirdNight(t)
 		if _, err := m.f.CountEnd(due, FailToPassChecked{End: FailToPassMachine, BeganAt: aNight(3), Err: errors.New(c.text)}); err != nil {
 			t.Fatal(err)
 		}
 		v, err := ReadFailToPassVerdict(m.f.Paths, "proj", due.Ticket.ID)
-		if err != nil || v == nil || v.Reason != want {
+		if err != nil || v == nil || v.Reason != want || v.ReasonTooLong != c.tooLong {
 			t.Fatalf("%s: the verdict's file holds %+v, %v", name, v, err)
 		}
 		if err := m.f.KeepMachineTest(due.Look.share(), FailToPassMachineTest{End: MachineTestNone, Tests: []FailToPassMachineTry{
@@ -608,7 +616,8 @@ func TestATextTheCallKeepsLosesItsSecretsWhereTheDaemonTellsIt(t *testing.T) {
 			t.Fatal(err)
 		}
 		g := m.nights().UntoldGroups()[0]
-		if first, second := g.Pending[0], g.Pending[1]; first.Folder != want || first.Commands[0].Line != want || second.Reason != want {
+		if first, second := g.Pending[0], g.Pending[1]; first.Folder != want || first.Commands[0].Line != want || second.Reason != want ||
+			first.FolderTooLong != c.tooLong || first.Commands[0].LineTooLong != c.tooLong || second.ReasonTooLong != c.tooLong {
 			t.Errorf("%s: the nights' file holds %+v", name, g.Pending)
 		}
 		verdict := v.Untold(due.Ticket, daemon)

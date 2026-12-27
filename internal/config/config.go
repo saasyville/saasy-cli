@@ -56,6 +56,10 @@ type Config struct {
 	// Daemon is what this machine's daemon is held to: how many runs it
 	// carries at once is a fact about the machine.
 	Daemon Daemon `toml:"daemon,omitempty"`
+	// AfterHours is when the daemon may do the work a project lists for after
+	// hours: the machine's, because they are hours of its own clock and of
+	// whoever works at it. The jobs are the charter's (Hours reads the times).
+	AfterHours AfterHours `toml:"after_hours,omitempty"`
 	// Hosts are the code hosts a Builder's remote may be on, by the host's
 	// name as the remote gives it, each with its kind and the identity a run
 	// takes there: the identity is one user's, and its secret is named here,
@@ -652,6 +656,9 @@ func load(path, root string, legacy bool) (*Config, error) {
 			if strings.HasPrefix(k, "hosts.") {
 				return nil, fmt.Errorf("%s has keys saasy does not know: %s. A host's table holds kind, identity, app_client_id, publisher_app_client_id, and reviewer_app_client_id and nothing else, and a host's name is written in quotes, as in [hosts.\"github.com\"], since it holds dots", path, strings.Join(keys, ", "))
 			}
+			if k == "after_hours.job" {
+				return nil, fmt.Errorf("%s sets %s; the jobs for after hours are the project's, each in an [[after_hours]] table of its charter's charter.toml, and this file's [after_hours] holds start and end alone", path, k)
+			}
 			if strings.HasPrefix(k, "accounts.") && strings.HasSuffix(k, ".server") {
 				return nil, fmt.Errorf("%s has keys saasy does not know: %s. An account's server is the table's first key, [accounts.<server>.<name>], and its entry names no server: remove the line", path, strings.Join(keys, ", "))
 			}
@@ -668,6 +675,12 @@ func load(path, root string, legacy bool) (*Config, error) {
 	// run is not what anyone wrote `max_runs = 0` for.
 	if md.IsDefined("daemon", "max_runs") && cfg.Daemon.MaxRuns < 1 {
 		return nil, fmt.Errorf("%s: daemon.max_runs is %d; the cap is a number of runs above zero. Remove the line to get the default, %d", path, cfg.Daemon.MaxRuns, DefaultMaxRuns)
+	}
+	// Nor is an empty time one left out.
+	for key, text := range map[string]string{"start": cfg.AfterHours.Start, "end": cfg.AfterHours.End} {
+		if text == "" && md.IsDefined("after_hours", key) {
+			return nil, fmt.Errorf("%s: %w", path, notAClock(key, text))
+		}
 	}
 	// Nor is a hosts table with no host a table left out: it would read as
 	// github.com in token mode, which is not what an empty table says.
@@ -887,6 +900,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Daemon.MaxRuns < 0 {
 		return fmt.Errorf("daemon.max_runs is %d; the cap is a number of runs above zero", c.Daemon.MaxRuns)
+	}
+	if _, err := c.AfterHours.Hours(); err != nil {
+		return err
 	}
 	for _, dir := range c.DenyRead {
 		if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == string(filepath.Separator) {

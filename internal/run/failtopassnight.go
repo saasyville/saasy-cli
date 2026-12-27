@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -99,6 +100,27 @@ func (n *FailToPassNight) put(m FailToPassTicket, redact FailToPassRedact) {
 	}
 }
 
+// notKnown is what the look did not settle, nil where it looked at every merged
+// ticket to its end: how many it did not, and the first with its reason.
+func (n *FailToPassNight) notKnown() error {
+	var tickets []string
+	var first error
+	for _, t := range n.NotKnown {
+		tickets = append(tickets, t.Ticket.ID)
+		first = cmp.Or(first, t.Look.Err)
+	}
+	for _, u := range n.Unread {
+		if u.merged {
+			tickets = append(tickets, u.File)
+			first = cmp.Or(first, u.Err)
+		}
+	}
+	if len(tickets) == 0 {
+		return nil
+	}
+	return fmt.Errorf("whether each merged ticket needs the check is not known now, for %d of them, the first %s: %w", len(tickets), tickets[0], first)
+}
+
 // mergedTickets are the tickets whose merge a record of runs names, in a
 // night's order, and, while a run record could not be read, those that are
 // done with no merge found, which that record may name. A ticket's file that
@@ -125,11 +147,11 @@ func (f *FailToPass) mergedTickets(ctx context.Context, runs map[string][]*ticke
 		if err == nil && t.ID != id {
 			err = fmt.Errorf("the ticket names itself %q, not what its file is named for", printable(t.ID))
 		}
+		merge := mergeOf(runs[id])
 		if err != nil {
-			night.Unread = append(night.Unread, FailToPassUnread{File: f.Records.Rel(f.Records.TicketPath(id)), Err: err})
+			night.Unread = append(night.Unread, FailToPassUnread{File: f.Records.Rel(f.Records.TicketPath(id)), Err: err, merged: merge != nil || missing})
 			continue
 		}
-		merge := mergeOf(runs[id])
 		if merge == nil && (!missing || t.Type != ticket.TypeTask || t.Status != ticket.StatusDone) {
 			continue
 		}

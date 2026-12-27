@@ -8,6 +8,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/run"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -38,9 +39,10 @@ func TestWhatTheCheckFoundReachesOriginInSaasysName(t *testing.T) {
 	}
 	d.start()
 	said := d.saidAtOrigin(tk.ID)
-	if len(said) != 1 || !strings.HasPrefix(said[0].Text, "Fail-to-pass check: a finding.") || len(notes()) != 0 {
+	if len(said) != 1 || len(notes()) != 0 {
 		t.Fatalf("after the first tick origin holds the comments %+v and %d notes\n%s", said, len(notes()), d.logged.String())
 	}
+	testutil.SaysEach(t, "the comment", said[0].Text, "Fail-to-pass check", "finding", "`make test` passed", "`a_test.go`")
 	d.tick()
 	got := notes()
 	if len(got) != 1 {

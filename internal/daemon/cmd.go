@@ -192,6 +192,19 @@ minutes past its time, whatever project it is of, is sent the stop signal,
 and is killed five minutes later; one whose process cannot be confirmed is
 left alone, and the log says how to find it.
 
+The daemon starts such work itself where the project's charter lists it in an
+[[after_hours]] table: in the machine's after hours, which the config's
+[after_hours] table gives as start and end by this machine's own clock and
+which are read again each tick, and not in their last half hour. It starts
+one piece at a time, as a tick's last step, in a process of its own that is
+no run and gets no secret, only while no run of the project goes on this
+machine, and leaves a whole tick after each. While one goes, no run of the
+project starts. Nothing starts while the project or the machine's after
+hours are paused (saasy after-hours pause). Where a piece could do nothing,
+the log says why and the next waits ten minutes, twice as long each time that
+comes again in the night. Stopping the daemon stops the piece with it, and
+what it did not finish is done again.
+
 What the check found in this project the daemon tells: in a comment on each
 merged ticket that had something to judge, one that could not be judged among
 them, in a note to the architect where they may have something to mend, and
@@ -447,7 +460,7 @@ command reads either shape until then.`,
 				VerifyPin: func() error { return pin.Verify(p, pinned) },
 				Secrets:   secrets, Credentials: folder, Hosts: hosts, AskApp: run.AskApp(version, secrets), HostFor: run.HostFor(version, secrets),
 				AskReviewer: run.AskReviewer(version, secrets), ReviewerFor: run.ReviewerFor(version, secrets),
-				Cap: cfg.Daemon.Cap(), Children: children, Wake: wake,
+				Cap: cfg.Daemon.Cap(), AfterHours: cfg.Hours(), Children: children, Wake: wake,
 				Log: log,
 			})
 			if err != nil {
@@ -567,7 +580,8 @@ of which project, what the check is doing, on which ticket, since when, and
 until when at the latest, and that this is past where it is, or that the
 check's lock names nobody and how to find what holds it, with the lock's
 path; and one warning where that lock cannot be looked at, as from a
-session. Then the holds this
+session. While after-hours work is paused on this machine (saasy after-hours
+pause), it says who paused it, when, and why. Then the holds this
 machine's daemon of the project wrote: each in force, with its server,
 account, kind, and until when, a refused login naming the sign-in that
 lifts it, and a ChatGPT plan's limit with OpenAI's message, its next test
@@ -629,6 +643,7 @@ Architect's requests for changes with no person's look at them.`,
 			return out.Emit(full, func(w io.Writer) {
 				printStatus(w, out.Color, st, now)
 				printCheckWait(w, out.Color, full.Check, now)
+				printAfterHoursPause(w, out.Color, full.AfterHoursPause)
 				printHolds(w, out.Color, full)
 				for _, said := range full.UnseenRequests {
 					fmt.Fprintf(w, "%s %s\n", out.Color.Yellow("warning:"), said)
@@ -683,6 +698,9 @@ type ServeStatus struct {
 	// for, or that could not be looked at; nil where neither is so, or where the
 	// lease is no daemon's of this machine (checkWaitOf).
 	Check *CheckWait `json:"fail_to_pass_wait,omitempty"`
+	// AfterHoursPause is the machine's pause for after hours, nil where none
+	// stands.
+	AfterHoursPause *AfterHoursPause `json:"after_hours_pause,omitempty"`
 	// SignIns are the warnings of this machine's subscription accounts that
 	// need a sign-in, and of the Claude logins of the layout before
 	// logins/claude/ (signInsSaid).
@@ -767,9 +785,10 @@ func signInsSaid(p config.Paths, cfg *config.Config, now time.Time) []string {
 // wrote: in force only while the daemon that wrote them, of this machine and
 // process, holds the lease unexpired; a file that cannot be read, as from a
 // session, whose boundary closes the project's folder, said with its reason;
-// and beside them the fail-to-pass check that runs here wait for, by its lock.
+// and beside them the fail-to-pass check that runs here wait for, by its lock,
+// and the machine's pause for after hours.
 func serveStatus(st LeaseStatus, p config.Paths, project, machine string, now time.Time) ServeStatus {
-	full := ServeStatus{LeaseStatus: st, Holds: []Hold{}, PassedOver: []PassedOver{}, Problems: []Problem{}, Check: checkWaitOf(st, p, machine)}
+	full := ServeStatus{LeaseStatus: st, Holds: []Hold{}, PassedOver: []PassedOver{}, Problems: []Problem{}, Check: checkWaitOf(st, p, machine), AfterHoursPause: afterHoursPauseOf(p)}
 	written, err := ReadHolds(p, project)
 	if err != nil {
 		full.HoldsUnread = err.Error()

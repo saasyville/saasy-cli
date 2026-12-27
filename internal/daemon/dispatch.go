@@ -31,18 +31,21 @@ import (
 // shadows owed started, each Builder's holds asked at its start; then a
 // ticket passed over because its Builder cannot start here, its account is
 // held, or the charter does not register it or refuses a shadow's mark or
-// entry, is told why (waits.go); last, and also at a tick that stopped short
+// entry, is told why (waits.go); then, and also at a tick that stopped short
 // of a start but for want of the records, one thing the fail-to-pass check
-// found is told (checktold.go).
+// found is told (checktold.go); last, one piece of the work the charter lists
+// for after hours is started (afterhours.go).
 
 // dispatch is the tick's steps after the lease. Nothing here ends the
 // daemon: what fails is said, once until it changes, and tried again next
 // tick. What the fail-to-pass check found is told at a tick that started
 // nothing too, but only by records that are origin's and were read, which show
-// what was told already.
+// what was told already, and which name every merge. After-hours work comes
+// last, so that no run that could start waits for it.
 func (s *server) dispatch(ctx context.Context) {
 	if s.dispatchRuns(ctx) {
 		s.tellCheck(ctx)
+		s.startAfterHours(ctx)
 	}
 }
 

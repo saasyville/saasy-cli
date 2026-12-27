@@ -63,6 +63,9 @@ type Contents struct {
 	// ShadowBatches are the [[shadow_batch]] tables, the only shadows the
 	// daemon owes.
 	ShadowBatches []ShadowBatch `toml:"shadow_batch,omitempty"`
+	// AfterHours are the [[after_hours]] tables, a job each: what the project
+	// has done after hours, and nothing where it lists none (Jobs).
+	AfterHours []AfterHours `toml:"after_hours,omitempty"`
 	// PrivateWords are the words the leak scan refuses in the project's public
 	// text, whole and in any letter case (package scan): the Chief's list,
 	// which stays in the charter so that it never goes public itself.
@@ -493,10 +496,11 @@ func (a Architect) check() error {
 	return nil
 }
 
-// machineKeys are the top-level keys of a machine's config.toml but
-// schema_version, which both files carry, and a project's keys there, which
-// a charter might be written with at its top. One of them written in a
-// charter is refused by name: no key lives in both files.
+// machineKeys are the top-level keys of a machine's config.toml, and a
+// project's keys there, which a charter might be written with at its top. One
+// of them written in a charter is refused by name. Two keys are left out,
+// because both files carry them: schema_version, and after_hours, which holds
+// a machine's hours there and a project's jobs here (AfterHours).
 var machineKeys = map[string]bool{
 	"log_level": true, "deny_read": true, "architect_tmux": true, "projects": true, "pin": true, "daemon": true, "hosts": true,
 	"credentials_dir": true, "accounts": true, "prices": true,
@@ -508,6 +512,9 @@ var machineKeys = map[string]bool{
 func Parse(raw []byte) (*Contents, error) {
 	var c Contents
 	md, err := toml.Decode(string(raw), &c)
+	if err != nil && oneAfterHoursTable(raw) {
+		return nil, fmt.Errorf("%s: %w", File, errNoTables)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s cannot be read: %w", File, err)
 	}
@@ -640,6 +647,9 @@ func (c *Contents) check() error {
 		return fmt.Errorf("%s: %w", File, err)
 	}
 	if err := c.checkShadowBatches(); err != nil {
+		return fmt.Errorf("%s: %w", File, err)
+	}
+	if err := c.checkAfterHours(); err != nil {
 		return fmt.Errorf("%s: %w", File, err)
 	}
 	return nil
@@ -788,6 +798,16 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #                                # is written by UTC in every time zone
 #   ended = 2026-11-30           # optional: the day it closes, not before
 #                                # from, a day in UTC from its first moment
+#
+# [[after_hours]]                # optional, a table for each job, none twice:
+#                                # what a daemon that serves the project does
+#                                # for it after hours, one piece at a time,
+#                                # while the project's other runs wait; with
+#                                # none it does nothing then. The hours are
+#                                # each machine's own, in its config.toml
+#   job = "fail-to-pass"         # after a merge: whether one of the tests the
+#                                # ticket added fails without the ticket's
+#                                # change, told in a comment on the ticket
 #
 # Every table names an entry of roster.toml, beside this file, by its role,
 # kind, harness, model, and effort: one not there, inactive, or at tier 0 is

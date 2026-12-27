@@ -35,7 +35,8 @@ const (
 	// nothing after it: the failure is there to be told before the group's next
 	// test can clear it or take its place.
 	DidSettle FailToPassDid = "a machine test cut short, kept as failed"
-	// DidAll means no work remains this night and every verdict owed was kept.
+	// DidAll means no work remains this night, every merged ticket was looked at
+	// to its end, and every verdict owed was kept.
 	DidAll FailToPassDid = "nothing left this night"
 	// DidWait is a call that found the machine's lock held, and wrote nothing,
 	// for FailToPassWorked.Holder.
@@ -51,6 +52,10 @@ const (
 	// FailToPassWorked.Why.
 	DidNothing FailToPassDid = "nothing could be done"
 )
+
+// FailToPassDids are all of them, for a reader of an answer that another saasy
+// may have given.
+var FailToPassDids = []FailToPassDid{DidMachineTest, DidCheck, DidSettle, DidAll, DidWait, DidStop, DidCutShort, DidNothing}
 
 // FailToPassHindrance is why a call of Work could not do its work.
 type FailToPassHindrance string
@@ -68,6 +73,9 @@ const (
 	// Where a piece of work was done before it, that work's end stands beside
 	// it, and is not kept whole.
 	HinderedFiles FailToPassHindrance = "what the check keeps cannot be read or written"
+	// HinderedNotKnown is a merged ticket whose look did not come to an answer,
+	// where nothing else was left to do. A later look may find it due.
+	HinderedNotKnown FailToPassHindrance = "a merged ticket could not be looked at to its end"
 )
 
 // FailToPassWorked is what one call of Work came to. It goes through JSON
@@ -180,6 +188,9 @@ func (f *FailToPass) Work(ctx context.Context, start time.Time) FailToPassWorked
 	}
 	if unkept != nil {
 		return f.hindered(HinderedFiles, unkept)
+	}
+	if err := night.notKnown(); err != nil {
+		return f.hindered(HinderedNotKnown, err)
 	}
 	return FailToPassWorked{Did: DidAll}
 }

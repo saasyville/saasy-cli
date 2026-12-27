@@ -570,5 +570,8 @@ func TestTheThirdNightKeepsAndTellsTheLastMachineReason(t *testing.T) {
 				t.Errorf("accepted reason %q", reason)
 			}
 		}
+		if v.Reason, v.ReasonTooLong = "disk full", true; v.check(v.Ticket) == nil {
+			t.Error("accepted a reason beside the word that it was too long to keep")
+		}
 	}
 }

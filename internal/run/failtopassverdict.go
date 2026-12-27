@@ -50,8 +50,9 @@ type FailToPassVerdict struct {
 	Skip   gate.BaseSkip    `json:"skipped_for,omitempty"`
 	Cannot FailToPassCannot `json:"cannot_judge,omitempty"`
 	// Reason is the last night's explanation for CannotMachine, whole
-	// (FailToPassRedact.kept).
-	Reason string `json:"reason,omitempty"`
+	// (FailToPassRedact.kept), or ReasonTooLong.
+	Reason        string `json:"reason,omitempty"`
+	ReasonTooLong bool   `json:"reason_too_long,omitempty"`
 	// LaidOver are the test files laid over the base, and Commands each test
 	// command with how it ended there.
 	LaidOver []string            `json:"laid_over,omitempty"`
@@ -76,9 +77,12 @@ type FailToPassVerdict struct {
 // FailToPassCommand is one test command, how it ended on the base, and who can
 // mend that end (gate.BaseCommand).
 type FailToPassCommand struct {
-	Line string       `json:"line"`
-	End  gate.BaseEnd `json:"end"`
-	Mend gate.Mender  `json:"mend,omitempty"`
+	Line string `json:"line"`
+	// LineTooLong is set, and Line is none, for a failed machine test's line
+	// that was too long to keep (FailToPassRedact.kept).
+	LineTooLong bool         `json:"line_too_long,omitempty"`
+	End         gate.BaseEnd `json:"end"`
+	Mend        gate.Mender  `json:"mend,omitempty"`
 }
 
 // isOf names in the verdict the run a look found, its two commits, and the
@@ -239,7 +243,7 @@ func writeKept(path string, raw []byte) error {
 func (v *FailToPassVerdict) check(id string) error {
 	ends, machines := map[gate.BaseEnd]int{}, 0
 	for i, c := range v.Commands {
-		if c.Line == "" || !c.End.MendedBy(c.Mend) {
+		if c.Line == "" || c.LineTooLong || !c.End.MendedBy(c.Mend) {
 			return fmt.Errorf("its command %d is not one with an end and who can mend it", i+1)
 		}
 		ends[c.End]++
@@ -293,7 +297,7 @@ func (v *FailToPassVerdict) check(id string) error {
 		return errors.New("it does not say both when its note was written and which it is")
 	case !ticket.ValidID(v.Ticket) || v.Ticket != id:
 		return fmt.Errorf("it is of ticket %q, not of %q", printable(v.Ticket), id)
-	case (v.Cannot == CannotMachine) != (v.Reason != "") || !isKept(v.Reason):
+	case (v.Cannot == CannotMachine) != (v.Reason != "" || v.ReasonTooLong) || !isKept(v.Reason, v.ReasonTooLong):
 		return fmt.Errorf("only a verdict due to the machine has a reason, which prints and is %d characters at most", keptRunes)
 	case !whole:
 		return fmt.Errorf("it does not hold what the verdict %q must, or holds more", printable(string(v.Verdict)))

@@ -187,6 +187,10 @@ type Children struct {
 	// session's process group while the session runs (runner.GroupFile);
 	// set by Serve, nil before it.
 	runDir func(runID string) string
+	// afterHours is the piece of after-hours work this daemon started
+	// (piece.go), nil where it has none: it is no run, and no count or wait of
+	// the runs knows of it.
+	afterHours *piece
 }
 
 // NewChildren is an empty set.
@@ -296,8 +300,13 @@ func (cs *Children) signalGroup(c *child, sig syscall.Signal, before func()) boo
 // and would otherwise go on after its parent died: the second stop signal's
 // way out, and the last resort after the bound. The session's group is read
 // from the run directory, where the launcher keeps it only while the session
-// runs.
+// runs. A piece of after-hours work gets the stop signal instead, which it ends
+// at by itself: killed, it would leave the test it runs going, in a process
+// group that nothing here knows.
 func (cs *Children) KillAll() {
+	if p := cs.piece(); p != nil {
+		cs.signalPiece(p, syscall.SIGTERM)
+	}
 	for _, c := range cs.all() {
 		cs.kill(c, nil)
 	}

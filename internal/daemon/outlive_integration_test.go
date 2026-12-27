@@ -45,6 +45,8 @@ func TestMain(m *testing.M) {
 		os.Exit(outliving())
 	case "driver":
 		os.Exit(asDriver())
+	case "piece":
+		os.Exit(asPiece())
 	}
 	os.Exit(m.Run())
 }

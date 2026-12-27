@@ -22,6 +22,9 @@ import (
 type FailToPassUnread struct {
 	File string
 	Err  error
+	// merged is set for the file of a ticket that is merged, or that may be, so
+	// that a look which passed it over is not taken for a whole one.
+	merged bool
 }
 
 // MissingRecordError is a ticket that cannot be told of while run records

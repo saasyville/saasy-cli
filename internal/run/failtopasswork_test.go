@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
@@ -56,6 +57,16 @@ func (m *merged) did(got FailToPassWorked, want FailToPassDid, ticket string, en
 	if got.Did != want || got.Ticket != ticket || ended != end || got.Why != "" {
 		m.t.Errorf("the call did %+v, ended as %q; want %q of ticket %q, ended as %q", got, ended, want, ticket, end)
 	}
+}
+
+// notKnown holds a call to having done nothing because the merged ticket id
+// could not be looked at to its end, and to naming no ticket as done.
+func (m *merged) notKnown(got FailToPassWorked, id string) {
+	m.t.Helper()
+	if got.Did != DidNothing || got.Why != HinderedNotKnown || got.Ticket != "" || got.Machine != nil || got.Check != nil {
+		m.t.Errorf("with a merged ticket not known now the call did %+v", got)
+	}
+	testutil.SaysEach(m.t, "the reason", got.Reason, id)
 }
 
 // unjudged makes every check end by a cause of the machine's.

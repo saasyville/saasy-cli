@@ -99,6 +99,9 @@ type Charter struct {
 	// tables, outside which no shadow is owed.
 	ShadowUsageMax int
 	ShadowBatches  []ShadowBatch
+	// AfterHours are the jobs of charter.toml's [[after_hours]] tables, in the
+	// file's order; none for a charter that has nothing done after hours.
+	AfterHours []Job
 	// PrivateWords are charter.toml's private_words, which the leak scan
 	// refuses in public text, and OldIDForms its old_id_forms, which turns on
 	// the scan's old numbered forms.
@@ -259,7 +262,7 @@ func (c Clone) read(ctx context.Context) (*Charter, error) {
 		sayOnce(warnings)
 	}
 	return &Charter{
-		ShadowUsageMax: got.contents.ShadowUsage(), ShadowBatches: got.contents.ShadowBatches, PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror, Reviewer: got.contents.Reviewer,
+		ShadowUsageMax: got.contents.ShadowUsage(), ShadowBatches: got.contents.ShadowBatches, AfterHours: got.contents.Jobs(), PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror, Reviewer: got.contents.Reviewer,
 		Project: c.Project, Dir: c.Dir, Commit: head,
 		TicketPrefix: got.contents.TicketPrefix, Builders: got.contents.Builders, Architect: got.contents.Architect, Rules: got.contents.Rules,
 		ThreatLevel: got.contents.ThreatLevel, Tags: got.contents.Tags, Roster: got.roster, Warnings: warnings,

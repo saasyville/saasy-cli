@@ -90,6 +90,16 @@ const configHeader = `# saasy config (schema_version %d), created by ` + "`saasy
 #   max_runs = 2          # optional: how many runs ` + "`saasy serve`" + ` carries at once
 #                         # on this machine (one per builder at a time either way)
 #
+# [after_hours]           # optional: when ` + "`saasy serve`" + ` does the work a
+#   start = "02:00"       # project's charter lists for after hours, and none
+#   end = "06:00"         # where it lists none: "HH:MM" on a 24-hour clock, by
+#                         # this machine's own time, both or neither, and these
+#                         # two when left out. More than 60 minutes apart; an
+#                         # end earlier than the start is the next day's. No
+#                         # work starts in the last 30 minutes, and what is
+#                         # going at the end finishes. A change is taken up
+#                         # with no restart
+#
 # [hosts."github.com"]    # optional: the code hosts a builder's remote may be
 #   kind = "github"       # on, by name, each "github" or "gitlab", and the
 #   identity = "token"    # identity a run takes there: "token" (GH_TOKEN,

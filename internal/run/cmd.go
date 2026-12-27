@@ -14,7 +14,6 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
-	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/passphrase"
 	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/runner/claudecode"
@@ -24,12 +23,12 @@ import (
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
-// RegisterCommands adds `run`, `spec check`, `pause`, `unpause`, and `paused`
-// to the root. version is saasy's own, for a run's record.
+// RegisterCommands adds `run`, `spec check`, `pause`, `unpause`, `paused`, and
+// `after-hours` to the root. version is saasy's own, for a run's record.
 func RegisterCommands(root *cobra.Command, out *cli.Output, version string) {
 	spec := &cobra.Command{Use: "spec", Short: "Work with the project's specs"}
 	spec.AddCommand(newSpecCheckCmd(out))
-	root.AddCommand(newRunCmd(out, version), spec, newPauseCmd(out), newUnpauseCmd(out), newPausedCmd(out), newRecordsCmd(out))
+	root.AddCommand(newRunCmd(out, version), spec, newPauseCmd(out), newUnpauseCmd(out), newPausedCmd(out), newAfterHoursCmd(out), newRecordsCmd(out))
 }
 
 func newRunCmd(out *cli.Output, version string) *cobra.Command {
@@ -313,7 +312,7 @@ its ticket again once the repository frees.`,
 			driver := &Driver{
 				Paths: p, Config: cfg, Project: name, Charter: ch, Service: svc, Secrets: secrets, Credentials: folder,
 				Launcher: &claudecode.Launcher{Binary: pinned.Claude.Path, Version: pinned.Claude.Version, Sandbox: pinned.Runtime.Path, Node: pinned.Node.Path},
-				Gate:     &gate.Gate{Sandbox: pinned.Runtime.Path, Node: pinned.Node.Path},
+				Gate:     pinnedGate(pinned),
 				Host:     CodeHost(version), Versions: ToolVersions(version),
 				Pin: &pinned, VerifyPin: func(pinned config.Pin) error { return pin.Verify(p, pinned) },
 				Say:     func(format string, args ...any) { fmt.Fprintf(out.Stderr, out.Color.Dim(format)+"\n", args...) },
@@ -775,8 +774,8 @@ going is not stopped. saasy unpause <builder> lifts it.
 With no builder, pause the whole project on every machine: pause.json is
 written at the root of the project's records, committed, and pushed. While it
 is there no daemon of the project starts a run; the runs already going
-finish. --reason is required. A project that is paused already stays as it
-was. saasy unpause lifts it.
+finish, and no after-hours work of the project starts. --reason is required. A
+project that is paused already stays as it was. saasy unpause lifts it.
 
 The project's pause is the Chief's, from a terminal. The floor closes the
 machine's records to the Architect's session, and the daemon's take from the

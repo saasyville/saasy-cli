@@ -515,14 +515,18 @@ func TestACommentWhoseLandingIsNotKnownCountsAsTold(t *testing.T) {
 // is said once.
 func TestAFailedWriteGoesBehindWhatWasNotTriedYet(t *testing.T) {
 	w := newToldWorld(t)
-	w.judged("first", 2, run.FailToPassMet)
-	w.judged("second", 3, run.FailToPassMet)
+	first, second := w.judged("first", 2, run.FailToPassMet), w.judged("second", 3, run.FailToPassMet)
 	w.judged("third", 4, run.FailToPassMet)
 	w.failing["comment first"] = &ticket.CommentLostError{Why: "another commit landed"}
 	w.failing["comment second"] = errors.New("no disk")
 	w.ticks(5, "comment first", "comment second", "comment third", "comment first", "comment second")
 	if n := countLines(w.logged.String(), "level=WARN", "ticket=", "why="); n != 2 {
 		t.Errorf("two failures were said %d times:\n%s", n, w.logged.String())
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if n := countLines(w.logged.String(), "level=WARN", "ticket="+id, "why="); n != 1 {
+			t.Errorf("the failure on %s was said %d times:\n%s", id, n, w.logged.String())
+		}
 	}
 	delete(w.failing, "comment second")
 	w.ticks(3, "comment first", "comment second", "comment first")

@@ -15,11 +15,13 @@ import (
 	"github.com/saasyville/saasy-cli/internal/safefs"
 )
 
-// Pause is a Builder's pause flag: who paused it, when, and why.
-// While the flag file is there, `saasy run` starts no run of that Builder;
-// the Chief pauses a Builder to work in its repo by hand.
+// Pause is a pause flag on this machine: who paused, when, and why. While a
+// Builder's is there, `saasy run` starts no run of that Builder; the Chief
+// pauses a Builder to work in its repo by hand. While the machine's own for
+// after hours is there, which names no Builder, no after-hours work starts
+// for any project, and every run goes on.
 type Pause struct {
-	Builder string    `json:"builder"`
+	Builder string    `json:"builder,omitempty"`
 	Reason  string    `json:"reason,omitempty"`
 	By      string    `json:"by"`
 	At      time.Time `json:"at"`
@@ -40,25 +42,46 @@ const maxPause = 16 << 10
 // SetPause writes the Builder's flag file. A Builder that is already paused
 // stays as it was, and the error names the pause in place.
 func SetPause(p config.Paths, project string, pause Pause) error {
-	pause.Reason = strings.Join(strings.Fields(pause.Reason), " ")
-	if len(pause.Reason) > 500 {
-		return errors.New("the reason is longer than 500 characters; say it in a line")
-	}
 	if err := os.MkdirAll(p.Paused(project), 0o755); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(pause, "", "  ")
-	if err != nil {
-		return err
-	}
 	path := p.Pause(project, pause.Builder)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	err := writeFlag(path, pause)
 	if errors.Is(err, fs.ErrExist) {
 		if was, rerr := ReadPause(p, project, pause.Builder); rerr == nil && was != nil {
 			return fmt.Errorf("builder %s is already %s; `saasy unpause %s` lifts it", pause.Builder, was, pause.Builder)
 		}
 		return fmt.Errorf("builder %s is already paused (%s is there); `saasy unpause %s` lifts it", pause.Builder, path, pause.Builder)
 	}
+	return err
+}
+
+// SetAfterHoursPause writes the machine's flag file for after hours. Where one
+// is there it stays as it was, and the error names the pause in place.
+func SetAfterHoursPause(p config.Paths, pause Pause) error {
+	path := p.AfterHoursPause()
+	err := writeFlag(path, pause)
+	if errors.Is(err, fs.ErrExist) {
+		if was, rerr := ReadAfterHoursPause(p); rerr == nil && was != nil {
+			return fmt.Errorf("after hours is already %s; `saasy after-hours unpause` lifts it", was)
+		}
+		return fmt.Errorf("after hours is already paused (%s is there); `saasy after-hours unpause` lifts it", path)
+	}
+	return err
+}
+
+// writeFlag writes a pause's flag file at path, its reason on one line. One
+// that is there is never written over: the error is then fs.ErrExist.
+func writeFlag(path string, pause Pause) error {
+	pause.Reason = strings.Join(strings.Fields(pause.Reason), " ")
+	if len(pause.Reason) > 500 {
+		return errors.New("the reason is longer than 500 characters; say it in a line")
+	}
+	raw, err := json.MarshalIndent(pause, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
@@ -74,15 +97,40 @@ func SetPause(p config.Paths, project string, pause Pause) error {
 // file that is there and cannot be read is still a pause: the file's presence
 // is the flag, and what it holds only explains it.
 func ReadPause(p config.Paths, project, builder string) (*Pause, error) {
-	path := p.Pause(project, builder)
+	pause, err := readFlag(p.Pause(project, builder))
+	if err != nil {
+		return nil, fmt.Errorf("reading the pause flag of %s: %w", builder, err)
+	}
+	if pause != nil {
+		pause.Builder = builder
+	}
+	return pause, nil
+}
+
+// ReadAfterHoursPause returns the machine's pause for after hours, or nil when
+// there is none. As with a Builder's, a flag file that is there and cannot be
+// read is a pause; the error is of one that could not be looked for at all,
+// which starts no work either.
+func ReadAfterHoursPause(p config.Paths) (*Pause, error) {
+	pause, err := readFlag(p.AfterHoursPause())
+	if err != nil {
+		return nil, fmt.Errorf("reading the pause flag for after hours: %w", err)
+	}
+	return pause, nil
+}
+
+// readFlag is the pause the flag file at path holds, naming no Builder, nil
+// with no file there. What a file holds only explains the pause, so one that
+// cannot be read gives a pause by nobody known.
+func readFlag(path string) (*Pause, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the pause flag of %s: %w", builder, err)
+		return nil, err
 	}
-	unread := &Pause{Builder: builder, By: "unknown", At: info.ModTime(), Reason: "the flag file " + filepath.Base(path) + " could not be read"}
+	unread := &Pause{By: "unknown", At: info.ModTime(), Reason: "the flag file " + filepath.Base(path) + " could not be read"}
 	raw, err := safefs.Read(path, maxPause)
 	if err != nil {
 		return unread, nil
@@ -91,10 +139,7 @@ func ReadPause(p config.Paths, project, builder string) (*Pause, error) {
 	if err := json.Unmarshal(raw, &pause); err != nil || pause.By == "" {
 		return unread, nil
 	}
-	pause.Builder = builder
-	pause.Reason = printable(pause.Reason)
-	pause.By = printable(pause.By)
-	return &pause, nil
+	return &Pause{Reason: printable(pause.Reason), By: printable(pause.By), At: pause.At}, nil
 }
 
 // ListPauses returns the pauses of the named Builders, sorted by name, and
@@ -120,7 +165,15 @@ func ListPauses(p config.Paths, project string, builders []string) ([]Pause, err
 // ClearPause removes the Builder's flag file and reports whether there was
 // one.
 func ClearPause(p config.Paths, project, builder string) (bool, error) {
-	err := os.Remove(p.Pause(project, builder))
+	return clearFlag(p.Pause(project, builder))
+}
+
+// ClearAfterHoursPause removes the machine's flag file for after hours and
+// reports whether there was one.
+func ClearAfterHoursPause(p config.Paths) (bool, error) { return clearFlag(p.AfterHoursPause()) }
+
+func clearFlag(path string) (bool, error) {
+	err := os.Remove(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}

@@ -1,0 +1,192 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+	_ "time/tzdata"
+)
+
+// hoursFile is the text of a config with an [after_hours] table of lines.
+func hoursFile(lines ...string) string {
+	return "schema_version = 1\n[after_hours]\n" + strings.Join(lines, "\n") + "\n"
+}
+
+// The machine's after hours are the config's, and 02:00 to 06:00 where it
+// gives none; an end earlier than the start is the next day's; the times
+// survive a rewrite of the file, and a file without them is written without.
+func TestTheAfterHoursAreTheMachines(t *testing.T) {
+	for name, row := range map[string]struct{ text, want string }{
+		"no table":              {"schema_version = 1\n", "02:00 to 06:00"},
+		"an empty table":        {hoursFile(), "02:00 to 06:00"},
+		"hours of its own":      {hoursFile(`start = "01:15"`, `end = "05:45"`), "01:15 to 05:45"},
+		"across midnight":       {hoursFile(`start = "22:30"`, `end = "04:00"`), "22:30 to 04:00"},
+		"up to midnight":        {hoursFile(`start = "21:00"`, `end = "00:00"`), "21:00 to 00:00"},
+		"61 minutes":            {hoursFile(`start = "02:00"`, `end = "03:01"`), "02:00 to 03:01"},
+		"a minute short of day": {hoursFile(`start = "02:00"`, `end = "01:59"`), "02:00 to 01:59"},
+	} {
+		path := writeConfig(t, row.text)
+		cfg, err := loadFile(path)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := cfg.Hours().String(); got != row.want {
+			t.Errorf("%s: the hours are %s, want %s", name, got, row.want)
+		}
+		given := cfg.AfterHours
+		if err := Write(path, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, err = loadFile(path); err != nil || cfg.AfterHours != given {
+			t.Errorf("%s: rewritten as %+v, was %+v: %v", name, cfg.AfterHours, given, err)
+		}
+	}
+	if got := (&Config{AfterHours: AfterHours{Start: "soon"}}).Hours().String(); got != "02:00 to 06:00" {
+		t.Errorf("a config nothing has checked, with a time that cannot be read, gives %s", got)
+	}
+}
+
+// The config is refused where its after hours are half given, of another
+// form, or of 60 minutes or less, the refusal naming what is wrong.
+func TestAfterHoursThatCannotBeKeptAreRefused(t *testing.T) {
+	for name, row := range map[string]struct {
+		text  string
+		facts []string
+	}{
+		"a start alone":         {hoursFile(`start = "02:00"`), []string{"after_hours.start", "without after_hours.end"}},
+		"an end alone":          {hoursFile(`end = "06:00"`), []string{"after_hours.end", "without after_hours.start"}},
+		"an hour of one digit":  {hoursFile(`start = "2:00"`, `end = "06:00"`), []string{`after_hours.start is "2:00"`, "HH:MM"}},
+		"no colon":              {hoursFile(`start = "02:00"`, `end = "0600"`), []string{`after_hours.end is "0600"`, "HH:MM"}},
+		"a clock of 12 hours":   {hoursFile(`start = "02:00"`, `end = "06:00 am"`), []string{`after_hours.end is "06:00 am"`, "24-hour"}},
+		"seconds":               {hoursFile(`start = "02:00:00"`, `end = "06:00"`), []string{`after_hours.start is "02:00:00"`}},
+		"an hour of 24":         {hoursFile(`start = "20:00"`, `end = "24:00"`), []string{`after_hours.end is "24:00"`, "23:59"}},
+		"a minute of 60":        {hoursFile(`start = "02:60"`, `end = "06:00"`), []string{`after_hours.start is "02:60"`}},
+		"an empty start":        {hoursFile(`start = ""`, `end = "06:00"`), []string{`after_hours.start is ""`}},
+		"an empty end alone":    {hoursFile(`end = ""`), []string{`after_hours.end is ""`}},
+		"a line end after it":   {hoursFile(`start = "02:00\n"`, `end = "06:00"`), []string{"after_hours.start is"}},
+		"60 minutes":            {hoursFile(`start = "02:00"`, `end = "03:00"`), []string{"02:00 to 03:00", "60 minutes", "longer than 60"}},
+		"60 across midnight":    {hoursFile(`start = "23:30"`, `end = "00:30"`), []string{"23:30 to 00:30", "60 minutes"}},
+		"two equal times":       {hoursFile(`start = "02:00"`, `end = "02:00"`), []string{"02:00 to 02:00", "0 minutes"}},
+		"a TOML time":           {hoursFile("start = 02:00:00", `end = "06:00"`), []string{"start"}},
+		"a key it lacks":        {hoursFile(`days = "all"`), []string{"does not know", "after_hours.days"}},
+		"a charter's key there": {hoursFile(`job = "fail-to-pass"`), []string{"after_hours.job", "charter.toml"}},
+	} {
+		_, err := loadFile(writeConfig(t, row.text))
+		if err == nil {
+			t.Errorf("%s: read as a config", name)
+			continue
+		}
+		for _, fact := range row.facts {
+			if !strings.Contains(err.Error(), fact) {
+				t.Errorf("%s: the refusal lacks %q: %v", name, fact, err)
+			}
+		}
+	}
+}
+
+// Where a moment is in the hours, at each edge and the first minute past it,
+// over midnight, and over both changes of the clock in a year. A night is
+// named by the date it started on.
+func TestAMomentIsJudgedByTheClockAgainstTheAfterHours(t *testing.T) {
+	zone := func(name string) *time.Location {
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loc
+	}
+	newYork, berlin, havana := zone("America/New_York"), zone("Europe/Berlin"), zone("America/Havana")
+	const out, last, open = "outside", "inside, nothing starts", "inside, work may start"
+	at := func(loc *time.Location, text string) time.Time {
+		moment, err := time.ParseInLocation("2006-01-02 15:04:05", text, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return moment
+	}
+	// utc is a moment the clock of loc shows twice or that follows one it
+	// leaves out, given in UTC, which has neither.
+	utc := func(loc *time.Location, text string) time.Time { return at(time.UTC, text).In(loc) }
+	early, late, short := AfterHours{}, AfterHours{Start: "22:00", End: "01:00"}, AfterHours{Start: "02:00", End: "03:01"}
+	for name, row := range map[string]struct {
+		hours AfterHours
+		now   time.Time
+		want  string
+		start string
+	}{
+		"midday":                             {early, at(newYork, "2026-12-01 12:00:00"), out, ""},
+		"the last second before the start":   {early, at(newYork, "2026-12-01 01:59:59"), out, ""},
+		"the start":                          {early, at(newYork, "2026-12-01 02:00:00"), open, "2026-12-01 02:00"},
+		"a minute past the start":            {early, at(newYork, "2026-12-01 02:01:00"), open, "2026-12-01 02:00"},
+		"the last minute work may start in":  {early, at(newYork, "2026-12-01 05:29:59"), open, "2026-12-01 02:00"},
+		"30 minutes before the end":          {early, at(newYork, "2026-12-01 05:30:00"), last, "2026-12-01 02:00"},
+		"a minute past that":                 {early, at(newYork, "2026-12-01 05:31:00"), last, "2026-12-01 02:00"},
+		"the last minute":                    {early, at(newYork, "2026-12-01 05:59:59"), last, "2026-12-01 02:00"},
+		"the end":                            {early, at(newYork, "2026-12-01 06:00:00"), out, ""},
+		"a minute past the end":              {early, at(newYork, "2026-12-01 06:01:00"), out, ""},
+		"midnight before the hours":          {early, at(newYork, "2026-12-01 00:00:00"), out, ""},
+		"the last minute before a late one":  {late, at(newYork, "2026-12-31 21:59:59"), out, ""},
+		"a late start":                       {late, at(newYork, "2026-12-31 22:00:00"), open, "2026-12-31 22:00"},
+		"the last minute of its day":         {late, at(newYork, "2026-12-31 23:59:59"), open, "2026-12-31 22:00"},
+		"midnight, in the night before's":    {late, at(newYork, "2027-01-01 00:00:00"), open, "2026-12-31 22:00"},
+		"past midnight, work may start":      {late, at(newYork, "2027-01-01 00:29:59"), open, "2026-12-31 22:00"},
+		"past midnight, the last 30 minutes": {late, at(newYork, "2027-01-01 00:30:00"), last, "2026-12-31 22:00"},
+		"past midnight, the last minute":     {late, at(newYork, "2027-01-01 00:59:59"), last, "2026-12-31 22:00"},
+		"the end past midnight":              {late, at(newYork, "2027-01-01 01:00:00"), out, ""},
+		"a minute past that end":             {late, at(newYork, "2027-01-01 01:01:00"), out, ""},
+
+		// 2026-03-08: from 01:59 EST the clock goes on at 03:00 EDT.
+		"spring, the minute before the change":    {early, utc(newYork, "2026-03-08 06:59:59"), out, ""},
+		"spring, the change, past the start":      {early, utc(newYork, "2026-03-08 07:00:00"), open, "2026-03-08 03:00"},
+		"spring, later that night":                {early, at(newYork, "2026-03-08 05:29:59"), open, "2026-03-08 03:00"},
+		"spring, the end by the clock":            {early, at(newYork, "2026-03-08 06:00:00"), out, ""},
+		"spring, all but a minute of hours of 61": {short, utc(newYork, "2026-03-08 07:00:00"), last, "2026-03-08 03:00"},
+		// 2026-03-08 in Havana: from 23:59 the clock goes on at 01:00.
+		"spring, a start at the midnight left out": {AfterHours{Start: "00:00", End: "04:00"}, utc(havana, "2026-03-08 05:00:00"), open, "2026-03-08 01:00"},
+		// 2026-11-01: from 01:59 EDT the clock goes back to 01:00 EST.
+		"autumn, 01:30 the first time":  {AfterHours{Start: "01:30", End: "05:00"}, utc(newYork, "2026-11-01 05:30:00"), open, "2026-11-01 01:30 EDT"},
+		"autumn, back before the start": {AfterHours{Start: "01:30", End: "05:00"}, utc(newYork, "2026-11-01 06:00:00"), out, ""},
+		"autumn, 01:30 again":           {AfterHours{Start: "01:30", End: "05:00"}, utc(newYork, "2026-11-01 06:30:00"), open, "2026-11-01 01:30 EDT"},
+		"autumn, 02:00 comes once":      {early, utc(newYork, "2026-11-01 07:00:00"), open, "2026-11-01 02:00"},
+		// 2026-10-25 in Berlin: from 02:59 CEST the clock goes back to 02:00 CET.
+		"autumn, 02:00 the first time":     {early, utc(berlin, "2026-10-25 00:00:00"), open, "2026-10-25 02:00 CEST"},
+		"autumn, 02:00 the second time":    {early, utc(berlin, "2026-10-25 01:00:00"), open, "2026-10-25 02:00 CEST"},
+		"autumn, the end by the clock":     {early, utc(berlin, "2026-10-25 05:00:00"), out, ""},
+		"autumn, past the end, back in it": {AfterHours{Start: "23:00", End: "02:30"}, utc(berlin, "2026-10-25 01:00:00"), last, "2026-10-24 23:00"},
+	} {
+		hours, err := row.hours.Hours()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		night := hours.At(row.now)
+		got := out
+		switch {
+		case night.In && night.MayStart:
+			got = open
+		case night.In:
+			got = last
+		}
+		if got != row.want || !night.In && night != (Night{}) {
+			t.Errorf("%s: %s is %s, want %s (%+v)", name, row.now, got, row.want, night)
+		}
+		if start := night.Start.Format("2006-01-02 15:04 MST"); night.In && !strings.HasPrefix(start, row.start) {
+			t.Errorf("%s: the night of %s started at %s, want %s", name, row.now, start, row.start)
+		}
+	}
+}
+
+// The starter config's comments show the [after_hours] table and both its
+// keys, by the defaults.
+func TestTheStarterConfigDescribesTheAfterHours(t *testing.T) {
+	_, about, found := strings.Cut(configHeader, "# [after_hours] ")
+	if !found {
+		t.Fatal("the starter config shows no [after_hours] table")
+	}
+	about, _, _ = strings.Cut(about, "\n#\n")
+	for _, want := range []string{`#   start = "` + DefaultAfterHoursStart + `"`, `#   end = "` + DefaultAfterHoursEnd + `"`, "last 30 minutes", "60 minutes", "charter"} {
+		if !strings.Contains(about, want) {
+			t.Errorf("the starter config's lines on [after_hours] lack %q:\n%s", want, about)
+		}
+	}
+}

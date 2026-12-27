@@ -186,11 +186,17 @@ func TestInterruptedWorkNamesItsOutputOrRemovesMetTries(t *testing.T) {
 		id := due.Ticket.ID
 		tries := m.f.Paths.FailToPassTries("proj", id)
 		if kind == "machine" {
+			// By a path longer than what is told of a name: the file keeps it whole.
+			long := filepath.Join(t.TempDir(), strings.Repeat("d", toldRunes+1))
+			if err := os.Symlink(m.f.Paths.Root, long); err != nil {
+				t.Fatal(err)
+			}
+			m.f.Paths.Root = long
 			m.killed(4)
 			m.did(m.work(t.Context(), 4), DidSettle, "", "")
 			m.did(m.work(t.Context(), 4), DidAll, "", "")
 			failed := m.nights().UntoldGroups()[0].Pending[0]
-			if !failed.Cut || failed.Folder != m.specs[0].RunDir {
+			if !failed.Cut || failed.Folder != m.specs[0].RunDir || len(failed.Folder) <= toldRunes {
 				t.Errorf("interrupted machine test left %+v", failed)
 			}
 			continue
@@ -342,7 +348,11 @@ func TestAKilledPieceCountsThroughAnUnknownLookButOnlyForItsCommit(t *testing.T)
 				if unknown && work == WorkMachineTest {
 					m.did(m.work(t.Context(), 1), DidSettle, "", "")
 				}
-				m.did(m.work(t.Context(), 1), did, checked, end)
+				if got := m.work(t.Context(), 1); unknown {
+					m.notKnown(got, id)
+				} else {
+					m.did(got, did, checked, end)
+				}
 				n := m.nights()
 				if n.Working != nil || (len(n.UntoldGroups()) == 1) != (unknown && work == WorkMachineTest) ||
 					slices.Contains(n.Tickets[id], "2026-12-01") != (unknown && work == WorkCheck) {
@@ -358,7 +368,7 @@ func TestAnUnknownLastNightLeavesTheCountForAnotherTry(t *testing.T) {
 	m, due := thirdNight(t)
 	m.killed(3)
 	m.unred = os.ErrPermission
-	m.did(m.work(t.Context(), 3), DidAll, "", "")
+	m.notKnown(m.work(t.Context(), 3), due.Ticket.ID)
 	n := m.nights()
 	if n.Working != nil || !slices.Equal(n.Tickets[due.Ticket.ID], []string{"2026-12-01", "2026-12-02"}) {
 		t.Fatalf("without a look the nights hold %+v", n)

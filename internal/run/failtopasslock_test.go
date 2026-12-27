@@ -270,6 +270,30 @@ func TestALockThatCannotBeTakenOrWrittenHindersTheCall(t *testing.T) {
 	}
 }
 
+// A stop that comes once the lock says that a machine test is about to begin,
+// and before the test is marked, is a plain stop: no mark is left, which the
+// next call would take for a test cut short.
+func TestAStopBetweenTheLocksLineAndAMachineTestsFirstMarkLeavesNoMark(t *testing.T) {
+	m := working(t)
+	m.merge(1, 10, nil)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	write := writeLock
+	t.Cleanup(func() { writeLock = write })
+	writeLock = func(f *os.File, line string) error {
+		err := write(f, line)
+		if strings.Contains(line, string(WorkMachineTest)) {
+			stop()
+		}
+		return err
+	}
+	m.did(m.work(ctx, 1), DidStop, "", "")
+	if n := m.nights(); ctx.Err() == nil || n.Working != nil || len(n.Groups) != 0 || len(m.specs) != 0 {
+		t.Errorf("stopped %v, the nights hold %+v, and %d commands ran", ctx.Err(), n, len(m.specs))
+	}
+	m.did(m.work(t.Context(), 1), DidMachineTest, "", string(MachineTestPassed))
+}
+
 // The lock's file is written in place: a new file at its path would be a
 // second lock.
 func TestTheLocksFileIsTheSameOneThroughEveryCall(t *testing.T) {

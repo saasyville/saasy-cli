@@ -99,6 +99,12 @@ type Options struct {
 	ReviewerFor func(name string, h config.Host) (codehost.Reviewer, error)
 	// Cap is how many runs go at once; the config's default when zero.
 	Cap int
+	// AfterHours are the machine's after hours as the command read them, for
+	// a daemon that cannot read the config again; none when zero.
+	AfterHours config.Hours
+	// localNow is the machine's own clock, which after hours go by; the
+	// package's when nil. Tests set it.
+	localNow func() time.Time
 	// Children are the runs going; a new set when nil. The command shares
 	// it with the signal loop, which kills them on a second stop.
 	Children *Children
@@ -127,10 +133,11 @@ type Options struct {
 // first tick. Each tick renews the lease when due, watches the program file,
 // looks again at the run locks of runs not adopted, holds the children to
 // their bounds, stops a fail-to-pass check stuck on this machine
-// (checklock.go), and dispatches (dispatch.go). On a stop the children are
+// (checklock.go), dispatches (dispatch.go), and starts at most one piece of
+// after-hours work (afterhours.go). On a stop the children are
 // stopped by their groups, bounded, and the lease is released; on a lost
 // lease the children end on their own, held to their bounds, and nothing new
-// starts (wind).
+// starts (wind). After-hours work is stopped on both.
 func Serve(ctx context.Context, o Options) error {
 	log := o.Log
 	if log == nil {
@@ -435,7 +442,12 @@ func reviewerKeyAt(sealed bool) string {
 // writes it makes with it (a killed child's failure, the retry), before the
 // lease is released: the daemon never exits with git mid-commit in the
 // records. Then the holds are written empty.
+//
+// A piece of after-hours work is stopped at once either way: it is of no
+// ticket's claim, so nothing is lost with it, and another daemon that holds the
+// lease may start one of its own. Its end is waited for before the release too.
 func (s *server) wind(ctx context.Context, err error, ticks <-chan time.Time, tick func() error) {
+	pieceEnded := s.stopAfterHours()
 	if errors.Is(err, ErrLeaseLost) && s.children.Count() > 0 {
 		s.log.Info("the lease is held by another daemon; the runs going on here end on their own, held to their bounds, and nothing new starts", "runs", s.children.Count())
 		idle := make(chan struct{})
@@ -458,6 +470,7 @@ func (s *server) wind(ctx context.Context, err error, ticks <-chan time.Time, ti
 		s.stopping.Store(true)
 		s.stopChildren()
 	}
+	pieceEnded()
 	// The holds were this daemon's memory alone, and end with it: serve
 	// status prints none of a stopped daemon's.
 	s.sayNoHolds()
@@ -516,6 +529,11 @@ type server struct {
 	// check (checklock.go), and checkTold of what the check found (checktold.go).
 	check     checkLock
 	checkTold checkTold
+	// after is the daemon's memory of the project's after-hours work
+	// (afterhours.go), and winding is set as the daemon ends, which stops a
+	// piece of it. The tick's goroutine's alone.
+	after   afterHours
+	winding bool
 	// deadSaid is what was said of each ticket a dead run left (dead.go),
 	// once until it changes, by key (child.key), so that a dead shadow's and
 	// its real run's never replace each other; rule 3 and a child's end both
@@ -612,7 +630,8 @@ func (s *server) now() time.Time {
 // tick is one pass: the program file, the run locks of runs not adopted
 // looked at again (one adopted is held to its bound in the same tick), the
 // children held to their bounds and a fail-to-pass check to its time
-// (checklock.go), the Sign in with ChatGPT sign-ins renewed
+// (checklock.go), the daemon's own piece of after-hours work looked at
+// (afterhours.go), the Sign in with ChatGPT sign-ins renewed
 // where due and the plans' limits tried where their time has come, each on a
 // goroutine of its own (signin.go), the lease, then the dispatcher's steps
 // while the lease lets the daemon dispatch, the tickets passed over told why
@@ -642,6 +661,7 @@ func (s *server) tick(ctx context.Context) error {
 	s.recheckLocks()
 	s.backstop()
 	s.stopStuckCheck()
+	s.followPiece()
 	s.renewSignIns()
 	s.planTries()
 	if s.lease.State() == LeaseLost {

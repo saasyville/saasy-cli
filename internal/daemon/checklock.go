@@ -64,10 +64,13 @@ type stoppedCall struct {
 func (s *server) wall() time.Time { return s.now().Round(0) }
 
 // waitsForCheck reports whether runs wait for a piece of the check's work: the
-// machine's lock is held, whoever by. A lock that cannot be looked at holds
-// nothing back, since nothing would ever end that wait. Each is said once,
-// until it changes.
+// machine's lock is held, whoever by, or this daemon's own piece goes, which
+// takes the lock only once it is set up. A lock that cannot be looked at holds
+// nothing back by itself, since nothing would ever end that wait. Each is said
+// once, until it changes; the daemon's own piece is said as it starts and ends.
 func (s *server) waitsForCheck() bool {
+	p := s.children.piece()
+	own := p != nil && !p.hasEnded()
 	l, path := &s.check, s.o.Paths.FailToPassLock()
 	look := run.ReadFailToPassLock(s.o.Paths)
 	if look.State == run.LockNotKnown {
@@ -84,11 +87,11 @@ func (s *server) waitsForCheck() bool {
 		by = run.FailToPassHolder{Project: look.Holder.Project, Work: look.Holder.Work, Ticket: look.Holder.Ticket}
 	case run.LockHeldUnnamed:
 	default:
-		if l.waiting != nil {
+		if l.waiting != nil && !own {
 			l.waiting = nil
 			s.log.Info("no run waits for the fail-to-pass check any more", "lock", path)
 		}
-		return false
+		return own
 	}
 	if l.waiting == nil || *l.waiting != by {
 		l.waiting = &by

@@ -104,14 +104,19 @@ type FailToPassFailure struct {
 	// more is known of it.
 	Cut    bool   `json:"cut_short,omitempty"`
 	Folder string `json:"folder,omitempty"`
+	// A reason or a folder that was too long to keep, which is then none.
+	ReasonTooLong bool `json:"reason_too_long,omitempty"`
+	FolderTooLong bool `json:"folder_too_long,omitempty"`
 }
 
 // whole tells whether a failure holds what the writer gives one, but for its
 // night.
 func (failed FailToPassFailure) whole() bool {
-	return ticket.ValidID(failed.Ticket) && ticket.IsCommit(failed.Commit) && isKept(failed.Reason) && isKept(failed.Folder) &&
-		!(failed.Cut && (len(failed.Commands) > 0 || failed.Reason != "")) &&
-		!slices.ContainsFunc(failed.Commands, func(c FailToPassCommand) bool { return !isKept(c.Line) || !c.End.MendedBy(c.Mend) })
+	return ticket.ValidID(failed.Ticket) && ticket.IsCommit(failed.Commit) && isKept(failed.Reason, failed.ReasonTooLong) && isKept(failed.Folder, failed.FolderTooLong) &&
+		!(failed.Cut && (len(failed.Commands) > 0 || failed.Reason != "" || failed.ReasonTooLong)) &&
+		!slices.ContainsFunc(failed.Commands, func(c FailToPassCommand) bool {
+			return !isKept(c.Line, c.LineTooLong) || !c.End.MendedBy(c.Mend)
+		})
 }
 
 func onlyCut(failures []FailToPassFailure) bool {
@@ -357,7 +362,7 @@ func (f *FailToPass) settle(night *FailToPassNight) (failed bool, err error) {
 		last := FailToPassFailure{Ticket: mark.Ticket, Commit: mark.Commit, Cut: true}
 		if runIDRe.MatchString(mark.TestID) {
 			path := f.Paths.FailToPassMachineTest(f.Charter.Project, mark.Share.folder(), mark.TestID)
-			last.Folder = f.Redact.kept(existingFolder(path))
+			last.Folder, last.FolderTooLong = f.Redact.kept(existingFolder(path))
 		}
 		return f.keepMachineTest(n, *mark.Share, MachineTestNone, append(mark.Earlier, last))
 	}
@@ -393,12 +398,14 @@ func (f *FailToPass) KeepMachineTest(share FailToPassShare, test FailToPassMachi
 func (f *FailToPass) failures(tries []FailToPassMachineTry) []FailToPassFailure {
 	var out []FailToPassFailure
 	for _, try := range tries {
-		failed := FailToPassFailure{Ticket: try.Ticket, Commit: try.Commit, Folder: f.Redact.kept(try.Folder), Commands: commandsOf(try.Report.Commands)}
-		for i, c := range failed.Commands {
-			failed.Commands[i].Line = f.Redact.kept(c.Line)
+		failed := FailToPassFailure{Ticket: try.Ticket, Commit: try.Commit, Commands: commandsOf(try.Report.Commands)}
+		failed.Folder, failed.FolderTooLong = f.Redact.kept(try.Folder)
+		for i := range failed.Commands {
+			c := &failed.Commands[i]
+			c.Line, c.LineTooLong = f.Redact.kept(c.Line)
 		}
 		if try.Err != nil || len(failed.Commands) == 0 {
-			failed.Reason = f.Redact.kept(reportReason(try.Err, try.Report.Results))
+			failed.Reason, failed.ReasonTooLong = f.Redact.kept(reportReason(try.Err, try.Report.Results))
 		}
 		out = append(out, failed)
 	}
@@ -531,8 +538,8 @@ func (f *FailToPass) lastVerdict(t FailToPassTicket, c FailToPassChecked) *FailT
 		}
 	}
 	setReason := func() {
-		v.Reason = f.Redact.kept(checkReason(c))
-		if v.Reason == "" {
+		v.Reason, v.ReasonTooLong = f.Redact.kept(checkReason(c))
+		if v.Reason == "" && !v.ReasonTooLong {
 			v.Reason = "the machine could not complete the check or keep its report"
 		}
 	}

@@ -169,13 +169,16 @@ func TestACheckThatBeginsAfterTheFirstLookHoldsBackEveryKindOfStart(t *testing.T
 		w.tick()
 		w.clk.Advance(2 * time.Hour)
 		before := w.said(tk.ID)
-		if why := w.s.standing[key]; why == nil || !why.said {
+		why := w.s.standing[key]
+		if why == nil || !why.said {
 			t.Fatalf("%s: held by its account, its reason is %+v", name, why)
 		}
+		stood := *why
+		stood.judged = false // the mark of the tick that judged it alone
 		release := holdCheckLock(t, w.s.o.Paths, holderLine(t, checkHolder(os.Getpid(), w.clk.Now())))
 		w.tick()
 		w.tick()
-		if w.s.children.Count() != 0 || len(w.s.Held()) != 0 || w.s.standing[key] == nil || !slices.Equal(w.said(tk.ID), before) {
+		if w.s.children.Count() != 0 || len(w.s.Held()) != 0 || w.s.standing[key] == nil || *w.s.standing[key] != stood || !slices.Equal(w.said(tk.ID), before) {
 			t.Errorf("%s beside the check: %d children, held %v, its reason %+v, said %q\n%s", name, w.s.children.Count(), w.s.Held(), w.s.standing[key], w.said(tk.ID), w.logged.String())
 		}
 		if n := countLines(w.logged.String(), "project=other", "work=check"); n != 1 {
@@ -399,7 +402,7 @@ func TestServeStatusSaysTheCheckRunsWaitFor(t *testing.T) {
 
 	writeCheckLock(t, p, "")
 	text, wait = says(ours)
-	has("a holder not named", text, p.FailToPassLock(), "lsof")
+	has("a holder not named", text, "does not say whose", p.FailToPassLock(), "lsof")
 	if _, named := wait["holder"]; named || strings.Contains(text, "project") || wait["lock"] != p.FailToPassLock() || wait["unread"] != nil {
 		t.Errorf("the JSON of a holder not named: %v", wait)
 	}
@@ -702,14 +705,13 @@ func TestTheTwoLooksBeforeAStuckChecksSignalAreApartInTime(t *testing.T) {
 // than 5 seconds after the lock's time. It is said once, with whose it is and
 // how a person finds what holds the lock.
 func TestAStuckChecksProcessThatIsNotConfirmedIsNeverSignalled(t *testing.T) {
+	// Each by the fact that its reason holds.
 	for name, change := range map[string]func(*stuckWorld){
-		"gone":           func(w *stuckWorld) { delete(w.table, w.h.Process) },
-		"a zombie":       func(w *stuckWorld) { w.change(func(f *procFacts) { f.Zombie = true }) },
-		"another user's": func(w *stuckWorld) { w.change(func(f *procFacts) { f.EUID++ }) },
-		"no leader":      func(w *stuckWorld) { w.change(func(f *procFacts) { f.PGID++ }) },
-		"started after the lock": func(w *stuckWorld) {
-			w.change(func(f *procFacts) { f.Started = w.h.Since.Add(6 * time.Second) })
-		},
+		"is gone":            func(w *stuckWorld) { delete(w.table, w.h.Process) },
+		"has ended":          func(w *stuckWorld) { w.change(func(f *procFacts) { f.Zombie = true }) },
+		"not this user's":    func(w *stuckWorld) { w.change(func(f *procFacts) { f.EUID++ }) },
+		"not lead its own":   func(w *stuckWorld) { w.change(func(f *procFacts) { f.PGID++ }) },
+		"after the lock was": func(w *stuckWorld) { w.change(func(f *procFacts) { f.Started = w.h.Since.Add(6 * time.Second) }) },
 	} {
 		w := newStuckWorld(t, os.Getpid())
 		change(w)
@@ -717,7 +719,7 @@ func TestAStuckChecksProcessThatIsNotConfirmedIsNeverSignalled(t *testing.T) {
 			w.clk.Advance(10 * time.Minute)
 			w.s.stopStuckCheck()
 		}
-		says := countLines(w.logged.String(), "level=WARN", "project=other", "work=check", "ticket=ex-1111111", "pid="+strconv.Itoa(os.Getpid()), "lock="+w.s.o.Paths.FailToPassLock(), "lsof")
+		says := countLines(w.logged.String(), "level=WARN", "project=other", "work=check", "ticket=ex-1111111", "pid="+strconv.Itoa(os.Getpid()), "lock="+w.s.o.Paths.FailToPassLock(), "lsof", name)
 		if len(w.sent) != 0 || w.s.check.stopped != nil || says != 1 || countLines(w.logged.String(), "level=") != 1 {
 			t.Errorf("%s: sent %v, stopped %+v, said %d times\n%s", name, w.sent, w.s.check.stopped, says, w.logged.String())
 		}
@@ -743,7 +745,7 @@ func TestAStuckCheckIsKilledOnlyAsTheProcessThatWasStopped(t *testing.T) {
 	w.clk.Advance(5 * time.Minute)
 	w.s.stopStuckCheck()
 	w.s.stopStuckCheck()
-	if n := countLines(w.logged.String(), "level=WARN", "why=", "project=other"); n != 1 || w.s.check.stopped.killed || len(w.sent) != 1 {
+	if n := countLines(w.logged.String(), "level=WARN", "why=", "not the one that got the stop signal", "project=other"); n != 1 || w.s.check.stopped.killed || len(w.sent) != 1 {
 		t.Errorf("another process under the number: said %d times, sent %v\n%s", n, w.sent, w.logged.String())
 	}
 	w.change(func(f *procFacts) { f.Started = f.Started.Add(-time.Second) })
@@ -782,7 +784,7 @@ func TestTheLockIsReadAgainBeforeAStuckCheckIsSignalled(t *testing.T) {
 			was, looks := w.logged.String(), 0
 			stuckRelook = func() { looks++; change(w) }
 			w.s.stopStuckCheck()
-			if looks != 1 || len(w.sent) != 0 || w.logged.String() != was {
+			if looks != 1 || len(w.sent) != 0 || w.logged.String() != was || before == syscall.SIGTERM && w.s.check.stopped != nil {
 				t.Errorf("a lock found %s at the second of %d looks before %s: sent %v\n%s", name, looks+1, before, w.sent, w.logged.String())
 			}
 		}

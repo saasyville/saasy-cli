@@ -3,6 +3,7 @@ package ticket
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,6 +47,29 @@ func mustCreate(t *testing.T, svc *Service, tk Ticket) *Ticket {
 		t.Fatal(err)
 	}
 	return created
+}
+
+func TestTheIndexCountsAProjectsRunRecordsThatNameAMerge(t *testing.T) {
+	t.Parallel()
+	svc := newTestService(t, "p")
+	for i, r := range []RunRecord{
+		{Project: "p", BuilderPart: BuilderPart{Builder: "b"}},
+		{Project: "p", BuilderPart: BuilderPart{Builder: "b", MergedCommit: "1111111"}},
+		{Project: "p", BuilderPart: BuilderPart{Builder: "b", MergedHead: "2222222"}},
+		{Project: "p", BuilderPart: BuilderPart{Builder: "b", MergedCommit: "3333333", MergedHead: "3333333"}},
+		{Project: "q", BuilderPart: BuilderPart{Builder: "b", MergedCommit: "4444444"}},
+	} {
+		r.RunID, r.Ticket, r.StartedAt = fmt.Sprintf("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e2%d", i), "ex-3f9a1c2", svc.now()
+		r.RunEntry = BuilderEntry("contracts", "codex", "gpt-6-astra", "max")
+		if err := svc.Index.UpsertRun(&r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for project, want := range map[string]int{"p": 3, "q": 1, "none": 0} {
+		if n, err := svc.Index.MergedRuns(project); err != nil || n != want {
+			t.Errorf("project %s has %d records that name a merge, %v; want %d", project, n, err, want)
+		}
+	}
 }
 
 // indexRows is every row the index holds of the records' tickets and runs.

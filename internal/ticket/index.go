@@ -723,6 +723,15 @@ func (ix *Index) ShadowContinuations(project string) (map[string]string, error) 
 	return seen, rows.Err()
 }
 
+// MergedRuns counts the project's run records that name a merge, from the index
+// alone. A merge that a record names is never taken back, so a count that
+// changed means that one was recorded since.
+func (ix *Index) MergedRuns(project string) (n int, err error) {
+	err = ix.db.QueryRow(`SELECT count(*) FROM runs WHERE project = ?
+		AND (json_extract(json, '$.builder.merged_commit') IS NOT NULL OR json_extract(json, '$.builder.merged_head') IS NOT NULL)`, project).Scan(&n)
+	return n, err
+}
+
 // Delete removes one ticket's row of one project: a create that was put back
 // (Service.Create). The index spans projects, so a row of another project
 // under the same ID is left alone.
