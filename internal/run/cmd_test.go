@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -291,6 +292,25 @@ func TestRunIsRefusedOnAMachineWithNoPin(t *testing.T) {
 		if _, err := saasy(t, args...); err == nil || !strings.Contains(err.Error(), "this machine has no pin") || !strings.Contains(err.Error(), "saasy pin set") {
 			t.Errorf("%v on a machine with no pin: %v", args, err)
 		}
+	}
+}
+
+func TestARefusedRunsJSONErrorHoldsNoSecretTheRunHolds(t *testing.T) {
+	pinned(t, home(t))
+	t.Setenv(EnvGitHubToken, testGitHub)
+	var stderr bytes.Buffer
+	out := &cli.Output{JSON: true, Stdout: io.Discard, Stderr: &stderr}
+	root := &cobra.Command{Use: "saasy", SilenceUsage: true, SilenceErrors: true}
+	RegisterCommands(root, out, "test")
+	root.SetArgs([]string{"run", "ex-0000000", "--project", testGitHub})
+	root.SetContext(t.Context())
+	err := root.Execute()
+	if err == nil || !strings.Contains(err.Error(), testGitHub) {
+		t.Fatalf("the run's error holds no secret to take out: %v", err)
+	}
+	cli.Fail(out, err)
+	if said := stderr.String(); strings.Contains(said, testGitHub) || !strings.Contains(said, "removed") || !strings.Contains(said, "is not registered") {
+		t.Errorf("the error said: %s", said)
 	}
 }
 

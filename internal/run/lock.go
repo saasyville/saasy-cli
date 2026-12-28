@@ -15,9 +15,20 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
+)
+
+// The codes of a run refused for what frees by itself (BusyExit).
+const (
+	// CodeRepositoryBusy is of a repository that another run, or a
+	// publication, is on.
+	CodeRepositoryBusy cli.ErrorCode = "repository-busy"
+	// CodeAccountLoginChanging is of a Builder's account that is being signed
+	// in or removed.
+	CodeAccountLoginChanging cli.ErrorCode = "account-login-changing"
 )
 
 // acquireLock takes the Builder's run lock on this machine, or refuses when
@@ -121,7 +132,8 @@ func checkoutLock(ctx context.Context, p config.Paths, project, repo, id string,
 	case errors.Is(err, syscall.EWOULDBLOCK) && ctx.Err() != nil:
 		return nil, fmt.Errorf("the daemon's checkout of repository %s is being moved by %s on this machine (%s), and %s stopped while it waited for it: %w", repo, holder, who, taker.the, ctx.Err())
 	case errors.Is(err, syscall.EWOULDBLOCK):
-		return nil, &RepositoryBusyError{fmt.Errorf("the daemon's checkout of repository %s is being moved by %s on this machine (%s), which held it past the %s %s waits: one at a time moves the checkout's work tree and refs, a run fetching its base, prefetching, and making its clone there, and saasy publish bringing it up to its base and reading a merge from it. %s once %s", repo, holder, who, checkoutWait, taker.this, taker.again, done)}
+		return nil, &RepositoryBusyError{cli.WithHint("", fmt.Errorf("the daemon's checkout of repository %s is being moved by %s on this machine (%s), which held it past the %s %s waits: one at a time moves the checkout's work tree and refs, a run fetching its base, prefetching, and making its clone there, and saasy publish bringing it up to its base and reading a merge from it", repo, holder, who, checkoutWait, taker.this),
+			". ", taker.again+" once "+done)}
 	case err != nil:
 		return nil, err
 	}
@@ -171,7 +183,8 @@ func realRunOn(svc *ticket.Service, ch *charter.Charter, t *ticket.Ticket) error
 				if name == t.To {
 					on = "its own repository"
 				}
-				return &RepositoryBusyError{fmt.Errorf("ticket %s of builder %s is %s, a real run on %s (%s): one real run goes on a repository at a time, since each starts from its base branch and a second would race the first for it. Nothing was claimed; start ticket %s again once that run has ended", e.Ticket.ID, name, s, on, vcs.RepoKey(ch.Builders[t.To].Remote), t.ID)}
+				return &RepositoryBusyError{cli.WithHint("", fmt.Errorf("ticket %s of builder %s is %s, a real run on %s (%s): one real run goes on a repository at a time, since each starts from its base branch and a second would race the first for it. Nothing was claimed", e.Ticket.ID, name, s, on, vcs.RepoKey(ch.Builders[t.To].Remote)),
+					"; ", "start ticket "+t.ID+" again once that run has ended")}
 			}
 		}
 	}
@@ -187,6 +200,10 @@ type RepositoryBusyError struct{ Err error }
 
 func (e *RepositoryBusyError) Error() string { return e.Err.Error() }
 func (e *RepositoryBusyError) Unwrap() error { return e.Err }
+
+func (e *RepositoryBusyError) Values() cli.ErrorValues {
+	return cli.ValuesUnder(CodeRepositoryBusy, e.Err)
+}
 
 // BusyExit is the status `saasy run` exits with when it is refused for a
 // RepositoryBusyError, EX_TEMPFAIL's.

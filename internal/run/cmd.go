@@ -264,6 +264,9 @@ its ticket again once the repository frees.`,
 			if err != nil {
 				return err
 			}
+			// Read at the run's end, when secrets holds what is added to it
+			// below too.
+			out.Redact = func(text string) string { return secrets.Redact(text) }
 			root, err := config.Root()
 			if err != nil {
 				return err
@@ -426,7 +429,9 @@ func (d *Driver) form(again bool, shadow string) (func(context.Context, string) 
 func refusal(err error) error {
 	var busy *RepositoryBusyError
 	if errors.As(err, &busy) || errors.Is(err, credentials.ErrAccountLocked) {
-		return &cli.Exit{Code: BusyExit, Text: "error: " + err.Error()}
+		// The repository's refusal has its own code, so the general one is only
+		// ever a locked account's.
+		return cli.ExitWith(BusyExit, CodeAccountLoginChanging, err)
 	}
 	return err
 }

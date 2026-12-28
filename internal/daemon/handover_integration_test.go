@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -63,6 +65,51 @@ func TestATicketAddressedElsewhereAfterThePickRunsForItsNewBuilderAtTheNext(t *t
 	}
 	if _, opened := hostCalls(d.record); len(opened) != 1 || opened[0] != runs[0].Branch {
 		t.Errorf("the pull requests opened on %s: %q", remote, opened)
+	}
+	if err := d.stop(); err != nil {
+		t.Errorf("serve ended with: %v", err)
+	}
+}
+
+// The daemon picks no run it knows to be refused, so c's run claims its
+// ticket on their one repository only after the pick, and the real run.Driver
+// (asDriver) refuses b's.
+func TestTheCodeOfARefusedRunReachesTheDaemon(t *testing.T) {
+	d, _, _, _, tk := shadowProof(t, true)
+	ctx := context.Background()
+	if _, err := d.mayor.Update(ctx, tk.ID, "no shadow", func(x *ticket.Ticket) error { x.Shadow = ""; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	hold := filepath.Join(d.record, "hold")
+	if err := os.WriteFile(hold, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.start()
+	d.await("the run picked for b", func() bool { return d.server.children.Running(tk.ID) })
+	c := d.server.children.all()[0]
+	if err := d.mayor.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	other, err := d.mayor.Create(ctx, ticket.Ticket{To: "c", Title: "c's own", Level: 2, Body: inputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const elsewhere = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e51"
+	rec := &ticket.RunRecord{RunID: elsewhere, Ticket: other.ID, RunEntry: ticket.BuilderEntry("", config.VendorClaudeCode, "claude-fable-5-1", "high"), Attempt: ticket.AttemptFirst, StartedAt: time.Now(), BuilderPart: ticket.BuilderPart{Builder: "c"}}
+	if _, err := d.mayor.As(config.ActorSaasy, elsewhere).Transition(ctx, other.ID, []string{ticket.StatusReady}, ticket.StatusClaimed, "", rec); err != nil {
+		t.Fatal(err)
+	}
+	d.tick() // the claim, pulled before the run reads the records
+	if err := os.Remove(hold); err != nil {
+		t.Fatal(err)
+	}
+	d.await("the refusal", func() bool { return d.server.children.Count() == 0 })
+	log := d.logged.String()
+	if c.errCode != "repository-busy" || !strings.HasSuffix(c.lastErr, "Nothing was claimed") {
+		t.Errorf("the refusal reached the daemon as %q, %q\n%s", c.errCode, c.lastErr, log)
+	}
+	if said(log, "run says", "start ticket "+tk.ID+" again") != 1 || said(log, "run refused before it claimed", `Nothing was claimed"`) != 1 {
+		t.Errorf("the log does not give the hint and the reason:\n%s", log)
 	}
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)

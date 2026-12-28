@@ -61,6 +61,10 @@ type Shadowing struct {
 	// may be continued again (ShadowWaiting).
 	Continued ticket.ContinueAs
 	Elsewhere bool
+	// GateAgainAway is set where a gate-again is what refuses a run here, its
+	// commit in another machine's clone: one owed there (Elsewhere), and one a
+	// real run's table would owe, for which the shadow waits instead.
+	GateAgainAway bool
 	// Input is the record a run that continues the branch builds its input
 	// from: Last, or, past runs sent back and writes in place of runs that
 	// started nothing for a refusal of their own (both of which say nothing of
@@ -71,8 +75,9 @@ type Shadowing struct {
 	// the newest continued as a ready, as a person's ready starts a real run's
 	// retries and its round's runs again.
 	Retries, Runs int
-	// Why says why the shadow is owed its next run or waits, in a few words.
-	Why string
+	// Why says why the shadow is owed its next run or waits, in a few words,
+	// and Way is what to do about it, where Why ends in it after a colon, or "".
+	Why, Way string
 }
 
 // ShadowOf is what ticket t's shadow is now, runs being the ticket's records,
@@ -84,8 +89,8 @@ type Shadowing struct {
 func ShadowOf(t *ticket.Ticket, runs []*ticket.RunRecord, machine string) Shadowing {
 	s := ShadowNow(ticket.MarkedShadows(t, runs), machine)
 	if !s.Going && !s.Done && ticket.RealPullSettled(t, runs) {
-		s.Next, s.Waits, s.Elsewhere, s.Settled = "", false, false, true
-		s.Why = "its real pull request has merged or is closed, which ends its shadow before its first run"
+		s.Next, s.Waits, s.Elsewhere, s.GateAgainAway, s.Settled = "", false, false, false, true
+		s.Why, s.Way = "its real pull request has merged or is closed, which ends its shadow before its first run", ""
 		if s.Last != nil {
 			s.Why = fmt.Sprintf("its real pull request has merged or is closed, which ends its shadow: its run %s ended %s", s.Last.RunID, printable(s.Last.Status))
 		}
@@ -147,8 +152,9 @@ func ShadowNow(shadows []*ticket.RunRecord, machine string) Shadowing {
 		s.Continued = last.Continuation.As
 		if s.Continued == ticket.ContinueGateAgain {
 			if up, _, _, _ := shadowTakenUp(last, byIDIn(recs)); up != nil && up.Machine != "" && machine != "" && up.Machine != machine {
-				s.Elsewhere = true
-				s.Why = fmt.Sprintf("run %s was continued as a gate-again, which is owed on machine %s, whose clone holds its verified commit, and not on this one: it may be continued again, as a %s here", last.RunID, printable(up.Machine), ticket.ContinueReady)
+				s.Elsewhere, s.GateAgainAway = true, true
+				s.Way = fmt.Sprintf("it may be continued again, as a %s here", ticket.ContinueReady)
+				s.Why = fmt.Sprintf("run %s was continued as a gate-again, which is owed on machine %s, whose clone holds its verified commit, and not on this one: %s", last.RunID, printable(up.Machine), s.Way)
 				return s
 			}
 			s.Next, s.Why = ShadowGateAgain, "run "+last.RunID+" was continued as a gate-again"
@@ -179,6 +185,7 @@ func ShadowNow(shadows []*ticket.RunRecord, machine string) Shadowing {
 	case s.Retries >= ticket.MaxRetries:
 		s.Waits, s.Why = true, fmt.Sprintf("%s, and its %d retries are spent", j.Why, ticket.MaxRetries)
 	case j.Verdict == VerdictGateAgain && last.Machine != "" && last.Machine != machine:
+		s.GateAgainAway = true
 		s.Waits, s.Why = true, j.Why+", and its verified commit is in the clone of machine "+printable(last.Machine)
 	case j.Verdict == VerdictGateAgain:
 		s.Next, s.Why = ShadowGateAgain, j.Why
@@ -362,13 +369,22 @@ func shadowCappedUnder(rec *ticket.RunRecord, byID func(string) (*ticket.RunReco
 // declared end, the write at its round's runs, and any other, each before a
 // continuation offers it (ShadowWaiting).
 func shadowTakenUp(rec *ticket.RunRecord, byID func(string) (*ticket.RunRecord, error)) (up, round *ticket.RunRecord, earlier []*ticket.RunRecord, why string) {
+	up, round, earlier, no := shadowTakeUp(rec, byID)
+	return up, round, earlier, no.why
+}
+
+// A notUp's why ends in its way after a colon, where way is not "".
+type notUp struct{ why, way string }
+
+func shadowTakeUp(rec *ticket.RunRecord, byID func(string) (*ticket.RunRecord, error)) (up, round *ticket.RunRecord, earlier []*ticket.RunRecord, no notUp) {
 	for range chainMax {
 		if !ticket.StartedNothing(rec) {
 			break
 		}
 		next, err := byID(rec.ShadowContinues)
 		if err != nil {
-			return nil, nil, nil, fmt.Sprintf("its run %s, a write in place of a run that started nothing, continues run %s, whose record cannot be read (%v)", rec.RunID, runNamed(rec.ShadowContinues), err)
+			no.why = fmt.Sprintf("its run %s, a write in place of a run that started nothing, continues run %s, whose record cannot be read (%v)", rec.RunID, runNamed(rec.ShadowContinues), err)
+			return nil, nil, nil, no
 		}
 		rec = next
 	}
@@ -378,33 +394,37 @@ func shadowTakenUp(rec *ticket.RunRecord, byID func(string) (*ticket.RunRecord, 
 	}
 	switch {
 	case rec.Held != nil:
-		return nil, nil, nil, fmt.Sprintf("its run %s started nothing (%s), and a gate-again takes up no such write: continue it as a %s", rec.RunID, printable(rec.Held.Said), ticket.ContinueReady)
+		no.way = fmt.Sprintf("continue it as a %s", ticket.ContinueReady)
+		no.why = fmt.Sprintf("its run %s started nothing (%s), and a gate-again takes up no such write: %s", rec.RunID, printable(rec.Held.Said), no.way)
 	case rec.LeaseRefused:
-		return nil, nil, nil, fmt.Sprintf("origin refused its run %s's push under its lease, the branch deleted or moved on the code host since, and a gate-again takes up no such commit: continue it as a %s once the branch at origin is settled", rec.RunID, ticket.ContinueReady)
+		no.way = fmt.Sprintf("continue it as a %s once the branch at origin is settled", ticket.ContinueReady)
+		no.why = fmt.Sprintf("origin refused its run %s's push under its lease, the branch deleted or moved on the code host since, and a gate-again takes up no such commit: %s", rec.RunID, no.way)
 	case rec.Status == ticket.StatusBlocked && CapEnded(rec):
-		return rec, nil, nil, ""
+		return rec, nil, nil, no
 	case rec.Status == ticket.StatusBlocked:
-		return nil, nil, nil, fmt.Sprintf("its run %s ended blocked, and a gate-again takes up a blocked run only where it ended %s, with its commit verified and pushed", rec.RunID, CapEnds())
+		no.why = fmt.Sprintf("its run %s ended blocked, and a gate-again takes up a blocked run only where it ended %s, with its commit verified and pushed", rec.RunID, CapEnds())
 	case rec.Status == ticket.StatusInProgress && rec.Failure == nil && rec.VerifiedCommit != "":
-		return rec, nil, nil, ""
+		return rec, nil, nil, no
 	case rec.Status != ticket.StatusFailed || rec.Failure == nil:
-		return nil, nil, nil, fmt.Sprintf("its run %s stands %s, neither failed nor blocked at a cap", rec.RunID, printable(rec.Status))
+		no.why = fmt.Sprintf("its run %s stands %s, neither failed nor blocked at a cap", rec.RunID, printable(rec.Status))
 	case stage == StageScan:
-		return nil, nil, nil, scanRefused(rec)
+		no.why = scanRefused(rec)
 	case shadowEmptyRound(rec) && recordedNew(rec) != "":
-		return nil, nil, nil, fmt.Sprintf("its run %s committed nothing on the commit it continued, and is not taken up in that commit's place: %s", rec.RunID, recordedNew(rec))
+		no.why = fmt.Sprintf("its run %s committed nothing on the commit it continued, and is not taken up in that commit's place: %s", rec.RunID, recordedNew(rec))
 	case shadowEmptyRound(rec):
 		capped, empty, why := shadowCappedUnder(rec, byID)
-		if capped == nil {
-			return nil, nil, nil, fmt.Sprintf("its run %s committed nothing on the commit it continued, and a gate-again takes up such a run only on the commit of a run that ended blocked %s: %s", rec.RunID, CapEnds(), why)
+		if capped != nil {
+			return capped, rec, empty, no
 		}
-		return capped, rec, empty, ""
+		no.why = fmt.Sprintf("its run %s committed nothing on the commit it continued, and a gate-again takes up such a run only on the commit of a run that ended blocked %s: %s", rec.RunID, CapEnds(), why)
 	case rec.VerifiedCommit == "":
-		return nil, nil, nil, notTakenUp(rec, stage)
+		no.why = notTakenUp(rec, stage)
 	case contains(againStages, stage) || againAtCollect(stage, rec.VerifiedCommit) || stage == StageRun:
-		return rec, nil, nil, ""
+		return rec, nil, nil, no
+	default:
+		no.why = notTakenUp(rec, stage)
 	}
-	return nil, nil, nil, notTakenUp(rec, stage)
+	return nil, nil, nil, no
 }
 
 // ShadowGateAgainRefused says why a gate-again takes up no run from rec, a
@@ -426,7 +446,7 @@ func ShadowGateAgainRefused(rec *ticket.RunRecord, shadows []*ticket.RunRecord) 
 // ticket.SetShadowWaiting.
 func ShadowWaiting(t *ticket.Ticket, runs []*ticket.RunRecord, machine string, as ticket.ContinueAs) ticket.ShadowWait {
 	s := ShadowOf(t, runs, machine)
-	w := ticket.ShadowWait{Last: s.Last, Again: s.Elsewhere}
+	w := ticket.ShadowWait{Last: s.Last, Again: s.Elsewhere, Code: shadowCause(s)}
 	switch {
 	case s.Last == nil:
 		w.Why = "no shadow of it has run"
@@ -437,21 +457,25 @@ func ShadowWaiting(t *ticket.Ticket, runs []*ticket.RunRecord, machine string, a
 	case s.Settled:
 		w.Why = s.Why
 	case s.Continued != "" && !s.Elsewhere:
+		w.Code = ticket.CodeShadowContinued
 		w.Why = fmt.Sprintf("its shadow run %s was continued already, as a %s, and its next run has not started", s.Last.RunID, s.Continued)
 	case !s.Waits && !s.Elsewhere:
+		w.Code = ticket.CodeShadowNotWaiting
 		w.Why = fmt.Sprintf("its shadow run %s does not wait: a real run's table owes it its next run (%s)", s.Last.RunID, s.Why)
 	case as == ticket.ContinueGateAgain:
-		up, _, _, why := shadowTakenUp(s.Last, byIDIn(ticket.MarkedShadows(t, runs)))
+		up, _, _, no := shadowTakeUp(s.Last, byIDIn(ticket.MarkedShadows(t, runs)))
 		switch {
 		case up == nil:
-			w.Why = why
+			w.Code, w.Why, w.Way = CodeShadowTakesNoGateAgain, no.why, no.way
 		case up.Machine != "" && machine != "" && up.Machine != machine:
-			w.Why = fmt.Sprintf("the commit a gate-again would take up, run %s's, is in the clone of machine %s, not this one: continue it there, or as a %s, which continues its branch with a new session", up.RunID, printable(up.Machine), ticket.ContinueReady)
+			w.Code = CodeShadowElsewhere
+			w.Way = fmt.Sprintf("continue it there, or as a %s, which continues its branch with a new session", ticket.ContinueReady)
+			w.Why = fmt.Sprintf("the commit a gate-again would take up, run %s's, is in the clone of machine %s, not this one: %s", up.RunID, printable(up.Machine), w.Way)
 		default:
-			w.Waits = true
+			w.Waits, w.Code = true, ""
 		}
 	default:
-		w.Waits = true
+		w.Waits, w.Code = true, ""
 	}
 	return w
 }

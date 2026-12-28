@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
 	"github.com/saasyville/saasy-cli/internal/runner"
@@ -22,8 +23,10 @@ func TestEachShadowRefusalSaysItsFacts(t *testing.T) {
 	t.Parallel()
 	e := ShadowRefusedError{Ticket: "ex-0000001", Builder: "kit", Mark: "web", Run: "run-1", Why: "its run run-1 ended blocked"}
 	for code, facts := range map[ShadowRefusal][]string{
+		ShadowRefusedNotMarked:     {"no shadow mark", "kit"},
 		ShadowRefusedMark:          {`"web"`, "kit"},
 		ShadowRefusedUnclaimed:     {"its run run-1 ended blocked"},
+		ShadowRefusedNoRecord:      {"its run run-1 ended blocked"},
 		ShadowRefusedGoing:         {"is going", "its run run-1 ended blocked"},
 		ShadowRefusedDone:          {"run-1", "ended done"},
 		ShadowRefusedWaits:         {"run-1", "waits to be continued", "its run run-1 ended blocked", "continue-shadow ex-0000001"},
@@ -43,6 +46,89 @@ func TestEachShadowRefusalSaysItsFacts(t *testing.T) {
 		if words := e.Error(); !strings.Contains(words, "was taken up again") {
 			t.Errorf("%s, a gate-again: %q", code, words)
 		}
+	}
+}
+
+func TestEachShadowRefusalHasACodeItsMessageAndItsHint(t *testing.T) {
+	t.Parallel()
+	const why, way = "it is owed on host-b", "it may be continued again, as a ready here"
+	given := map[cli.ErrorCode]ShadowRefusal{}
+	for refusal, want := range map[ShadowRefusal]struct {
+		code                cli.ErrorCode
+		message, join, hint string
+		ways                bool
+	}{
+		ShadowRefusedNotMarked:     {code: "shadow-not-marked", message: "has no shadow mark"},
+		ShadowRefusedMark:          {code: "shadow-marked-for-another-builder", message: `"web"`},
+		ShadowRefusedUnclaimed:     {code: "shadow-without-real-run", message: why},
+		ShadowRefusedNoRecord:      {code: "shadow-real-run-record-missing", message: why},
+		ShadowRefusedGoing:         {code: "shadow-already-running", message: "is going"},
+		ShadowRefusedDone:          {code: "shadow-already-done", message: "ended done"},
+		ShadowRefusedWaits:         {code: "shadow-waits-to-be-continued", message: "run-1 waits to be continued", join: "; ", hint: "`saasy ticket continue-shadow ex-0000001`"},
+		ShadowRefusedSettled:       {code: "shadow-pull-request-settled", message: "no run of a shadow starts"},
+		ShadowRefusedGateAgainOwed: {code: "shadow-owed-gate-again", message: "run-1 is owed a gate-again", join: ": ", hint: "--gate-again --shadow kit"},
+		ShadowRefusedNoGateAgain:   {code: "shadow-owed-no-gate-again", message: "owed no gate-again", join: ": ", hint: "as a ready here", ways: true},
+		ShadowRefusedElsewhere:     {code: "shadow-gate-again-on-another-machine", message: "host-b", join: ": ", hint: "as a ready here", ways: true},
+		ShadowRefusedOther:         {message: why},
+	} {
+		e := &ShadowRefusedError{Ticket: "ex-0000001", Code: refusal, Builder: "kit", Mark: "web", Run: "run-1", Why: why}
+		if want.ways {
+			e.Why, e.Way = why+": "+way, way
+		}
+		for again, opening := range map[bool]string{false: "no shadow of ticket ex-0000001 was started: ", true: "no shadow of ticket ex-0000001 was taken up again: "} {
+			e.GateAgain = again
+			v := cli.ValuesOf(fmt.Errorf("around: %w", e))
+			if v.Code != want.code || !strings.HasPrefix(v.Message, "around: "+opening) || !strings.Contains(v.Message, want.message) || (v.Hint == "") != (want.hint == "") || !strings.Contains(v.Hint, want.hint) {
+				t.Errorf("%s: %+v, want %+v", refusal, v, want)
+			}
+			if whole := v.Message + want.join + v.Hint; whole != "around: "+e.Error() {
+				t.Errorf("%s: the message and the hint are %q, and the sentence %q", refusal, whole, e.Error())
+			}
+		}
+		if before, twice := given[want.code]; twice {
+			t.Errorf("%s and %s share the code %s", before, refusal, want.code)
+		}
+		given[want.code] = refusal
+	}
+}
+
+func TestARecordsWayOnIsTheEndOfItsWord(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	tk := &ticket.Ticket{ID: "ex-0000001", To: "api", Shadow: "web"}
+	blocked := func(change func(*ticket.RunRecord)) []*ticket.RunRecord {
+		r := &ticket.RunRecord{RunID: "run-1", Ticket: tk.ID, Attempt: ticket.AttemptShadow, Status: ticket.StatusBlocked, StartedAt: start, SessionEnd: ticket.SessionOwnTimeLimit, Machine: "host-b",
+			BuilderPart: ticket.BuilderPart{Builder: "web", ShadowOf: "real", VerifiedCommit: strings.Repeat("a", 40), Pushed: true}}
+		change(r)
+		return []*ticket.RunRecord{r}
+	}
+	for _, row := range []struct {
+		name string
+		runs []*ticket.RunRecord
+		way  []string
+	}{
+		{"a commit in another machine's clone", blocked(func(*ticket.RunRecord) {}), []string{"continue it there", "as a ready", "new session"}},
+		{"a run that started nothing", blocked(func(r *ticket.RunRecord) {
+			r.SessionEnd, r.Held = "", &ticket.ShadowHeld{Why: ticket.HeldAtRunsLimit, Said: "at its limit"}
+		}), []string{"continue it", "as a ready"}},
+		{"a push refused under its lease", blocked(func(r *ticket.RunRecord) {
+			r.Status, r.LeaseRefused, r.Failure = ticket.StatusFailed, true, &ticket.RunFailure{Stage: StagePush, Reason: "refused"}
+		}), []string{"continue it", "as a ready", "the branch at origin is settled"}},
+		{"a declared end, with no way on said", blocked(func(r *ticket.RunRecord) { r.SessionEnd = ticket.SessionDeclared }), nil},
+	} {
+		w := ShadowWaiting(tk, row.runs, "host-a", ticket.ContinueGateAgain)
+		if w.Waits || (w.Way == "") != (row.way == nil) || w.Why == "" || w.Way != "" && !strings.HasSuffix(w.Why, ": "+w.Way) {
+			t.Errorf("%s: %+v, want a way that says %q", row.name, w, row.way)
+		}
+		for _, fact := range row.way {
+			if !strings.Contains(w.Way, fact) {
+				t.Errorf("%s: the way %q lacks %q", row.name, w.Way, fact)
+			}
+		}
+	}
+	again := blocked(func(r *ticket.RunRecord) { r.Continuation = &ticket.ShadowContinuation{As: ticket.ContinueGateAgain} })
+	if s := ShadowNow(again, "host-a"); !s.Elsewhere || !strings.Contains(s.Way, "continued again") || !strings.Contains(s.Way, "as a ready") || !strings.HasSuffix(s.Why, ": "+s.Way) {
+		t.Errorf("a gate-again owed on another machine: %+v", s)
 	}
 }
 

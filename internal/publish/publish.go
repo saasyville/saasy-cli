@@ -31,6 +31,11 @@ const (
 // baseBranch is the branch published: every Builder's repository's base.
 const baseBranch = "main"
 
+const nothingPublished = ". Nothing is published"
+
+// chiefLooks is the hint where no command of saasy's mends what was found.
+const chiefLooks = "Nothing is published until the Chief has looked"
+
 // workflowsDir holds a repository's GitHub Actions workflows, which an App's
 // push may add, change, or remove only with Workflows write.
 const workflowsDir = ".github/workflows/"
@@ -80,8 +85,9 @@ func (r *redactor) report(rep *Report) {
 	}
 }
 
-// notMade is err, redacted, as a publication that could not be made.
-func (r *redactor) notMade(err error) error { return notMade(errors.New(r.text(err.Error()))) }
+func (r *redactor) notMade(err error) error {
+	return cli.ExitRedacted(exitNotMade, CodeNotMade, err, r.text)
+}
 
 // origin is where git reaches a repository on its host: with a credential
 // mint makes before each call, held as a secret, and its header.
@@ -107,7 +113,8 @@ func (w world) publish(ctx context.Context, out *cli.Output, project string, giv
 		return nil, notMade(errors.Join(err, run.ScrubAccounts(run.EnvNames)))
 	}
 	if config.InSession() {
-		return unread(fmt.Errorf("saasy publish is not run from the Architect's session or any other (%s is set): it pushes to the public repository as the publishing App, whose key no session holds; run it from a terminal, where %s is not set", config.EnvSession, config.EnvSession))
+		return unread(cli.WithHint("", fmt.Errorf("saasy publish is not run from the Architect's session or any other (%s is set): it pushes to the public repository as the publishing App, whose key no session holds", config.EnvSession), "; ",
+			fmt.Sprintf("run it from a terminal, where %s is not set", config.EnvSession)))
 	}
 	if err := given.check(); err != nil {
 		return unread(err)
@@ -133,7 +140,8 @@ func (w world) publish(ctx context.Context, out *cli.Output, project string, giv
 		return unread(fmt.Errorf("%s, read as a file: %w", path, err))
 	}
 	if file.Mirror == (charter.Mirror{}) {
-		return unread(fmt.Errorf("the charter of project %s has no [mirror], so it publishes nothing: [mirror] names remote, the public repository on github.com, and builder, the Builder whose repository is published there", name))
+		return unread(cli.WithHint("", fmt.Errorf("the charter of project %s has no [mirror], so it publishes nothing", name), ": ",
+			"[mirror] names remote, the public repository on github.com, and builder, the Builder whose repository is published there"))
 	}
 	privRepo, err := codehost.ParseRemote(file.Builders[file.Mirror.Builder].Remote)
 	if err != nil {
@@ -174,11 +182,13 @@ func (w world) publish(ctx context.Context, out *cli.Output, project string, giv
 	// and not committed would be published, and a remote changed there would
 	// be published to as the commit names it.
 	if keys := differing(file, ch); len(keys) > 0 {
-		return nil, r.notMade(fmt.Errorf("the charter of project %s differs in its charter.toml on disk from its commit %s in %s, which saasy publish reads from the commit: nothing more is started. Commit the charter, `saasy charter sync`, which checks it, commits it, and pushes it, or put the file back as the commit has it", name, short(ch.Commit), strings.Join(keys, ", ")))
+		return nil, r.notMade(cli.WithHint("", fmt.Errorf("the charter of project %s differs in its charter.toml on disk from its commit %s in %s, which saasy publish reads from the commit: nothing more is started", name, short(ch.Commit), strings.Join(keys, ", ")), ". ",
+			"Commit the charter, `saasy charter sync`, which checks it, commits it, and pushes it, or put the file back as the commit has it"))
 	}
 	committed, err := codehost.ParseRemote(ch.Builders[ch.Mirror.Builder].Remote)
 	if err != nil || committed.Host != privRepo.Host {
-		return nil, r.notMade(fmt.Errorf("the charter of project %s at its commit %s publishes builder %q's repository, on %s, and its charter.toml on disk said builder %q's, on %s, by which the secrets were read: nothing more is started. `saasy charter sync` commits what the file says, or put the file back as the commit has it", name, short(ch.Commit), ch.Mirror.Builder, committed.Host, file.Mirror.Builder, privRepo.Host))
+		return nil, r.notMade(cli.WithHint("", fmt.Errorf("the charter of project %s at its commit %s publishes builder %q's repository, on %s, and its charter.toml on disk said builder %q's, on %s, by which the secrets were read: nothing more is started", name, short(ch.Commit), ch.Mirror.Builder, committed.Host, file.Mirror.Builder, privRepo.Host), ". ",
+			"`saasy charter sync` commits what the file says, or put the file back as the commit has it"))
 	}
 	// The studio's exact list the scan matches, from the project's studio
 	// folder on this machine as it stands: one that cannot be read publishes
@@ -321,7 +331,7 @@ func (w world) publishWith(ctx context.Context, out *cli.Output, r *redactor, p 
 		if given.through != "" || !rep.chained {
 			return err
 		}
-		return fmt.Errorf("%w. %s", err, throughHint(merge))
+		return cli.WithHint("", err, ". ", throughHint(merge))
 	}
 	files, tree, err := readTree(ctx, checkout, merge)
 	if refused := (*treeRefused)(nil); errors.As(err, &refused) {
@@ -385,6 +395,13 @@ func (w world) publishWith(ctx context.Context, out *cli.Output, r *redactor, p 
 		}
 		rep.Covered = append(rep.Covered, c)
 	}
+	unrecorded := func(err error) *cli.CodedError {
+		then := "the next saasy publish finds the public side holding its tree, and writes the record"
+		if len(rep.Covered) > 0 {
+			then = fmt.Sprintf("run %s: it finds the public side holding its tree, and writes its record and those of the %d merge(s) it covers", again, len(rep.Covered))
+		}
+		return cli.WithHint(CodeNotRecorded, fmt.Errorf("%s is published as %s, and its record was not written (%w)", short(merge), short(rep.Public), err), ": ", then)
+	}
 
 	// The public side, from its copy alone.
 	mirror := vcs.Mirror{
@@ -408,11 +425,18 @@ func (w world) publishWith(ctx context.Context, out *cli.Output, r *redactor, p 
 		}
 		if held == tree {
 			rep.Outcome, rep.Public, rep.Parent = Recorded, head, ""
-			return rep, w.record(ctx, r, svc, pub, rep)
+			if err := w.record(ctx, r, svc, pub, rep); err != nil {
+				// The sentence without --json is the cause alone.
+				said := unrecorded(err)
+				said.Err = err
+				return nil, said
+			}
+			return rep, nil
 		}
 	}
 	if want := lastPublic(last); head != want {
-		return nil, fmt.Errorf("the public side's main is at %s, and the last publication to it the records hold left it at %s: someone else changed the public side, or a publication's record is missing. Nothing is published until the Chief has looked: %s", orNone(head), orNone(want), ch.Mirror.Remote)
+		return nil, cli.WithHint("", fmt.Errorf("the public side's main is at %s, and the last publication to it the records hold left it at %s: someone else changed the public side, or a publication's record is missing", orNone(head), orNone(want)), ". ",
+			chiefLooks+": "+ch.Mirror.Remote)
 	}
 
 	// No file's bytes or path may hold a secret the command holds, which the
@@ -460,15 +484,14 @@ func (w world) publishWith(ctx context.Context, out *cli.Output, r *redactor, p 
 		return pub.PublicationCredential(ctx, pubRepo, rep.Workflows)
 	}, pub.GitRemote)
 	if err := mirror.Push(ctx, commit); err != nil {
+		if landed := (*vcs.LandedError)(nil); errors.As(err, &landed) {
+			return nil, unrecorded(err)
+		}
 		return nil, fmt.Errorf("%w; nothing is recorded", err)
 	}
 	rep.Outcome = Published
 	if err := w.record(ctx, r, svc, nil, rep); err != nil {
-		then := "the next saasy publish finds the public side holding its tree, and writes the record"
-		if len(rep.Covered) > 0 {
-			then = fmt.Sprintf("run %s: it finds the public side holding its tree, and writes its record and those of the %d merge(s) it covers", again, len(rep.Covered))
-		}
-		return nil, fmt.Errorf("%s is published as %s, and its record was not written (%w): %s", short(merge), short(commit), err, then)
+		return nil, unrecorded(err)
 	}
 	return rep, nil
 }
@@ -492,7 +515,8 @@ func covering(history []string, oldest, through string, first bool) ([]string, e
 	case oldest == "":
 		return nil, fmt.Errorf("--through %s names a merge to publish over the merges before it, and every merge of the base branch is published already. Nothing is published", through)
 	case first:
-		return nil, fmt.Errorf("--through %s names a merge to publish over the merges before it, and this is the public repository's first publication, which takes the base branch as it stands: saasy publish without --through publishes %s. Nothing is published", through, short(oldest))
+		return nil, mended(fmt.Errorf("--through %s names a merge to publish over the merges before it, and this is the public repository's first publication, which takes the base branch as it stands", through), ": ",
+			"saasy publish without --through publishes "+short(oldest), nothingPublished)
 	}
 	var named []int
 	for i, commit := range history {
@@ -501,15 +525,17 @@ func covering(history []string, oldest, through string, first bool) ([]string, e
 		}
 	}
 	at := slices.Index(history, oldest)
+	const later = "--through names a later merge, whose tree is published over the ones before it"
 	switch {
 	case len(named) == 0:
-		return nil, fmt.Errorf("--through %s names no commit of the base branch's first-parent history, the merges saasy publish publishes: it names one after %s, the oldest not yet published. Nothing is published", through, short(oldest))
+		return nil, mended(fmt.Errorf("--through %s names no commit of the base branch's first-parent history, the merges saasy publish publishes", through), ": ",
+			fmt.Sprintf("it names one after %s, the oldest not yet published", short(oldest)), nothingPublished)
 	case len(named) > 1:
-		return nil, fmt.Errorf("--through %s names %d commits of the base branch's first-parent history: give more of the merge's ID. Nothing is published", through, len(named))
+		return nil, mended(fmt.Errorf("--through %s names %d commits of the base branch's first-parent history", through, len(named)), ": ", "give more of the merge's ID", nothingPublished)
 	case named[0] == at:
-		return nil, fmt.Errorf("--through %s names %s, the oldest merge not yet published, which saasy publish publishes without it: --through names a later merge, whose tree is published over the ones before it. Nothing is published", through, short(oldest))
+		return nil, mended(fmt.Errorf("--through %s names %s, the oldest merge not yet published, which saasy publish publishes without it", through, short(oldest)), ": ", later, nothingPublished)
 	case named[0] > at:
-		return nil, fmt.Errorf("--through %s names %s, which comes before %s, the oldest merge not yet published: --through names a later merge, whose tree is published over the ones before it. Nothing is published", through, short(history[named[0]]), short(oldest))
+		return nil, mended(fmt.Errorf("--through %s names %s, which comes before %s, the oldest merge not yet published", through, short(history[named[0]]), short(oldest)), ": ", later, nothingPublished)
 	}
 	covered := slices.Clone(history[named[0] : at+1])
 	slices.Reverse(covered)
@@ -532,16 +558,18 @@ func coveredLine(r *redactor, s *scan.Scanner, svc *ticket.Service, ch *charter.
 		return Covered{}, err
 	}
 	at := fmt.Sprintf("the merge %s, which --through %s covers, names ticket %s, whose public line its record would keep", short(merge), short(rep.Merge), id)
-	mend := fmt.Sprintf(": change it, `saasy ticket update %s --public-line \"<sentence>\" --public-kind <kind>`, then run %s. Nothing is published", id, again)
+	refuse := func(holds string) error {
+		return mended(fmt.Errorf("%s, and it holds what %s", at, holds), ": ", fmt.Sprintf("change it, `saasy ticket update %s --public-line \"<sentence>\" --public-kind <kind>`, then run %s", id, again), nothingPublished)
+	}
 	if r.field(line) != line {
-		return Covered{}, fmt.Errorf("%s, and it holds what saasy publish takes out of all it prints and records, a secret it holds, a token a host minted for it, or an Anthropic token by its form%s", at, mend)
+		return Covered{}, refuse("saasy publish takes out of all it prints and records, a secret it holds, a token a host minted for it, or an Anthropic token by its form")
 	}
 	if hits := s.Published("", []byte(line)); len(hits) > 0 {
 		found := make([]string, len(hits))
 		for i, h := range hits {
 			found[i] = h.Kind + " " + cli.CodeSpan(h.Text)
 		}
-		return Covered{}, fmt.Errorf("%s, and it holds what the scan refuses in published text, %s%s", at, strings.Join(found, ", "), mend)
+		return Covered{}, refuse("the scan refuses in published text, " + strings.Join(found, ", "))
 	}
 	return Covered{Merge: merge, Ticket: id, Line: line, Kind: kind}, nil
 }
@@ -562,7 +590,8 @@ func architectTaken(ctx context.Context, svc *ticket.Service, clone, merge, agai
 	case err != nil:
 		return fmt.Errorf("the merge %s names a ticket, read from the machine's records, and whether the Architect's records clone holds writes they have not taken could not be told: %w. Nothing is published", short(merge), err)
 	case n > 0:
-		return fmt.Errorf("the merge %s names a ticket, read from the machine's records, and the Architect's records clone at %s holds %d commit(s) they have not taken, which may change its line: the daemon's next tick takes them, within about a minute while saasy serve runs, or says in its log why it refuses them. Nothing is published: once they are taken, run %s", short(merge), clone, n, again)
+		return cli.WithHint("", fmt.Errorf("the merge %s names a ticket, read from the machine's records, and the Architect's records clone at %s holds %d commit(s) they have not taken, which may change its line: the daemon's next tick takes them, within about a minute while saasy serve runs, or says in its log why it refuses them. Nothing is published", short(merge), clone, n), ": ",
+			"once they are taken, run "+again)
 	}
 	return nil
 }
@@ -591,14 +620,22 @@ func (w world) record(ctx context.Context, r *redactor, svc *ticket.Service, pub
 }
 
 // lineRefused is a merge's line refused: why, what was found, and the rest of
-// the error, Nothing is published or the mend. stuck marks a refusal of what
-// the merge itself names, which no later run mends.
+// the error, the way on, said after join, and then that nothing is published,
+// each where it is said. stuck marks a refusal of what the merge itself
+// names, which no later run mends.
 type lineRefused struct {
-	why, rest string
-	stuck     bool
+	why string
+	lineRest
+	stuck bool
 }
 
-func (e *lineRefused) Error() string { return e.why + e.rest }
+type lineRest struct{ join, way, nothing string }
+
+func (e *lineRefused) Error() string { return e.why + e.join + e.way + e.nothing }
+
+func (e *lineRefused) Values() cli.ErrorValues {
+	return cli.ErrorValues{Message: e.why + e.nothing, Hint: e.way}
+}
 
 // lineOf is the merge's public line and its kind, and the ticket they are
 // from: the one ticket the merge's ticket trailers name, read from the
@@ -614,15 +651,16 @@ func (e *lineRefused) Error() string { return e.why + e.rest }
 func lineOf(svc *ticket.Service, ch *charter.Charter, merge string, trailers []string, given flags) (id, line, kind string, err error) {
 	at := "the merge " + short(merge)
 	kinds := strings.Join(ticket.PublicKinds, ", ")
-	const nothing = ". Nothing is published"
-	refuse := func(stuck bool, rest, why string, args ...any) (string, string, string, error) {
-		return "", "", "", &lineRefused{why: fmt.Sprintf(why, args...), rest: rest, stuck: stuck}
+	nothing := lineRest{nothing: nothingPublished}
+	refuse := func(stuck bool, rest lineRest, why string, args ...any) (string, string, string, error) {
+		return "", "", "", &lineRefused{why: fmt.Sprintf(why, args...), lineRest: rest, stuck: stuck}
 	}
 	switch {
 	case len(trailers) == 0 && given.lineSet && given.kindSet:
 		return "", given.line, given.kind, nil
 	case len(trailers) == 0:
-		return refuse(false, fmt.Sprintf(", so its public line is given by --line and --kind, both: --line \"<the change, for the public>\" --kind <kind>, one of %s%s", kinds, nothing), "%s names no ticket, carrying no %s trailer", at, vcs.TicketTrailer)
+		way := fmt.Sprintf("its public line is given by --line and --kind, both: --line \"<the change, for the public>\" --kind <kind>, one of %s", kinds)
+		return refuse(false, lineRest{", so ", way, nothingPublished}, "%s names no ticket, carrying no %s trailer", at, vcs.TicketTrailer)
 	case len(trailers) > 1:
 		named := make([]string, len(trailers))
 		for i, v := range trailers {
@@ -638,7 +676,7 @@ func lineOf(svc *ticket.Service, ch *charter.Charter, merge string, trailers []s
 	if err != nil {
 		return refuse(true, nothing, "%s names ticket %s, which the records of project %s lack as a ticket that reads: %v", at, id, ch.Project, err)
 	}
-	mend := fmt.Sprintf(": `saasy ticket update %s --public-line \"<sentence>\" --public-kind <kind>`, its kind one of %s, then saasy publish again", id, kinds)
+	mend := fmt.Sprintf("`saasy ticket update %s --public-line \"<sentence>\" --public-kind <kind>`, its kind one of %s, then saasy publish again", id, kinds)
 	switch {
 	case t.Project != ch.Project:
 		return refuse(true, nothing, "%s names ticket %s, which is project %s's, and this publication is project %s's", at, id, t.Project, ch.Project)
@@ -647,9 +685,9 @@ func lineOf(svc *ticket.Service, ch *charter.Charter, merge string, trailers []s
 	case !ch.Publishes(t.To):
 		return refuse(true, nothing, "%s names ticket %s, for builder %s, whose repository is not the one the charter's [mirror] publishes, builder %s's: it is another repository's ticket", at, id, t.To, ch.Mirror.Builder)
 	case given.lineSet || given.kindSet:
-		return refuse(false, ". To change the line"+mend, "%s names ticket %s, and the public line is the ticket's: --line and --kind serve a merge that names no ticket", at, id)
+		return refuse(false, lineRest{join: ". ", way: "To change the line: " + mend}, "%s names ticket %s, and the public line is the ticket's: --line and --kind serve a merge that names no ticket", at, id)
 	case t.PublicLine.Text == "":
-		return refuse(false, mend, "%s names ticket %s, which has no public line, the commit's message", at, id)
+		return refuse(false, lineRest{join: ": ", way: mend}, "%s names ticket %s, which has no public line, the commit's message", at, id)
 	}
 	return id, t.PublicLine.Text, t.PublicLine.Kind, nil
 }
@@ -673,7 +711,7 @@ func next(history []string, pubs []*ticket.Publication, remote string) (string, 
 		}
 	}
 	if len(pubs) > 0 {
-		return "", nil, fmt.Errorf("the records hold %d publication(s) to %s, and none names a commit of the base branch's first-parent history: the branch was rewritten, or the records name another repository's merges. Nothing is published until the Chief has looked", len(pubs), remote)
+		return "", nil, cli.WithHint("", fmt.Errorf("the records hold %d publication(s) to %s, and none names a commit of the base branch's first-parent history: the branch was rewritten, or the records name another repository's merges", len(pubs), remote), ". ", chiefLooks)
 	}
 	return history[0], nil, nil
 }

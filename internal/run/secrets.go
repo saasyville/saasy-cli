@@ -21,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
@@ -637,12 +638,17 @@ func (s *Secrets) FromMachine(ctx context.Context, p config.Paths, cfg *config.C
 // and was closed when it was read (FromClosed).
 func (s Secrets) Sealed(name string) bool { return slices.Contains(s.closed, name) }
 
+const (
+	folderClosed = "the credentials folder holds it sealed, and is closed"
+	folderOpens  = "started on a terminal, saasy asks for the folder's passphrase and opens it"
+)
+
 // ClosedNote is what a refusal of the missing secret name adds when the
 // credentials folder holds it sealed and was closed: a run's, the start's,
 // and the daemon's pick's alike.
 func (s Secrets) ClosedNote(name string) string {
 	if s.Sealed(name) {
-		return " (the credentials folder holds it sealed, and is closed: started on a terminal, saasy asks for the folder's passphrase and opens it)"
+		return " (" + folderClosed + ": " + folderOpens + ")"
 	}
 	return ""
 }
@@ -820,9 +826,19 @@ func (s Secrets) CheckPublisher(name string, h config.Host, builders string, bh 
 	case h.Kind != config.HostGitHub:
 		return fmt.Errorf("host %s is a %s host by this machine's config, and a publishing App is a GitHub App: a %s host has none", name, h.Kind, h.Kind)
 	case h.PublisherAppClientID == "":
-		return fmt.Errorf("host %s names no publishing App in this machine's config: set publisher_app_client_id on its [hosts.%q] table to the client ID of a GitHub App of its own, registered with Contents write and Metadata read, and Workflows write where the code holds workflow files, and installed on the repositories it publishes to and on no Builder's", name, name)
+		return cli.WithHint("", fmt.Errorf("host %s names no publishing App in this machine's config", name), ": ",
+			fmt.Sprintf("set publisher_app_client_id on its [hosts.%q] table to the client ID of a GitHub App of its own, registered with Contents write and Metadata read, and Workflows write where the code holds workflow files, and installed on the repositories it publishes to and on no Builder's", name))
 	case s.GitHubPublisherKey == "":
-		return fmt.Errorf("%s is not set%s: the publishing App %s of host %s needs its private key, PEM. Set %s to it under your secrets manager, %s to the absolute path of the file that holds it, or keep it in the credentials folder as secrets/%s", EnvGitHubPublisherKey, s.ClosedNote(EnvGitHubPublisherKey), h.PublisherAppClientID, name, EnvGitHubPublisherKey, EnvGitHubPublisherKeyFile, EnvGitHubPublisherKey)
+		lacks := func(note string) string {
+			return fmt.Sprintf("%s is not set%s: the publishing App %s of host %s needs its private key, PEM", EnvGitHubPublisherKey, note, h.PublisherAppClientID, name)
+		}
+		ways := fmt.Sprintf("%s to it under your secrets manager, %s to the absolute path of the file that holds it, or keep it in the credentials folder as secrets/%s", EnvGitHubPublisherKey, EnvGitHubPublisherKeyFile, EnvGitHubPublisherKey)
+		refused := cli.WithHint("", errors.New(lacks(s.ClosedNote(EnvGitHubPublisherKey))), ". ", "Set "+ways)
+		if s.Sealed(EnvGitHubPublisherKey) {
+			// The way to open the folder stands inside the sentence.
+			refused.Message, refused.Hint = lacks(" ("+folderClosed+")"), folderOpens+". Or set "+ways
+		}
+		return refused
 	}
 	return s.Check(map[string]config.Host{builders: bh})
 }

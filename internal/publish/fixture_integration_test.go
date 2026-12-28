@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,6 +118,8 @@ type fixture struct {
 	// keyInFolder leaves the publishing App's key out of the environment.
 	folder      func(ctx context.Context, p config.Paths, cfg *config.Config, secrets *run.Secrets, sources []run.Source) error
 	keyInFolder bool
+	// printTo is standard output in place of the one run gives back.
+	printTo io.Writer
 }
 
 const charterText = "schema_version = 1\nticket_prefix = \"qa\"\nprivate_words = [\"zorblax\", \"a.person@example.com\"]\n\n[mirror]\nremote = \"" + publicRemote + "\"\nbuilder = \"api\"\n"
@@ -255,6 +258,9 @@ func (f *fixture) run(args ...string) (stdout, stderr string, status int) {
 	}
 	var o, e bytes.Buffer
 	out := &cli.Output{Stdout: &o, Stderr: &e}
+	if f.printTo != nil {
+		out.Stdout = f.printTo
+	}
 	root := &cobra.Command{Use: "saasy", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().BoolVar(&out.JSON, "json", false, "")
 	root.PersistentPreRunE = func(*cobra.Command, []string) error {

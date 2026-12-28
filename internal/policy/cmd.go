@@ -97,10 +97,11 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 	var sweep Confined
 	var grace time.Duration
 	start := &cobra.Command{
-		Use:    StartCommand + " --dir <folder> [--outside-pid <id> --closed <folder> --stop-grace <time>] -- <program> [args...]",
-		Short:  "Run a program in a folder, and stop what it left running inside the boundary when it has ended; started by the launcher inside the sandbox",
-		Hidden: true,
-		Args:   cobra.MinimumNArgs(1),
+		Use:         StartCommand + " --dir <folder> [--outside-pid <id> --closed <folder> --stop-grace <time>] -- <program> [args...]",
+		Annotations: map[string]string{cli.KeepsOwnErrors: "its end is the program's"},
+		Short:       "Run a program in a folder, and stop what it left running inside the boundary when it has ended; started by the launcher inside the sandbox",
+		Hidden:      true,
+		Args:        cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// With nothing to show a boundary by, there is nothing to sweep
 			// after: the process becomes the program, as a wrapper does.

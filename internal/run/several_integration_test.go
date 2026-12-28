@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/testutil"
@@ -211,6 +212,25 @@ func TestTheOneRealRunRulePassesOverTheRunsOwnTicketAlone(t *testing.T) {
 	var busy *RepositoryBusyError
 	if !errors.As(err, &busy) || !strings.Contains(err.Error(), "ticket "+claimed.ID+" of builder api is claimed, a real run on its own repository") || res.Status != "" || s.session.launched != 0 {
 		t.Errorf("a run beside its Builder's other ticket claimed: %+v, %v", res, err)
+	}
+}
+
+func TestARunRefusedForItsRepositorysOtherRunSaysToStartItAgain(t *testing.T) {
+	t.Parallel()
+	s := newScratch(t, nil)
+	s.onOneRepository()
+	going := s.webAt(ticket.StatusClaimed)
+	tk := s.ticket(goodBody)
+	_, err := s.driver.Run(t.Context(), tk.ID)
+	if err == nil {
+		t.Fatal("the run is not refused")
+	}
+	v := cli.ValuesOf(err)
+	if v.Code != "repository-busy" || !strings.Contains(v.Message, "ticket "+going.ID+" of builder web is claimed") || !strings.HasSuffix(v.Message, "Nothing was claimed") || !strings.Contains(v.Hint, "start ticket "+tk.ID+" again") {
+		t.Errorf("the refusal's values: %+v", v)
+	}
+	if whole := v.Message + "; " + v.Hint; whole != err.Error() {
+		t.Errorf("the message and the hint are %q, and the sentence %q", whole, err)
 	}
 }
 

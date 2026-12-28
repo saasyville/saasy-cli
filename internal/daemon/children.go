@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/runner"
 )
@@ -55,8 +56,9 @@ import (
 var childStopBound = 20*time.Second + 5*time.Minute + 5*time.Minute + time.Minute + 5*time.Minute + retryTimeout + 40*time.Second
 
 // maxChildLine bounds one line a child says; a longer one is dropped, and
-// what follows it is read (lines).
-const maxChildLine = 64 << 10
+// what follows it is read (lines). It is the bound a run's error is written
+// to, so that the daemon reads the longest whole.
+const maxChildLine = cli.MaxErrorLine
 
 // runIDLine is the one line a child prints on its standard output once its
 // ticket is claimed: "run " and the run's ID (run --unattended).
@@ -88,14 +90,17 @@ type child struct {
 	// one took up (reconcile): no pipes, no exec.Cmd, and no exit status of
 	// its own; its end is its run lock freeing, or its process gone (adopt).
 	adopted *adoption
+	redact  func(string) string
 
 	mu sync.Mutex
 	// runID is set once the child said its run ID; result once it printed
-	// its result; lastErr is the last line it said on standard error, which
-	// is its error when it ends refused.
+	// its result; lastErr is the last line it said on standard error, or the
+	// last of its error's message, which is its error when it ends refused;
+	// errCode is that error's code, "" where it has none or said none.
 	runID   string
 	result  *run.Result
 	lastErr string
+	errCode cli.ErrorCode
 	// stopped is when the backstop sent the child the stop signal, and
 	// killed is set once it killed it (backstop).
 	stopped time.Time
@@ -187,6 +192,9 @@ type Children struct {
 	// session's process group while the session runs (runner.GroupFile);
 	// set by Serve, nil before it.
 	runDir func(runID string) string
+	// redact takes the secrets the daemon holds out of a child's error once it
+	// is decoded; set by Serve, nil before it, when nothing is taken out.
+	redact func(string) string
 	// afterHours is the piece of after-hours work this daemon started
 	// (piece.go), nil where it has none: it is no run, and no count or wait of
 	// the runs knows of it.
@@ -461,7 +469,7 @@ func (cs *Children) launch(program string, c *child, args, env []string, secrets
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting %s: %w", program, err)
 	}
-	c.PID, c.ended = cmd.Process.Pid, make(chan struct{})
+	c.PID, c.ended, c.redact = cmd.Process.Pid, make(chan struct{}), cs.redact
 	cs.add(c)
 	var readers sync.WaitGroup
 	readers.Add(2)
@@ -561,23 +569,88 @@ func (c *child) readStdout(r io.Reader, log *slog.Logger) {
 
 // readStderr sends each line the child says to the log, tagged with the
 // ticket and the run, and keeps the last for the child's end. A line over
-// the bound is said to be there, and not kept.
+// the bound is said to be there, and not kept. A line that is an error in
+// cli's form is held back until the next line or the child's end: at the end
+// it is the child's error, and is logged by its parts (sayError); before
+// another line, which only something said after the error can be, as a panic
+// is, it is a line like any.
 func (c *child) readStderr(r io.Reader, log *slog.Logger) {
-	lines(r, func(line string, long bool) {
+	says := func(text string) {
+		c.mu.Lock()
+		c.lastErr = text
+		runID := c.runID
+		c.mu.Unlock()
+		log.Info("run says", "ticket", c.Ticket, "run", runID, "text", text)
+	}
+	held, line := (*cli.ErrorValues)(nil), ""
+	letGo := func() {
+		if held != nil {
+			says(c.redactedLine(line, *held))
+			held = nil
+		}
+	}
+	lines(r, func(text string, long bool) {
 		if long {
+			letGo()
 			log.Warn("the run said a line longer than the daemon reads on its standard error; it is dropped", "ticket", c.Ticket, "run", c.RunID(), "bound", maxChildLine)
 			return
 		}
-		line = strings.TrimSpace(line)
-		if line == "" {
+		text = strings.TrimSpace(text)
+		if text == "" {
 			return
 		}
-		c.mu.Lock()
-		c.lastErr = line
-		runID := c.runID
-		c.mu.Unlock()
-		log.Info("run says", "ticket", c.Ticket, "run", runID, "text", line)
+		letGo()
+		if v, is := cli.ParseErrorLine([]byte(text)); is {
+			held, line = &v, text
+			return
+		}
+		says(text)
 	})
+	if held != nil {
+		c.sayError(*held, says)
+	}
+}
+
+// sayError says the error a child ended with, its message line by line and
+// then its hint, and leaves the message's last line as the child's last word,
+// the reason of its end. The secrets are taken out of the whole first: a
+// secret may be broken over the message's lines, which the log reads apart.
+func (c *child) sayError(v cli.ErrorValues, says func(string)) {
+	message, hint := c.redacted(v.Message), c.redacted(v.Hint)
+	if whole := message + "\n" + hint; c.redacted(whole) != whole {
+		message, hint = c.redacted(whole), ""
+	}
+	reason := ""
+	for text := range strings.Lines(message) {
+		if text = strings.TrimSpace(text); text != "" {
+			says(text)
+			reason = text
+		}
+	}
+	if hint = strings.TrimSpace(hint); hint != "" {
+		says(hint)
+	}
+	c.mu.Lock()
+	c.lastErr, c.errCode = reason, v.Code
+	c.mu.Unlock()
+}
+
+// redactedLine is line, whose values are v, as it is; but where they hold a
+// secret, which the log cannot find in a line that escapes one of its
+// characters, the line of the values with it taken out.
+func (c *child) redactedLine(line string, v cli.ErrorValues) string {
+	clean := cli.ErrorValues{Code: v.Code, Message: c.redacted(v.Message), Hint: c.redacted(v.Hint)}
+	if clean == v {
+		return line
+	}
+	return strings.TrimSuffix(string(clean.Line()), "\n")
+}
+
+func (c *child) redacted(text string) string {
+	if c.redact == nil {
+		return text
+	}
+	return c.redact(text)
 }
 
 // exitCode is how the child ended, for the log: its status, or the signal

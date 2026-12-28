@@ -97,6 +97,8 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 	switch {
 	case entry.Conflict:
 		return res, &ticket.ErrConflict{ID: t.ID}
+	case t.Shadow == "":
+		return refuseAs(ShadowRefusedNotMarked, "", "")
 	case t.Shadow != name:
 		return refuseAs(ShadowRefusedMark, "", "")
 	}
@@ -123,11 +125,11 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 	case state.Settled:
 		return refuseAs(ShadowRefusedSettled, run, state.Why)
 	case state.Next != ShadowGateAgain:
-		return refuseAs(ShadowRefusedNoGateAgain, run, state.Why)
+		return res, &ShadowRefusedError{Ticket: t.ID, Code: ShadowRefusedNoGateAgain, GateAgain: true, Builder: name, Run: run, Why: state.Why, Way: state.Way, Cause: shadowCause(state)}
 	}
-	shadowed, why := shadowedBy(reals, state.Last)
+	shadowed, no, why := shadowedBy(reals, state.Last)
 	if shadowed == nil {
-		return refuseAs(ShadowRefusedUnclaimed, run, why)
+		return refuseAs(no, run, why)
 	}
 	builder := ch.Builders[name]
 	limits := ShadowLimits(ch, t, shadowed, shadows)

@@ -209,7 +209,7 @@ func Serve(ctx context.Context, o Options) error {
 	if children == nil {
 		children = NewChildren()
 	}
-	children.runDir = o.Paths.Run
+	children.runDir, children.redact = o.Paths.Run, o.Secrets.Redact
 	log.Info("serving", "project", o.Project, "machine", machine, "pid", os.Getpid(), "program", program.Path, "git", gitVersion, "saasy", o.Version, "max_runs", cap)
 	sayHosts(log, o.Hosts, apps)
 	sayReviewers(log, o.Hosts, reviewers)

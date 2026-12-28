@@ -13,7 +13,9 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/credentials"
 	"github.com/saasyville/saasy-cli/internal/runner"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
@@ -271,6 +273,52 @@ func TestACheckoutHeldPastTheWaitExitsSeventyFive(t *testing.T) {
 	var exit *cli.Exit
 	if !errors.As(refusal(err), &exit) || exit.Code != 75 {
 		t.Errorf("a checkout held past the wait: %v", refusal(err))
+	}
+}
+
+func busyValues(t *testing.T, err error) cli.ErrorValues {
+	t.Helper()
+	var exit *cli.Exit
+	if !errors.As(refusal(err), &exit) || exit.Code != 75 || exit.Text != "error: "+err.Error() || exit.Values == nil {
+		t.Fatalf("not the command's busy refusal: %#v", refusal(err))
+	}
+	return *exit.Values
+}
+
+// The account's hint stands inside its sentence, with the lock's own words
+// after it.
+func TestARunRefusedForWhatFreesByItselfSaysWhichByItsCode(t *testing.T) {
+	wait := checkoutWait
+	t.Cleanup(func() { checkoutWait = wait })
+	checkoutWait = 10 * time.Millisecond
+	p := config.Paths{Root: t.TempDir()}
+	release, err := acquireCheckoutLock(t.Context(), p, "proj", "api", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e00", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	_, held := acquireCheckoutLock(t.Context(), p, "proj", "api", boundRun, nil)
+	for _, err := range []error{held, notVerifiedAgain(held, &ticket.RunRecord{RunID: boundRun}, "ex-0000001", "", "", nil)} {
+		v := busyValues(t, err)
+		if v.Code != "repository-busy" || !strings.Contains(v.Hint, "Start the run again") || !strings.Contains(v.Hint, "clone") || !strings.Contains(v.Message, "being moved by another run") || v.Message+". "+v.Hint != err.Error() {
+			t.Errorf("a checkout held: %+v, of %q", v, err)
+		}
+	}
+
+	account := testutil.ClaudeAccountName
+	signIn, err := credentials.LockAccount(p, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signIn()
+	d := &Driver{Paths: p, Config: &config.Config{Accounts: config.Accounts{config.ServerAnthropic: {account: {Kind: config.AccountSubscription}}}}}
+	_, locked := d.shareAccount("api", config.Builder{Harness: config.VendorClaudeCode, Account: account})
+	if !errors.Is(locked, credentials.ErrAccountLocked) {
+		t.Fatalf("a run on an account being signed in: %v", locked)
+	}
+	v := busyValues(t, locked)
+	if v.Code != "account-login-changing" || !strings.Contains(v.Hint, "run starts again") || !strings.Contains(v.Message, "being signed in or removed") || strings.Replace(locked.Error(), ": "+v.Hint, "", 1) != v.Message {
+		t.Errorf("an account being signed in: %+v, of %q", v, locked)
 	}
 }
 

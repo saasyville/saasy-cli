@@ -87,18 +87,23 @@ func TestAWarningAndAnErrorTakeNoColourFromStandardOutput(t *testing.T) {
 	}
 }
 
-// An error that is no status of a command's own is said as "error: <text>"
-// and is status 1, --json set or not; a status of a command's own says its
-// text as the command wrote it, with no prefix and no colour, standard
-// output's palette on, and is its own code, and an empty text says nothing.
+// An error that is no status of a command's own is said as "error: <text>",
+// under --json as one line of JSON, and is status 1; a status of a command's
+// own that holds no values says its text as the command wrote it, with no
+// prefix and no colour, standard output's palette on, --json set or not, and
+// is its own code, and an empty text says nothing.
 func TestFailSaysAnErrorAndAStatusOfItsOwn(t *testing.T) {
+	broke := errors.New("it broke")
+	if values, _, status := said(t, Output{Color: Palette{On: true}}, broke); status != 1 || len(values) != 1 || values["message"] != "it broke" {
+		t.Errorf("--json, an error: status %d, %v", status, values)
+	}
+	var stdout, stderr bytes.Buffer
+	if status := Fail(&Output{Stdout: &stdout, Stderr: &stderr, Color: Palette{On: true}}, broke); status != 1 || stderr.String() != "error: it broke\n" || stdout.Len() != 0 {
+		t.Errorf("an error: status %d, %q, %q", status, stderr.String(), stdout.String())
+	}
 	for _, asJSON := range []bool{false, true} {
-		var stdout, stderr bytes.Buffer
-		out := &Output{JSON: asJSON, Stdout: &stdout, Stderr: &stderr, Color: Palette{On: true}}
-		if status := Fail(out, errors.New("it broke")); status != 1 || stderr.String() != "error: it broke\n" || stdout.Len() != 0 {
-			t.Errorf("--json %v, an error: status %d, %q, %q", asJSON, status, stderr.String(), stdout.String())
-		}
 		stderr.Reset()
+		out := &Output{JSON: asJSON, Stdout: &stdout, Stderr: &stderr, Color: Palette{On: true}}
 		if status := Fail(out, &Exit{Code: 3, Text: "its own words"}); status != 3 || stderr.String() != "its own words\n" || stdout.Len() != 0 {
 			t.Errorf("--json %v, a status of its own: status %d, %q, %q", asJSON, status, stderr.String(), stdout.String())
 		}

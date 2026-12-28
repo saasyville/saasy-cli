@@ -42,8 +42,9 @@ func notMade(format string, args ...any) error {
 func newCallCmd(out *cli.Output) *cobra.Command {
 	var list bool
 	cmd := &cobra.Command{
-		Use:   CallCommand + " <call>",
-		Short: "Make a call of the run's bridge from a Builder's session, or list them with --list",
+		Use:         CallCommand + " <call>",
+		Annotations: map[string]string{cli.KeepsOwnErrors: "its three ends, which a session reads"},
+		Short:       "Make a call of the run's bridge from a Builder's session, or list them with --list",
 		Long: `Make one call of the run's bridge, the way a Builder's session under Codex
 reaches its tickets: the call's arguments are one JSON object on standard
 input (no input is {}), and the answer is printed as JSON on standard output.

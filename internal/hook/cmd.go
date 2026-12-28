@@ -34,9 +34,10 @@ const CodexFlag = policy.GuardCodexFlag
 // a marker file.
 func RegisterCommands(root *cobra.Command, out *cli.Output) {
 	hook := &cobra.Command{
-		Use:    "hook",
-		Short:  "The hooks of a Builder's session; invoked by its harness, not by hand",
-		Hidden: true,
+		Use:         "hook",
+		Annotations: map[string]string{cli.KeepsOwnErrors: "a harness reads each hook's end"},
+		Short:       "The hooks of a Builder's session; invoked by its harness, not by hand",
+		Hidden:      true,
 	}
 	hook.AddCommand(
 		guardCmd(out),

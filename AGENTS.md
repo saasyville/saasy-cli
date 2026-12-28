@@ -12,7 +12,7 @@ saasy's code: the `saasy` command, the daemon, the MCP bridge, and the templates
 
 The gate runs the commands of `.saasy/gate.toml`, read from the base commit, and both test tiers whole. Before you hand off, run these:
 
-1. `make lint`, whole. It runs `go vet` for Linux and the host, checks `gofmt`, and runs `go tool exhaustive` with the integration tag. Switches over this module's types must name every value, even with a default case.
+1. `make lint`, whole. It runs `go vet` for Linux and the host, checks `gofmt`, and runs `go tool exhaustive` with the integration tag. Switches over this module's types must name every value, even with a default case. Where naming them would be harder to read, leave values out on purpose: write `//exhaustive:ignore` on the line above the switch, with the reason after it.
 2. `go vet -tags integration ./cmd/... ./internal/...`, whole. The vet runs in `make lint` leave out the integration tier's test files, and your change can break one in a package you did not touch.
 3. `make test`, the fast tier, whole. It takes about three minutes.
 4. `make test-integration PKGS="./internal/<a>/ ./internal/<b>/"`, the integration tier, over the packages your change touches. Leave the whole tier to the gate, because it takes ten minutes or more. Give `PKGS` after `make`, because a value set before it is ignored.
@@ -54,7 +54,8 @@ Hold every change to these, even where older code does not follow them yet.
 
 - Write a trap that no one spot can show in `.saasy/blueprints/knowledge/gotchas.md`. Give no folder an `AGENTS.md` of its own.
 - saasy can stop at any point. Write a file whole or not at all. Test what the next start finds if saasy stops halfway through the write.
-- Every command honours `--json` through `cli.Output.Emit`. The exception is a command whose output has a format of its own, such as a hook's answer or an export.
+- Every command honours `--json` through `cli.Output.Emit`. The exception is a command whose output has a format of its own, such as a hook's answer or an export. A new result under `--json` is a value of a named type and an object, never a map of loose values and never a bare list.
+- A command's error goes out through `cli.Fail`, which with `--json` writes its code, its message, and its hint (`cli.ErrorValues`). Give a new error a code: a constant beside the feature that gives it, and a row in `internal/cli/errorcodes.go`. Change or retire a released code only where a ticket says so.
 - Take every path under the config root from `config.Paths`. Never join `~/.saasy` by hand.
 - A gate failure names its check and its command.
 - Log with `slog`. Use `fmt.Print` for a command's output alone.

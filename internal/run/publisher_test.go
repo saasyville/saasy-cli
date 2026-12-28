@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
 	"github.com/saasyville/saasy-cli/internal/runner"
@@ -202,6 +203,21 @@ func TestThePublishingKeyIsReadAndCheckedAsTheBuildersAppsKeyIs(t *testing.T) {
 			t.Errorf("%s: the refusal holds the key: %v", name, err)
 		}
 	}
+	noApp := host
+	noApp.PublisherAppClientID = ""
+	for name, c := range map[string]struct {
+		host                config.Host
+		message, join, hint string
+	}{
+		"no key":                        {host, EnvGitHubPublisherKey + " is not set", ". ", "Set " + EnvGitHubPublisherKey + " to it"},
+		"a host with no publishing App": {noApp, "names no publishing App", ": ", "set publisher_app_client_id on its [hosts."},
+	} {
+		err := Secrets{GitHub: testGitHub}.CheckPublisher("github.com", c.host, "github.com", builders)
+		v := cli.ValuesUnder("", err)
+		if !strings.Contains(v.Message, c.message) || !strings.HasPrefix(v.Hint, c.hint) || v.Message+c.join+v.Hint != err.Error() {
+			t.Errorf("%s: %+v of %q, want what to set as the hint", name, v, err)
+		}
+	}
 	// Check judges it by its form as every secret held, the Builders' App's
 	// key beside it judged by its own names.
 	if err := (Secrets{GitHubAppKey: runner.Secret(key), GitHubPublisherKey: runner.Secret(testGitHub)}).Check(nil); err == nil || !strings.HasPrefix(err.Error(), named) {
@@ -214,6 +230,16 @@ func TestThePublishingKeyIsReadAndCheckedAsTheBuildersAppsKeyIs(t *testing.T) {
 	sealed := Secrets{GitHub: testGitHub, closed: []string{EnvGitHubPublisherKey}}
 	if err := sealed.CheckPublisher("github.com", host, "github.com", builders); err == nil || !strings.Contains(err.Error(), "is not set (the credentials folder holds it sealed, and is closed") {
 		t.Errorf("a key sealed in a closed folder: %v", err)
+	} else {
+		const opens = "started on a terminal, saasy asks for the folder's passphrase and opens it"
+		v := cli.ValuesUnder("", err)
+		ways, ok := strings.CutPrefix(v.Hint, opens+". Or set ")
+		if !ok || !strings.HasPrefix(ways, EnvGitHubPublisherKey+" to it") || strings.Contains(v.Message, "terminal") {
+			t.Errorf("a key sealed in a closed folder: %+v, want the way to open the folder in the hint alone", v)
+		}
+		if whole := strings.Replace(v.Message, "is closed)", "is closed: "+opens+")", 1) + ". Set " + ways; whole != err.Error() {
+			t.Errorf("a key sealed in a closed folder: the message and the hint are %q, and the sentence %q", whole, err)
+		}
 	}
 	// Held, it is taken out of a line logged, and searched for as every key.
 	line := Secrets{GitHubPublisherKey: runner.Secret(key)}.Redact("said " + bodyLines(key)[2] + " and " + key)

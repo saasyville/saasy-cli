@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -168,36 +169,82 @@ func TestALinkAtTheDaemonLogsPathIsRefused(t *testing.T) {
 }
 
 // A line a child writes on its standard error is a line of the daemon's log
-// saying the run says it, with the ticket and the run as its attributes.
+// saying the run says it, with the ticket and the run as its attributes. An
+// error written as JSON is one only as the last line.
 func TestAChildsLineOnItsStandardErrorIsALineOfTheLog(t *testing.T) {
-	p, svc := recordsWithoutGit(t)
-	s, _, logged := daemonOver(t, p, svc)
-	record := t.TempDir()
-	script := `#!/bin/sh
+	const escaped, broken = `a-key"with\both-0123456789`, "first-half-0123\nsecond-half-4567"
+	const said = `{"error":{"code":"a-cause","message":"the gate failed"}}`
+	for name, row := range map[string]struct {
+		stderr string
+		texts  []string
+		reason string
+		code   cli.ErrorCode
+	}{
+		"a line":                                 {"error: the gate failed\n", []string{"error: the gate failed"}, "error: the gate failed", ""},
+		"an error":                               {said + "\n", []string{"the gate failed"}, "the gate failed", "a-cause"},
+		"an error after a line":                  {"it starts\n" + said + "\n", []string{"it starts", "the gate failed"}, "the gate failed", "a-cause"},
+		"an error with no code":                  {`{"error":{"message":"the gate failed"}}` + "\n", []string{"the gate failed"}, "the gate failed", ""},
+		"an error of several lines":              {`{"error":{"code":"a-cause","message":"the gate failed\n\n  at its tests\n"}}` + "\n", []string{"the gate failed", "at its tests"}, "at its tests", "a-cause"},
+		"an error with a hint":                   {`{"error":{"code":"a-cause","message":"the gate\nfailed","hint":"mend the tests"}}` + "\n", []string{"the gate", "failed", "mend the tests"}, "failed", "a-cause"},
+		"a panic":                                {"panic: it broke\n\ngoroutine 1 [running]:\n\t/main.go:7\n", []string{"panic: it broke", "goroutine 1 [running]:", "/main.go:7"}, "/main.go:7", ""},
+		"an error that a panic follows":          {said + "\npanic: it broke\n", []string{said, "panic: it broke"}, "panic: it broke", ""},
+		"JSON that is no error":                  {`{"level":"info"}` + "\n", []string{`{"level":"info"}`}, `{"level":"info"}`, ""},
+		"a secret that JSON escapes":             {`{"error":{"message":"it said a-key\"with\\both-0123456789","hint":"take a-key\"with\\both-0123456789 out"}}` + "\n", []string{"it said [removed]", "take [removed] out"}, "it said [removed]", ""},
+		"a secret over two lines of the message": {`{"error":{"message":"it said first-half-0123\nsecond-half-4567"}}` + "\n", []string{"it said [removed]"}, "it said [removed]", ""},
+		"a secret over the message and the hint": {`{"error":{"message":"it said first-half-0123","hint":"second-half-4567"}}` + "\n", []string{"it said [removed]"}, "it said [removed]", ""},
+		"a secret in an error a line follows":    {`{"error":{"message":"it said a-key\"with\\both-0123456789"}}` + "\nmore\n", []string{`{"error":{"message":"it said [removed]"}}`, "more"}, "more", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, svc := recordsWithoutGit(t)
+			s, _, logged := daemonOver(t, p, svc)
+			s.children.redact = strings.NewReplacer(escaped, "[removed]", broken, "[removed]").Replace
+			record := t.TempDir()
+			if err := os.WriteFile(filepath.Join(record, "stderr"), []byte(row.stderr), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			script := `#!/bin/sh
 echo "run ` + backstopRun + `"
 while [ ! -f '` + record + `/go' ]; do sleep 0.05; done
-echo "error: the gate failed" >&2
+cat '` + record + `/stderr' >&2
 `
-	program := filepath.Join(t.TempDir(), "saasy")
-	if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	c := &child{Ticket: "ex-0000001", Builder: "b"}
-	if err := s.children.launch(program, c, nil, nil, nil, t.TempDir(), s.log, func(*child) {}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(-c.PID, syscall.SIGKILL) })
-	await(t, logged, "the child's run ID", func() bool { return c.RunID() == backstopRun })
-	if err := os.WriteFile(filepath.Join(record, "go"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-c.ended:
-	case <-time.After(20 * time.Second):
-		t.Fatalf("the child did not end\n%s", logged.String())
-	}
-	if want := `level=INFO msg="run says" ticket=ex-0000001 run=` + backstopRun + ` text="error: the gate failed"`; !strings.Contains(logged.String(), want) {
-		t.Errorf("want %s in the log:\n%s", want, logged.String())
+			program := filepath.Join(t.TempDir(), "saasy")
+			if err := os.WriteFile(program, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c := &child{Ticket: "ex-0000001", Builder: "b"}
+			if err := s.children.launch(program, c, nil, nil, nil, t.TempDir(), s.log, func(*child) {}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(-c.PID, syscall.SIGKILL) })
+			await(t, logged, "the child's run ID", func() bool { return c.RunID() == backstopRun })
+			if err := os.WriteFile(filepath.Join(record, "go"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-c.ended:
+			case <-time.After(20 * time.Second):
+				t.Fatalf("the child did not end\n%s", logged.String())
+			}
+			var want strings.Builder
+			for _, text := range row.texts {
+				if strings.ContainsAny(text, " \"=") {
+					text = strconv.Quote(text)
+				}
+				want.WriteString(`level=INFO msg="run says" ticket=ex-0000001 run=` + backstopRun + ` text=` + text + "\n")
+			}
+			var got strings.Builder
+			for line := range strings.Lines(logged.String()) {
+				if _, says, is := strings.Cut(line, " "); is && strings.Contains(says, `msg="run says"`) {
+					got.WriteString(says)
+				}
+			}
+			if got.String() != want.String() {
+				t.Errorf("the log says\n%s\nwant\n%s", got.String(), want.String())
+			}
+			if c.lastErr != row.reason || c.errCode != row.code {
+				t.Errorf("the child's end: %q, code %q, want %q, %q", c.lastErr, c.errCode, row.reason, row.code)
+			}
+		})
 	}
 }
 

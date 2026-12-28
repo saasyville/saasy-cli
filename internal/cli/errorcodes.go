@@ -1,0 +1,46 @@
+package cli
+
+type codeRow struct {
+	Code ErrorCode
+	// Unused marks a code that no error gives any more. Its row stays, so that
+	// the code never comes back for another cause.
+	Unused bool
+}
+
+// errorCodes is every code an error of saasy's has or had. A script may act on
+// a code once a release holds it, so a row is never taken out or given to
+// another cause. A new code is a constant beside the feature that gives it,
+// and a row here.
+var errorCodes = []codeRow{
+	{Code: "account-login-changing"},
+	{Code: "answer-missing"},
+	{Code: "answer-not-text"},
+	{Code: "answer-too-long"},
+	{Code: "answer-with-gate-again"},
+	{Code: "continuation-author-refused"},
+	{Code: "continuation-way-unknown"},
+	{Code: "publication-not-made"},
+	{Code: "publication-not-recorded"},
+	{Code: "report-not-printed"},
+	{Code: "repository-busy"},
+	{Code: "run-not-of-marked-shadow"},
+	{Code: "scan-not-made"},
+	{Code: "shadow-already-continued"},
+	{Code: "shadow-already-done"},
+	{Code: "shadow-already-running"},
+	{Code: "shadow-gate-again-on-another-machine"},
+	{Code: "shadow-marked-for-another-builder"},
+	{Code: "shadow-never-ran"},
+	{Code: "shadow-not-marked"},
+	{Code: "shadow-not-waiting"},
+	{Code: "shadow-owed-gate-again"},
+	{Code: "shadow-owed-no-gate-again"},
+	{Code: "shadow-pull-request-settled"},
+	{Code: "shadow-real-run-record-missing"},
+	{Code: "shadow-run-not-newest"},
+	{Code: "shadow-takes-no-gate-again"},
+	{Code: "shadow-waits-to-be-continued"},
+	{Code: "shadow-without-real-run"},
+	{Code: "ticket-not-a-task"},
+	{Code: "working-folder-unreadable"},
+}

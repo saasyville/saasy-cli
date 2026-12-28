@@ -46,7 +46,11 @@ func main() {
 	defer stop()
 
 	out := &cli.Output{Stdout: os.Stdout, Stderr: os.Stderr, Color: cli.Palette{On: cli.DetectColor(os.Stdout)}}
-	if err := commands(out).ExecuteContext(ctx); err != nil {
+	root := commands(out)
+	// The arguments decide until a command starts, and its flag from then on.
+	out.JSON = cli.JSONAmong(os.Args[1:])
+	if ran, err := root.ExecuteContextC(ctx); err != nil {
+		out.JSON = out.JSON && !cli.SaysOwnErrors(ran)
 		os.Exit(cli.Fail(out, err))
 	}
 }
@@ -63,7 +67,10 @@ func newRoot(out *cli.Output) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.PersistentFlags().BoolVar(&out.JSON, "json", false, "print structured JSON instead of human-readable output")
+	// Never into out.JSON, which says a refused flag's error: the parse stops
+	// at that flag, with the ones after it unread.
+	asJSON := false
+	root.PersistentFlags().BoolVar(&asJSON, "json", false, "print structured JSON instead of human-readable output")
 	root.PersistentFlags().StringVar(&config.RootOverride, "root", "", "config root (default $SAASY_HOME, then ~/.saasy)")
 
 	// Diagnostics from any package go to stderr in the same shape and colors
@@ -73,6 +80,7 @@ func newRoot(out *cli.Output) *cobra.Command {
 	level := new(slog.LevelVar)
 	slog.SetDefault(slog.New(cli.NewLogHandler(out.Stderr, level)))
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		out.JSON = asJSON
 		// The publishing App's key out of saasy's own environment first,
 		// unread, at the start of every command that runs but one that
 		// publishes, which reads it itself (cli.PublishingKey): before the

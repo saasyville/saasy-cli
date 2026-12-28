@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
 // studioHome is the file that holds the studio's layout, by its path from the
@@ -80,7 +82,7 @@ var allowedSpellings = []allowedSpelling{
 // an os.Root method's name is read too. Not seen: a name built from parts,
 // passed alone to another function, used as a key or a label, or compared.
 func TestNoStudioFolderIsSpelledOutsideItsHome(t *testing.T) {
-	root := moduleRoot(t)
+	root := testutil.ModuleRoot(t)
 	names, err := studioFolders(filepath.Join(root, filepath.FromSlash(studioHome)))
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +201,7 @@ func TestTheStudioNamesAreTheHomesFolders(t *testing.T) {
 // guard reads its name among the home's folders and finds it spelled
 // anywhere else.
 func TestTheSubagentsFolderIsHeldByTheStudioNamesGuard(t *testing.T) {
-	names, err := studioFolders(filepath.Join(moduleRoot(t), filepath.FromSlash(studioHome)))
+	names, err := studioFolders(filepath.Join(testutil.ModuleRoot(t), filepath.FromSlash(studioHome)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +304,7 @@ func studioFolders(home string) ([]string, error) {
 }
 
 func scanStudioNames(root string, names []string) (found []spelled, read int, err error) {
-	err = scanSources(root, func(fset *token.FileSet, rel string, f *ast.File) {
+	err = testutil.ScanSources(root, func(fset *token.FileSet, rel string, f *ast.File) {
 		if rel != studioHome {
 			read++
 			found = append(found, studioNames(fset, rel, f, names)...)

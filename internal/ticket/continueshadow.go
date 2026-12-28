@@ -1,6 +1,7 @@
 package ticket
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,17 +15,50 @@ import (
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
+const (
+	// CodeWayUnknown is of a way asked that is neither a ready nor a gate-again.
+	CodeWayUnknown          cli.ErrorCode = "continuation-way-unknown"
+	CodeAnswerWithGateAgain cli.ErrorCode = "answer-with-gate-again"
+	// CodeAnswerNotText is of an answer that is no UTF-8, or that holds a
+	// control character but a line break or a tab.
+	CodeAnswerNotText cli.ErrorCode = "answer-not-text"
+	CodeAnswerTooLong cli.ErrorCode = "answer-too-long"
+	// CodeAnswerMissing is of a run that ended on a question, continued as a
+	// ready.
+	CodeAnswerMissing cli.ErrorCode = "answer-missing"
+	// CodeAuthorRefused is of a continuation written as saasy or a Builder.
+	CodeAuthorRefused cli.ErrorCode = "continuation-author-refused"
+	CodeNotATask      cli.ErrorCode = "ticket-not-a-task"
+	// CodeShadowNotMarked is of a mark that is empty: one never given and one
+	// taken off are not told apart, so it says nothing of a veto.
+	CodeShadowNotMarked cli.ErrorCode = "shadow-not-marked"
+	// CodeShadowPullSettled is of a shadow whose ticket's real pull request
+	// has merged or is closed.
+	CodeShadowPullSettled cli.ErrorCode = "shadow-pull-request-settled"
+	CodeShadowNeverRan    cli.ErrorCode = "shadow-never-ran"
+	// CodeRunNotMarkedShadow is of a run that is no shadow of the ticket by the
+	// Builder its mark names.
+	CodeRunNotMarkedShadow cli.ErrorCode = "run-not-of-marked-shadow"
+	CodeShadowContinued    cli.ErrorCode = "shadow-already-continued"
+	CodeShadowRunNotNewest cli.ErrorCode = "shadow-run-not-newest"
+	// CodeShadowNotWaiting is of a shadow that is owed its next run with no
+	// continuation, and is neither going nor done.
+	CodeShadowNotWaiting cli.ErrorCode = "shadow-not-waiting"
+)
+
 // ShadowWait is the retry table's word on a ticket's shadow, for its
 // continuation as one way: whether its newest record waits to be continued
-// so, why not where it does not, and that record; and Again, where that
-// record was continued already in a way that cannot run on this machine (a
-// gate-again of a commit in another machine's clone), so that it may be
-// continued again.
+// so, why not where it does not, with the Code of that cause, and that record;
+// and Again, where that record was continued already in a way that cannot run
+// on this machine (a gate-again of a commit in another machine's clone), so
+// that it may be continued again. Way is what to do about Why, where Why ends
+// in it after a colon, or "".
 type ShadowWait struct {
-	Waits bool
-	Why   string
-	Last  *RunRecord
-	Again bool
+	Waits    bool
+	Code     cli.ErrorCode
+	Why, Way string
+	Last     *RunRecord
+	Again    bool
 }
 
 // shadowWaiting is the retry table's word on ticket t's shadow among runs,
@@ -44,7 +78,7 @@ func SetShadowWaiting(fn func(t *Ticket, runs []*RunRecord, machine string, as C
 type ContinueRefusal string
 
 // The refusals of a shadow's continuation, the command's and the take's alike
-// (continuable), each said by its own words (ContinueRefusedError.Error).
+// (continuable), each said by its own words (ContinueRefusedError.said).
 const (
 	RefusedNoTask        ContinueRefusal = "no-task"
 	RefusedVetoed        ContinueRefusal = "vetoed"
@@ -67,48 +101,58 @@ const (
 // the ticket, its type, and the Builder its mark names; the run refused, and
 // the newest record where it is not that one; the way asked and the way the
 // run was continued already; the author; the answer's length; the statement
-// a question was asked on; and why the retry table says it does not wait.
+// a question was asked on; and why the retry table says it does not wait, with
+// the way on that ends it and Cause, the code of that why (ShadowWait).
 type ContinueRefusedError struct {
 	Code                       ContinueRefusal
 	Ticket, Type, Builder, Run string
 	Newest, As, By, Statement  string
 	Length                     int
-	Why                        string
+	Why, Way                   string
+	Cause                      cli.ErrorCode
 }
 
-// Error is the refusal's words, built here alone, one case for each code.
-func (e *ContinueRefusedError) Error() string {
+func (e *ContinueRefusedError) Error() string { return e.said().Error() }
+
+func (e *ContinueRefusedError) Values() cli.ErrorValues { return e.said().Values() }
+
+// said is the refusal's words and its error code, built here alone, one case
+// for each Code.
+func (e *ContinueRefusedError) said() *cli.CodedError {
+	says := func(code cli.ErrorCode, format string, args ...any) *cli.CodedError {
+		return &cli.CodedError{Code: code, Err: fmt.Errorf(format, args...)}
+	}
 	switch e.Code {
 	case RefusedWay:
-		return fmt.Sprintf("a shadow is continued as %s or as %s, not as %q", ContinueReady, ContinueGateAgain, printableName(e.As))
+		return says(CodeWayUnknown, "a shadow is continued as %s or as %s, not as %q", ContinueReady, ContinueGateAgain, printableName(e.As))
 	case RefusedAnswerBeside:
-		return fmt.Sprintf("a gate-again judges the shadow's verified commit with no session, so no answer reaches it: continue it as a %s to hand it an answer", ContinueReady)
+		return cli.WithHint(CodeAnswerWithGateAgain, errors.New("a gate-again judges the shadow's verified commit with no session, so no answer reaches it"), ": ", fmt.Sprintf("continue it as a %s to hand it an answer", ContinueReady))
 	case RefusedAnswerText:
-		return "the answer is not UTF-8 text, or holds a control character but a line break or a tab"
+		return says(CodeAnswerNotText, "the answer is not UTF-8 text, or holds a control character but a line break or a tab")
 	case RefusedAnswerLong:
-		return fmt.Sprintf("the answer is %d characters, past the %d a shadow's next run is given of it", e.Length, MaxAnswer)
+		return says(CodeAnswerTooLong, "the answer is %d characters, past the %d a shadow's next run is given of it", e.Length, MaxAnswer)
 	case RefusedAuthor:
-		return fmt.Sprintf("a continuation is written by the Architect or a person, and %q is saasy's or a Builder's name", printableName(e.By))
+		return says(CodeAuthorRefused, "a continuation is written by the Architect or a person, and %q is saasy's or a Builder's name", printableName(e.By))
 	case RefusedNoTask:
-		return fmt.Sprintf("ticket %s is a %s, and only a task's shadow runs", e.Ticket, e.Type)
+		return says(CodeNotATask, "ticket %s is a %s, and only a task's shadow runs", e.Ticket, e.Type)
 	case RefusedVetoed:
-		return fmt.Sprintf("ticket %s is marked for no shadow: the Chief's veto (--no-shadow) ends its shadow's continuations, and a shadow is continued only while its mark stands", e.Ticket)
+		return says(CodeShadowNotMarked, "ticket %s is marked for no shadow: the Chief's veto (--no-shadow) ends its shadow's continuations, and a shadow is continued only while its mark stands", e.Ticket)
 	case RefusedSettled:
-		return fmt.Sprintf("ticket %s's real pull request has merged or is closed, which ends its shadow's continuations", e.Ticket)
+		return says(CodeShadowPullSettled, "ticket %s's real pull request has merged or is closed, which ends its shadow's continuations", e.Ticket)
 	case RefusedNoRun:
-		return fmt.Sprintf("ticket %s's shadow by %s has not run, so there is no end of it to continue", e.Ticket, e.Builder)
+		return says(CodeShadowNeverRan, "ticket %s's shadow by %s has not run, so there is no end of it to continue", e.Ticket, e.Builder)
 	case RefusedNotMarked:
-		return fmt.Sprintf("run %s is no shadow of ticket %s by %s, the Builder its mark names", e.Run, e.Ticket, e.Builder)
+		return says(CodeRunNotMarkedShadow, "run %s is no shadow of ticket %s by %s, the Builder its mark names", e.Run, e.Ticket, e.Builder)
 	case RefusedContinued:
-		return fmt.Sprintf("ticket %s's shadow run %s was continued already, as a %s", e.Ticket, e.Run, e.As)
+		return says(CodeShadowContinued, "ticket %s's shadow run %s was continued already, as a %s", e.Ticket, e.Run, e.As)
 	case RefusedNotNewest:
-		return fmt.Sprintf("run %s is not the newest record of ticket %s's shadow by %s, which is %s", e.Run, e.Ticket, e.Builder, e.Newest)
+		return says(CodeShadowRunNotNewest, "run %s is not the newest record of ticket %s's shadow by %s, which is %s", e.Run, e.Ticket, e.Builder, e.Newest)
 	case RefusedNotWaits:
-		return fmt.Sprintf("ticket %s's shadow by %s is not continued: %s", e.Ticket, e.Builder, e.Why)
+		return cli.HintAtEnd(cmp.Or(e.Cause, CodeShadowNotWaiting), fmt.Sprintf("ticket %s's shadow by %s is not continued: %s", e.Ticket, e.Builder, e.Why), ": ", e.Way)
 	case RefusedAnswerMissing:
-		return fmt.Sprintf("ticket %s's shadow run %s ended on a question on %s, and a ready continues it with an answer: give one with --answer", e.Ticket, e.Run, printableName(e.Statement))
+		return cli.WithHint(CodeAnswerMissing, fmt.Errorf("ticket %s's shadow run %s ended on a question on %s, and a ready continues it with an answer", e.Ticket, e.Run, printableName(e.Statement)), ": ", "give one with --answer")
 	}
-	return fmt.Sprintf("ticket %s's shadow is not continued (%s)", e.Ticket, e.Code)
+	return says("", "ticket %s's shadow is not continued (%s)", e.Ticket, e.Code)
 }
 
 // Visible reports whether s holds a character a reader sees: an answer of
@@ -182,7 +226,7 @@ func (s *Service) continuable(t *Ticket, runs []*RunRecord, rec *RunRecord, c Sh
 		}
 		return refuse(RefusedNotNewest)
 	case !wait.Waits:
-		e.Why = wait.Why
+		e.Why, e.Way, e.Cause = wait.Why, wait.Way, wait.Code
 		return refuse(RefusedNotWaits)
 	case c.As == ContinueReady && rec.Question != nil && !Visible(answer):
 		e.Statement = rec.Question.Statement

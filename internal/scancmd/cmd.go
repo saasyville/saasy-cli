@@ -7,6 +7,7 @@ package scancmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,10 +35,17 @@ const (
 // problem, which exits 1 as any other error does.
 const exitNotMade = 2
 
-// notMade is err as a scan that could not be made: exitNotMade, and err said
-// on standard error alone.
+const (
+	// CodeScanNotMade is of a scan that could not be made for a cause with no
+	// code of its own.
+	CodeScanNotMade      cli.ErrorCode = "scan-not-made"
+	CodeFolderUnreadable cli.ErrorCode = "working-folder-unreadable"
+)
+
+const usage = "give --base <ref>, the lines since it, or --all, every line of HEAD's tree"
+
 func notMade(err error) error {
-	return &cli.Exit{Code: exitNotMade, Text: "error: " + err.Error()}
+	return cli.ExitWith(exitNotMade, CodeScanNotMade, err)
 }
 
 // Report is what `saasy scan` found.
@@ -116,25 +124,34 @@ on a scan that found nothing, 1 on any hit or problem, a list that does not
 parse among them, and 2 on a scan that could not be made: a usage error, a
 read that failed, the allow-list's among them, and the studio's list's, its
 folder missing or a part of it unreadable, or a charter that cannot be
-opened. A scan that could not be made prints its error on standard error and
-nothing on standard output, with --json too.`,
+opened; or on a report that could not be printed. It then prints its error on
+standard error, with --json as one line of JSON, and no report on standard
+output.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
-				return notMade(fmt.Errorf("saasy scan takes no argument, and was given %q: give --base <ref>, the lines since it, or --all, every line of HEAD's tree", args))
+				return notMade(cli.WithHint("", fmt.Errorf("saasy scan takes no argument, and was given %q", args), ": ", usage))
 			}
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if (base == "") != all {
-				return notMade(fmt.Errorf("give --base <ref>, the lines since it, or --all, every line of HEAD's tree, and not both"))
+				one := usage + ", and not both"
+				given := "saasy scan was given neither --base nor --all"
+				switch {
+				case all:
+					given = "saasy scan was given both --base and --all"
+				case cmd.Flags().Changed("base"):
+					given = "saasy scan was given an empty --base, which names no ref"
+				}
+				return notMade(&cli.CodedError{Err: errors.New(one), Message: given, Hint: one})
 			}
 			ch, list, err := open(cmd.Context(), out, projectName)
 			if err != nil {
 				return notMade(err)
 			}
-			dir, err := os.Getwd()
+			dir, err := startedIn()
 			if err != nil {
-				return notMade(err)
+				return notMade(cli.WithHint(CodeFolderUnreadable, fmt.Errorf("saasy scan could not read the folder it was started in (%w)", err), ": ", "run it from inside a repository"))
 			}
 			forms := scan.Forms{Prefix: ch.TicketPrefix, Words: ch.PrivateWords, OldIDForms: ch.OldIDForms, List: list}
 			rep, err := Scan(cmd.Context(), vcs.Repo{Dir: dir}, forms, base)
@@ -142,7 +159,7 @@ nothing on standard output, with --json too.`,
 				return notMade(err)
 			}
 			if err := out.Emit(rep, func(w io.Writer) { say(w, out.Color, rep) }); err != nil {
-				return notMade(err)
+				return notMade(&cli.CodedError{Code: cli.CodeReportNotPrinted, Err: err, Hint: "run the same scan again: it shows what was found, and changes nothing"})
 			}
 			if len(rep.Hits) > 0 || len(rep.Problems) > 0 {
 				return fmt.Errorf("the scan found %d hit(s) and %d problem(s) of the allow-list", len(rep.Hits), len(rep.Problems))
@@ -155,6 +172,16 @@ nothing on standard output, with --json too.`,
 	cmd.Flags().StringVar(&base, "base", "", "scan the lines HEAD adds since where its history meets this ref")
 	cmd.Flags().BoolVar(&all, "all", false, "scan every line of HEAD's tree")
 	root.AddCommand(cmd)
+}
+
+// macOS still names a folder that was removed since, so whether it is there is
+// asked too.
+func startedIn() (string, error) {
+	dir, err := os.Getwd()
+	if err == nil {
+		_, err = os.Stat(dir)
+	}
+	return dir, err
 }
 
 // open opens the project's charter at the commit its clone is on, as every

@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/bridge"
 	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
@@ -23,6 +25,30 @@ import (
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
+)
+
+const (
+	CodeShadowMarkedForAnother cli.ErrorCode = "shadow-marked-for-another-builder"
+	// CodeShadowNoRealRun is of a ticket that no real run has claimed yet.
+	CodeShadowNoRealRun cli.ErrorCode = "shadow-without-real-run"
+	// CodeShadowRealRunMissing is of a shadow that ran, and whose ticket's
+	// records do not hold the real run it follows.
+	CodeShadowRealRunMissing cli.ErrorCode = "shadow-real-run-record-missing"
+	CodeShadowRunning        cli.ErrorCode = "shadow-already-running"
+	// CodeShadowDone is of a shadow that passed its gate.
+	CodeShadowDone  cli.ErrorCode = "shadow-already-done"
+	CodeShadowWaits cli.ErrorCode = "shadow-waits-to-be-continued"
+	// CodeShadowGateAgainOwed is of a session asked for in its place.
+	CodeShadowGateAgainOwed cli.ErrorCode = "shadow-owed-gate-again"
+	// CodeShadowNoGateAgain is of a gate-again asked for where a run with a
+	// session is owed.
+	CodeShadowNoGateAgain cli.ErrorCode = "shadow-owed-no-gate-again"
+	// CodeShadowElsewhere is of a gate-again that is owed, or would have to
+	// run, on the machine whose clone holds the commit.
+	CodeShadowElsewhere cli.ErrorCode = "shadow-gate-again-on-another-machine"
+	// CodeShadowTakesNoGateAgain is of a shadow that waits, and none of whose
+	// runs a gate-again can take up.
+	CodeShadowTakesNoGateAgain cli.ErrorCode = "shadow-takes-no-gate-again"
 )
 
 // Shadow runs ticket ref's shadow as Builder name, the Builder its shadow
@@ -107,6 +133,8 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 	switch {
 	case entry.Conflict:
 		return res, &ticket.ErrConflict{ID: t.ID}
+	case t.Shadow == "":
+		return refuseAs(ShadowRefusedNotMarked, "", "")
 	case t.Shadow != name:
 		return refuseAs(ShadowRefusedMark, "", "")
 	}
@@ -126,12 +154,12 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 	runs := append(slices.Clone(reals), svc.Store.ShadowsOf(t.ID)...)
 	shadows := ticket.MarkedShadows(t, runs)
 	state := ShadowOf(t, runs, svc.Machine)
-	shadowed, why := shadowedBy(reals, state.Last)
+	shadowed, no, why := shadowedBy(reals, state.Last)
 	if shadowed == nil {
-		return refuseAs(ShadowRefusedUnclaimed, "", why)
+		return refuseAs(no, "", why)
 	}
 	if code, run, why := notOwedNow(state); code != "" {
-		return refuseAs(code, run, why)
+		return res, &ShadowRefusedError{Ticket: t.ID, Code: code, Builder: name, Run: run, Why: why, Way: state.Way, Cause: shadowCause(state)}
 	}
 	builder := ch.Builders[name]
 	limits := ShadowLimits(ch, t, shadowed, shadows)
@@ -668,33 +696,36 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 // continued, whatever later real runs the ticket has, and the ticket's first
 // real run (ticket.ShadowedRun) for its first run; nil, and why, where none
 // is found.
-func shadowedBy(reals []*ticket.RunRecord, last *ticket.RunRecord) (*ticket.RunRecord, string) {
+func shadowedBy(reals []*ticket.RunRecord, last *ticket.RunRecord) (*ticket.RunRecord, ShadowRefusal, string) {
 	if last == nil {
 		if first := ticket.ShadowedRun(reals); first != nil {
-			return first, ""
+			return first, "", ""
 		}
-		return nil, "no real run of it has claimed it yet, and a shadow starts from the base the real run's claim records"
+		return nil, ShadowRefusedUnclaimed, "no real run of it has claimed it yet, and a shadow starts from the base the real run's claim records"
 	}
 	for _, r := range reals {
 		if r.RunID == last.ShadowOf {
-			return r, ""
+			return r, "", ""
 		}
 	}
-	return nil, fmt.Sprintf("its shadow run %s shadows real run %s, whose record the ticket's records do not hold", last.RunID, printable(last.ShadowOf))
+	return nil, ShadowRefusedNoRecord, fmt.Sprintf("its shadow run %s shadows real run %s, whose record the ticket's records do not hold", last.RunID, printable(last.ShadowOf))
 }
 
 // ShadowRefusal is why no run of a ticket's shadow started
 // (ShadowRefusedError.Code).
 type ShadowRefusal string
 
-// The refusals of a run of a ticket's shadow by its records and its mark:
-// another Builder marked, no real run claimed, one going, one done, one that
-// waits to be continued, its real pull request settled, a gate-again owed
-// where a session run was asked for, none owed where a gate-again was asked
-// for, a gate-again owed on another machine, and any other refusal.
+// The refusals of a run of a ticket's shadow by its records and its mark: no
+// Builder marked, another one marked, no real run claimed, the record of the
+// real run it follows missing, one going, one done, one that waits to be
+// continued, its real pull request settled, a gate-again owed where a session
+// run was asked for, none owed where a gate-again was asked for, a gate-again
+// owed on another machine, and any other refusal.
 const (
+	ShadowRefusedNotMarked     ShadowRefusal = "not-marked"
 	ShadowRefusedMark          ShadowRefusal = "mark"
 	ShadowRefusedUnclaimed     ShadowRefusal = "unclaimed"
+	ShadowRefusedNoRecord      ShadowRefusal = "no-record"
 	ShadowRefusedGoing         ShadowRefusal = "going"
 	ShadowRefusedDone          ShadowRefusal = "done"
 	ShadowRefusedWaits         ShadowRefusal = "waits"
@@ -709,43 +740,69 @@ const (
 // started, a gate-again's (GateAgain) said as one: its Code, and the facts
 // its words are built from (Error), each where its code names it: the
 // Builder asked for and the one the mark names; the run its newest record
-// is; and Why, the records' own words for the shadow now (Shadowing.Why), or
-// a refusal's of its own for ShadowRefusedUnclaimed and ShadowRefusedOther.
+// is; and Why, the records' own words for the shadow now (Shadowing.Why), with
+// the way on they end in (Shadowing.Way), or a refusal's of its own for
+// ShadowRefusedUnclaimed, ShadowRefusedNoRecord, and ShadowRefusedOther.
+// Cause is shadowCause's word on the same records, for ShadowRefusedWaits and
+// ShadowRefusedNoGateAgain, whose words are said for more than one cause.
 type ShadowRefusedError struct {
 	Ticket        string
 	Code          ShadowRefusal
 	GateAgain     bool
 	Builder, Mark string
-	Run, Why      string
+	Run, Why, Way string
+	Cause         cli.ErrorCode
 }
 
-func (e *ShadowRefusedError) Error() string {
+func (e *ShadowRefusedError) Error() string { return e.opening() + e.said().Error() }
+
+func (e *ShadowRefusedError) Values() cli.ErrorValues {
+	v := e.said().Values()
+	v.Message = e.opening() + v.Message
+	return v
+}
+
+func (e *ShadowRefusedError) opening() string {
 	if e.GateAgain {
-		return fmt.Sprintf("no shadow of ticket %s was taken up again: %s", e.Ticket, e.said())
+		return fmt.Sprintf("no shadow of ticket %s was taken up again: ", e.Ticket)
 	}
-	return fmt.Sprintf("no shadow of ticket %s was started: %s", e.Ticket, e.said())
+	return fmt.Sprintf("no shadow of ticket %s was started: ", e.Ticket)
 }
 
-// said is the refusal's words, built here alone, one case for each code.
-func (e *ShadowRefusedError) said() string {
-	switch e.Code {
-	case ShadowRefusedMark:
-		return fmt.Sprintf("it is marked to be shadowed by %q, not by %s", printable(e.Mark), e.Builder)
-	case ShadowRefusedGoing:
-		return "its shadow is going: " + e.Why
-	case ShadowRefusedDone:
-		return fmt.Sprintf("it has had its shadow: its run %s ended done, and a shadow that passed its gate is graded, not continued", e.Run)
-	case ShadowRefusedSettled:
-		return fmt.Sprintf("it has had its shadow: %s, and no run of a shadow starts after that", e.Why)
-	case ShadowRefusedWaits:
-		return fmt.Sprintf("it has had its shadow for now: its run %s waits to be continued (%s); `saasy ticket continue-shadow %s` continues it, as a person's ready or gate-again continues a real run", e.Run, e.Why, e.Ticket)
-	case ShadowRefusedGateAgainOwed:
-		return fmt.Sprintf("its run %s is owed a gate-again (%s), which judges its verified commit again with no session: `saasy run %s --gate-again --shadow %s`", e.Run, e.Why, e.Ticket, e.Builder)
-	case ShadowRefusedNoGateAgain:
-		return "its shadow is owed no gate-again: " + e.Why
-	case ShadowRefusedUnclaimed, ShadowRefusedElsewhere, ShadowRefusedOther:
+// said is the refusal's words and its error code, built here alone, one case
+// for each Code.
+func (e *ShadowRefusedError) said() *cli.CodedError {
+	says := func(code cli.ErrorCode, format string, args ...any) *cli.CodedError {
+		return cli.HintAtEnd(code, fmt.Sprintf(format, args...), ": ", e.Way)
 	}
-	return e.Why
+	switch e.Code {
+	case ShadowRefusedNotMarked:
+		return says(ticket.CodeShadowNotMarked, "it has no shadow mark, and a shadow runs as the Builder its ticket's mark names, not as %s", e.Builder)
+	case ShadowRefusedMark:
+		return says(CodeShadowMarkedForAnother, "it is marked to be shadowed by %q, not by %s", printable(e.Mark), e.Builder)
+	case ShadowRefusedUnclaimed:
+		return says(CodeShadowNoRealRun, "%s", e.Why)
+	case ShadowRefusedNoRecord:
+		return says(CodeShadowRealRunMissing, "%s", e.Why)
+	case ShadowRefusedGoing:
+		return says(CodeShadowRunning, "its shadow is going: %s", e.Why)
+	case ShadowRefusedDone:
+		return says(CodeShadowDone, "it has had its shadow: its run %s ended done, and a shadow that passed its gate is graded, not continued", e.Run)
+	case ShadowRefusedSettled:
+		return says(ticket.CodeShadowPullSettled, "it has had its shadow: %s, and no run of a shadow starts after that", e.Why)
+	case ShadowRefusedWaits:
+		return cli.WithHint(cmp.Or(e.Cause, CodeShadowWaits), fmt.Errorf("it has had its shadow for now: its run %s waits to be continued (%s)", e.Run, e.Why), "; ",
+			fmt.Sprintf("`saasy ticket continue-shadow %s` continues it, as a person's ready or gate-again continues a real run", e.Ticket))
+	case ShadowRefusedGateAgainOwed:
+		return cli.WithHint(CodeShadowGateAgainOwed, fmt.Errorf("its run %s is owed a gate-again (%s), which judges its verified commit again with no session", e.Run, e.Why), ": ",
+			fmt.Sprintf("`saasy run %s --gate-again --shadow %s`", e.Ticket, e.Builder))
+	case ShadowRefusedNoGateAgain:
+		return says(cmp.Or(e.Cause, CodeShadowNoGateAgain), "its shadow is owed no gate-again: %s", e.Why)
+	case ShadowRefusedElsewhere:
+		return says(CodeShadowElsewhere, "%s", e.Why)
+	case ShadowRefusedOther:
+	}
+	return says("", "%s", e.Why)
 }
 
 // passing reports whether err, a refusal of an owed run of a shadow before
@@ -808,6 +865,28 @@ func notOwedNow(state Shadowing) (ShadowRefusal, string, string) {
 		return ShadowRefusedElsewhere, run, state.Why
 	}
 	return "", "", ""
+}
+
+// shadowCause is the code of what refuses a run of a shadow whose records say
+// state, one code for one state whatever form of the command asked.
+func shadowCause(state Shadowing) cli.ErrorCode {
+	switch {
+	case state.Settled:
+		return ticket.CodeShadowPullSettled
+	case state.Last == nil:
+		return ticket.CodeShadowNeverRan
+	case state.Going:
+		return CodeShadowRunning
+	case state.Done:
+		return CodeShadowDone
+	case state.GateAgainAway:
+		return CodeShadowElsewhere
+	case state.Waits:
+		return CodeShadowWaits
+	case state.Next == ShadowGateAgain:
+		return CodeShadowGateAgainOwed
+	}
+	return CodeShadowNoGateAgain
 }
 
 // declaredUnpushed reports whether rec, the record a shadow's new run

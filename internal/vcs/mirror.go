@@ -255,6 +255,14 @@ func (m Mirror) makeTree(ctx context.Context, n *modeNode) (string, error) {
 	return id, nil
 }
 
+// LandedError is Push's failure once the public repository has taken the
+// commit: any other error of it leaves that unknown or undone.
+type LandedError struct{ Err error }
+
+func (e *LandedError) Error() string { return e.Err.Error() }
+
+func (e *LandedError) Unwrap() error { return e.Err }
+
 // Push sends commit to the public repository's main, by name and never
 // forced, so that the public side takes it only on top of what it holds; no
 // tag and no other ref goes with it. The copy's own record of the public
@@ -273,8 +281,10 @@ func (m Mirror) Push(ctx context.Context, commit string) error {
 	if _, err := push.run(ctx, "push", "--quiet", "--no-recurse-submodules", "--", addr, commit+":refs/heads/main"); err != nil {
 		return fmt.Errorf("pushing %s to the main of %s: %w", short(commit), m.Remote, err)
 	}
-	_, err = m.local().run(ctx, "update-ref", "--no-deref", mirrorRef, commit)
-	return err
+	if _, err := m.local().run(ctx, "update-ref", "--no-deref", mirrorRef, commit); err != nil {
+		return &LandedError{err}
+	}
+	return nil
 }
 
 // stdinRun is run with stdin as the call's standard input.

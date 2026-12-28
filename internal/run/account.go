@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
 	"github.com/saasyville/saasy-cli/internal/policy"
@@ -183,7 +184,9 @@ func (d *Driver) shareAccount(name string, b config.Builder) (release func(), er
 	}
 	release, err = credentials.ShareAccount(d.Paths, b.Account)
 	if errors.Is(err, credentials.ErrAccountLocked) {
-		return nil, fmt.Errorf("builder %s's account %s is being signed in or removed on this machine (`saasy login claude %s`), which holds the account's lock %s, so nothing was claimed: the run starts again once that has ended: %w", name, b.Account, b.Account, d.Paths.LoginLock(b.Account), err)
+		const hint = "the run starts again once that has ended"
+		refused := fmt.Sprintf("builder %s's account %s is being signed in or removed on this machine (`saasy login claude %s`), which holds the account's lock %s, so nothing was claimed", name, b.Account, b.Account, d.Paths.LoginLock(b.Account))
+		return nil, &cli.CodedError{Code: CodeAccountLoginChanging, Err: fmt.Errorf("%s: %s: %w", refused, hint, err), Message: refused + ": " + err.Error(), Hint: hint}
 	}
 	return release, err
 }

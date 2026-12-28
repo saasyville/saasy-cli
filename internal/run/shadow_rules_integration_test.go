@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/bridge"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/testutil"
@@ -72,6 +73,96 @@ func refusedAs(t *testing.T, what string, err error, code ShadowRefusal) {
 	if !errors.As(err, &refused) || refused.Code != code {
 		t.Errorf("%s: %v, want refused as %s", what, err, code)
 	}
+}
+
+// The records alone are written here: each code is what the command makes of
+// them. A command left out of a row would start a run, write a continuation,
+// or be refused for another cause than the row's.
+func TestEveryCommandOfAShadowGivesOneCauseOneCode(t *testing.T) {
+	t.Parallel()
+	s := newScratch(t, nil)
+	tk, real := s.shadowed()
+	const session, again, ready, asGateAgain = "a session's run", "a gate-again", "continued as a ready", "continued as a gate-again"
+	asked := map[string]func(id, name string) error{
+		session: func(id, name string) error { _, err := s.driver.Shadow(t.Context(), id, name); return err },
+		again:   func(id, name string) error { _, err := s.driver.ShadowGateAgain(t.Context(), id, name); return err },
+		ready: func(id, _ string) error {
+			_, err := s.svc.ContinueShadow(t.Context(), id, ticket.ContinueReady, "")
+			return err
+		},
+		asGateAgain: func(id, _ string) error {
+			_, err := s.svc.ContinueShadow(t.Context(), id, ticket.ContinueGateAgain, "")
+			return err
+		},
+	}
+	codes := func(what, id, name string, want map[string]cli.ErrorCode) {
+		t.Helper()
+		for command, code := range want {
+			if err := asked[command](id, name); err == nil || cli.ValuesOf(err).Code != code {
+				t.Errorf("%s, %s: %v, want the code %s", what, command, err, code)
+			}
+		}
+	}
+	all := func(code cli.ErrorCode) map[string]cli.ErrorCode {
+		return map[string]cli.ErrorCode{session: code, again: code, ready: code, asGateAgain: code}
+	}
+
+	unclaimed := s.ticket(goodBody)
+	codes("no mark", unclaimed.ID, "web", all("shadow-not-marked"))
+	s.set(unclaimed.ID, func(x *ticket.Ticket) { x.Shadow = "web" })
+	codes("no real run yet", unclaimed.ID, "web", map[string]cli.ErrorCode{session: "shadow-without-real-run", again: "shadow-never-ran", ready: "shadow-never-ran", asGateAgain: "shadow-never-ran"})
+	codes("another Builder's mark", tk.ID, "api", map[string]cli.ErrorCode{session: "shadow-marked-for-another-builder", again: "shadow-marked-for-another-builder"})
+	codes("a real run and no shadow's", tk.ID, "web", map[string]cli.ErrorCode{again: "shadow-never-ran", ready: "shadow-never-ran", asGateAgain: "shadow-never-ran"})
+
+	const away = "shadow-gate-again-on-another-machine"
+	notPushed := func(r *ticket.RunRecord) {
+		r.Status, r.Failure = ticket.StatusFailed, &ticket.RunFailure{Stage: StagePush, Reason: "the host answered 503"}
+	}
+	for _, row := range []struct {
+		name  string
+		write func(*ticket.RunRecord)
+		want  map[string]cli.ErrorCode
+	}{
+		{"going", func(r *ticket.RunRecord) { r.Status, r.EndedAt = ticket.StatusInProgress, nil }, all("shadow-already-running")},
+		{"done", func(r *ticket.RunRecord) { r.Status = ticket.StatusDone }, all("shadow-already-done")},
+		{"waits, and no run of it can be taken up", func(r *ticket.RunRecord) { r.SessionEnd = ticket.SessionDeclared },
+			map[string]cli.ErrorCode{session: "shadow-waits-to-be-continued", again: "shadow-waits-to-be-continued", asGateAgain: "shadow-takes-no-gate-again"}},
+		{"waits, its commit elsewhere", func(r *ticket.RunRecord) { r.Machine = "host-b" },
+			map[string]cli.ErrorCode{session: "shadow-waits-to-be-continued", again: "shadow-waits-to-be-continued", asGateAgain: away}},
+		{"continued as a gate-again, its commit elsewhere", func(r *ticket.RunRecord) {
+			r.Machine, r.Continuation = "host-b", &ticket.ShadowContinuation{As: ticket.ContinueGateAgain, At: time.Now().UTC(), By: "chief"}
+		}, map[string]cli.ErrorCode{session: away, again: away, asGateAgain: away}},
+		{"a push failed elsewhere", func(r *ticket.RunRecord) { notPushed(r); r.Machine = "host-b" },
+			map[string]cli.ErrorCode{session: away, again: away, asGateAgain: away}},
+		{"a push failed here", notPushed, map[string]cli.ErrorCode{session: "shadow-owed-gate-again", ready: "shadow-not-waiting", asGateAgain: "shadow-not-waiting"}},
+		{"a push failed here, and no record of its real run", func(r *ticket.RunRecord) { notPushed(r); r.ShadowOf = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d9e99" },
+			map[string]cli.ErrorCode{session: "shadow-real-run-record-missing", again: "shadow-real-run-record-missing"}},
+		{"owed a session's run", func(r *ticket.RunRecord) {
+			r.Status, r.Failure = ticket.StatusFailed, &ticket.RunFailure{Stage: StageLaunch, Reason: "no proof"}
+		}, map[string]cli.ErrorCode{again: "shadow-owed-no-gate-again", ready: "shadow-not-waiting", asGateAgain: "shadow-not-waiting"}},
+		{"continued as a ready", func(r *ticket.RunRecord) {
+			r.Continuation = &ticket.ShadowContinuation{As: ticket.ContinueReady, At: time.Now().UTC(), By: "chief"}
+		}, map[string]cli.ErrorCode{again: "shadow-owed-no-gate-again", ready: "shadow-already-continued", asGateAgain: "shadow-already-continued"}},
+	} {
+		start := time.Now().UTC().Add(-time.Hour)
+		end := start.Add(time.Minute)
+		rec := &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d9e01", Ticket: tk.ID, RunEntry: real.RunEntry, Attempt: ticket.AttemptShadow, Level: real.Level, Tier: real.Tier,
+			StartedAt: start, EndedAt: &end, Limits: real.Limits, Machine: s.svc.Machine, Status: ticket.StatusBlocked, SessionEnd: ticket.SessionOwnTimeLimit,
+			BuilderPart: ticket.BuilderPart{Builder: "web", ShadowOf: real.RunID, Branch: "shadow/web/" + tk.ID, BaseCommit: real.BaseCommit, VerifiedCommit: strings.Repeat("c", 40), Pushed: true}}
+		row.write(rec)
+		if rec.Failure != nil {
+			rec.SessionEnd, rec.Pushed = ticket.SessionSuccess, false
+		}
+		if err := s.svc.As(config.ActorSaasy, rec.RunID).WriteRun(t.Context(), rec); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		codes(row.name, tk.ID, "web", row.want)
+	}
+	if runs := s.svc.Store.ShadowsOf(tk.ID); len(runs) != 1 {
+		t.Errorf("a refused command wrote a run: %d records", len(runs))
+	}
+	s.settlePull(tk, real, true)
+	codes("the real pull request settled", tk.ID, "web", all("shadow-pull-request-settled"))
 }
 
 // Once a ticket's real pull request has merged, or closed without merging,

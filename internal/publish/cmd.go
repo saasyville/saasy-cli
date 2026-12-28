@@ -33,10 +33,30 @@ import (
 // scan exits 1, as any other error does.
 const exitNotMade = 2
 
-// notMade is err as a publication that could not be made: exitNotMade, and
-// err said on standard error alone.
+const (
+	// CodeNotMade is of a publication not known to have reached the public
+	// repository, for a cause with no code of its own.
+	CodeNotMade cli.ErrorCode = "publication-not-made"
+	// CodeNotRecorded is of a merge whose tree the public repository holds, and
+	// whose record was not written, whatever failed.
+	CodeNotRecorded cli.ErrorCode = "publication-not-recorded"
+)
+
 func notMade(err error) error {
-	return &cli.Exit{Code: exitNotMade, Text: "error: " + err.Error()}
+	return cli.ExitWith(exitNotMade, CodeNotMade, err)
+}
+
+// shownBy is a dry run and never the publication again, which would take the
+// merge after rep's.
+func shownBy(rep *Report) string {
+	if !rep.DryRun && (rep.Outcome == Published || rep.Outcome == Recorded) {
+		return fmt.Sprintf("run saasy publish --dry-run: it says that %s is published, or goes on to a merge after it", short(rep.Merge))
+	}
+	return "run the same command with --dry-run: it shows the same, and publishes nothing"
+}
+
+func mended(why error, join, way, rest string) error {
+	return &cli.CodedError{Err: fmt.Errorf("%w%s%s%s", why, join, way, rest), Message: why.Error() + rest, Hint: way}
 }
 
 // gitHost is what a publication asks of the private repository's host: a
@@ -235,11 +255,12 @@ or the flags), and what the scan found. It exits 0 when it published,
 recorded a public side that held the merge's tree already, or found nothing
 to publish, and on a dry run that found nothing in the way; 1 on a hit or a
 problem of the scan, its report on standard output; and 2 when the
-publication could not be made, its error on standard error and nothing on
-standard output, --json too.`,
+publication could not be made or recorded, or its report could not be
+printed, its error on standard error, with --json as one line of JSON, and
+no report on standard output.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
-				return notMade(fmt.Errorf("saasy publish takes no argument, and was given %q: the public line is the merge's ticket's, or --line's for a merge that names none", args))
+				return notMade(cli.WithHint("", fmt.Errorf("saasy publish takes no argument, and was given %q", args), ": ", "the public line is the merge's ticket's, or --line's for a merge that names none"))
 			}
 			return nil
 		},
@@ -250,7 +271,7 @@ standard output, --json too.`,
 				return err
 			}
 			if err := out.Emit(rep, func(wr io.Writer) { say(wr, out.Color, rep) }); err != nil {
-				return notMade(err)
+				return notMade(&cli.CodedError{Code: cli.CodeReportNotPrinted, Err: err, Hint: shownBy(rep)})
 			}
 			if rep.Outcome == Found {
 				found := fmt.Sprintf("the scan found %d hit(s) and %d problem(s) in what would be published: nothing was committed or pushed", len(rep.Hits), len(rep.Problems))
@@ -298,13 +319,15 @@ func (f flags) check() error {
 			return fmt.Errorf("--line: %w", err)
 		}
 	}
+	oneOf := "one of " + strings.Join(ticket.PublicKinds, ", ")
 	switch {
 	case f.kindSet && f.kind == "":
-		return fmt.Errorf("--kind is empty, and it is one of %s", strings.Join(ticket.PublicKinds, ", "))
+		return cli.WithHint("", errors.New("--kind is empty"), ", and ", "it is "+oneOf)
 	case f.kindSet && !slices.Contains(ticket.PublicKinds, f.kind):
-		return fmt.Errorf("--kind %s is not one of %s", cli.CodeSpan(f.kind), strings.Join(ticket.PublicKinds, ", "))
+		given := "--kind " + cli.CodeSpan(f.kind)
+		return &cli.CodedError{Err: fmt.Errorf("%s is not %s", given, oneOf), Message: given + " is no kind of a public line", Hint: "give --kind " + oneOf}
 	case f.throughSet && !throughForm.MatchString(f.through):
-		return fmt.Errorf("--through %s is no merge's ID: it names a merge of the base branch by its ID in lower-case hex, or by its first 7 digits or more", cli.CodeSpan(f.through))
+		return cli.WithHint("", fmt.Errorf("--through %s is no merge's ID", cli.CodeSpan(f.through)), ": ", "it names a merge of the base branch by its ID in lower-case hex, or by its first 7 digits or more")
 	}
 	return nil
 }

@@ -11,6 +11,10 @@ import (
 	"unicode/utf8"
 )
 
+// CodeReportNotPrinted is of a command that did its work, and whose report of
+// it could not be printed.
+const CodeReportNotPrinted ErrorCode = "report-not-printed"
+
 // OwnSecrets is the annotation of a command that reads the accounts' secrets
 // itself, or names them as it leaves them out of what it hands over, and
 // takes every account's secret out of saasy's own environment once it has
@@ -48,6 +52,10 @@ type Output struct {
 	Stderr io.Writer
 	// Color styles human output on Stdout; set from DetectColor in main.
 	Color Palette
+	// Redact takes the secrets a command read out of an error said as JSON,
+	// before a long one is cut (Fail). Nil where the command read none, and
+	// where it takes them out itself.
+	Redact func(string) string
 }
 
 // Emit prints v as JSON when the flag is set, otherwise calls human with

@@ -42,11 +42,12 @@ const (
 // pipe, and which of the secrets' variables and the session's its
 // environment holds (record/env-<ticket>,
 // there once the rest is), and does what record/mode-<ticket> says: "refuse" ends with
-// an error before any run ID; "claim" says its run ID, waits for
-// record/end-<ticket>, prints a result, and ends; a stop signal makes a
-// claiming run write record/term-<ticket> and end; "hang" says its run ID,
-// starts a session that writes its process to record/session-<ticket>
-// (sessionPerl), and ignores the stop signal. The mode is read first, and
+// an error before any run ID, and "says" with record/stderr-<ticket> as its
+// error; "claim" says its run ID, waits for record/end-<ticket>, prints a
+// result, and ends; a stop signal makes a claiming run write
+// record/term-<ticket> and end; "hang" says its run ID, starts a session that
+// writes its process to record/session-<ticket> (sessionPerl), and ignores
+// the stop signal. The mode is read first, and
 // "claim" and "hang" set their trap, or their trap to ignore, before the
 // arguments, the first file a test waits on, since a test may signal them
 // once it has those, and a signal before the trap would end them as no run
@@ -83,6 +84,10 @@ refuse)
 busy)
   echo "error: ticket $ticket was not claimed: another run is on its repository" >&2
   exit 75
+  ;;
+says)
+  cat "$rec/stderr-$ticket" >&2
+  exit 1
   ;;
 claim)
   echo "run ` + fakeRunID + `"
@@ -516,6 +521,23 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 	}
 	if idx := strings.Index(log, "every run has ended"); idx < 0 || !strings.Contains(log[idx:], "lease released") {
 		t.Error("the lease was released before the runs had ended")
+	}
+}
+
+// The log is given the message's lines apart, and a search of either line
+// alone finds no secret.
+func TestServeTakesASecretOverTwoLinesOutOfAChildsError(t *testing.T) {
+	d := newDispatcher(t, []string{"a"}, 1)
+	tk := d.file("a", "its run is refused", false, ticket.PriorityNormal)
+	d.mode(tk.ID, "says")
+	d.writeWhole("stderr-"+tk.ID, `{"error":{"code":"a-cause","message":"it said github-token\n-of-twenty-chars"}}`+"\n")
+	d.start()
+	d.await("the refusal", func() bool { return said(d.logged.String(), "run refused before it claimed") == 1 })
+	if log := d.logged.String(); strings.Contains(log, "it said github-token") || strings.Contains(log, "-of-twenty-chars") || said(log, "run says", "removed", "the GitHub token") != 1 {
+		t.Errorf("the child's error in the log:\n%s", log)
+	}
+	if err := d.stop(); err != nil {
+		t.Errorf("serve ended with: %v", err)
 	}
 }
 

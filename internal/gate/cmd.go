@@ -20,10 +20,11 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 	var dir string
 	var sweep policy.Confined
 	cmd := &cobra.Command{
-		Use:    ExecCommand + " --dir <checkout> --outside-pid <id> --closed <folder> -- <command> [args...]",
-		Short:  "Run one gate command and report its exit status; started by the gate inside the sandbox",
-		Hidden: true,
-		Args:   cobra.MinimumNArgs(1),
+		Use:         ExecCommand + " --dir <checkout> --outside-pid <id> --closed <folder> -- <command> [args...]",
+		Annotations: map[string]string{cli.KeepsOwnErrors: "its end is the gate command's"},
+		Short:       "Run one gate command and report its exit status; started by the gate inside the sandbox",
+		Hidden:      true,
+		Args:        cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The exit status is the command's own, with nothing printed
 			// after the status line.

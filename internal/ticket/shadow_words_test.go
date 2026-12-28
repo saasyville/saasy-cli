@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/saasyville/saasy-cli/internal/cli"
 )
 
 // Every refusal of a shadow's continuation has words of its own, built in
@@ -54,6 +56,49 @@ func TestEachContinueRefusalAndHeldReasonSaysItsFacts(t *testing.T) {
 		if strings.HasPrefix(said, string(why)+": ") {
 			t.Errorf("%s: said by no reason's words: %q", why, said)
 		}
+	}
+}
+
+func TestEachContinueRefusalHasACodeItsMessageAndItsHint(t *testing.T) {
+	const why, way = "its commit is on host-b, not this one", "continue it there, or as a ready"
+	e := ContinueRefusedError{Ticket: "ex-0000001", Type: TypeNote, Builder: "kit", Run: "run-1", Newest: "run-2", As: "later", By: "saasy", Statement: "EX-4", Length: 9001, Why: why + ": " + way, Way: way}
+	given := map[cli.ErrorCode]ContinueRefusal{}
+	for refusal, want := range map[ContinueRefusal]struct {
+		code          cli.ErrorCode
+		message, hint string
+	}{
+		RefusedNoTask:            {"ticket-not-a-task", "only a task", ""},
+		RefusedVetoed:            {"shadow-not-marked", "--no-shadow", ""},
+		RefusedSettled:           {"shadow-pull-request-settled", "merged or is closed", ""},
+		RefusedNoRun:             {"shadow-never-ran", "has not run", ""},
+		RefusedNotMarked:         {"run-not-of-marked-shadow", "run-1", ""},
+		RefusedNotNewest:         {"shadow-run-not-newest", "run-2", ""},
+		RefusedNotWaits:          {"shadow-not-waiting", why, way},
+		RefusedContinued:         {"shadow-already-continued", "continued already", ""},
+		RefusedWay:               {"continuation-way-unknown", "later", ""},
+		RefusedAnswerBeside:      {"answer-with-gate-again", "no session", "as a ready"},
+		RefusedAnswerText:        {"answer-not-text", "not UTF-8", ""},
+		RefusedAnswerLong:        {"answer-too-long", "9001", ""},
+		RefusedAnswerMissing:     {"answer-missing", "EX-4", "--answer"},
+		RefusedAuthor:            {"continuation-author-refused", "the Architect or a person", ""},
+		ContinueRefusal("later"): {"", "is not continued (later)", ""},
+	} {
+		e.Code = refusal
+		v := cli.ValuesOf(&RefusedError{Err: &e})
+		if v.Code != want.code || !strings.Contains(v.Message, want.message) || (v.Hint == "") != (want.hint == "") || !strings.Contains(v.Hint, want.hint) {
+			t.Errorf("%s: %+v, want %+v", refusal, v, want)
+		}
+		whole := v.Message
+		if v.Hint != "" {
+			whole += ": " + v.Hint
+		}
+		if whole != e.Error() {
+			t.Errorf("%s: the message and the hint are %q, and the sentence %q", refusal, whole, e.Error())
+		}
+		if before, twice := given[v.Code]; twice {
+			t.Errorf("%s and %s share the code %s", before, refusal, v.Code)
+		}
+		given[v.Code] = refusal
 	}
 }
 

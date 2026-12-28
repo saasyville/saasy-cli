@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,8 +76,15 @@ func scanWorld(t *testing.T) string {
 // status saasy exits with.
 func scanCommand(t *testing.T, jsonOut bool, args ...string) (stdout, stderr string, status int) {
 	t.Helper()
-	var out, errOut bytes.Buffer
-	o := &cli.Output{Stdout: &out, Stderr: &errOut, JSON: jsonOut}
+	var out bytes.Buffer
+	stderr, status = scanTo(t, &out, jsonOut, args...)
+	return out.String(), stderr, status
+}
+
+func scanTo(t *testing.T, stdout io.Writer, jsonOut bool, args ...string) (stderr string, status int) {
+	t.Helper()
+	var errOut bytes.Buffer
+	o := &cli.Output{Stdout: stdout, Stderr: &errOut, JSON: jsonOut}
 	root := &cobra.Command{Use: "saasy", SilenceUsage: true, SilenceErrors: true}
 	RegisterCommands(root, o)
 	root.SetArgs(append([]string{"scan"}, args...))
@@ -84,7 +92,7 @@ func scanCommand(t *testing.T, jsonOut bool, args ...string) (stdout, stderr str
 	if err := root.Execute(); err != nil {
 		status = cli.Fail(o, err)
 	}
-	return out.String(), errOut.String(), status
+	return errOut.String(), status
 }
 
 // hits is a report's hits as "file:line kind text".
@@ -223,19 +231,21 @@ func TestSaasyScanExitsOneOnAFindingAndTwoOnAScanThatCouldNotBeMade(t *testing.T
 		t.Fatal(err)
 	}
 	for name, c := range map[string]struct {
-		args []string
-		says string
+		args          []string
+		says, message string
 	}{
-		"neither --base nor --all":        {[]string{"--project", "p"}, "give --base <ref>"},
-		"--base and --all":                {[]string{"--project", "p", "--all", "--base", "main"}, "give --base <ref>"},
-		"an argument":                     {[]string{"--project", "p", "--all", "main"}, "takes no argument"},
-		"an unknown flag":                 {[]string{"--project", "p", "--every"}, "unknown flag: --every"},
-		"a base that names no commit":     {[]string{"--project", "p", "--base", "no-such-branch"}, "names no commit"},
-		"a charter that cannot be opened": {[]string{"--project", "bare", "--all"}, "bare"},
+		"neither --base nor --all":        {[]string{"--project", "p"}, "give --base <ref>", "neither --base nor --all"},
+		"an empty --base":                 {[]string{"--project", "p", "--base", ""}, "give --base <ref>", "an empty --base"},
+		"--base and --all":                {[]string{"--project", "p", "--all", "--base", "main"}, "give --base <ref>", "both --base and --all"},
+		"an argument":                     {[]string{"--project", "p", "--all", "main"}, "takes no argument", "takes no argument"},
+		"an unknown flag":                 {[]string{"--project", "p", "--every"}, "unknown flag: --every", "unknown flag: --every"},
+		"a base that names no commit":     {[]string{"--project", "p", "--base", "no-such-branch"}, "names no commit", "names no commit"},
+		"a charter that cannot be opened": {[]string{"--project", "bare", "--all"}, "bare", "bare"},
 	} {
-		for _, jsonOut := range []bool{false, true} {
+		for jsonOut, says := range map[bool]string{false: c.says, true: c.message} {
 			out, stderr, status := scanCommand(t, jsonOut, c.args...)
-			if status != 2 || out != "" || !strings.HasPrefix(stderr, "error: ") || !strings.Contains(stderr, c.says) {
+			stderr = asText(t, jsonOut, stderr)
+			if status != 2 || out != "" || !strings.HasPrefix(stderr, "error: ") || !strings.Contains(stderr, says) {
 				t.Errorf("%s, --json %v: exit %d, stdout %q, stderr %q", name, jsonOut, status, out, stderr)
 			}
 		}
@@ -255,8 +265,89 @@ func TestSaasyScanExitsOneOnAFindingAndTwoOnAScanThatCouldNotBeMade(t *testing.T
 	}
 	commit(t, dir, map[string]string{scan.AllowFile: "# " + strings.Repeat("x", allowMax) + "\n"})
 	for _, jsonOut := range []bool{false, true} {
-		if out, stderr, status := scanCommand(t, jsonOut, "--project", "p", "--all"); status != 2 || out != "" || !strings.HasPrefix(stderr, "error: reading the allow-list") {
+		if out, stderr, status := scanCommand(t, jsonOut, "--project", "p", "--all"); status != 2 || out != "" || !strings.HasPrefix(asText(t, jsonOut, stderr), "error: reading the allow-list") {
 			t.Errorf("a list whose read failed, --json %v: exit %d, stdout %q, stderr %q", jsonOut, status, out, stderr)
+		}
+	}
+}
+
+func asText(t *testing.T, jsonOut bool, stderr string) string {
+	t.Helper()
+	if !jsonOut {
+		return stderr
+	}
+	return "error: " + inJSON(t, stderr)["message"]
+}
+
+func inJSON(t *testing.T, stderr string) map[string]string {
+	t.Helper()
+	var got map[string]map[string]string
+	if err := json.Unmarshal([]byte(stderr), &got); err != nil || len(got) != 1 || got["error"] == nil || strings.Count(stderr, "\n") != 1 {
+		t.Errorf("not one line of JSON with the key error: %v, %q", err, stderr)
+	}
+	return got["error"]
+}
+
+// A closed pipe refuses every write, as a full disk does.
+func TestAScanWhoseReportCannotBePrintedSaysThatAsItsCode(t *testing.T) {
+	scanWorld(t)
+	reader, stdout := io.Pipe()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stderr, status := scanTo(t, stdout, true, "--all")
+	if said := inJSON(t, stderr); status != 2 || said["code"] != "report-not-printed" || !strings.Contains(said["message"], "closed pipe") || !strings.Contains(said["hint"], "run the same scan again") {
+		t.Errorf("exit %d, %v", status, said)
+	}
+}
+
+// The rows that end in "error: " hold that the sentence is the hint and
+// nothing more.
+func TestAScanThatCouldNotBeMadeSaysItsCodeAndItsHint(t *testing.T) {
+	scanWorld(t)
+	outside, gone, closed := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+	for _, row := range []struct {
+		name, dir, code string
+		args            []string
+		message         []string
+		join, hint      string
+	}{
+		{"neither flag, whose whole sentence says what to do", "", "scan-not-made", nil, nil, "error: ", "give --base <ref>"},
+		{"an empty --base, whose whole sentence says what to do", "", "scan-not-made", []string{"--base", ""}, nil, "error: ", "give --base <ref>"},
+		{"both flags, whose whole sentence says what to do", "", "scan-not-made", []string{"--all", "--base", "main"}, nil, "error: ", "give --base <ref>"},
+		{"an argument", "", "scan-not-made", []string{"--all", "main"}, []string{"takes no argument", `"main"`}, ": ", "give --base <ref>"},
+		{"a base that names no commit", "", "scan-not-made", []string{"--base", "no-such-branch"}, []string{"no-such-branch", "names no commit"}, "", ""},
+		{"a folder in no repository", outside, "scan-not-made", []string{"--all"}, []string{"the repository it runs in", "git rev-parse "}, "", ""},
+		{"a folder that is gone", gone, "working-folder-unreadable", []string{"--all"}, []string{"saasy scan could not read the folder it was started in", "no such file or directory"}, ": ", "run it from inside a repository"},
+		{"a folder it may not enter", closed, "working-folder-unreadable", []string{"--all"}, []string{"saasy scan could not read the folder it was started in", "permission denied"}, ": ", "run it from inside a repository"},
+	} {
+		if row.dir != "" {
+			t.Chdir(row.dir)
+		}
+		var err error
+		switch row.dir {
+		case gone:
+			err = os.Remove(gone)
+		case closed:
+			err = os.Chmod(closed, 0)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, stderr, status := scanCommand(t, true, row.args...)
+		said := inJSON(t, stderr)
+		if status != 2 || out != "" || said["code"] != row.code || !strings.HasPrefix(said["hint"], row.hint) || (said["hint"] == "") != (row.hint == "") {
+			t.Errorf("%s: exit %d, stdout %q, %v", row.name, status, out, said)
+		}
+		_, text, status := scanCommand(t, false, row.args...)
+		if status != 2 || !strings.HasPrefix(text, "error: ") || !strings.HasSuffix(text, row.join+said["hint"]+"\n") {
+			t.Errorf("%s, without --json: exit %d, %q", row.name, status, text)
+		}
+		for _, fact := range row.message {
+			if !strings.Contains(said["message"], fact) || !strings.Contains(text, fact) {
+				t.Errorf("%s: %q is not said in both forms: %q, %q", row.name, fact, said["message"], text)
+			}
 		}
 	}
 }

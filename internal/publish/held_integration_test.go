@@ -4,12 +4,14 @@ package publish
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/scan"
 	"github.com/saasyville/saasy-cli/internal/testutil"
@@ -114,6 +116,140 @@ func TestALineOrAFileHoldingASecretPublishHoldsIsRefusedWithThePublicSideUnchang
 		if f.publicMain() != public || len(objects(t, f.p.Mirror("proj"))) != before || len(f.publications()) != 1 {
 			t.Errorf("%s: the public side or the copy changed, or something was recorded", c.name)
 		}
+	}
+}
+
+// One project is taken through each end in turn, so a step leaves behind what
+// the next one meets: the push whose record fails is what the run after it
+// finds on the public side.
+func TestEachEndOfAPublicationSaysTheCodeOfItsCause(t *testing.T) {
+	f := newFixture(t)
+	refused := func(what, code string, args ...string) cli.ErrorValues {
+		t.Helper()
+		stdout, stderr, status := f.run(append(args, "--json")...)
+		var got struct{ Error cli.ErrorValues }
+		if err := json.Unmarshal([]byte(stderr), &got); err != nil || status != 2 || stdout != "" || string(got.Error.Code) != code {
+			t.Fatalf("%s: %v, exit %d, %q, %q, want the code %s", what, err, status, stdout, stderr, code)
+		}
+		return got.Error
+	}
+	line := []string{"--kind", "changed", "--line", "Change the code"}
+	f.write("README.md", "the code\n", "")
+	first := f.merge("a merge")
+	// The merge and the public commit in the message, and in the hint the act
+	// that writes the record.
+	unrecorded := func(what, merge, act string, args ...string) {
+		t.Helper()
+		v := refused(what, "publication-not-recorded", args...)
+		if !strings.Contains(v.Message, merge[:10]+" is published as "+f.publicMain()[:10]) || !strings.Contains(v.Hint, act) || !strings.Contains(v.Hint, "writes") {
+			t.Errorf("%s: %+v, want the merge %s, the public commit %s, and %q", what, v, merge, f.publicMain(), act)
+		}
+	}
+
+	file := filepath.Join(f.p.Charter("proj"), charter.File)
+	committed, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(strings.Replace(string(committed), "[mirror]\nremote = \""+publicRemote+"\"\nbuilder = \"api\"\n", "", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v := refused("no [mirror]", "publication-not-made", line...); !strings.Contains(v.Message, "has no [mirror]") || !strings.Contains(v.Hint, "[mirror] names remote") {
+		t.Errorf("no [mirror]: %+v", v)
+	}
+	if err := os.WriteFile(file, committed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reader, closed := io.Pipe()
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.printTo = closed
+	if v := refused("a report that cannot be printed", "report-not-printed", line...); !strings.Contains(v.Hint, "run saasy publish --dry-run") || !strings.Contains(v.Hint, first[:10]) {
+		t.Errorf("a report that cannot be printed: %+v", v)
+	}
+	if v := refused("a dry run's report that cannot be printed", "report-not-printed", "--dry-run"); !strings.Contains(v.Hint, "the same command with --dry-run") {
+		t.Errorf("a dry run's report that cannot be printed: %+v", v)
+	}
+	f.printTo = nil
+	if f.publicMain() == "" || len(f.publications()) != 1 {
+		t.Fatal("the publication whose report was not printed was not made")
+	}
+	if stdout, stderr, status := f.run("--dry-run"); status != 0 || !strings.Contains(stdout, first[:10]+" is published as "+f.publicMain()[:10]) {
+		t.Errorf("the dry run that the hint names does not show the publication: exit %d, %q, %q", status, stdout, stderr)
+	}
+
+	f.write("README.md", "the code, again\n", "")
+	merge := f.merge("a second merge")
+	lock := filepath.Join(f.p.Records("proj"), ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := f.publicMain()
+	unrecorded("a record not written after the push", merge, "the next saasy publish", line...)
+	pushed := f.publicMain()
+	unrecorded("a record not written for a tree the public side holds", merge, "the next saasy publish", line...)
+	if _, stderr, status := f.run(line...); status != 2 || !strings.HasPrefix(stderr, "error: ") || strings.Contains(stderr, "is published as") {
+		t.Errorf("the same without --json: exit %d, %q, want the cause alone", status, stderr)
+	}
+	if pushed == before || f.publicMain() != pushed || len(f.publications()) != 1 {
+		t.Error("the merge was not pushed once, or it was recorded")
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, status := f.run(line...); status != 0 || len(f.publications()) != 2 {
+		t.Fatalf("the merge held was not recorded: exit %d, %q", status, stderr)
+	}
+
+	f.write("README.md", "the code, a third time\n", "")
+	f.merge("a third merge")
+	f.write("README.md", "the code, mended\n", "")
+	named := f.merge("a merge over the third")
+	kept := filepath.Join(f.p.Mirror("proj"), ".git", "refs", "remotes", "origin", "main.lock")
+	if err := os.WriteFile(kept, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unrecorded("a copy that could not take the pushed commit", named, "run saasy publish --through "+named[:10]+" again, with the same --line and --kind", append([]string{"--through", named}, line...)...)
+	if f.publicMain() == pushed || len(f.publications()) != 2 {
+		t.Error("the named merge was not pushed, or it was recorded")
+	}
+	if err := os.Remove(kept); err != nil {
+		t.Fatal(err)
+	}
+
+	f.write("README.md", "the code, a fourth time\n", "")
+	f.merge("a fourth merge")
+	if v := refused("a public side the records do not know", "publication-not-made", "--through", f.merge("a fifth merge"), "--kind", "changed", "--line", "Change the code"); !strings.Contains(v.Message, "a publication's record is missing") || !strings.Contains(v.Hint, "until the Chief has looked") {
+		t.Errorf("a public side the records do not know: %+v", v)
+	}
+}
+
+func TestAPublicationThatCouldNotBeMadeSaysItsCodeAndItsHintAndNoSecret(t *testing.T) {
+	f := newFixture(t)
+	f.write("README.md", "the code\n", "")
+	f.merge("a merge")
+	if _, stderr, status := f.run("--kind", "changed", "--line", "Publish the code"); status != 0 {
+		t.Fatalf("%d %s", status, stderr)
+	}
+	f.write("README.md", "the code, again\n", "")
+	stopped := f.merge(ticketMerge("a merge", builderToken))
+	stdout, stderr, status := f.run("--json")
+	var got struct{ Error cli.ErrorValues }
+	if err := json.Unmarshal([]byte(stderr), &got); err != nil || strings.Count(stderr, "\n") != 1 || stdout != "" || status != exitNotMade {
+		t.Fatalf("not one line of JSON on standard error alone: %v, exit %d, %q, %q", err, status, stdout, stderr)
+	}
+	removed := "[the GitHub token (" + run.EnvGitHubToken + ") removed]"
+	if v := got.Error; v.Code != "publication-not-made" || !strings.Contains(v.Message, stopped[:10]) || !strings.Contains(v.Message, removed) || !strings.Contains(v.Hint, "stops "+stopped[:10]+", saasy publish --through <that merge> publishes") {
+		t.Errorf("the error: %+v", v)
+	}
+	_, text, status := f.run()
+	if want := "error: " + got.Error.Message + ". " + got.Error.Hint + "\n"; text != want || status != exitNotMade {
+		t.Errorf("without --json: exit %d, %q, want %q", status, text, want)
+	}
+	if strings.Contains(stderr+text, builderToken) {
+		t.Errorf("the token is said:\n%s%s", stderr, text)
 	}
 }
 

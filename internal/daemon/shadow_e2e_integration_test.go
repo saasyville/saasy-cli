@@ -36,7 +36,8 @@ import (
 // vendor CLI's place (harnessStandIn) and a code host of record files
 // (recordedHost); the run the flags name started, and a refusal made, by the
 // command's own Start (its form and its refusal), and its error said and its
-// status given as main gives them (cli.Fail). What it says and prints is what
+// status given as main gives them (cli.Fail), as JSON where its arguments hold
+// --json, as the daemon's do. What it says and prints is what
 // the daemon reads of a run (TestARealRunAndItsShadowThroughTheDaemon). While
 // record/hold is there it waits, a minute at most, before it reads anything,
 // so that a test may change the ticket between the daemon's pick and the
@@ -59,7 +60,7 @@ func asDriver() int {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	out := &cli.Output{Stdout: io.Discard, Stderr: os.Stderr}
+	out := &cli.Output{JSON: cli.JSONAmong(os.Args[1:]), Stdout: io.Discard, Stderr: os.Stderr}
 	refused := func(err error) int { return cli.Fail(out, err) }
 	ctx, p, proj := context.Background(), config.Paths{Root: root}, config.Project{RecordsRemote: os.Getenv(remoteVar)}
 	cfg, err := config.Read(p)

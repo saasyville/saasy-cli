@@ -18,7 +18,7 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 	var resume string
 	cmd := &cobra.Command{
 		// It names each secret it leaves out of the hand-over (Start).
-		Annotations: map[string]string{cli.OwnSecrets: "named at the hand-over"},
+		Annotations: map[string]string{cli.OwnSecrets: "named at the hand-over", cli.KeepsOwnErrors: "it becomes the harness"},
 		Use:         "architect [--project <p>] [--remote-control] [--resume [<session>] | --continue]",
 		Short:       "Start the project's Architect session: saasy's pinned harness in the workspace, with the folders it works in and the charter's model, effort, and mode",
 		Long: `Start the project's Architect session from a terminal. saasy hands over to its
