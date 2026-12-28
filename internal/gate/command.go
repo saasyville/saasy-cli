@@ -365,6 +365,8 @@ func (a *antiCheat) Run(ctx context.Context, dir string) Result {
 	case BaseFailed:
 		res.Passed, res.Mend = true, ""
 		res.Detail = fmt.Sprintf("`%s` fails on the base commit with the branch's test files laid over it (exit %d), as tests of the change should: %s", printable(a.test.Line), oc.code, names)
+	case BaseTimedOut, BaseUnjudged, BaseNotRun:
+		fallthrough
 	default:
 		res.Passed = false
 		res.Detail = unjudgedPrefix + strings.TrimPrefix(res.Detail, "the "+a.test.Label+" check failed: ")

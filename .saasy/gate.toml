@@ -30,7 +30,8 @@ test_tiers = [
   "make test-integration",
 ]
 
-# The lint command: GOOS=linux go vet, go vet, and the gofmt check.
+# Run go vet for Linux and the host, check gofmt and run go tool exhaustive
+# with the integration tag on switches over this module's types.
 lint = "make lint"
 
 # The type-check command.

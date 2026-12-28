@@ -562,6 +562,7 @@ func (f Folder) Alone() (Folder, func(), error) {
 		return f, func() {}, nil
 	case shared:
 		return f, nil, errors.New("the credentials folder's lock is held shared here, and is not taken alone over it")
+	case unheld:
 	}
 	file, err := f.lockFile()
 	if errors.Is(err, fs.ErrNotExist) {

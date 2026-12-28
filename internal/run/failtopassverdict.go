@@ -286,6 +286,7 @@ func (v *FailToPassVerdict) check(id string) error {
 			// The last night's check may have run nothing, or any part of it.
 			whole = run && commits && v.Skip == ""
 		}
+	case FailToPassMachine, FailToPassBound, FailToPassCaller, FailToPassNone:
 	}
 	comment, note := v.tells()
 	switch {

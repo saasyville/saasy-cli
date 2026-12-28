@@ -438,6 +438,7 @@ func (f *FailToPass) check(ctx context.Context, t *ticket.Ticket, marked bool) F
 	switch end {
 	case FailToPassCaller, FailToPassMachine, FailToPassBound:
 		return out.noVerdict(ctx, end, err)
+	case FailToPassMet, FailToPassFinding, FailToPassSkipped, FailToPassNotJudged, FailToPassNone:
 	}
 	v.found(out)
 	if end != FailToPassMet {

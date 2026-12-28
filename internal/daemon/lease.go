@@ -173,6 +173,7 @@ func (s LeaseState) String() string {
 		return "held"
 	case LeaseSuspended:
 		return "suspended"
+	case LeaseLost:
 	}
 	return "lost"
 }
@@ -488,6 +489,7 @@ func (l *Lease) Renew(ctx context.Context) error {
 		return ErrLeaseLost
 	case LeaseNone:
 		return errors.New("no lease to renew: none was taken")
+	case LeaseHeld, LeaseSuspended:
 	}
 	now := l.now()
 	renewal := func() LeaseBlob {
@@ -624,6 +626,7 @@ func (l *Lease) Release(ctx context.Context) error {
 		if isRefTaken(err) {
 			err = fmt.Errorf("the delete was refused against a stale reading, and origin still holds this daemon's lease: %w", err)
 		}
+	case pushNoAnswer:
 	}
 	return fmt.Errorf("releasing the lease: %w", err)
 }

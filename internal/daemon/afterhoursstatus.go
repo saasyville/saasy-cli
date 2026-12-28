@@ -159,6 +159,7 @@ func (n AfterHoursNotHeard) said(at saysTime) string {
 		return string(n.Why) + ": " + strconv.Itoa(n.Process)
 	case leaseUnreadable:
 		return string(n.Why) + ": " + n.Problem
+	case wroteNothing, leaseNone:
 	}
 	return string(n.Why)
 }
@@ -454,6 +455,7 @@ func (st *AfterHoursProject) daemonSays(ctx context.Context, p config.Paths, loo
 			n.Process = lease.Holder.PID
 		case leaseUnreadable:
 			n.Problem = safeLine(lease.Problem)
+		case wroteNothing, leaseNone:
 		}
 		return nil
 	}
@@ -727,6 +729,8 @@ func printPassedNight(w io.Writer, c cli.Palette, st AfterHoursProject, at saysT
 		fmt.Fprintf(w, "%s: pieces were started in the hours that passed last, those of %s, and none could do its work, %s\n", c.Yellow("nothing done"), p.Date, st.CouldDoNothing.last(at))
 	case nightNoFile:
 		fmt.Fprintf(w, "%s on this machine, so none is known to have begun in the hours that passed last, those of %s: %s\n", c.Yellow("no night's work of it is kept"), p.Date, causes)
+	case nightNothing:
+		fallthrough
 	default:
 		fmt.Fprintf(w, "%s in the hours that passed last, those of %s: %s\n", c.Yellow("no work of it is known to have begun"), p.Date, causes)
 	}
@@ -756,6 +760,7 @@ func printLastNight(w io.Writer, c cli.Palette, st AfterHoursProject, at saysTim
 			paint = c.Green
 		case run.FailToPassFinding, run.FailToPassNotJudged:
 			paint = c.Yellow
+		case run.FailToPassSkipped, run.FailToPassMachine, run.FailToPassBound, run.FailToPassCaller, run.FailToPassNone:
 		}
 		fmt.Fprintf(w, "  %s, %s: %s\n", c.Cyan(v.Ticket), at(v.EndedAt), paint(cli.WrittenOut(v.Said())))
 	}

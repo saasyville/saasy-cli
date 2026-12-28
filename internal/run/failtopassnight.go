@@ -97,6 +97,7 @@ func (n *FailToPassNight) put(m FailToPassTicket, redact FailToPassRedact) {
 		n.Elsewhere = append(n.Elsewhere, m)
 	case FailToPassNotKnown:
 		n.NotKnown = append(n.NotKnown, m)
+	case FailToPassNotMerged:
 	}
 }
 

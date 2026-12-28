@@ -12,8 +12,8 @@ saasy's code: the `saasy` command, the daemon, the MCP bridge, and the templates
 
 The gate runs the commands of `.saasy/gate.toml`, read from the base commit, and both test tiers whole. Before you hand off, run these:
 
-1. `make lint`, whole. It also builds the files kept for Linux, which `go vet` on a Mac leaves out.
-2. `go vet -tags integration ./cmd/... ./internal/...`, whole. `make lint` leaves out the integration tier's test files, and your change can break one in a package you did not touch.
+1. `make lint`, whole. It runs `go vet` for Linux and the host, checks `gofmt`, and runs `go tool exhaustive` with the integration tag. Switches over this module's types must name every value, even with a default case.
+2. `go vet -tags integration ./cmd/... ./internal/...`, whole. The vet runs in `make lint` leave out the integration tier's test files, and your change can break one in a package you did not touch.
 3. `make test`, the fast tier, whole. It takes about three minutes.
 4. `make test-integration PKGS="./internal/<a>/ ./internal/<b>/"`, the integration tier, over the packages your change touches. Leave the whole tier to the gate, because it takes ten minutes or more. Give `PKGS` after `make`, because a value set before it is ignored.
 
@@ -28,7 +28,7 @@ Your change touches a package when it changes one of the package's files, or a f
 
 - Run the integration tier in the background, because one package can take longer than a command may.
 - A passing tier does not show what it skipped. Some tests skip in a session because they need what it closes, such as a terminal or a port. Those named `TestReal...`, `TestARealCodex...` in `internal/runner/codex`, and `TestASessionAnswersFromTheScaffoldAndProtocolAlone` in `internal/templates` need a real vendor's program or the real sandbox. When your change touches what a skipped test checks, name the test in your summary, so that the Chief can run it from a terminal. Its comment, or its fixture's, says what it needs.
-- To show that a new test fails without your change, take the change out, run the test, and put the change back. A session cannot check out another commit.
+- A session cannot check out another commit.
 - When your prompt carries a failed gate check, the check's output is cut to its end. Run each failing test it names again with `make test-run`. Where the cut hides a package's result, run the integration tier over the packages you touched and those that import them, a few at a time. Say in your summary what you could not tell.
 - Every `go` command prints `error acquiring upload taken: ...`, and `make build` may print `writing stat cache: ... operation not permitted`. Both are harmless. The sandbox closes Go's own folders.
 - Write a character that no one sees as `string(rune(0x2028))` in a test. The session's file tools turn a typed `\u` escape into the character itself, and a later edit cannot match the line.
@@ -52,7 +52,8 @@ Your change touches a package when it changes one of the package's files, or a f
 
 Hold every change to these, even where older code does not follow them yet.
 
-- Write a trap in a comment, at the spot in the code where it bites. Write one that no one spot can show in `.saasy/blueprints/knowledge/gotchas.md`. Give no folder an `AGENTS.md` of its own.
+- Write a trap that no one spot can show in `.saasy/blueprints/knowledge/gotchas.md`. Give no folder an `AGENTS.md` of its own.
+- saasy can stop at any point. Write a file whole or not at all. Test what the next start finds if saasy stops halfway through the write.
 - Every command honours `--json` through `cli.Output.Emit`. The exception is a command whose output has a format of its own, such as a hook's answer or an export.
 - Take every path under the config root from `config.Paths`. Never join `~/.saasy` by hand.
 - A gate failure names its check and its command.

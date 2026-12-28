@@ -59,6 +59,7 @@ func checkLayout(nodes []node) []string {
 		case other:
 			problems = append(problems, fmt.Sprintf("%s is not a regular file", shown))
 			continue
+		case regular:
 		}
 		if n.Path == TemplatesDir+templates.OldLevelsFile {
 			problems = append(problems, fmt.Sprintf("%s is the review levels' old name, and the levels a Builder rates its files by are the risk levels now, 1 to 5 by where a file is and what the change does: a project's own is %s%s, rewritten on the new table, which `saasy templates show %s` prints", shown, TemplatesDir, templates.RiskLevelsFile, templates.RiskLevelsFile))

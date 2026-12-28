@@ -203,6 +203,8 @@ func CheckSpecChange(sec markdown.Section, spec *Spec) []Problem {
 	// Lists parted by HTML comments alone read as the one list they show.
 	lists := 0
 	for _, b := range sec.Blocks() {
+		// Only lists and comments belong here. Reject any new block kind.
+		//exhaustive:ignore
 		switch b.Kind {
 		case markdown.BlockComment:
 		case markdown.BlockList:

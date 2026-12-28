@@ -860,6 +860,7 @@ func standingSaid(c cli.Palette, s Standing) string {
 		return c.Green("ahead") + " of the leader"
 	case Close:
 		return "close to the leader"
+	case Unassessed:
 	}
 	return "not assessed against the leader, as a side counts nothing and has no range"
 }
@@ -874,6 +875,7 @@ func halfSaid(c cli.Palette, s Standing) string {
 		return c.Green("ahead") + " of half, its range wholly below it"
 	case Close:
 		return "close to half, its range holding it"
+	case Unassessed:
 	}
 	return "not assessed against half, as it counts nothing and has no range"
 }
@@ -886,6 +888,7 @@ func noLeaderSaid(n NoLeader) string {
 		return "no leader: the entry is retired, and a retired entry is assessed against none"
 	case NoLeaderAtLevel:
 		return "no leader: no entry of its tier that takes work has this percentage in a row of its level and kind"
+	case HasLeader:
 	}
 	return ""
 }
@@ -1117,6 +1120,7 @@ func pastStandingSaid(c cli.Palette, s Standing) string {
 		return c.Green("ahead") + " of its own past"
 	case Close:
 		return "close to its own past"
+	case Unassessed:
 	}
 	return "not set against its own past, as a side counts nothing and has no range"
 }

@@ -743,6 +743,7 @@ func (e *ShadowRefusedError) said() string {
 		return fmt.Sprintf("its run %s is owed a gate-again (%s), which judges its verified commit again with no session: `saasy run %s --gate-again --shadow %s`", e.Run, e.Why, e.Ticket, e.Builder)
 	case ShadowRefusedNoGateAgain:
 		return "its shadow is owed no gate-again: " + e.Why
+	case ShadowRefusedUnclaimed, ShadowRefusedElsewhere, ShadowRefusedOther:
 	}
 	return e.Why
 }

@@ -196,6 +196,8 @@ func skillProblem(folder string, why *skill.Refusal) *Problem {
 		p.Kind, p.Mend = Unreadable, fmt.Sprintf("make %s a plain file, or take it out", skill.FileName)
 	case skill.Duplicate:
 		p.Kind, p.Mend = NameTaken, fmt.Sprintf("rename the skill and its folder to a name that no other skill handed to the %s has", strings.Join(roles, " or the "))
+	case skill.Causes:
+		// The count is a sentinel, never a refusal.
 	}
 	p.Mend += ", then sync again"
 	return p

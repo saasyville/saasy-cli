@@ -83,6 +83,7 @@ func (s ProjectStarted) said(until time.Time) string {
 		return "not asked: it is " + s.Reason
 	case StartNoJob:
 		return "not asked: its charter, as this machine holds it, lists no job for after hours"
+	case StartFailed:
 	}
 	return "not asked: " + s.Reason
 }
@@ -159,6 +160,7 @@ func printStarted(w io.Writer, color cli.Palette, did AfterHoursStarted) {
 			paint = color.Green
 		case StartFailed:
 			paint = color.Red
+		case StartNoDaemon, StartPaused, StartNoJob:
 		}
 		fmt.Fprintf(w, "%s  %s\n", color.Bold(fmt.Sprintf("%-*s", width, s.Project)), paint(s.said(did.Until)))
 	}

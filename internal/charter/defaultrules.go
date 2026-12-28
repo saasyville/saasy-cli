@@ -54,6 +54,7 @@ func (r Rules) check() error {
 			return fmt.Errorf("[rules] off names \"%s\", a safety rule, which no charter turns off; %s", printable(id), there)
 		case templates.NoRule:
 			return fmt.Errorf("[rules] off names \"%s\", which is no default rule this saasy knows (a typo, or a rule of a newer saasy: then upgrade saasy on this machine); %s", printable(id), there)
+		case templates.DefaultRule, templates.OldDefaultRule:
 		}
 	}
 	return nil

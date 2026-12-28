@@ -1,6 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 PKGS    := ./cmd/... ./internal/...
+MODULE_TYPES := ^github[.]com/saasyville/saasy-cli/
 
 # bash for pipefail: a painted target's exit status must be the tool's, not
 # the painter's.
@@ -54,6 +55,9 @@ test-integration:
 test-run:
 	@$(PAINT); go test -tags integration -count=1 -v -timeout 45m -run '$(RUN)' $(PKG) 2>&1 | paint
 
+# Vet for Linux and the host, check formatting and check switches over
+# this module's types. The analyzer's -tags flag has no effect, so pass
+# integration to the Go command it uses to load packages.
 lint: vet-linux
 	@echo "go vet $(PKGS)"
 	@$(PAINT); go vet $(PKGS) 2>&1 | paint
@@ -61,6 +65,8 @@ lint: vet-linux
 	if [ -n "$$unformatted" ]; then \
 		{ echo "gofmt: these files need formatting (run make fmt):"; echo "$$unformatted"; } | paint; exit 1; \
 	fi
+	@echo "go tool exhaustive -typeonly '$(MODULE_TYPES)' $(PKGS) (integration)"
+	@$(PAINT); GOFLAGS="$(GOFLAGS) -tags=integration" go tool exhaustive -typeonly '$(MODULE_TYPES)' $(PKGS) 2>&1 | paint
 
 # vet-linux builds the Linux half of the files kept by platform (the broker's
 # peer check, the terminals, the policy's sweep) on any machine: the gate

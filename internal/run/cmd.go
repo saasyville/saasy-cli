@@ -413,6 +413,7 @@ func (d *Driver) form(again bool, shadow string) (func(context.Context, string) 
 		return d.GateAgain, nil
 	case formShadow:
 		return func(ctx context.Context, ref string) (Result, error) { return d.Shadow(ctx, ref, shadow) }, nil
+	case formSession:
 	}
 	return d.Run, nil
 }

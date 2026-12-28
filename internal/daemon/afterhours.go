@@ -137,6 +137,8 @@ const lookZone afterHoursHold = "the machine's time zone could not be read"
 func (s *server) startAfterHours(ctx context.Context) {
 	a := &s.after
 	night, merges, held := s.afterHoursHeld(ctx)
+	// Every other hold breaks the streak of finding the lock taken.
+	//exhaustive:ignore
 	switch a.looked = true; held {
 	case "", holdGoing, holdTick:
 	default:

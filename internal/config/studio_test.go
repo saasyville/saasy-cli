@@ -1,11 +1,9 @@
 package config
 
 import (
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -90,7 +88,7 @@ func TestNoStudioFolderIsSpelledOutsideItsHome(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatalf("%s names no folder, and the scan would prove nothing", studioHome)
 	}
-	found, read, err := scanStudioNames(root, names, "internal", "cmd")
+	found, read, err := scanStudioNames(root, names)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,65 +301,14 @@ func studioFolders(home string) ([]string, error) {
 	return names, nil
 }
 
-// scanStudioNames is studioNames over the non-test Go files of the packages
-// ./<top>/... names under root, for each of tops, the home left out: it skips
-// a testdata folder, a vendor folder, a folder that holds a go.mod of its own,
-// and a folder or file whose name starts with _ or ., as Go does, and reads a
-// file whatever its build constraint. A file that does not parse fails it.
-// read is how many files it read.
-func scanStudioNames(root string, names []string, tops ...string) (found []spelled, read int, err error) {
-	fset := token.NewFileSet()
-	for _, top := range tops {
-		start := filepath.Join(root, top)
-		if _, err := os.Stat(start); errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		err := filepath.WalkDir(start, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			name := d.Name()
-			unbuilt := strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".")
-			if d.IsDir() {
-				if path != start && (unbuilt || name == "testdata" || name == "vendor") {
-					return fs.SkipDir
-				}
-				switch _, err := os.Stat(filepath.Join(path, "go.mod")); {
-				case err == nil:
-					return fs.SkipDir
-				case !errors.Is(err, fs.ErrNotExist):
-					return err
-				}
-				return nil
-			}
-			if unbuilt || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				return nil
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			rel = filepath.ToSlash(rel)
-			if rel == studioHome {
-				return nil
-			}
-			src, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			f, err := parser.ParseFile(fset, rel, src, parser.SkipObjectResolution)
-			if err != nil {
-				return err
-			}
+func scanStudioNames(root string, names []string) (found []spelled, read int, err error) {
+	err = scanSources(root, func(fset *token.FileSet, rel string, f *ast.File) {
+		if rel != studioHome {
 			read++
 			found = append(found, studioNames(fset, rel, f, names)...)
-			return nil
-		})
-		if err != nil {
-			return nil, read, err
 		}
-	}
-	return found, read, nil
+	})
+	return found, read, err
 }
 
 // studioNames lists where f, the file at rel, spells one of names in the
@@ -443,62 +390,6 @@ func studioNames(fset *token.FileSet, rel string, f *ast.File, names []string) [
 	return found
 }
 
-// declared is a top-level declaration of a file, by the name allowedSpelling
-// gives it.
-type declared struct {
-	decl string
-	node ast.Node
-}
-
-// topLevel are f's declarations: a function by its name, a method as
-// Type.Name, and each line of a const, var, or type block by its first name.
-// Imports are left out: an import's path is Go's, never the studio's.
-func topLevel(f *ast.File) []declared {
-	var out []declared
-	for _, d := range f.Decls {
-		switch d := d.(type) {
-		case *ast.FuncDecl:
-			name := d.Name.Name
-			if d.Recv != nil && len(d.Recv.List) > 0 {
-				name = receiver(d.Recv.List[0].Type) + "." + name
-			}
-			out = append(out, declared{name, d})
-		case *ast.GenDecl:
-			if d.Tok == token.IMPORT {
-				continue
-			}
-			for _, spec := range d.Specs {
-				switch spec := spec.(type) {
-				case *ast.ValueSpec:
-					out = append(out, declared{spec.Names[0].Name, spec})
-				case *ast.TypeSpec:
-					out = append(out, declared{spec.Name.Name, spec})
-				}
-			}
-		}
-	}
-	return out
-}
-
-// receiver is a method's receiver's type's name, its pointer and its type
-// parameters taken off.
-func receiver(e ast.Expr) string {
-	for {
-		switch t := e.(type) {
-		case *ast.StarExpr:
-			e = t.X
-		case *ast.IndexExpr:
-			e = t.X
-		case *ast.IndexListExpr:
-			e = t.X
-		case *ast.Ident:
-			return t.Name
-		default:
-			return ""
-		}
-	}
-}
-
 // inPath reports whether s holds name as a whole part of a written path, and
 // where: beside a slash, with no other character of a name on either side,
 // and not right after a hidden folder's part.
@@ -552,23 +443,4 @@ func stringLit(n ast.Node) (string, bool) {
 	}
 	s, err := strconv.Unquote(lit.Value)
 	return s, err == nil
-}
-
-// moduleRoot is the folder of go.mod, found upward from the package's.
-func moduleRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("no go.mod above the test's folder")
-		}
-		dir = parent
-	}
 }

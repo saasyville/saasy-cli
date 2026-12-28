@@ -86,6 +86,8 @@ func (s *server) waitsForCheck() bool {
 	case run.LockHeld:
 		by = run.FailToPassHolder{Project: look.Holder.Project, Work: look.Holder.Work, Ticket: look.Holder.Ticket}
 	case run.LockHeldUnnamed:
+	case run.LockFree, run.LockNotKnown:
+		fallthrough
 	default:
 		if l.waiting != nil && !own {
 			l.waiting = nil
@@ -247,6 +249,8 @@ func checkWaitOf(st LeaseStatus, p config.Paths, machine string) *CheckWait {
 	case run.LockHeldUnnamed:
 	case run.LockNotKnown:
 		wait.Unread = look.Err.Error()
+	case run.LockFree:
+		fallthrough
 	default:
 		return nil
 	}

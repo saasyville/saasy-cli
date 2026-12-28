@@ -118,6 +118,7 @@ func (s Standing) String() string {
 		return "ahead"
 	case Close:
 		return "close"
+	case Unassessed:
 	}
 	return ""
 }
@@ -146,6 +147,7 @@ func (n NoLeader) String() string {
 		return "retired"
 	case NoLeaderAtLevel:
 		return "none-at-its-level"
+	case HasLeader:
 	}
 	return ""
 }

@@ -43,6 +43,7 @@ func (v *FailToPassVerdict) tells() (comment, note bool) {
 	case FailToPassNotJudged:
 		timedOut := slices.ContainsFunc(v.Commands, func(c FailToPassCommand) bool { return c.End == gate.BaseTimedOut })
 		return true, v.Cannot == CannotMachine || timedOut
+	case FailToPassSkipped, FailToPassMachine, FailToPassBound, FailToPassCaller, FailToPassNone:
 	}
 	return false, false
 }
@@ -413,6 +414,7 @@ func (v *FailToPassVerdict) decidedBy() string {
 			return "No test command failed " + base + ", and not every one ran to its end."
 		}
 		return v.Cannot.said()
+	case FailToPassMachine, FailToPassBound, FailToPassCaller, FailToPassNone:
 	}
 	return ""
 }

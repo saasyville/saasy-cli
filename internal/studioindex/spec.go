@@ -504,6 +504,8 @@ func (c *specCheck) between(md markdown.Document, statements []markdown.Section)
 	for _, sec := range statements {
 		for _, under := range beneath(md, sec) {
 			for _, b := range under.Lead() {
+				// Only lists, paragraphs and comments may separate statements.
+				//exhaustive:ignore
 				switch b.Kind {
 				case markdown.BlockList, markdown.BlockParagraph, markdown.BlockComment:
 				default:
@@ -707,6 +709,7 @@ func kindWords(k markdown.BlockKind) string {
 		return "an HTML comment"
 	case markdown.BlockHeading:
 		return "a heading"
+	case markdown.BlockOther:
 	}
 	return "a block quote, HTML, or another block"
 }

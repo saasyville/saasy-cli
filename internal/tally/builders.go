@@ -390,6 +390,8 @@ func (why noted) leaves() bool {
 	switch why {
 	case noteMarkedOtherWay, noteChecksDisagree, noteUnknownSkew, noteNoBatch, noteUnknownComparer, noteOtherProvider:
 		return false
+	case noteSwappedBuild, noteNoLevel, noteNoResult, noteSwappedTry, noteSkewedTry, noteNoShadowRun,
+		noteNoBuilder, noteNoEntry, notePreferredNeither, noteLonePreference, noteNoComparerBeside:
 	}
 	return true
 }

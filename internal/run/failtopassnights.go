@@ -75,6 +75,8 @@ func (m *FailToPassMark) whole() bool {
 		if m.Share != nil {
 			return false
 		}
+	case WorkLook:
+		fallthrough
 	default:
 		return false
 	}
@@ -548,6 +550,7 @@ func (f *FailToPass) lastVerdict(t FailToPassTicket, c FailToPassChecked) *FailT
 		if end == FailToPassMet {
 			v.Folder = ""
 		}
+	case FailToPassSkipped, FailToPassMachine, FailToPassBound, FailToPassCaller, FailToPassNone:
 	}
 	setReason := func() {
 		v.Reason, v.ReasonTooLong = f.Redact.kept(checkReason(c))
