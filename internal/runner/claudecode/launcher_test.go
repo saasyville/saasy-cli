@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1252,6 +1254,50 @@ func TestTheLauncherSaysWhatEndedTheSession(t *testing.T) {
 	}
 }
 
+// The wrapper can exit on the first signal. Check the cause at each
+// request to signal, including when the limit already ended the context.
+func TestTheWatchRecordsItsStopBeforeTheFirstSignal(t *testing.T) {
+	for _, row := range []struct {
+		name              string
+		early, limitFirst bool
+		cause             string
+		signals           []syscall.Signal
+	}{
+		{"cancel during the watch's stop", true, false, runner.EndStopped, []syscall.Signal{syscall.SIGUSR2, syscall.SIGTERM}},
+		{"cancel after the watch's stop", false, false, runner.EndStopped, []syscall.Signal{syscall.SIGUSR2, syscall.SIGTERM}},
+		{"time limit before the watch", false, true, runner.EndSessionLimit, []syscall.Signal{syscall.SIGTERM, syscall.SIGUSR2}},
+	} {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		var signals []syscall.Signal
+		var stop sessionStop
+		stop.signal = func(sig syscall.Signal) error {
+			if got := stopBy(ctx); got != row.cause {
+				t.Errorf("%s: at %v, End %q, want %q", row.name, sig, got, row.cause)
+			}
+			signals = append(signals, sig)
+			return nil
+		}
+		stop.cancel = func(cause error) {
+			cancel(cause)
+			if row.early {
+				_ = stop.terminate()
+			}
+		}
+		if row.limitFirst {
+			cancel(errSessionLimit)
+			_ = stop.terminate()
+		}
+		stop.fromWatch()
+		if !row.early && !row.limitFirst {
+			_ = stop.terminate()
+		}
+		if !slices.Equal(signals, row.signals) {
+			t.Errorf("%s: signals %v, want %v", row.name, signals, row.signals)
+		}
+	}
+}
+
 // What ended the session is the stop that came first, by the cause each stop
 // of the launcher's own carries: the session's limit, then the run's context
 // in the stop's grace, is the session's own time limit; the run's context,
@@ -1291,9 +1337,12 @@ func TestTheLauncherNamesTheStopThatCameFirst(t *testing.T) {
 // session is never killed before the watch has looked.
 func TestASessionTheWatchCaughtIsStoppedWhicheverStopCameFirst(t *testing.T) {
 	outside := initLine("Bash", "RemoteTrigger")
-	for _, c := range []struct{ name, script string }{
-		{"the watch, then its own time limit", "cat >/dev/null\ntrap '' USR2\ntrap \": > {dir}/termed\" TERM\nprintf '%s' '" + outside + "'\nwhile [ ! -f {dir}/termed ]; do sleep 0.05; done\nsleep 0.6\n"},
-		{"its own time limit, then the watch", "cat >/dev/null\ntrap \": > {dir}/termed\" TERM\nwhile [ ! -f {dir}/termed ]; do sleep 0.05; done\nprintf '%s' '" + outside + "'\nexec sleep 60\n"},
+	for _, c := range []struct {
+		name, script string
+		limitFirst   bool
+	}{
+		{"the watch, then its own time limit", "cat >/dev/null\ntrap '' USR2\ntrap \": > {dir}/termed\" TERM\nprintf '%s' '" + outside + "'\nwhile [ ! -f {dir}/termed ]; do sleep 0.05; done\nsleep 0.6\n", false},
+		{"its own time limit, then the watch", "cat >/dev/null\ntrap \": > {dir}/termed\" TERM\nwhile [ ! -f {dir}/termed ]; do sleep 0.05; done\nprintf '%s' '" + outside + "'\nexec sleep 60\n", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			l, spec, _ := fixture(t, "", 0)
@@ -1307,6 +1356,9 @@ func TestASessionTheWatchCaughtIsStoppedWhicheverStopCameFirst(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(dir, "termed")); err != nil || res.Duration <= spec.Limits.Timeout {
 				t.Errorf("the session did not outlast its own time limit, told to stop: %v, ran %s", err, res.Duration)
+			}
+			if c.limitFirst && res.Duration >= spec.Limits.Timeout+l.StopGrace/2 {
+				t.Errorf("the watch did not end the session promptly after the limit: ran %s with %s grace", res.Duration, l.StopGrace)
 			}
 		})
 	}

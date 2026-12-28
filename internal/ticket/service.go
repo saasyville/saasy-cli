@@ -324,13 +324,35 @@ func (s *Service) Refresh(ctx context.Context) error {
 // Refresh takes for a warning and not an error. Records with no remote are
 // their own origin.
 func (s *Service) Pull(ctx context.Context) (fetched bool, err error) {
+	res, err := s.PullWithWarning(ctx)
+	return res.Fetched, err
+}
+
+// RecordsPull says whether the records were brought up to date before
+// indexing, and why the fetch failed where the local copy stood in.
+type RecordsPull struct {
+	Fetched  bool
+	FetchErr error
+}
+
+// RequireFetch is the error for a caller that cannot use local records alone.
+func (r RecordsPull) RequireFetch() error {
+	if r.Fetched {
+		return nil
+	}
+	return fmt.Errorf("the records could not be fetched: %w", r.FetchErr)
+}
+
+// PullWithWarning is Pull with the fetch error beside the usable local
+// records. A failure of the pull itself still returns an error.
+func (s *Service) PullWithWarning(ctx context.Context) (RecordsPull, error) {
 	if err := s.Store.Ensure(); err != nil {
-		return false, err
+		return RecordsPull{}, err
 	}
 	// A pull changes the work tree and may commit a merge: it is a write.
 	release, err := s.lock(ctx)
 	if err != nil {
-		return false, err
+		return RecordsPull{}, err
 	}
 	defer release()
 	return s.pull(ctx)
@@ -343,13 +365,13 @@ func (s *Service) pullLocked(ctx context.Context) error {
 	return err
 }
 
-// pull is pullLocked, and reports whether origin answered (Pull). The
+// pull is pullLocked with the result of the pull (PullWithWarning). The
 // Architect's clone replays the session's changes onto the folder's version
 // of a ticket both changed (replayPulled), and a conflict it kept follows the
 // folder (followConflicts); the machines' records keep their own version and
 // the other under conflicts/.
-func (s *Service) pull(ctx context.Context) (fetched bool, err error) {
-	fetched = true
+func (s *Service) pull(ctx context.Context) (RecordsPull, error) {
+	var fetchErr error
 	if s.Repo != nil {
 		var onConflict vcs.OnConflict = vcs.SidesFunc(s.keepRemoteOnConflict)
 		kept, held := map[string]string{}, map[string][]byte{}
@@ -363,10 +385,10 @@ func (s *Service) pull(ctx context.Context) (fetched bool, err error) {
 		}
 		res, err := s.Repo.Pull(ctx, onConflict)
 		if err != nil && !errors.Is(err, vcs.ErrNoRemote) {
-			return false, s.lockLeft(fmt.Errorf("syncing records: %w", err))
+			return RecordsPull{}, s.lockLeft(fmt.Errorf("syncing records: %w", err))
 		}
-		if res.Warning != "" {
-			fetched = false
+		if res.FetchErr != nil {
+			fetchErr = res.FetchErr
 			s.warn(res.Warning)
 		}
 		for _, p := range res.Conflicts {
@@ -378,11 +400,11 @@ func (s *Service) pull(ctx context.Context) (fetched bool, err error) {
 		}
 		if res.Updated && len(held) > 0 {
 			if err := s.followConflicts(ctx, held, kept); err != nil {
-				return false, err
+				return RecordsPull{}, err
 			}
 		}
 	}
-	return fetched, s.reindexIfStale(ctx)
+	return RecordsPull{Fetched: fetchErr == nil, FetchErr: fetchErr}, s.reindexIfStale(ctx)
 }
 
 // followConflicts carries each conflict the session's pull kept onto the

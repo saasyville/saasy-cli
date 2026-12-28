@@ -112,12 +112,12 @@ func (s *Service) SayAtOrigin(ctx context.Context, id string, version int, text 
 	defer cancel()
 	remote, expect := false, ""
 	if s.Repo != nil {
-		fetched, err := s.pull(ctx)
+		pulled, err := s.pull(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if !fetched {
-			return nil, fmt.Errorf("origin did not answer the pull, so nothing was commented on ticket %s", id)
+		if err := pulled.RequireFetch(); err != nil {
+			return nil, fmt.Errorf("nothing was commented on ticket %s: %w", id, err)
 		}
 		if remote = s.Repo.HasRemote(ctx); remote {
 			if expect, err = s.Repo.OriginHead(ctx); err != nil {

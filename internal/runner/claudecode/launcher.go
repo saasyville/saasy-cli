@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -597,13 +598,11 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 	// session cannot hold a file open against Wait.
 	cmd.Stdout = stream
 	cmd.Stderr = stderr
-	// When the stop was asked for, so that the grace is counted from there
-	// whichever of the group's processes ends first.
-	var stopAsked atomic.Int64
-	cmd.Cancel = func() error {
-		stopAsked.CompareAndSwap(0, time.Now().UnixNano())
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	stop := sessionStop{
+		cancel: cancel,
+		signal: func(sig syscall.Signal) error { return syscall.Kill(-cmd.Process.Pid, sig) },
 	}
+	cmd.Cancel = stop.terminate
 	cmd.WaitDelay = stopGrace
 
 	// The marker the session must leave is its own: whatever the two calls
@@ -652,13 +651,8 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 	if initGrace == 0 {
 		initGrace = initDeadline
 	}
-	var caught atomic.Bool
 	expect := expected{bridge: spec.BridgeToken != "", skills: plugin != "", version: l.Version}
-	watch := watchSession(res.StreamPath, spec.RunID, expect, marker, initGrace, grace, func() {
-		caught.Store(true)
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGUSR2)
-		cancel(errCaught)
-	})
+	watch := watchSession(res.StreamPath, spec.RunID, expect, marker, initGrace, grace, stop.fromWatch)
 	runErr := cmd.Wait()
 	// Judged the moment the session is gone, and whose stop it was, from one
 	// reading of the context's cause: the time limit, a cancelled run, or the
@@ -682,7 +676,7 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 	// for; a moment, for a session that ended by itself, whose sweep is done
 	// before the wrapper ends, and for one that was caught outside its rules.
 	until := time.Now().Add(sweepWait)
-	if asked := stopAsked.Load(); asked != 0 && !caught.Load() {
+	if asked := stop.asked.Load(); asked != 0 && !stop.caught.Load() {
 		until = time.Unix(0, asked).Add(stopGrace)
 	}
 	policy.StopGroup(cmd.Process.Pid, until)
@@ -772,7 +766,7 @@ func (l *Launcher) Launch(ctx context.Context, spec runner.RunSpec) (result runn
 		// and once the session had ended by itself, the same proof failing is
 		// a proof that failed after it.
 		res.Failed, res.End = true, runner.EndUntrusted
-		if caught.Load() && (by == runner.EndStopped || by == runner.EndSessionLimit) {
+		if stop.caught.Load() && (by == runner.EndStopped || by == runner.EndSessionLimit) {
 			res.End = runner.EndStopped
 		}
 		return end(fmt.Errorf("claude code session %s: %w", spec.RunID, toolErr))
@@ -824,6 +818,37 @@ var (
 	errSessionLimit = errors.New("the session's own time limit passed")
 	errCaught       = errors.New("the launcher's watch stopped the session for breaking the run's rules")
 )
+
+// sessionStop signals the process group from the watch and from cmd.Cancel.
+type sessionStop struct {
+	cancel context.CancelCauseFunc
+	signal func(syscall.Signal) error
+	asked  atomic.Int64 // The grace starts here, whichever process ends first.
+	caught atomic.Bool
+	sweep  sync.Once
+}
+
+func (s *sessionStop) fromWatch() {
+	// SIGUSR2 alone can end the wrapper. Wait must already see the cause
+	// then. If the time limit fired first, cmd.Cancel may already be done.
+	s.caught.Store(true)
+	s.cancel(errCaught)
+	s.sweepNow()
+}
+
+func (s *sessionStop) sweepNow() {
+	s.sweep.Do(func() { _ = s.signal(syscall.SIGUSR2) })
+}
+
+func (s *sessionStop) terminate() error {
+	// Cancelling the context can wake cmd.Cancel before the watch gets to
+	// send SIGUSR2. Ask for the immediate sweep first in either order.
+	if s.caught.Load() {
+		s.sweepNow()
+	}
+	s.asked.CompareAndSwap(0, time.Now().UnixNano())
+	return s.signal(syscall.SIGTERM)
+}
 
 // stopBy names the stop that ended a session's context ctx first, as
 // runner.RunResult.End says it: runner.EndSessionLimit for the session's own

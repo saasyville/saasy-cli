@@ -20,6 +20,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/servelock"
 	"github.com/saasyville/saasy-cli/internal/testutil"
@@ -70,11 +71,22 @@ func listsOf(t *testing.T, object any, keys ...string) (items []any) {
 // brings a token or a control character to a terminal.
 func (w *nightWorld) says(looks afterHoursLooks, projects ...string) (AfterHoursStatus, string) {
 	w.t.Helper()
-	cfg := &config.Config{Projects: map[string]config.Project{}}
+	st, text, _ := w.saysJSON(looks, projects...)
+	return st, text
+}
+
+func (w *nightWorld) saysJSON(looks afterHoursLooks, projects ...string) (AfterHoursStatus, string, map[string]any) {
+	w.t.Helper()
+	return w.statusAt(w.clk.Now(), config.AfterHours{}, looks, projects...)
+}
+
+func (w *nightWorld) statusAt(now time.Time, hours config.AfterHours, looks afterHoursLooks, projects ...string) (AfterHoursStatus, string, map[string]any) {
+	w.t.Helper()
+	cfg := &config.Config{AfterHours: hours, Projects: map[string]config.Project{}}
 	for _, name := range projects {
 		cfg.Projects[name] = config.Project{}
 	}
-	st := afterHoursStatus(w.t.Context(), w.p, cfg, looks, "host-a", w.clk.Now())
+	st := afterHoursStatus(w.t.Context(), w.p, cfg, looks, "host-a", now)
 	raw, err := json.Marshal(st)
 	must(w.t, err)
 	var all map[string]any
@@ -97,7 +109,16 @@ func (w *nightWorld) says(looks afterHoursLooks, projects ...string) (AfterHours
 	if said := text.String() + string(raw); strings.ContainsRune(said, 0x1b) || strings.Contains(said, "sk-ant") {
 		w.t.Errorf("the status says a control character or a token: %q", said)
 	}
-	return st, text.String()
+	return st, text.String(), all
+}
+
+func onlyObject(t *testing.T, object any, key string) map[string]any {
+	t.Helper()
+	list := listsOf(t, object, key)
+	if len(list) != 1 {
+		t.Fatalf("want one object under %q, got %v", key, list)
+	}
+	return list[0].(map[string]any)
 }
 
 // serving has a daemon of the project hold its serve lock until the test ends.
@@ -125,6 +146,10 @@ func partsOf(unread []AfterHoursUnread) (parts []AfterHoursPart) {
 	return parts
 }
 
+func saysNoPiece(text string) bool {
+	return countLines(text, "no piece", "after-hours work", "goes on") > 0
+}
+
 // The status through a night and the one after it: before it, while its first
 // piece is set up, while that goes on, between its end and the daemon's next
 // tick, once the night has done its work, and the next morning of a night in
@@ -140,9 +165,14 @@ func TestTheStatusFollowsANightToTheMorningAfterOneInWhichNothingBegan(t *testin
 		kept(p) != (AfterHoursPassed{Date: "2026-10-08", Kept: nightNoFile}) || p.LastNight != nil || p.Serving == nil || !*p.Serving || len(st.Unread)+len(p.Unread) != 0 {
 		t.Errorf("before the night the status is %+v", st)
 	}
-	testutil.SaysEach(t, "before the night the status", text, "02:00 to 06:00, UTC", "2026-10-09 02:00 +00:00", "2026-10-09 06:00 +00:00", "no piece of after-hours work goes on",
-		"project p", "fail-to-pass", string(holdHours), "2026-10-08 20:00 +00:00", "no night's work of it is kept on this machine", "those of 2026-10-08", "daemon's log", "another machine's run made, which are not checked here: 4")
-	if countLines(text, "wait to be checked: 3, 1 of them", "2 more", "not known now", "no network") != 1 {
+	testutil.SaysEach(t, "before the night the status", text, "project p", "fail-to-pass")
+	if !saysNoPiece(text) || countLines(text, "after hours", "not on", "2026-10-08 20:00 +00:00") != 1 ||
+		countLines(text, "02:00 to 06:00, UTC", "2026-10-09 02:00 +00:00", "2026-10-09 06:00 +00:00") != 1 ||
+		countLines(text, "no night's work", "kept", "on this machine", "those of 2026-10-08", "daemon's log") != 1 {
+		t.Errorf("before the night the status says\n%s", text)
+	}
+	if countLines(text, "another machine's run", "made", "not checked here: 4") != 1 ||
+		countLines(text, "wait to be checked: 3", "1 of them", "lost night", "2 more", "not known now", "no network") != 1 {
 		t.Errorf("the merged tickets not known now are not said beside those that wait:\n%s", text)
 	}
 
@@ -156,7 +186,10 @@ func TestTheStatusFollowsANightToTheMorningAfterOneInWhichNothingBegan(t *testin
 	if !st.Hours.On || !slices.Equal(st.Pieces, []AfterHoursGoing{setUp}) || st.Projects[0].HeldBack.Why != holdGoing {
 		t.Errorf("while a piece is set up the status is %+v", st)
 	}
-	testutil.SaysEach(t, "while a piece is set up the status", text, "on now", "until 2026-10-09 06:00 +00:00", "being set up", fmt.Sprintf("process %d", piece.pid), "night of 2026-10-09", "since 2026-10-09 02:30 +00:00")
+	if countLines(text, "on now", "until 2026-10-09 06:00 +00:00") != 1 ||
+		countLines(text, "being set up", fmt.Sprintf("process %d", piece.pid), "night of 2026-10-09", "since 2026-10-09 02:30 +00:00") != 1 {
+		t.Errorf("while a piece is set up the status says\n%s", text)
+	}
 
 	lost, met := w.merged("lost").ID, w.gave("met", run.FailToPassMet, began.Add(time.Hour))
 	release := holdCheckLock(t, w.p, holderLine(t, run.FailToPassHolder{Project: "p", Work: run.WorkCheck, Ticket: met, Process: piece.pid, Since: began, Until: began.Add(time.Hour)}))
@@ -165,19 +198,25 @@ func TestTheStatusFollowsANightToTheMorningAfterOneInWhichNothingBegan(t *testin
 	if !slices.Equal(st.Pieces, []AfterHoursGoing{goes}) {
 		t.Errorf("while a piece goes on the status names %+v, want %+v", st.Pieces, goes)
 	}
-	testutil.SaysEach(t, "while a piece goes on the status", text, "project p of the night of 2026-10-09", "the check of a merged ticket", met, "until 2026-10-09 03:30 +00:00 at the latest")
+	if countLines(text, "project p", "night of 2026-10-09", "the check", "merged ticket", met, "until 2026-10-09 03:30 +00:00", "at the latest") != 1 {
+		t.Errorf("the check going on is not identified:\n%s", text)
+	}
 	if strings.Contains(text, "set up") {
 		t.Errorf("a piece that holds the lock is said to be set up:\n%s", text)
 	}
 
 	release()
 	w.ends(piece)
-	st, text = w.says(w.looks(), "p")
+	st, text, raw := w.saysJSON(w.looks(), "p")
 	if p = st.Projects[0]; len(st.Pieces) != 0 || p.HeldBack == nil || *p.HeldBack != (AfterHoursHeld{Why: holdEnded}) {
 		t.Errorf("before the daemon has seen the piece's end the status is %+v, held back by %+v", st, p.HeldBack)
 	}
-	testutil.SaysEach(t, "before the daemon has seen the piece's end the status", text, "no piece of after-hours work goes on", "has ended", "next tick")
-	if strings.Contains(text, string(holdGoing)) {
+	held := onlyObject(t, raw, "projects")["held_back"].(map[string]any)
+	if len(listsOf(t, raw, "pieces")) != 0 || held["why"] != string(holdEnded) || len(held) != 1 {
+		t.Errorf("between the piece's end and the tick the JSON holds %v", raw)
+	}
+	testutil.SaysEach(t, "before the daemon has seen the piece's end the status", logLine(text, "held back"), "has ended", "next tick")
+	if !saysNoPiece(text) || countLines(text, "a piece", "of the work", "goes on") > 0 {
 		t.Errorf("a piece that has ended is said to go on:\n%s", text)
 	}
 	finding := w.gave("finding", run.FailToPassFinding, began.Add(2*time.Hour))
@@ -215,7 +254,46 @@ func TestTheStatusFollowsANightToTheMorningAfterOneInWhichNothingBegan(t *testin
 	if p = st.Projects[0]; kept(p) != (AfterHoursPassed{Date: "2026-10-10", Kept: nightNothing}) || p.LastNight == nil || p.LastNight.Night != "2026-10-09" {
 		t.Errorf("after a night in which nothing began the status is %+v", p)
 	}
-	testutil.SaysEach(t, "after a night in which nothing began the status", text, "those of 2026-10-10", "slept", "no daemon", "a pause", "gone all night", "not have listed the job", "failed before its night was kept", "the daemon's log", "another project's work", "that of 2026-10-09")
+	testutil.SaysEach(t, "the hours that passed last", logLine(text, "those of 2026-10-10"), "slept", "no daemon", "a pause", "gone all night", "not have listed", "the job", "failed before", "night was kept", "the daemon's log", "another project's work")
+	testutil.SaysEach(t, "the night that began last", logLine(text, "began last"), "that of 2026-10-09")
+}
+
+func TestTheFirstMachineTestIsShownWithNoWorkEndedYet(t *testing.T) {
+	w := newNightWorld(t)
+	h := checkHolder(os.Getpid(), w.clk.Now())
+	h.Project, h.Work = "p", run.WorkMachineTest
+	holdCheckLock(t, w.p, holderLine(t, h))
+	w.keep(w.p.FailToPassNights("p"), &run.FailToPassNights{
+		Version: 1, Night: "2026-10-08", BeganAt: h.Since,
+		Working: &run.FailToPassMark{Work: h.Work, Ticket: h.Ticket, BeganAt: h.Since,
+			Commit: strings.Repeat("a", 40), Share: &run.FailToPassShare{Repository: "api", Preset: "go"}},
+	})
+	st, text, raw := w.saysJSON(w.looks(), "p")
+	if len(st.Pieces) != 1 || st.Pieces[0].Work != run.WorkMachineTest || st.Projects[0].LastNight == nil || !st.Projects[0].LastNight.Unfinished {
+		t.Fatalf("during the machine test the status is %+v", st)
+	}
+	if night := onlyObject(t, raw, "projects")["last_night"].(map[string]any); night["unfinished"] != true {
+		t.Errorf("the unfinished night is %v", night)
+	}
+	if countLines(text, "going", "machine test", h.Ticket) != 1 || countLines(text, "nothing", "ended yet") != 1 || strings.Contains(text, "tested no machine") {
+		t.Errorf("during the first machine test the status says\n%s", text)
+	}
+}
+
+func TestTheStatusGivesAVerdictWithNoCommandAnEmptyList(t *testing.T) {
+	w := newNightWorld(t)
+	w.keepNights("2026-10-08")
+	v := verdictOn(w.merged("skipped").ID, 1, run.FailToPassSkipped)
+	v.Commands, v.LaidOver, v.Folder, v.Skip = nil, nil, "", gate.SkipNoTestCommand
+	v.BeganAt, v.EndedAt = w.clk.Now(), w.clk.Now().Add(time.Minute)
+	w.keep(w.p.FailToPassVerdict("p", v.Ticket), v)
+	w.clk.Advance(time.Minute)
+	_, _, raw := w.saysJSON(w.looks(), "p")
+	night := onlyObject(t, raw, "projects")["last_night"]
+	got := onlyObject(t, night, "verdicts")
+	if got["ticket"] != v.Ticket || got["verdict"] != string(v.Verdict) || got["skipped_for"] != string(v.Skip) || len(listsOf(t, got, "commands")) != 0 {
+		t.Errorf("the verdict with no command is %v", got)
+	}
 }
 
 // A night whose pieces all failed before it was kept is said as one in which
@@ -244,7 +322,9 @@ func TestANightInWhichEachPieceFailedIsNotSaidAsOneInWhichNothingBegan(t *testin
 		if p.CouldDoNothing == nil || *p.CouldDoNothing != nothing || kept(p) != (AfterHoursPassed{Date: "2026-10-08", Kept: nightTried}) {
 			t.Errorf("in the afternoon after it, with %q kept, the status is %+v", earlier, p)
 		}
-		testutil.SaysEach(t, "in the afternoon after it the status", text, "pieces were started", "those of 2026-10-08", "none could do its work", "last at "+ended.Format(config.ClockLayout), string(run.HinderedFiles), "disk full")
+		if countLines(text, "pieces", "started", "those of 2026-10-08", "none could", "do its work", "last at "+ended.Format(config.ClockLayout), "check keeps", "cannot be read", "or written", "disk full") != 1 {
+			t.Errorf("the night and its last failure are not said together:\n%s", text)
+		}
 		if strings.Contains(text, "known to have begun") || strings.Count(text, "disk full") != 1 {
 			t.Errorf("in the afternoon after it, with %q kept, the status is\n%s", earlier, text)
 		}
@@ -255,9 +335,178 @@ func TestANightInWhichEachPieceFailedIsNotSaidAsOneInWhichNothingBegan(t *testin
 		if p = st.Projects[0]; p.CouldDoNothing == nil || *p.CouldDoNothing != nothing || kept(p) != (AfterHoursPassed{Date: "2026-10-09", Kept: later}) {
 			t.Errorf("after a later night, with %q kept, the status is %+v", earlier, p)
 		}
-		testutil.SaysEach(t, "after a later night the status", text, "of the night of 2026-10-08", "disk full", "those of 2026-10-09")
-		if strings.Contains(text, "pieces were started") {
+		testutil.SaysEach(t, "the earlier failure", logLine(text, "of the night of 2026-10-08"), "disk full")
+		testutil.SaysEach(t, "the later night", logLine(text, "passed last"), "those of 2026-10-09")
+		if countLines(text, "pieces", "started") > 0 {
 			t.Errorf("the earlier night's piece is said to be of the later one:\n%s", text)
+		}
+	}
+}
+
+func TestTheStatusKeepsTheWaitUnderAPauseOnlyUntilItEnds(t *testing.T) {
+	w := newNightWorld(t)
+	w.serving("p")
+	w.answers(run.FailToPassWorked{Did: run.DidNothing, Why: run.HinderedFiles, Reason: "disk full"})
+	w.ends(w.starts())
+	end := w.clk.Now().Add(afterNothing)
+	w.tick()
+	_, err := w.svc.Pause(t.Context(), "away")
+	must(t, err)
+	w.clk.Advance(Tick)
+	w.tick()
+	check := func(want time.Time) {
+		t.Helper()
+		st, text, raw := w.saysJSON(w.looks(), "p")
+		h := st.Projects[0].HeldBack
+		if h == nil || h.Why != holdProject || !h.NotBefore.Equal(want) {
+			t.Errorf("under a pause at %v the hold is %+v, want a wait until %v", st.At, h, want)
+		}
+		held := onlyObject(t, raw, "projects")["held_back"].(map[string]any)
+		at, present := held["not_before"]
+		if present != !want.IsZero() || present && at != end.Format(time.RFC3339) || strings.Contains(text, end.Format(config.ClockLayout)) != present {
+			t.Errorf("at %v the JSON holds %v and the status says\n%s", st.At, held, text)
+		}
+		if present && countLines(text, "project", "paused", "wait", "piece", "could do nothing", end.Format(config.ClockLayout)) != 1 {
+			t.Errorf("the pause hides which wait ends at %v:\n%s", end, text)
+		}
+	}
+	check(end)
+	w.clk.Advance(afterNothing)
+	check(time.Time{}) // The daemon has not written again yet.
+	w.tick()
+	check(time.Time{})
+	if h := w.wroteOfTheWork().HeldBack; h == nil || h.Why != holdProject || !h.NotBefore.IsZero() {
+		t.Errorf("after the wait the daemon wrote %+v", h)
+	}
+}
+
+func TestTheStatusSaysWhenTheWaitLeavesNoStartThisNight(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		start    time.Duration
+		asked    bool
+		paused   bool
+		failures int
+		noMore   bool
+	}{
+		{"every piece failed", 23 * time.Hour, false, false, 5, true},
+		{"the last half hour begins", 140 * time.Minute, false, false, 1, true},
+		{"a request allows the last half hour", 140 * time.Minute, true, false, 1, false},
+		{"a project pause during the same request", 140 * time.Minute, true, true, 1, false},
+		{"a request ends", 170 * time.Minute, true, false, 1, true},
+		{"the wait outlasts a request", 175 * time.Minute, true, false, 1, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newNightWorld(t)
+			w.serving("p")
+			w.clk.Advance(row.start)
+			if row.asked {
+				w.asks("mayor")
+			}
+			w.answers(run.FailToPassWorked{Did: run.DidNothing, Why: run.HinderedFiles, Reason: "disk full"})
+			var end time.Time
+			for i := range row.failures {
+				if i > 0 {
+					w.clk.Advance(end.Sub(w.clk.Now()))
+				}
+				w.ends(w.starts())
+				end = w.clk.Now().Add(10 * time.Minute << i)
+				w.tick()
+			}
+			if row.paused {
+				_, err := w.svc.Pause(t.Context(), "away")
+				must(t, err)
+				w.clk.Advance(Tick)
+				w.tick()
+			}
+			if held := w.wroteOfTheWork().HeldBack; held == nil || !held.NotBefore.Equal(end) || row.paused && held.Why != holdProject {
+				t.Fatalf("after %d failures the daemon wrote %+v, want the wait until %v", row.failures, held, end)
+			}
+			_, text, raw := w.saysJSON(w.looks(), "p")
+			h := onlyObject(t, raw, "projects")["held_back"].(map[string]any)
+			if h["not_before"] != end.Format(time.RFC3339) || (h["no_more_tonight"] == true) != row.noMore {
+				t.Errorf("the wait until %v is written as %v", end, h)
+			}
+			when := end.Format(config.ClockLayout)
+			if countLines(text, "wait", "piece", "could do nothing", when) != 1 ||
+				(countLines(text, "no more", "this night", when) == 1) != row.noMore || strings.Contains(text, "may start from "+when) != (!row.noMore && !row.paused) {
+				t.Errorf("the wait until %v is said as\n%s", end, text)
+			}
+		})
+	}
+}
+
+func TestTheStatusDropsAWaitWhenSomebodyAsksAgainBeforeTheNextTick(t *testing.T) {
+	w := newNightWorld(t)
+	w.serving("p")
+	w.answers(run.FailToPassWorked{Did: run.DidNothing, Why: run.HinderedFiles, Reason: "disk full"})
+	w.ends(w.starts())
+	w.tick()
+	end := w.clk.Now().Add(afterNothing)
+	w.clk.Advance(time.Minute)
+	asked := w.asks("mayor")
+	st, text, raw := w.saysJSON(w.looks(), "p")
+	p := st.Projects[0]
+	if p.Request == nil || !p.Request.Is(asked) || p.CouldDoNothing == nil || !w.wroteOfTheWork().HeldBack.NotBefore.Equal(end) {
+		t.Fatalf("the new request and the last tick's wait: %+v", p)
+	}
+	held := onlyObject(t, raw, "projects")["held_back"].(map[string]any)
+	if held["not_before"] != nil || held["no_more_tonight"] != nil || strings.Contains(text, end.Format(config.ClockLayout)) {
+		t.Errorf("the old wait survives the request in %v\n%s", held, text)
+	}
+}
+
+func TestTheStatusChecksTheWaitAgainstTheHoursAndClockAtTheLook(t *testing.T) {
+	zone, err := time.LoadLocation("Europe/Berlin")
+	must(t, err)
+	for _, row := range []struct {
+		name    string
+		now     time.Time
+		hours   config.AfterHours
+		request bool
+		may     bool
+	}{
+		{"hours extended under a request", time.Date(2026, 10, 8, 5, 56, 0, 0, time.UTC), config.AfterHours{Start: "02:00", End: "07:00"}, true, true},
+		// The first 02:55 is too late, but the second 02:00 allows a start.
+		{"the clock goes back", time.Date(2026, 10, 25, 0, 46, 0, 0, time.UTC).In(zone), config.AfterHours{Start: "01:00", End: "03:20"}, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := newNightWorld(t)
+			w.serving("p")
+			if row.request {
+				w.clk.Advance(row.now.Sub(w.clk.Now()) - 2*time.Minute)
+				w.asks("mayor")
+			}
+			at := row.now.Add(-time.Minute)
+			end := at.Add(afterNothing)
+			w.keep(w.p.Holds("p"), HoldsWritten{At: at, PID: os.Getpid(), AfterHours: &AfterHoursWritten{
+				HeldBack:       &AfterHoursHeld{Why: holdNothingDone, Since: at, NotBefore: end},
+				CouldDoNothing: &AfterHoursNothing{Night: at.Format(time.DateOnly), At: at, Reason: "disk full"},
+			}})
+			_, text, raw := w.statusAt(row.now, row.hours, w.looks(), "p")
+			h := onlyObject(t, raw, "projects")["held_back"].(map[string]any)
+			when := end.Format(config.ClockLayout)
+			if h["not_before"] != end.Format(time.RFC3339) || h["no_more_tonight"] != nil ||
+				countLines(text, "wait", when) != 1 || strings.Contains(text, "no more") || strings.Contains(text, "may start from "+when) != row.may {
+				t.Errorf("a start is still possible after %v, got %v\n%s", end, h, text)
+			}
+		})
+	}
+}
+
+func TestTheStatusIgnoresNoMoreTonightInTheHoldsFile(t *testing.T) {
+	w := newNightWorld(t)
+	w.serving("p")
+	at := w.clk.Now()
+	for _, end := range []time.Time{{}, at, at.Add(afterNothing)} {
+		w.keep(w.p.Holds("p"), HoldsWritten{At: at, PID: os.Getpid(), AfterHours: &AfterHoursWritten{
+			HeldBack:       &AfterHoursHeld{Why: holdNothingDone, Since: at, NotBefore: end, NoMoreTonight: true},
+			CouldDoNothing: &AfterHoursNothing{Night: at.Format(time.DateOnly), At: at, Reason: "disk full"},
+		}})
+		_, text, raw := w.saysJSON(w.looks(), "p")
+		h := onlyObject(t, raw, "projects")["held_back"].(map[string]any)
+		if _, found := h["no_more_tonight"]; found || strings.Contains(text, "no more") {
+			t.Errorf("with a wait until %v the status took the file's answer: %v\n%s", end, h, text)
 		}
 	}
 }
@@ -362,13 +611,28 @@ func TestTheStatusSaysAProjectThatListsNothingAndEachPause(t *testing.T) {
 	if !p.JobsKnown || len(p.Jobs) != 0 || p.LastNight != nil || p.PassedNight != nil || p.Merged != nil || p.MergedMissing != "" || p.Paused == nil || st.Pause == nil || p.Serving == nil || *p.Serving {
 		t.Errorf("the status is %+v", st)
 	}
-	testutil.SaysEach(t, "the status", text, "lists no job", "by mayor", "since 2026-10-08 03:00 +00:00, until 2026-10-08 06:00 +00:00: guests", "the project is paused by", "the vendor is down", "saasy unpause --project p", "no daemon of it serves", "project other", "the look at which merged tickets are due")
+	testutil.SaysEach(t, "the project", logLine(text, "charter"), "lists no job")
+	testutil.SaysEach(t, "the project's daemon", logLine(text, "serves"), "no daemon", "this machine")
+	testutil.SaysEach(t, "the other project's piece", logLine(text, "going:", "project other"), "the look", "merged tickets", "are due")
+	if countLines(text, "by mayor", "since 2026-10-08 03:00 +00:00", "until 2026-10-08 06:00 +00:00", "guests") != 1 ||
+		countLines(text, "the project", "paused by", "the vendor is down", "saasy unpause --project p") != 1 {
+		t.Errorf("the two pauses are not identified:\n%s", text)
+	}
 	w.serving("p")
 	w.keep(w.p.Holds("p"), HoldsWritten{At: w.clk.Now(), PID: os.Getpid(), AfterHours: &AfterHoursWritten{
 		HeldBack: &AfterHoursHeld{Why: holdUnlisted, Since: w.clk.Now()}, CouldDoNothing: &AfterHoursNothing{Night: "2026-10-08", Reason: "disk full", At: w.clk.Now()},
 	}})
-	_, served := w.says(looks, "p")
-	testutil.SaysEach(t, "beside its daemon the status", served, "a daemon of it serves")
+	_, served, raw := w.saysJSON(looks, "p")
+	proj := onlyObject(t, raw, "projects")
+	if proj["serving"] != true || proj["daemon_says"] != true || proj["jobs_known"] != true || len(listsOf(t, proj, "jobs")) != 0 {
+		t.Errorf("the project beside its daemon is %v", proj)
+	}
+	for _, key := range []string{"held_back", "could_do_nothing", "last_night", "passed_night", "merged_tickets", "merged_tickets_missing"} {
+		if _, present := proj[key]; present {
+			t.Errorf("the project with no job has %q in %v", key, proj)
+		}
+	}
+	testutil.SaysEach(t, "beside its daemon the status", logLine(served, "serves"), "a daemon", "this machine")
 	for _, text := range []string{text, served} {
 		if strings.Contains(text, "next piece") || strings.Contains(text, "held back") || strings.Contains(text, "disk full") {
 			t.Errorf("of a project that lists nothing a next piece is said:\n%s", text)
@@ -378,7 +642,7 @@ func TestTheStatusSaysAProjectThatListsNothingAndEachPause(t *testing.T) {
 	if st, text := w.says(looks); len(st.Projects) != 0 {
 		t.Errorf("with no project registered the status has %+v", st.Projects)
 	} else {
-		testutil.SaysEach(t, "with no project registered the status", text, "no project is registered")
+		testutil.SaysEach(t, "with no project registered the status", logLine(text, "registered"), "no project")
 	}
 }
 
@@ -401,15 +665,15 @@ func TestTheStatusTakesOnlyTheRunningDaemonsWordAndSaysWhyNot(t *testing.T) {
 		why         AfterHoursNotHeard
 		facts       []string
 	}{
-		"the running daemon's":    {held("host-a", 77, false), 77, os.Getpid(), true, true, true, taken, []string{string(holdNights), "a broken disk", string(run.HinderedFiles), "disk full"}},
-		"a piece that ended":      {held("host-a", 77, false), 77, ended.Process.Pid, true, true, false, taken, []string{"has ended", "next tick", "disk full"}},
+		"the running daemon's":    {held("host-a", 77, false), 77, os.Getpid(), true, true, true, taken, []string{"check's file", "nights", "could not be read", "a broken disk"}},
+		"a piece that ended":      {held("host-a", 77, false), 77, ended.Process.Pid, true, true, false, taken, []string{"has ended", "next tick"}},
 		"another process's lease": {held("host-a", 78, false), 77, os.Getpid(), true, false, false, AfterHoursNotHeard{Why: leaseOtherProcess, Process: 78}, []string{"another process", "78"}},
 		"another machine's lease": {held("host-b", 77, false), 77, os.Getpid(), true, false, false, AfterHoursNotHeard{Why: leaseOtherMachine, Machine: "host-b"}, []string{"another machine", "host-b"}},
 		"a lease run out":         {held("host-a", 77, true), 77, os.Getpid(), true, false, false, AfterHoursNotHeard{Why: leaseRunOut, RanOut: end}, []string{"ran out", "2026-10-08 02:00 +00:00"}},
 		"no lease":                {LeaseStatus{}, 77, os.Getpid(), true, false, false, AfterHoursNotHeard{Why: leaseNone}, []string{"nobody holds"}},
 		"what is no lease":        {LeaseStatus{Held: true, Problem: "no JSON\n" + aToken}, 77, os.Getpid(), true, false, false, AfterHoursNotHeard{Why: leaseUnreadable, Problem: "no JSON [an Anthropic token removed]"}, []string{"is none", "no JSON"}},
 		"nothing written":         {held("host-a", 77, false), 0, os.Getpid(), true, false, false, AfterHoursNotHeard{Why: wroteNothing}, []string{"has written nothing"}},
-		"no daemon serving":       {held("host-a", 77, false), 77, os.Getpid(), false, false, false, taken, []string{"no daemon of it serves"}},
+		"no daemon serving":       {held("host-a", 77, false), 77, os.Getpid(), false, false, false, taken, []string{"no daemon", "serves"}},
 	} {
 		w := newNightWorld(t)
 		if row.serves {
@@ -424,17 +688,24 @@ func TestTheStatusTakesOnlyTheRunningDaemonsWordAndSaysWhyNot(t *testing.T) {
 		looks.lease = func(context.Context, string, time.Time) (LeaseStatus, error) { return row.lease, nil }
 		st, text := w.says(looks, "p")
 		p := st.Projects[0]
-		if p.DaemonSays != row.says || (p.HeldBack != nil) != row.says || (p.CouldDoNothing != nil) != row.says || (len(st.Pieces) == 1) != row.piece {
+		if p.Serving == nil || *p.Serving != row.serves || p.DaemonSays != row.says || (p.HeldBack != nil) != row.says || (p.CouldDoNothing != nil) != row.says || (len(st.Pieces) == 1) != row.piece {
 			t.Errorf("%s: the status is %+v, %+v", name, st.Pieces, p)
 		}
 		why := taken
 		if p.NotHeard != nil {
 			why = *p.NotHeard
 		}
-		if why != row.why || st.PiecesKnown != (row.says || !row.serves) || strings.Contains(text, "no piece of after-hours work goes on") != (st.PiecesKnown && !row.piece) {
+		if why != row.why || st.PiecesKnown != (row.says || !row.serves) || saysNoPiece(text) != (st.PiecesKnown && !row.piece) {
 			t.Errorf("%s: not taken for %+v, want %+v; every piece is known %v\n%s", name, why, row.why, st.PiecesKnown, text)
 		}
-		testutil.SaysEach(t, name, text, row.facts...)
+		line := logLine(text, "what holds", "not known")
+		if row.says || !row.serves {
+			line = logLine(text, "held back:")
+		}
+		testutil.SaysEach(t, name, line, row.facts...)
+		if row.says {
+			testutil.SaysEach(t, name, logLine(text, "could do nothing:"), "check keeps", "cannot be read", "or written", "disk full")
+		}
 	}
 }
 
@@ -472,7 +743,7 @@ func TestTheLookAtTheMergedTicketsHasOneLimitForAllProjectsAndCostsNothingElse(t
 			t.Errorf("past the limit a project is %+v", p)
 		}
 	}
-	if n := strings.Count(text, "are not counted: "+string(run.HinderedLate)); n != 2 {
+	if n := countLines(text, "not counted", "look", "merged tickets", "reached", "time limit"); n != 2 {
 		t.Errorf("the missing counts are said %d times:\n%s", n, text)
 	}
 }
@@ -530,15 +801,18 @@ func TestTheStatusNamesEachThingItCannotLookAtAndSaysTheRest(t *testing.T) {
 			t.Errorf("%s: the status names %+v and %+v", part, st.Unread, p.Unread)
 			continue
 		}
-		testutil.SaysEach(t, "the status", text, string(part)+" could not be looked at: "+of[0].Why, "02:00 to 06:00", "project p")
+		testutil.SaysEach(t, "the status", text, "02:00 to 06:00", "project p")
+		if countLines(text, string(part), "could not", "looked at", of[0].Why) != 1 {
+			t.Errorf("the failure to read %s lacks its reason:\n%s", part, text)
+		}
 		for what, said := range map[string]struct{ is, want bool }{
 			"the jobs":                {p.JobsKnown, part != PartCharter},
 			"whether a daemon serves": {p.Serving != nil, part != PartServing},
 			"what holds a piece back": {p.HeldBack != nil, part != PartDaemon && part != PartLease},
 			"the last night":          {p.LastNight != nil, part != PartNights},
 			"the counts":              {p.Merged != nil, part != PartCharter && part != PartRecords},
-			"that no piece goes on":   {strings.Contains(text, "no piece of after-hours work goes on"), part != PartLock && part != PartDaemon && part != PartLease},
-			"that it is not known":    {strings.Contains(text, "whether a piece of after-hours work goes on is not known"), !st.PiecesKnown},
+			"that no piece goes on":   {saysNoPiece(text), part != PartLock && part != PartDaemon && part != PartLease},
+			"that it is not known":    {countLines(text, "whether a piece", "after-hours work", "goes on", "not known") > 0, !st.PiecesKnown},
 			"that no verdict was":     {strings.Contains(text, "has given no verdict"), part != PartNights && part != PartVerdicts},
 		} {
 			if said.is != said.want {
@@ -572,8 +846,8 @@ func TestTheStatusSaysALockThatNamesNobody(t *testing.T) {
 	if st.Lock.State != run.LockHeldUnnamed || len(st.Pieces) != 0 {
 		t.Errorf("the status is %+v", st)
 	}
-	testutil.SaysEach(t, "the status", text, "does not say by whom", "lsof "+w.p.FailToPassLock(), "goes on is not known")
-	if st.PiecesKnown || strings.Contains(text, "no piece of after-hours work goes on") {
+	testutil.SaysEach(t, "the status", logLine(text, "lock", "held"), "does not say", "by whom", "lsof "+w.p.FailToPassLock())
+	if st.PiecesKnown || saysNoPiece(text) || countLines(text, "goes on", "not known") != 1 {
 		t.Errorf("beside a held lock no piece is said to go on:\n%s", text)
 	}
 }
@@ -583,7 +857,7 @@ func TestTheStatusSaysALockThatNamesNobody(t *testing.T) {
 // said not to be known, by both commands.
 func TestAPieceIsSaidToBeSetUpOnlyWhereTheLockTellsIt(t *testing.T) {
 	setUp := []string{"being set up"}
-	unknown := []string{"whether it is still being set up is not known"}
+	unknown := []string{"whether", "still being set up", "not known"}
 	for name, row := range map[string]struct {
 		lock  func(w *nightWorld)
 		stage AfterHoursStage
@@ -613,8 +887,11 @@ func TestAPieceIsSaidToBeSetUpOnlyWhereTheLockTellsIt(t *testing.T) {
 		var own bytes.Buffer
 		printOwnPiece(&own, cli.Palette{}, served)
 		for what, said := range map[string]string{"the status": text, "serve status": own.String()} {
-			if testutil.SaysEach(t, "beside "+name+" "+what, said, append(row.facts, fmt.Sprintf("process %d", piece.pid), "2026-10-08")...); row.stage == StageSettingUp && strings.Contains(said, unknown[0]) {
-				t.Errorf("beside %s %s does not say that the piece is set up:\n%s", name, what, said)
+			process := fmt.Sprintf("process %d", piece.pid)
+			line := logLine(said, process, "2026-10-08")
+			testutil.SaysEach(t, "beside "+name+" "+what, line, row.facts...)
+			if row.stage == StageSettingUp && strings.Contains(line, "not known") {
+				t.Errorf("beside %s %s casts doubt on the setup:\n%s", name, what, said)
 			}
 		}
 	}
@@ -624,7 +901,9 @@ func TestAPieceIsSaidToBeSetUpOnlyWhereTheLockTellsIt(t *testing.T) {
 func TestTheHelpOfTheStatusSaysWhereWhatItSaysComesFrom(t *testing.T) {
 	t.Parallel()
 	help := strings.Join(strings.Fields(newAfterHoursStatusCmd(&cli.Output{}).Long), " ")
-	testutil.SaysEach(t, "the help of after-hours status", help, "only reads", "from a session too", "what the project's daemon wrote", "holds the project's lease", "the files the check keeps", "what decided it", "pieces were started and failed", "had begin early", "is not known", "one minute", "gives the reason")
+	testutil.SaysEach(t, "the help of after-hours status", help, "only reads", "from a session too", "what the project's daemon wrote", "holds the project's lease", "the files the check keeps", "what decided it", "had begin early", "is not known", "one minute", "gives the reason")
+	testutil.SaysEach(t, "a night of failures", logLine(strings.ReplaceAll(help, ". ", "\n"), "pieces"), "started", "failed")
+	testutil.SaysEach(t, "the look between ticks", help, "wait", "new request", "current hours", "may start", "process", "ended")
 }
 
 // afterHoursCommand runs one `saasy after-hours` command, as the root has them.
@@ -660,7 +939,7 @@ func TestAfterHoursAloneShowsItsStatusFromAnySession(t *testing.T) {
 			t.Errorf("in the session %q alone it says %q, %v, and its status %q, %v", session, alone, err, status, serr)
 		}
 		testutil.SaysEach(t, "the status", alone, "02:00 to 06:00, OWN (UTC+03:00)", "2026-12-02 02:00 +03:00", "project p")
-		if countLines(alone, string(PartZone), "a broken zone", "the zone of this shell", "the daemon may go by another") != 1 {
+		if countLines(alone, string(PartZone), "a broken zone", "the zone", "this shell", "the daemon", "may go by another") != 1 {
 			t.Errorf("that the shell's zone stands in is not said:\n%s", alone)
 		}
 		raw, _, err := afterHoursCommand(t, "--json")

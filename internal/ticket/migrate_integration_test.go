@@ -54,6 +54,8 @@ func TestRecordsMigrateRewritesEveryFileOnce(t *testing.T) {
 	// file of version 2 to the one before it is left as it is.
 	if _, err := svc.Migrate(ctx, none); err == nil || !strings.Contains(err.Error(), "is not paused") || !strings.Contains(err.Error(), fmt.Sprintf("version 1 files are rewritten as version %d", SchemaVersion)) || !strings.Contains(err.Error(), fmt.Sprintf("a saasy that reads version %d", SchemaVersion)) || !strings.Contains(err.Error(), fmt.Sprintf("a file of version 2 to %d is left as it is", SchemaVersion-1)) || head() != before {
 		t.Errorf("unpaused: %v", err)
+	} else {
+		testutil.SaysEach(t, "the refusal", err.Error(), "`saasy unpause --project p`", `saasy pause --reason "records migrate" --project p`)
 	}
 	pause := filepath.Join(svc.Store.Dir, PauseFile)
 	if err := os.WriteFile(pause, []byte(`{"schema_version": 1, "by": "mayor", "machine": "host-a", "at": "2026-10-28T09:00:00Z", "reason": "records migrate"}`+"\n"), 0o644); err != nil {

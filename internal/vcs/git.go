@@ -162,11 +162,33 @@ type gitError struct {
 }
 
 func (e *gitError) Error() string {
-	msg := firstLine(e.Stderr)
+	args, stderr := strings.Join(e.Args, " "), e.Stderr
+	if len(e.Args) != 0 && (e.Args[0] == "fetch" || e.Args[0] == "ls-remote") {
+		args, stderr = withoutURLLogin(args), withoutURLLogin(stderr)
+	}
+	msg := firstLine(stderr)
 	if msg == "" {
 		msg = e.Err.Error()
 	}
-	return fmt.Sprintf("git %s: %s", strings.Join(e.Args, " "), msg)
+	return fmt.Sprintf("git %s: %s", args, msg)
+}
+
+// A remote may occur several times, in the arguments and again in what
+// git prints. Remove the whole login before shortening any diagnostic.
+// Stop at the authority, since an @ in the path belongs to the path.
+var urlLogin = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s?#]*@`)
+
+func withoutURLLogin(text string) string {
+	if !strings.Contains(text, "://") || !strings.Contains(text, "@") {
+		return text
+	}
+	return urlLogin.ReplaceAllStringFunc(text, func(match string) string {
+		scheme, login, _ := strings.Cut(match, "://")
+		if login == "git@" && strings.EqualFold(scheme, "ssh") {
+			return match
+		}
+		return scheme + "://"
+	})
 }
 
 func (e *gitError) Unwrap() error { return e.Err }

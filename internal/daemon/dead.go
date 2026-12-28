@@ -83,20 +83,18 @@ func (s *server) stopLeftSessions(ctx context.Context) {
 }
 
 // failDeadRuns is rule 2 at start, after rule 1: the records are pulled, and
-// the dead runs failed (failDeadPulled). A pull that fails, or that origin
-// did not answer, which leaves the records this machine's copy as it stood,
+// the dead runs failed (failDeadPulled). A failed pull or fetch
 // leaves rule 2 owed (deadOwed), and the first tick whose pull reaches origin
 // runs it before its pick (dispatch), since the next rule to find a dead run
 // would be the time rule, hours on.
 func (s *server) failDeadRuns(ctx context.Context) {
-	fetched, err := s.svc.Pull(ctx)
-	if err != nil || !fetched {
-		why := "origin did not answer the pull"
-		if err != nil {
-			why = err.Error()
-		}
+	pulled, err := s.svc.PullWithWarning(ctx)
+	if err == nil {
+		err = pulled.RequireFetch()
+	}
+	if err != nil {
 		s.deadOwed = true
-		s.log.Error("the records could not be brought up to date; no dead run is failed now, and the dead runs are failed at the first tick whose pull succeeds", "error", why)
+		s.log.Error("the records could not be brought up to date; no dead run is failed now, and the dead runs are failed at the first tick whose pull succeeds", "error", err.Error())
 		return
 	}
 	s.failDeadPulled(ctx)

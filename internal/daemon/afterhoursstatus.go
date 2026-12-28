@@ -96,6 +96,9 @@ type AfterHoursProject struct {
 	NotHeard       *AfterHoursNotHeard `json:"daemon_not_heard,omitempty"`
 	HeldBack       *AfterHoursHeld     `json:"held_back,omitempty"`
 	CouldDoNothing *AfterHoursNothing  `json:"could_do_nothing,omitempty"`
+	// The clock may allow a start later in the night but not at the
+	// minute the wait ends. Only the printed wording needs this distinction.
+	mayStartAtWaitEnd bool
 	// LastNight is what the night that began last did, and PassedNight what is
 	// kept of the one whose hours passed last, nil where its work is kept and not
 	// that it began before them, or where that could not be looked at.
@@ -320,6 +323,7 @@ func afterHoursOf(ctx context.Context, p config.Paths, project string, hours con
 		st.HeldBack, st.CouldDoNothing = nil, nil
 		return st, goes, nil
 	}
+	st.waitLeft(hours, now)
 	nights, err := run.ReadFailToPassNights(p, project)
 	unread(&st.Unread, PartNights, err)
 	if nights != nil {
@@ -358,6 +362,45 @@ func afterHoursOf(ctx context.Context, p config.Paths, project string, hours con
 			unread(&st.Unread, PartRecords, fmt.Errorf("%s: %w", f.File, f.Err))
 		}
 	}
+}
+
+// waitLeft judges the last tick's wait by the clock, request and hours now.
+func (st *AfterHoursProject) waitLeft(hours config.Hours, now time.Time) {
+	h := st.HeldBack
+	if h == nil {
+		return
+	}
+	h.NoMoreTonight = false
+	st.mayStartAtWaitEnd = false
+	n, r := st.CouldDoNothing, st.Request
+	if !now.Before(h.NotBefore) || r != nil && n != nil && r.At.After(n.At) {
+		h.NotBefore = time.Time{}
+		return
+	}
+	// The request keeps its original end even if the hours change.
+	// Either can still allow a start.
+	if r != nil && h.NotBefore.Before(r.Until) {
+		st.mayStartAtWaitEnd = true
+		return
+	}
+	night := hours.OnOrNext(now)
+	if n != nil && n.Night != night.Date() {
+		if r == nil {
+			h.NotBefore = time.Time{}
+		} else {
+			h.NoMoreTonight = true
+		}
+		return
+	}
+	// The last half hour is by the machine's clock. If it turns back,
+	// another minute that allows a start can follow one that does not.
+	for t := h.NotBefore.In(now.Location()); t.Before(night.End); t = t.Add(time.Minute) {
+		if hours.At(t).MayStart {
+			st.mayStartAtWaitEnd = t.Equal(h.NotBefore)
+			return
+		}
+	}
+	h.NoMoreTonight = true
 }
 
 // passedNight is what is kept of the night whose hours passed, by the check's
@@ -449,10 +492,16 @@ then takes the machine's lock, and only the lock tells what the piece does, for
 which ticket, and how long it may take.
 
 Then comes each registered project, with the jobs in this machine's copy of its
-charter, a pause of its own, and a start that somebody asked for. Why its next
-piece has not started is not worked out here: it is what the project's daemon
-wrote at its last look, and it is left out, with the reason, while no daemon
-that holds the project's lease stands behind it.
+charter, a pause of its own, and a start that somebody asked for. What holds
+the next piece back comes from what the project's daemon wrote at its last
+tick. If no daemon that holds the project's lease stands behind that report,
+the status leaves it out and says why.
+
+The status checks whether the piece's process has ended since that tick.
+It drops a wait after a piece that could do nothing if the wait or its night
+has ended or a new request reset it. It uses the current hours, clock and
+request to tell whether another piece may start when the wait ends, later
+that night, or no more that night.
 
 A project with the fail-to-pass check also gets the results of its latest night,
 from the files the check keeps: the machine tests, each verdict with what
@@ -579,7 +628,7 @@ func printAfterHoursProject(w io.Writer, c cli.Palette, st AfterHoursProject, at
 		printRequest(w, c, &AfterHoursRequest{AfterHoursRequest: st.Request}, at)
 	}
 	if p := st.Paused; p != nil {
-		fmt.Fprintf(w, "the project is %s; `saasy unpause --project %s` lifts it\n", c.Yellow(cli.WrittenOut(p.Said(at(p.At)))), cli.WrittenOut(charter.ShellWord(st.Project)))
+		fmt.Fprintf(w, "the project is %s. `%s` lifts it\n", c.Yellow(cli.WrittenOut(p.Said(at(p.At)))), cli.WrittenOut(ticket.UnpauseCommand(st.Project)))
 	}
 	printHeldBack(w, c, st, at)
 	if st.LastNight != nil {
@@ -641,7 +690,15 @@ func printHeldBack(w io.Writer, c cli.Palette, st AfterHoursProject, at saysTime
 			fault = " (" + cli.WrittenOut(held.Fault) + ")"
 		}
 		if !held.NotBefore.IsZero() {
-			from = ", and the next may start from " + at(held.NotBefore)
+			from = ". The wait after a piece that could do nothing"
+			if st.mayStartAtWaitEnd && (held.Why == holdTick || held.Why == holdNothingDone) {
+				from += " means the next may start from " + at(held.NotBefore)
+			} else {
+				from += " ends at " + at(held.NotBefore)
+				if held.NoMoreTonight {
+					from += ", so no more pieces start this night"
+				}
+			}
 		}
 		fmt.Fprintf(w, "%s the next piece of its work%s: %s%s%s\n", c.Yellow("held back:"), since, cli.WrittenOut(string(held.Why)), fault, from)
 	}
@@ -679,6 +736,10 @@ func printLastNight(w io.Writer, c cli.Palette, st AfterHoursProject, at saysTim
 	last := st.LastNight
 	fmt.Fprintf(w, "the night that began last is that of %s, its work begun %s\n", last.Night, at(last.BeganAt))
 	if len(last.MachineTests)+len(last.Verdicts)+len(last.Lost) == 0 {
+		if last.Unfinished {
+			fmt.Fprintln(w, "  nothing is known to have ended yet")
+			return
+		}
 		verdict := "it has given no verdict, "
 		if slices.ContainsFunc(st.Unread, func(u AfterHoursUnread) bool { return u.What == PartVerdicts }) {
 			verdict = "whether it has given a verdict is not known; it has "

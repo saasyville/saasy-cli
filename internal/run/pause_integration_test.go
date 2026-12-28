@@ -83,7 +83,7 @@ func TestPauseAndUnpauseWithNoBuilderWriteThePushedRecord(t *testing.T) {
 	}
 	before := time.Now().UTC().Add(-time.Second)
 	got, err := saasy(t, "pause", "--reason", "the vendor is down")
-	if err != nil || !strings.Contains(got, "paused project proj") || !strings.Contains(got, "`saasy unpause` lifts it") {
+	if err != nil || !strings.Contains(got, "paused project proj") || !strings.Contains(got, "`saasy unpause --project proj`") || !strings.Contains(got, "lifts it") {
 		t.Fatalf("pause: %q, %v", got, err)
 	}
 	if len(*woken) != 1 || (*woken)[0] != "proj" {
@@ -221,12 +221,18 @@ func TestTheProjectsPauseIsRefusedUnderAnySessionsMarker(t *testing.T) {
 	head := testutil.GitOut(t, records, "rev-parse", "HEAD")
 	for _, value := range []string{config.SessionArchitect, "builder"} {
 		t.Setenv(config.EnvSession, value)
-		for _, args := range [][]string{{"pause", "--reason", "from a session"}, {"unpause"}} {
-			_, err := saasy(t, args...)
-			for _, want := range []string{"with no builder is refused", config.EnvSession + " is set", "Run it from a terminal"} {
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("%s=%s, %v: %v; want it refused saying %q", config.EnvSession, value, args, err, want)
+		for _, cmd := range [][]string{{"pause", "--reason", "from a session"}, {"unpause"}} {
+			for project, word := range map[string]string{"": "<name>", "proj": "proj", "unregistered project": "'unregistered project'"} {
+				args := cmd
+				if project != "" {
+					args = append(args, "--project", project)
 				}
+				_, err := saasy(t, args...)
+				if err == nil {
+					t.Fatalf("%s=%s: %v was accepted", config.EnvSession, value, args)
+				}
+				testutil.SaysEach(t, "the session refusal", err.Error(), "saasy "+cmd[0]+" --project "+word,
+					"with no builder", "refused", config.EnvSession+" is set", "Run it", "from a terminal")
 			}
 		}
 		if pause, _ := (ticket.Store{Dir: records}).ReadPause(); pause != nil {

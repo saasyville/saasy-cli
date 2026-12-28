@@ -1,10 +1,41 @@
 package vcs
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestAFailedFetchStripsLoginsFromEveryURLAndKeepsTheSSHGitUser(t *testing.T) {
+	t.Parallel()
+	const login = "made-up-user:made-up-password"
+	git := &gitError{
+		Args: []string{"fetch", "--", "https://" + login + "@host-a:8443/path@rev"},
+		Stderr: "warning: try again\nfatal: 'ssh://git@host-b/a' git@host-c:b " +
+			"https://only-user@host-d/c ssh://" + login + "@host-e/d " +
+			"other+git://user:long" + strings.Repeat("x", 3000) + "@host-f/e\n",
+	}
+	for _, err := range []error{git, fmt.Errorf("asking https://%s@host-g for a ref: %w", login, git)} {
+		got := failedFetch(err)
+		if !errors.Is(got.FetchErr, git) {
+			t.Fatal("the fetch lost the git error")
+		}
+		for _, said := range []string{git.Error(), got.FetchErr.Error(), got.Warning} {
+			for _, secret := range []string{"made-up", "only-user", "user:long", "xxxx"} {
+				if strings.Contains(said, secret) {
+					t.Errorf("the fetch names %q", secret)
+				}
+			}
+			for _, want := range []string{"https://host-a:8443/path@rev", "ssh://git@host-b/a", "git@host-c:b", "https://host-d/c", "ssh://host-e/d", "other+git://host-f/e"} {
+				if !strings.Contains(said, want) {
+					t.Errorf("the fetch left out %q", want)
+				}
+			}
+		}
+	}
+}
 
 // What a remote is, a URL or a folder, is told by how it is written. The disk
 // is never asked.

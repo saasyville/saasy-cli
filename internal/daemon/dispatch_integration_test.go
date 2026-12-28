@@ -980,6 +980,12 @@ func TestATicketInThisMachinesCopyStartsWhileOriginIsAway(t *testing.T) {
 		if n := said(d.logged.String(), "fetch failed, working from the local copy"); n != i {
 			t.Errorf("after %d ticks with origin away, the fetch's warning was said %d times", i, n)
 		}
+		h, err := ReadHolds(d.p, "p")
+		must(t, err)
+		if h.AfterHours == nil || h.AfterHours.HeldBack == nil || h.AfterHours.HeldBack.Why != holdUnpulled {
+			t.Fatalf("after %d ticks with origin away the daemon wrote %+v", i, h.AfterHours)
+		}
+		testutil.SaysEach(t, "the fetch error", h.AfterHours.HeldBack.Fault, "fetch", d.remote)
 	}
 	d.await("the ticket to start from this machine's copy", func() bool { return d.started(tb.ID) })
 	back()

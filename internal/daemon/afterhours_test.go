@@ -287,10 +287,7 @@ func TestAfterHoursWorkStartsAfterWhatIsToldAndOnlyByOriginsRecords(t *testing.T
 	w.keepNights("2026-10-08", failedGroup("api", "2026-10-08", w.merged("one").ID))
 	pull := pullAtTick
 	t.Cleanup(func() { pullAtTick = pull })
-	pullAtTick = func(svc *ticket.Service, ctx context.Context) (bool, error) {
-		_, err := pull(svc, ctx)
-		return false, err
-	}
+	pullAtTick = localPull
 	w.tick()
 	if len(w.wrote) != 0 || w.s.children.piece() != nil {
 		t.Fatalf("by records that are not origin's the tick wrote %q or started a piece", w.wrote)

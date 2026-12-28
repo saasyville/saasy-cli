@@ -47,7 +47,7 @@ func TestTheDaemonHoldsWhileTheProjectIsPausedAndGoesOnOnceLifted(t *testing.T) 
 	if n := strings.Count(log, "the project is paused"); n != 1 {
 		t.Errorf("the pause was said %d times:\n%s", n, log)
 	}
-	for _, want := range []string{"by=mayor", "machine=host-b", `reason="the vendor is down"`} {
+	for _, want := range []string{"by=mayor", "machine=host-b", `reason="the vendor is down"`, "`saasy unpause --project p`"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("want %q in the log:\n%s", want, log)
 		}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
 func TestPauseIsAFlagFileWithItsReason(t *testing.T) {
@@ -83,6 +84,12 @@ func TestAnUnreadablePauseFlagStillPauses(t *testing.T) {
 	if err := SetPause(p, "proj", Pause{Builder: "api", By: "mayor", Reason: strings.Repeat("x", 501)}); err == nil {
 		t.Error("a reason of 501 characters was taken")
 	}
+}
+
+func TestPausedHelpGivesBothCommandsToLiftAPause(t *testing.T) {
+	t.Parallel()
+	help := strings.Join(strings.Fields(newPausedCmd(&cli.Output{}).Long), " ")
+	testutil.SaysEach(t, "the help of paused", help, "saasy unpause --project <name>", "saasy unpause <builder>")
 }
 
 // The help of the project's pause and

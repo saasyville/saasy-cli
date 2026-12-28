@@ -31,6 +31,37 @@ import (
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
+func TestAFailedRecordsFetchKeepsTheLoginOutOfTheWarningHoldsAndStatus(t *testing.T) {
+	testutil.RequireGit(t)
+	w := newNightWorld(t)
+	w.serving("p")
+	// A file URL gives git a real address with a login and needs no network.
+	missing := filepath.Join(t.TempDir(), "absent.git")
+	const user, password = "made-up-user", "made-up-password"
+	origin := "file://" + user + ":" + password + "@localhost" + missing
+	must(t, vcs.Init(t.Context(), w.svc.Store.Dir))
+	w.svc.Repo = &vcs.Repo{Dir: w.svc.Store.Dir, Held: true, Origin: origin}
+	var warning string
+	w.svc.Warn = func(msg string) { warning = msg }
+	w.tick()
+	holds, err := os.ReadFile(w.p.Holds("p"))
+	must(t, err)
+	h := w.wroteOfTheWork().HeldBack
+	if h == nil || h.Why != holdUnpulled || !strings.Contains(h.Fault, "git fetch") {
+		t.Fatalf("the fetch failed without a hold naming it: %+v", h)
+	}
+	_, text, raw := w.saysJSON(w.looks(), "p")
+	status := onlyObject(t, raw, "projects")["held_back"].(map[string]any)
+	if status["fault"] != h.Fault || !strings.Contains(warning, h.Fault) {
+		t.Errorf("the fetch fault differs between %v, %q and %+v", status, warning, h)
+	}
+	for name, said := range map[string]string{"warning": warning, "file": string(holds), "text": text, "JSON": fmt.Sprint(raw)} {
+		if strings.Contains(said, user) || strings.Contains(said, password) || !strings.Contains(said, "file://localhost"+missing) {
+			t.Errorf("%s should give the address without its login: %s", name, said)
+		}
+	}
+}
+
 // asPiece is saasy as the daemon starts it for a piece of after-hours work: the
 // real command, its files and its repository real, with a stand-in for the gate,
 // whose sandbox no test has. Where the record folder holds a file mute it ends

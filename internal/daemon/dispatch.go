@@ -43,7 +43,6 @@ import (
 // what was told already, and which name every merge. After-hours work comes
 // last, so that no run that could start waits for it.
 func (s *server) dispatch(ctx context.Context) {
-	s.after.fault(holdUnpulled, "origin did not answer the fetch, as the daemon's log says")
 	if !s.dispatchRuns(ctx) {
 		s.heldBackBy(holdUnpulled)
 		return
@@ -56,15 +55,19 @@ func (s *server) dispatch(ctx context.Context) {
 // the tickets passed over, and reports whether the records are origin's as of
 // this tick, and were read where it came to that.
 func (s *server) dispatchRuns(ctx context.Context) (current bool) {
-	// The records, as origin has them; a fetch origin did not answer is the
-	// service's warning, and the tick goes on from this machine's copy.
-	fetched, err := pullAtTick(s.svc, ctx)
+	// A failed fetch is the service's warning. Runs can still use this
+	// machine's copy, but after-hours work needs current records.
+	pulled, err := pullAtTick(s.svc, ctx)
 	if err != nil {
 		s.sayOnce(&s.recordsSaid, "the records could not be brought up to date; nothing is dispatched until they are", err.Error())
 		s.after.fault(holdUnpulled, err.Error())
 		s.found(problemRecords)
 		s.pullFailed = true
 		return false
+	}
+	fetched := pulled.Fetched
+	if pulled.FetchErr != nil {
+		s.after.fault(holdUnpulled, pulled.FetchErr.Error())
 	}
 	// A problem the pull found ends with a pull that succeeds, whether or
 	// not the tick reads the records after it; one the read found ends with
@@ -568,7 +571,7 @@ func (s *server) projectPaused() bool {
 	}
 	if said := pause.String(); said != s.pauseSaid {
 		s.pauseSaid = said
-		s.log.Warn("the project is paused; nothing is dispatched until `saasy unpause` lifts it, and the runs going finish", "by", pause.By, "machine", pause.Machine, "at", pause.At.Format(time.RFC3339), "reason", pause.Reason)
+		s.log.Warn("the project is paused. Nothing is dispatched until `"+ticket.UnpauseCommand(s.o.Project)+"` lifts it, and the runs going finish", "by", pause.By, "machine", pause.Machine, "at", pause.At.Format(time.RFC3339), "reason", pause.Reason)
 	}
 	return true
 }
@@ -577,7 +580,7 @@ func (s *server) projectPaused() bool {
 // the tick's pull of the records (dispatch); a test stands in for each.
 var (
 	listAtPick = (*ticket.Index).List
-	pullAtTick = (*ticket.Service).Pull
+	pullAtTick = (*ticket.Service).PullWithWarning
 )
 
 // candidates are the project's tasks at ready or at changes_requested whose

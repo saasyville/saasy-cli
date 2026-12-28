@@ -16,7 +16,6 @@ import (
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/testutil"
-	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
 // hours writes a config whose after hours are from start to end.
@@ -365,10 +364,7 @@ func TestTheWarningOfATakenLockCountsOneNightWithNothingElseInTheWay(t *testing.
 		"a tick whose pull did not reach origin": {func(w *nightWorld) {
 			pull := pullAtTick
 			defer func() { pullAtTick = pull }()
-			pullAtTick = func(svc *ticket.Service, ctx context.Context) (bool, error) {
-				_, err := pull(svc, ctx)
-				return false, err
-			}
+			pullAtTick = localPull
 			w.tick()
 		}, 0},
 	} {

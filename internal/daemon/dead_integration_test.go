@@ -17,6 +17,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/runner"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -167,6 +168,8 @@ func TestRuleTwoRunsAtTheFirstTickWhosePullSucceeds(t *testing.T) {
 	if log := d.logged.String(); said(log, "no dead run is failed now", "the first tick whose pull succeeds") != 1 || strings.Contains(log, "a dead run's ticket is failed") {
 		t.Fatalf("with the records' remote away:\n%s", log)
 	}
+	why := logLine(d.logged.String(), "no dead run")
+	testutil.SaysEach(t, "the delayed check of dead runs", why, "records", "could not be fetched", "git fetch", d.remote)
 	sess := startSession(t, d.p, leftRun, false, "--session-id", leftRun)
 
 	if err := os.Rename(away, d.remote); err != nil {

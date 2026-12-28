@@ -91,6 +91,37 @@ func TestTheDaemonWritesItsPieceAndWhatHoldsTheNextBackAsTheyChange(t *testing.T
 	}
 }
 
+func TestTheMorningDropsTheWaitButKeepsTheLastFailureBeforeAndAfterTheFirstTick(t *testing.T) {
+	w := newNightWorld(t)
+	w.serving("p")
+	w.clk.Advance(175 * time.Minute)
+	w.asks("mayor")
+	w.answers(run.FailToPassWorked{Did: run.DidNothing, Why: run.HinderedFiles, Reason: "disk full"})
+	w.ends(w.starts())
+	w.tick()
+	end := w.clk.Now().Add(afterNothing)
+	before := w.wroteOfTheWork()
+	if before.CouldDoNothing == nil || !before.HeldBack.NotBefore.Equal(end) {
+		t.Fatalf("before the end of the night the daemon wrote %+v", before)
+	}
+	w.clk.Advance(5 * time.Minute)
+	for _, ticked := range []bool{false, true} {
+		if ticked {
+			w.tick()
+			got := w.wroteOfTheWork()
+			if got.HeldBack == nil || got.HeldBack.Why != holdHours || !got.HeldBack.NotBefore.IsZero() || !reflect.DeepEqual(got.CouldDoNothing, before.CouldDoNothing) {
+				t.Errorf("the first tick after the hours wrote %+v beside %+v", got.HeldBack, got.CouldDoNothing)
+			}
+		}
+		st, text, raw := w.saysJSON(w.looks(), "p")
+		h := onlyObject(t, raw, "projects")["held_back"].(map[string]any)
+		if h["not_before"] != nil || h["no_more_tonight"] != nil || !reflect.DeepEqual(st.Projects[0].CouldDoNothing, before.CouldDoNothing) ||
+			strings.Contains(text, end.Format(config.ClockLayout)) || !strings.Contains(text, "disk full") {
+			t.Errorf("after the hours (ticked %v) got %v\n%s", ticked, h, text)
+		}
+	}
+}
+
 // A piece that could not be started is the reason that the next waits, in the
 // same tick, and a reason holds no secret that the daemon has.
 func TestAPieceThatCouldNotBeStartedIsWrittenAsTheReasonTheNextWaits(t *testing.T) {
@@ -130,8 +161,15 @@ func TestALookThatFailedIsWrittenWithItsReason(t *testing.T) {
 	} {
 		w := newNightWorld(t)
 		holds[name].hinder(w)
-		w.s.startAfterHours(t.Context())
-		got := w.s.afterHoursNow()
+		var got *AfterHoursWritten
+		if holds[name].want == holdNights {
+			w.tick()
+			got = w.wroteOfTheWork()
+			fault = w.p.FailToPassNights("p")
+		} else {
+			w.s.startAfterHours(t.Context())
+			got = w.s.afterHoursNow()
+		}
 		if got == nil || got.HeldBack == nil || got.HeldBack.Why != holds[name].want || !strings.Contains(got.HeldBack.Fault, fault) {
 			t.Errorf("%s is written as %+v", name, got)
 		} else if said := got.HeldBack.Fault; strings.Contains(said, "sk-ant") || strings.Contains(said, "\n") || len(said) > maxLineSaid+3 {
@@ -140,26 +178,37 @@ func TestALookThatFailedIsWrittenWithItsReason(t *testing.T) {
 	}
 }
 
+// localPull indexes the records as a pull whose fetch failed would.
+func localPull(svc *ticket.Service, ctx context.Context) (ticket.RecordsPull, error) {
+	_, err := svc.Pull(ctx)
+	return ticket.RecordsPull{FetchErr: errors.New("no network")}, err
+}
+
 // A tick that comes to no start, its records not brought up to date or not
 // read, says so, with the error where there is one.
 func TestRecordsThatAreNotUpToDateAreWrittenWithTheirReason(t *testing.T) {
 	w := newNightWorld(t)
+	const secret = "a-token-of-the-daemons-own"
+	w.s.o.Secrets = run.Secrets{GitHub: secret}
 	pull, list := pullAtTick, listAtPick
 	t.Cleanup(func() { pullAtTick, listAtPick = pull, list })
 	for _, row := range []struct {
-		when, fault string
-		fetched     bool
-		pull, read  error
+		when, fault       string
+		fetch, pull, read error
 	}{
-		{"the pull fails", "a merge conflict", false, errors.New("a merge conflict"), nil},
-		{"origin does not answer", "origin did not answer", false, nil, nil},
-		{"the records do not read", "a broken index", true, nil, errors.New("a broken index")},
+		{"the pull fails", "a merge conflict", nil, errors.New("a merge conflict"), nil},
+		{"origin does not answer", "connection refused", errors.New("connection refused\n" + secret + " " + aToken + strings.Repeat(" x", maxLineSaid)), nil, nil},
+		{"the records do not read", "a broken index", nil, nil, errors.New("a broken index")},
 	} {
-		pullAtTick = func(*ticket.Service, context.Context) (bool, error) { return row.fetched, row.pull }
+		pullAtTick = func(*ticket.Service, context.Context) (ticket.RecordsPull, error) {
+			return ticket.RecordsPull{Fetched: row.fetch == nil && row.pull == nil, FetchErr: row.fetch}, row.pull
+		}
 		listAtPick = func(*ticket.Index, ticket.Filter) ([]*ticket.Entry, error) { return nil, row.read }
 		w.tick()
 		if got := w.wroteOfTheWork(); got == nil || got.HeldBack == nil || got.HeldBack.Why != holdUnpulled || !strings.Contains(got.HeldBack.Fault, row.fault) {
 			t.Errorf("where %s the daemon wrote %+v", row.when, got)
+		} else if fault := got.HeldBack.Fault; row.fetch != nil && (strings.Contains(fault, secret) || strings.Contains(fault, "sk-ant") || strings.Contains(fault, "\n") || len([]rune(fault)) != maxLineSaid+3 || !strings.HasSuffix(fault, "...")) {
+			t.Errorf("the fetch error was written as %q", fault)
 		}
 	}
 }

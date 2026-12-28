@@ -166,16 +166,29 @@ type Bases struct {
 // of their fold, handed to a ConflictFunc.
 const maxBaseFile = 16 << 20
 
-// PullResult reports what Pull did. Warning is set when the fetch failed and
-// the pull worked from the local copy, and for nothing else: the records'
-// service reads it so (ticket.Service.Pull). Conflicts are the files both
-// sides changed whose conflict stands: ours kept, or something kept beside
+// PullResult reports what Pull did. FetchErr is why the pull had to work
+// from the local copy, nil where the fetch did not fail. Warning says that
+// to a person. Conflicts are the files both sides changed whose conflict
+// stands: ours kept, or something kept beside
 // the file for resolution; a file the callback settled by content alone is
 // not one.
 type PullResult struct {
 	Updated   bool     `json:"updated"`
 	Conflicts []string `json:"conflicts,omitempty"`
 	Warning   string   `json:"warning,omitempty"`
+	FetchErr  error    `json:"-"`
+}
+
+// The command arguments and an error wrapping git's may both name the
+// remote. Keep the cause available to errors.Is and errors.As.
+type fetchError struct{ cause error }
+
+func (e fetchError) Error() string { return withoutURLLogin(e.cause.Error()) }
+func (e fetchError) Unwrap() error { return e.cause }
+
+func failedFetch(cause error) PullResult {
+	err := fetchError{cause}
+	return PullResult{FetchErr: err, Warning: "fetch failed, working from the local copy: " + err.Error()}
 }
 
 func (r Repo) branch() string {
@@ -551,16 +564,14 @@ func (r Repo) Pull(ctx context.Context, onConflict OnConflict) (PullResult, erro
 		// to: nothing to pull, and no failed fetch to warn of.
 		at, err := remoteRefAs(ctx, local, r.Origin, r.originRef())
 		if err != nil {
-			res.Warning = "fetch failed, working from the local copy: " + err.Error()
-			return res, nil
+			return failedFetch(err), nil
 		}
 		if at == "" {
 			return res, nil
 		}
 	}
 	if _, err := r.git(ctx, r.fetchArgs()...); err != nil {
-		res.Warning = "fetch failed, working from the local copy: " + err.Error()
-		return res, nil
+		return failedFetch(err), nil
 	}
 	remote := r.originRef()
 	if _, err := r.git(ctx, "rev-parse", "--verify", "--quiet", remote); err != nil {

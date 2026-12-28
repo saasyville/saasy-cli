@@ -1142,8 +1142,8 @@ func TestAProblemIsShownWithItsLastFindingAndGoesAtTheNextCheckThatFindsItGone(t
 
 	was := pullAtTick
 	t.Cleanup(func() { pullAtTick = was })
-	pullAtTick = func(*ticket.Service, context.Context) (bool, error) {
-		return false, errors.New("the records' merge stopped on a conflict git could not settle")
+	pullAtTick = func(*ticket.Service, context.Context) (ticket.RecordsPull, error) {
+		return ticket.RecordsPull{}, errors.New("the records' merge stopped on a conflict git could not settle")
 	}
 	dispatch()
 	if p := w.problemOf(problemRecords); p == nil || !strings.Contains(p.Why, "could not settle") {

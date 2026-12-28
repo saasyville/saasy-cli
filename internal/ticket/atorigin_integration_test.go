@@ -39,6 +39,27 @@ func indexVersion(t *testing.T, svc *Service, id string) int {
 	return e.Ticket.Version
 }
 
+func TestACommentWithNoFetchGivesTheFetchErrorAndWritesNothing(t *testing.T) {
+	t.Parallel()
+	testutil.RequireGit(t)
+	remote := testutil.BareRemote(t)
+	var warnings []string
+	here := heldService(t, remote, "host-a", &warnings)
+	here.Prefix = "ex"
+	tk := mustCreate(t, here, Ticket{Title: "waits"})
+	if err := os.Rename(remote, remote+".away"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := here.SayAtOrigin(t.Context(), tk.ID, tk.Version, "not sent")
+	if got != nil || err == nil {
+		t.Fatalf("comment with a failed fetch: %+v, %v", got, err)
+	}
+	testutil.SaysEach(t, "the missing comment", err.Error(), "records", "could not be fetched", "git fetch", remote, "nothing was commented", tk.ID)
+	if saved, err := here.Store.ReadTicket(tk.ID); err != nil || saved.Version != tk.Version || len(saved.Comments) != len(tk.Comments) {
+		t.Errorf("after the failed fetch: %+v, %v", saved, err)
+	}
+}
+
 // A machine's comment is written at origin, or its commit is undone, and only
 // on the ticket as it was judged: one that lands is at origin, as saasy, carrying no
 // run; one on a ticket another machine moved since it was judged is refused

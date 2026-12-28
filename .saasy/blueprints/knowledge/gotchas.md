@@ -218,6 +218,8 @@ Verified traps only, each with the date it was verified and how. A guess goes in
 
 ## Claude Code's launch and login
 
+- **The launch fixture can lose the wrapper on the first signal.** The stand-ins for the sandbox and `start-in` both use `exec`, so SIGUSR2 alone can end the process that `Wait` observes. A hundred runs of the watch row of `TestTheLauncherSaysWhatEndedTheSession` passed even with the cause recorded too late. `TestTheWatchRecordsItsStopBeforeTheFirstSignal` starts no session and delivers no signal. Its stand-in reads the context's cause and records the requested signals. It checks that a watch stop requests SIGUSR2 before SIGTERM whether `cmd.Cancel` runs during or after cancellation. When the time limit comes first, it checks that the request for SIGUSR2 follows the one for SIGTERM. No test verifies the order of cause recording and signal delivery in a real launch.
+
 ### What saasy relies on that the vendors do not document: the pin move's checklist
 
 Behaviour seen in probes and real runs, not promised by Anthropic's pages, which a new CLI or sandbox runtime may change without notice (2026-11-14). Every line is checked before the pin moves, by the check its last column names; a line with no check is checked by hand or watched. Each fact's home is the entry named; this list holds none of its detail. Kept current: a line goes when the behaviour becomes documented or saasy stops relying on it.

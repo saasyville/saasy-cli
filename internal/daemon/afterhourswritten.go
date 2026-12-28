@@ -28,13 +28,15 @@ type AfterHoursPiece struct {
 
 // AfterHoursHeld is what holds the next start back, and since when, which a
 // status alone leaves out, for holdEnded. Fault is why a look failed, where the
-// hold is such a look or stands by what was read before it. NotBefore is when
-// the next may start at the earliest, after a piece that could do nothing.
+// hold is such a look or stands by what was read before it. NotBefore is
+// the end of a wait after a piece that could do nothing, even under another
+// hold. Only the status adds whether that leaves no start this night.
 type AfterHoursHeld struct {
-	Why       afterHoursHold `json:"why"`
-	Since     time.Time      `json:"since,omitzero"`
-	Fault     string         `json:"fault,omitempty"`
-	NotBefore time.Time      `json:"not_before,omitzero"`
+	Why           afterHoursHold `json:"why"`
+	Since         time.Time      `json:"since,omitzero"`
+	Fault         string         `json:"fault,omitempty"`
+	NotBefore     time.Time      `json:"not_before,omitzero"`
+	NoMoreTonight bool           `json:"no_more_tonight,omitempty"`
 }
 
 // AfterHoursNothing is the last piece that could do nothing, kept until another
@@ -119,8 +121,12 @@ func (s *server) afterHoursNow() *AfterHoursWritten {
 	held := AfterHoursHeld{Why: a.held, Since: a.heldSince}
 	switch p := s.children.piece(); {
 	case p == nil:
-		if held.Why == holdTick || held.Why == holdNothingDone {
-			held.NotBefore = a.next
+		if now := s.wall(); now.Before(a.next) {
+			// The failure stays on file by day. Its wait belongs only to
+			// that night, even at a tick that skipped the start check.
+			if a.asked.stands() && now.Before(a.asked.last.Until) || a.hours.OnOrNext(s.localTime()).Date() == a.night {
+				held.NotBefore = a.next
+			}
 		}
 	case p.hasEnded():
 		held.Why, held.Since = holdTick, p.endedAt

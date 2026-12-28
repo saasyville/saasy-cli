@@ -12,6 +12,22 @@ import (
 	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
+func TestTheFetchRemovesALoginBeforeCuttingAnUnreadableRefAnswer(t *testing.T) {
+	fakeGit(t, func([]string) fake {
+		return fake{out: "https://made-up:" + strings.Repeat("x", 300) + "@host-b/path"}
+	})
+	_, err := remoteRefAs(t.Context(), local, "https://host-a/repo", "refs/heads/main")
+	if err == nil {
+		t.Fatal("the malformed ref was accepted")
+	}
+	got := failedFetch(err)
+	for _, said := range []string{got.FetchErr.Error(), got.Warning} {
+		if strings.Contains(said, "made-up") || strings.Contains(said, "xxxx") || !strings.Contains(said, "https://host-b/path") {
+			t.Errorf("the shortened diagnostic is %q", said)
+		}
+	}
+}
+
 // leaseClone is a held clone of remote for the ref operations.
 func leaseClone(t *testing.T, remote string) Repo {
 	t.Helper()

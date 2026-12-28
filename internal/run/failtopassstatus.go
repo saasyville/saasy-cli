@@ -24,6 +24,9 @@ type FailToPassLastNight struct {
 	// Night is the date it starts on, and BeganAt when its first call began.
 	Night   string    `json:"night"`
 	BeganAt time.Time `json:"began_at"`
+	// Unfinished means the file marks work whose end is still outstanding.
+	// The mark can outlive the process, so only the lock says what is running.
+	Unfinished bool `json:"unfinished,omitempty"`
 	// MachineTests are the groups' tests made this night, and Verdicts those
 	// given since its work began, the one that ended first ahead.
 	MachineTests []FailToPassTested `json:"machine_tests"`
@@ -64,7 +67,7 @@ func (n *FailToPassNights) Began(night string) bool {
 // LastNight is what the night of the project's nights n did, with why each
 // verdict's file that could not be read is not in it.
 func (n *FailToPassNights) LastNight(p config.Paths, project string) (FailToPassLastNight, []error) {
-	last := FailToPassLastNight{Night: n.Night, BeganAt: n.BeganAt, MachineTests: []FailToPassTested{}, Verdicts: []FailToPassGiven{}, Lost: []string{}}
+	last := FailToPassLastNight{Night: n.Night, BeganAt: n.BeganAt, Unfinished: n.Working != nil, MachineTests: []FailToPassTested{}, Verdicts: []FailToPassGiven{}, Lost: []string{}}
 	for _, g := range n.Groups {
 		if g.Test == "" {
 			// Kept from an earlier night, for a note or against a second one.

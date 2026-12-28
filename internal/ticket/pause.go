@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/safefs"
 )
 
@@ -93,7 +94,12 @@ type PausedError struct {
 }
 
 func (e *PausedError) Error() string {
-	return fmt.Sprintf("project %s is already %s; `saasy unpause` lifts it", e.Project, e.Pause)
+	return fmt.Sprintf("project %s is already %s. `%s` lifts it", e.Project, e.Pause, UnpauseCommand(e.Project))
+}
+
+// UnpauseCommand names the project even on a machine that has only one.
+func UnpauseCommand(project string) string {
+	return "saasy unpause --project " + charter.ShellWord(project)
 }
 
 // Pause pauses the project: pause.json written as the service's actor and

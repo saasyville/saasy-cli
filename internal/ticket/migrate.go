@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/saasyville/saasy-cli/internal/charter"
 )
 
 // Migrated is what `saasy records migrate` rewrote, by kind.
@@ -45,7 +47,7 @@ func (s *Service) Migrate(ctx context.Context, going func() error) (Migrated, er
 		return m, err
 	}
 	if pause == nil {
-		return m, fmt.Errorf("project %s is not paused: the records' version 1 files are rewritten as version %d under the project's pause, every machine's daemon held and every machine on a saasy that reads version %d, and a file of version 2 to %d is left as it is. `saasy pause --reason \"records migrate\"` pauses it, and `saasy unpause` lifts it after", s.Project, SchemaVersion, SchemaVersion, SchemaVersion-1)
+		return m, fmt.Errorf("project %s is not paused. The records' version 1 files are rewritten as version %d under the project's pause, every machine's daemon held and every machine on a saasy that reads version %d, and a file of version 2 to %d is left as it is. `saasy pause --reason \"records migrate\" --project %s` pauses it, and `%s` lifts it after", s.Project, SchemaVersion, SchemaVersion, SchemaVersion-1, charter.ShellWord(s.Project), UnpauseCommand(s.Project))
 	}
 	type file struct {
 		path, kind string

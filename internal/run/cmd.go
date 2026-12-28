@@ -735,9 +735,13 @@ var wakeDaemon = servelock.Wake
 // it, and the daemon's take from the session's own clone, which refuses
 // pause.json. The pause holds every daemon of the project, and is the
 // Chief's, from a terminal.
-func refuseFromSession(command string) error {
+func refuseFromSession(command, project string) error {
 	if config.InSession() {
-		return fmt.Errorf("`saasy %s` with no builder is refused from the Architect's session or any other (%s is set): the project's pause holds every daemon of the project, and no session sets or lifts it. Run it from a terminal, where %s is not set", command, config.EnvSession, config.EnvSession)
+		name := "<name>"
+		if project != "" {
+			name = charter.ShellWord(project)
+		}
+		return fmt.Errorf("`saasy %s --project %s` with no builder is refused from the Architect's session or any other (%s is set): the project's pause holds every daemon of the project, and no session sets or lifts it. Run it from a terminal, where %s is not set", command, name, config.EnvSession, config.EnvSession)
 	}
 	return nil
 }
@@ -775,7 +779,8 @@ With no builder, pause the whole project on every machine: pause.json is
 written at the root of the project's records, committed, and pushed. While it
 is there no daemon of the project starts a run; the runs already going
 finish, and no after-hours work of the project starts. --reason is required. A
-project that is paused already stays as it was. saasy unpause lifts it.
+project that is paused already stays as it was. saasy unpause --project <name>
+lifts it.
 
 The project's pause is the Chief's, from a terminal. The floor closes the
 machine's records to the Architect's session, and the daemon's take from the
@@ -791,7 +796,7 @@ system's error after it.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
-				if err := refuseFromSession("pause"); err != nil {
+				if err := refuseFromSession("pause", projectName); err != nil {
 					return err
 				}
 				p, svc, err := projectRecords(cmd.Context(), out, projectName)
@@ -805,7 +810,7 @@ system's error after it.`,
 				}
 				wakeDaemon(p, svc.Project)
 				return out.Emit(pause, func(w io.Writer) {
-					fmt.Fprintf(w, "%s project %s; `saasy unpause` lifts it\n", out.Color.Yellow("paused"), out.Color.Bold(svc.Project))
+					fmt.Fprintf(w, "%s project %s. `%s` lifts it\n", out.Color.Yellow("paused"), out.Color.Bold(svc.Project), ticket.UnpauseCommand(svc.Project))
 				})
 			}
 			p, _, ch, err := project(cmd.Context(), out, projectName)
@@ -856,7 +861,7 @@ system's error after it.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
-				if err := refuseFromSession("unpause"); err != nil {
+				if err := refuseFromSession("unpause", projectName); err != nil {
 					return err
 				}
 				p, svc, err := projectRecords(cmd.Context(), out, projectName)
@@ -927,13 +932,16 @@ from which machine, when, and why. Then list each registered builder of the
 project whose pause flag is on this machine: its name, who paused it, when,
 and the reason when one was given. A pause file or flag that is there but
 cannot be read still pauses, and is listed saying so. It pulls the records,
-reads, and changes nothing; saasy unpause lifts a pause. Where the file
-system refuses its read of the pause flags, as the floor does in the
-Architect's session, it still shows the project's pause, then says in one
-line, in the builders' place, that their flags on this machine were not
-read, naming a terminal for the Architect's session and the folders' owner
-and mode for a terminal, the file system's error after it; with --json, in
-builders_unread. Any other error of that read ends the command with it.`,
+reads, and changes nothing. To lift the project's pause, run
+saasy unpause --project <name>. To lift a builder's pause on this machine,
+run saasy unpause <builder>.
+
+Where the file system refuses its read of the pause flags, as the floor
+does in the Architect's session, it still shows the project's pause, then
+says in one line, in the builders' place, that their flags on this machine
+were not read, naming a terminal for the Architect's session and the folders'
+owner and mode for a terminal, the file system's error after it; with --json,
+in builders_unread. Any other error of that read ends the command with it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p, svc, err := projectRecords(cmd.Context(), out, projectName)

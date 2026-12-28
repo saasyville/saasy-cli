@@ -116,7 +116,7 @@ func TestAPauseSaysWhyInALineAndASecondKeepsTheFirst(t *testing.T) {
 
 	_, err = svc.Pause(ctx, "another reason")
 	var paused *PausedError
-	if !errors.As(err, &paused) || !strings.Contains(err.Error(), "already paused by tester@m1") || !strings.Contains(err.Error(), "the vendor is down") || !strings.Contains(err.Error(), "saasy unpause") {
+	if !errors.As(err, &paused) || paused.Project != "p" || !strings.Contains(err.Error(), "already paused by tester@m1") || !strings.Contains(err.Error(), "the vendor is down") || !strings.Contains(err.Error(), "`saasy unpause --project p`") {
 		t.Errorf("a second pause: %v", err)
 	}
 	if got, _ := svc.Store.ReadPause(); got == nil || got.Reason != pause.Reason {

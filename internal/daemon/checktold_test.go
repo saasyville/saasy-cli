@@ -266,14 +266,13 @@ func TestNothingIsToldByOldRecordsBesideACheckOrOnceStopping(t *testing.T) {
 	t.Cleanup(func() { pullAtTick = pull })
 	for name, hinder := range map[string]func(w *toldWorld) (ctx context.Context, over func()){
 		"the pull failed": func(w *toldWorld) (context.Context, func()) {
-			pullAtTick = func(*ticket.Service, context.Context) (bool, error) { return false, errors.New("no network") }
+			pullAtTick = func(*ticket.Service, context.Context) (ticket.RecordsPull, error) {
+				return ticket.RecordsPull{}, errors.New("no network")
+			}
 			return w.t.Context(), func() { pullAtTick = pull }
 		},
 		"origin did not answer": func(w *toldWorld) (context.Context, func()) {
-			pullAtTick = func(svc *ticket.Service, ctx context.Context) (bool, error) {
-				_, err := pull(svc, ctx)
-				return false, err
-			}
+			pullAtTick = localPull
 			return w.t.Context(), func() { pullAtTick = pull }
 		},
 		"a check goes on": func(w *toldWorld) (context.Context, func()) {

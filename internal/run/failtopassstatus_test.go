@@ -73,7 +73,6 @@ func TestWhatTheLastNightDidIsReadFromTheChecksOwnFiles(t *testing.T) {
 // command failed on the code from before the change, as is wanted, and which.
 func TestEachVerdictOfANightIsSaidWithWhatDecidedIt(t *testing.T) {
 	t.Parallel()
-	const before = "on the code from before the change"
 	ended := func(end gate.BaseEnd) []FailToPassCommand {
 		return []FailToPassCommand{{Line: "make lint", End: gate.BasePassed}, {Line: "make test", End: end}}
 	}
@@ -81,15 +80,19 @@ func TestEachVerdictOfANightIsSaidWithWhatDecidedIt(t *testing.T) {
 		given FailToPassGiven
 		facts []string
 	}{
-		"met":          {FailToPassGiven{Verdict: FailToPassMet, Commands: ended(gate.BaseFailed)}, []string{"met", "test command failed " + before, "as tests of the change should", "`make test` failed", "`make lint` passed"}},
-		"a finding":    {FailToPassGiven{Verdict: FailToPassFinding, Commands: ended(gate.BasePassed)}, []string{"finding", "very test command passed " + before, "nothing shows that the tests need the change"}},
-		"skipped":      {FailToPassGiven{Verdict: FailToPassSkipped, Skip: gate.SkipNoTestFile}, []string{"skipped", "nothing to judge", string(gate.SkipNoTestFile)}},
-		"a time limit": {FailToPassGiven{Verdict: FailToPassNotJudged, Commands: ended(gate.BaseTimedOut)}, []string{"not judged", "`make test` timed out", "`make lint` passed"}},
-		"not held":     {FailToPassGiven{Verdict: FailToPassNotJudged, Cannot: CannotNotHeld}, []string{"not judged", "no longer held on this machine"}},
-		"the machine":  {FailToPassGiven{Verdict: FailToPassNotJudged, Cannot: CannotMachine, Reason: "disk full"}, []string{"not judged", "machine's own faults", "not tried again", "`disk full`"}},
+		"met":          {FailToPassGiven{Verdict: FailToPassMet, Commands: ended(gate.BaseFailed)}, []string{"At least one", "test command failed", "code from before the change", "as tests", "of the change should", "`make test` failed", "`make lint` passed"}},
+		"a finding":    {FailToPassGiven{Verdict: FailToPassFinding, Commands: ended(gate.BasePassed)}, []string{"Every test command", "passed on the code", "before the change", "nothing shows", "tests need the change"}},
+		"skipped":      {FailToPassGiven{Verdict: FailToPassSkipped, Skip: gate.SkipNoTestFile}, []string{"nothing to judge", string(gate.SkipNoTestFile)}},
+		"a time limit": {FailToPassGiven{Verdict: FailToPassNotJudged, Commands: ended(gate.BaseTimedOut)}, []string{"`make test` timed out", "`make lint` passed"}},
+		"not held":     {FailToPassGiven{Verdict: FailToPassNotJudged, Cannot: CannotNotHeld}, []string{"no longer held", "on this machine"}},
+		"the machine":  {FailToPassGiven{Verdict: FailToPassNotJudged, Cannot: CannotMachine, Reason: "disk full"}, []string{"machine's own faults", "not tried again", "`disk full`"}},
 		"a long one":   {FailToPassGiven{Verdict: FailToPassNotJudged, Cannot: CannotMachine, ReasonTooLong: true}, []string{"machine's own faults", "too long to keep"}},
 	} {
-		testutil.SaysEach(t, name, row.given.Said(), row.facts...)
+		said := row.given.Said()
+		if !strings.HasPrefix(said, string(row.given.Verdict)) {
+			t.Errorf("%s lacks its verdict %q in %q", name, row.given.Verdict, said)
+		}
+		testutil.SaysEach(t, name, said, row.facts...)
 	}
 }
 
