@@ -98,9 +98,10 @@ func TestATicketWhoseRunGoesHereIsPassedOverUnsaid(t *testing.T) {
 	}
 }
 
-// A lock that cannot be looked at, the ticket's or an older saasy's, is a run
-// that goes: each form of a start waits, the log says why once, nothing is held
-// and no gate-again lost, and the start comes once the lock can be looked at.
+// A lock that cannot be looked at, the ticket's or an older saasy's, may be a
+// run's that goes: each form of a start waits, the log says why once, nothing is
+// held and no gate-again lost, and the start comes once the lock can be looked
+// at.
 func TestAStartWaitsWhileALockCannotBeLookedAt(t *testing.T) {
 	for name, form := range startForms() {
 		for _, older := range []bool{false, true} {
@@ -129,7 +130,7 @@ func TestAStartWaitsWhileALockCannotBeLookedAt(t *testing.T) {
 }
 
 // A child that holds its lock and has not said its run is told by its process,
-// and counts once under the cap. A lock whose line is still empty is nobody's,
+// and counts once, by its place. A lock whose line is still empty is nobody's,
 // though the Builder has such a child: its repository is busy, and it is a
 // warning only where the next look finds it empty still.
 func TestALockIsAChildsByItsRunOrItsProcessAlone(t *testing.T) {
@@ -140,14 +141,15 @@ func TestALockIsAChildsByItsRunOrItsProcessAlone(t *testing.T) {
 	s.procs = fakeProcs{100: {PID: 100, PPID: 1, PGID: 100, RUID: me, EUID: me}}
 	s.children.add(&child{Ticket: "ex-1111111", Builder: "b", PID: 100, Shadow: true})
 	takeRunLock(t, p, "b", run.LockLine(childs, 100, time.Now()))
+	takePlaceOf(t, p, 100)
 	must(t, s.recheckLocks())
-	if s.running() != 1 || len(s.locks) != 0 {
-		t.Errorf("a child in setup: %d runs counted, %d locks kept\n%s", s.running(), len(s.locks), logged.String())
+	if n := s.counted(t); n != 1 || len(s.locks) != 0 {
+		t.Errorf("a child in setup: %d runs counted, %d locks kept\n%s", n, len(s.locks), logged.String())
 	}
 	takeLockAt(t, p.RunLock("p", "b", others), "")
 	must(t, s.recheckLocks())
-	if !s.lockHeldReal("b") || s.running() != 1 || strings.Contains(logged.String(), "level=WARN") {
-		t.Errorf("an empty line at its first look: busy %v, %d runs counted\n%s", s.lockHeldReal("b"), s.running(), logged.String())
+	if n := s.counted(t); !s.lockHeldReal("b") || n != 1 || strings.Contains(logged.String(), "level=WARN") {
+		t.Errorf("an empty line at its first look: busy %v, %d runs counted\n%s", s.lockHeldReal("b"), n, logged.String())
 	}
 	must(t, s.recheckLocks())
 	must(t, s.recheckLocks())

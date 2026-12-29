@@ -8,6 +8,7 @@
 package credentialscmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -398,16 +399,17 @@ func busyOn(p config.Paths, cfg *config.Config, key config.AccountKey) error {
 			if lock.RunID != "" {
 				who = "run " + lock.RunID + " " + of
 			}
-			held, line, err := run.ProbeLock(lock.Path)
-			if err != nil {
-				going = append(going, fmt.Sprintf("%s, whose lock could not be read (%v)", who, err))
+			look := run.LookAtLock(lock.Path)
+			switch look.State {
+			case run.LookFree:
 				continue
-			}
-			if !held {
+			case run.LookNotKnown:
+				going = append(going, fmt.Sprintf("%s, whose lock could not be read (%v)", who, look.Err))
 				continue
+			case run.LookHeld:
 			}
-			holder, err := lock.Holder(line)
-			if err != nil {
+			holder, err := lock.Holder(look.Line)
+			if err = cmp.Or(look.Err, err); err != nil {
 				going = append(going, fmt.Sprintf("%s, whose lock's line could not be read (%v)", who, err))
 				continue
 			}

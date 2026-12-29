@@ -216,8 +216,8 @@ func TestTheRootFlagWinsOverTheVariableAndNoHomeSaysToSetIt(t *testing.T) {
 }
 
 // The folders and files at the top of the root: the pinned tools, the
-// brokers' sockets, the credentials folder, the daemon's log and socket, and
-// the pause flag for after hours.
+// brokers' sockets, the credentials folder, the daemon's log and socket, the
+// pause flag for after hours, and the machine's places for runs.
 func TestTheRootsLayoutNamesItsToolsSocketsCredentialsAndDaemonFiles(t *testing.T) {
 	p := Paths{Root: "/r"}
 	for name, c := range map[string]struct{ got, want string }{
@@ -228,9 +228,21 @@ func TestTheRootsLayoutNamesItsToolsSocketsCredentialsAndDaemonFiles(t *testing.
 		"DaemonSocket":  {p.DaemonSocket(), "/r/daemon.sock"},
 
 		"AfterHoursPause": {p.AfterHoursPause(), "/r/after-hours-paused.json"},
+		"RunPlaces":       {p.RunPlaces(), "/r/run-places"},
+		"RunPlace":        {p.RunPlace(12), "/r/run-places/12.lock"},
+		"RunPlacesLock":   {p.RunPlacesLock(), "/r/run-places/count.lock"},
 	} {
 		if filepath.ToSlash(c.got) != c.want {
 			t.Errorf("%s = %q, want %q", name, c.got, c.want)
+		}
+	}
+	// A place's file is read back as its number, and no other file as a place.
+	for name, want := range map[string]int{
+		filepath.Base(p.RunPlace(12)): 12, filepath.Base(p.RunPlacesLock()): 0,
+		"0.lock": 0, "-1.lock": 0, "+1.lock": 0, "01.lock": 0, "1": 0, "1.lock.old": 0, ".DS_Store": 0,
+	} {
+		if n, ok := PlaceNumber(name); ok != (want != 0) || ok && n != want {
+			t.Errorf("%q: place %d, %v; want %d", name, n, ok, want)
 		}
 	}
 }

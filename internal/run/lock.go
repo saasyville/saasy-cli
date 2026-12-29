@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -194,25 +193,18 @@ var (
 	checkoutPoll = 250 * time.Millisecond
 )
 
-// takeLock takes the lock at path, what for a refusal's words, made with its
-// folder where it is not there and never through a link, since its file is
-// written to; tried at once and then again for as long as again, handed what
-// the holder's line says, says so, again doing whatever waiting it does.
-// Taken, the lock's line is runID's (LockLine), and f holds it until closed;
-// held by another past again, the error is syscall.EWOULDBLOCK and who what
-// the holder's line says. A line that cannot be written refuses the run: the
-// line left there would have a daemon take the run for another's.
-func takeLock(path, what, runID string, again func(who string) bool) (f *os.File, who string, err error) {
-	return takeLockLine(path, what, func() string { return LockLine(runID, os.Getpid(), time.Now()) }, runUnwritten, again)
-}
-
 // runUnwritten is what a run's lock whose line cannot be written refuses it
 // with.
 const runUnwritten = "The line in it would not be this run's, and a daemon would take the run for another's, so the run is refused. Nothing was claimed"
 
-// takeLockLine is takeLock writing the line line makes once the lock is
-// taken, in the place of a run's, a line that cannot be written refusing its
-// taker with unwritten.
+// takeLockLine takes the lock at path, what for a refusal's words, made with
+// its folder where it is not there and never through a link, since its file is
+// written to; tried at once and then again for as long as again, handed what
+// the holder's line says, says so, again doing whatever waiting it does.
+// Taken, the lock's line is the one line makes, and f holds it until closed;
+// held by another past again, the error is syscall.EWOULDBLOCK and who what
+// the holder's line says. A line that cannot be written refuses the taker with
+// unwritten, since the one left there would name another.
 func takeLockLine(path, what string, line func() string, unwritten string, again func(who string) bool) (f *os.File, who string, err error) {
 	if f, who, err = takeLockFile(path, what, again); err != nil {
 		return nil, who, err
@@ -245,7 +237,7 @@ func takeLockFile(path, what string, again func(who string) bool) (f *os.File, w
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			break
 		}
-		if who = holder(f); !again(who) {
+		if who = heldLook(f).holder(); !again(who) {
 			break
 		}
 	}
@@ -257,14 +249,6 @@ func takeLockFile(path, what string, again func(who string) bool) (f *os.File, w
 		return nil, "", fmt.Errorf("taking %s: %w", what, err)
 	}
 	return f, "", nil
-}
-
-// holder is what the line of a lock another holds says of its holder, read
-// from its start whatever was read of f before.
-func holder(f *os.File) string {
-	raw := make([]byte, lockLineMax)
-	n, _ := f.ReadAt(raw, 0)
-	return saidBy(string(raw[:n]))
 }
 
 // saidBy is a held lock's line as a refusal names its holder.
@@ -334,52 +318,4 @@ func ParseLockLine(line string) (LockHolder, error) {
 		return LockHolder{}, fmt.Errorf("its line's time %q does not read: %w", clipRunes(printable(m[3]), 60, "..."), err)
 	}
 	return LockHolder{RunID: m[1], PID: pid, Since: since.UTC()}, nil
-}
-
-// ProbeLock reports whether the run lock at path is held, and when it is,
-// the line its holder wrote (LockLine), which may be empty or another run's
-// for the moment between a run's taking of the lock and its writing of it. A
-// lock file that is not there is a lock nobody holds.
-//
-// The probe opens the file for itself, tries the lock without waiting, and
-// closes the file, for a daemon's recovery after a restart. A flock belongs
-// to the open file description, so the close lets go of what the probe took
-// and of nothing else: a
-// free lock is held by the probe for that moment, and a run that tries it in
-// that moment tries again after a wait (lockTried).
-func ProbeLock(path string) (held bool, line string, err error) {
-	f, err := openLock(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, "", nil
-	}
-	if err != nil {
-		return false, "", err
-	}
-	defer f.Close()
-	switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
-	case err == nil:
-		return false, "", nil
-	case !errors.Is(err, syscall.EWOULDBLOCK):
-		return false, "", fmt.Errorf("probing the run lock %s: %w", path, err)
-	}
-	raw := make([]byte, lockLineMax)
-	n, err := f.ReadAt(raw, 0)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return true, "", fmt.Errorf("reading the run lock %s: %w", path, err)
-	}
-	return true, string(raw[:n]), nil
-}
-
-// openLock opens the lock file at path to look at it, and makes none: no link
-// followed, and no wait on something that is not a file.
-func openLock(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, fmt.Errorf("opening the run lock %s: %w", path, err)
-	}
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
-		f.Close()
-		return nil, fmt.Errorf("the run lock %s is not a plain file", path)
-	}
-	return f, nil
 }

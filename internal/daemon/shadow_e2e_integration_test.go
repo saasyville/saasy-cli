@@ -54,14 +54,21 @@ func asDriver() int {
 			pickedFor = os.Args[i+1]
 		}
 	}
+	out := &cli.Output{JSON: cli.JSONAmong(os.Args[1:]), Stdout: io.Discard, Stderr: os.Stderr}
+	refused := func(err error) int { return cli.Fail(out, err) }
+	place, err := placeHanded(config.Paths{Root: root})
+	if err != nil {
+		return refused(err)
+	}
+	defer runtime.KeepAlive(place)
 	for range 3000 {
-		if _, err := os.Stat(filepath.Join(record, "hold")); err != nil {
+		if _, err := os.Stat(filepath.Join(record, "hold")); errors.Is(err, os.ErrNotExist) {
 			break
+		} else if err != nil {
+			return refused(err)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	out := &cli.Output{JSON: cli.JSONAmong(os.Args[1:]), Stdout: io.Discard, Stderr: os.Stderr}
-	refused := func(err error) int { return cli.Fail(out, err) }
 	ctx, p, proj := context.Background(), config.Paths{Root: root}, config.Project{RecordsRemote: os.Getenv(remoteVar)}
 	cfg, err := config.Read(p)
 	if err != nil {
@@ -93,14 +100,20 @@ func asDriver() int {
 		Quiet:      true,
 		Unattended: true,
 		PickedFor:  pickedFor,
+		Place:      place,
 		Announce:   func(runID string) { fmt.Printf("run %s\n", runID) },
 	}
 	res, err := d.Start(ctx, ref, slices.Contains(os.Args, "--gate-again"), shadow)
 	if res.Status == "" {
 		return refused(err)
 	}
-	raw, _ := json.Marshal(res)
-	fmt.Println(string(raw))
+	raw, merr := json.Marshal(res)
+	if merr == nil {
+		_, merr = fmt.Println(string(raw))
+	}
+	if merr != nil {
+		return refused(errors.Join(err, merr))
+	}
 	if err != nil {
 		return refused(err)
 	}

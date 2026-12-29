@@ -27,7 +27,7 @@ import (
 // once it is continued, while the Chief's veto does not stand; and no run of
 // it is owed once its real pull request has settled (ticket.RealPullSettled),
 // its first among them, a run going then running to its end. A shadow starts
-// after the real runs, in the room the cap leaves, as its own Builder, whatever
+// after the real runs, in the places they leave, as its own Builder, whatever
 // other runs of that Builder go or wait, its batch's room judged again and the
 // charter's shadow_usage_max held (shadowUsageRefusal), and is kept apart from
 // the ticket's real run in the daemon's books by its key (child.key), each book
@@ -233,7 +233,7 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 	key := keyOf(r.Ticket, true)
 	why, from := "", r
 	switch {
-	case r.Machine == s.svc.Machine && !s.going(r.Builder, r.RunID):
+	case r.Machine == s.svc.Machine && s.going(r.Builder, r.RunID).State == run.LookFree:
 		kept, err := run.Kept(s.o.Paths, r.RunID)
 		if err != nil || !kept.IsShadow() || kept.Ticket != r.Ticket {
 			s.sayDeadAs(key, r.Ticket, "a dead shadow is left in_progress: this machine's record of it could not be read, or is another run's", "run", r.RunID, "error", fmt.Sprint(err))
@@ -255,20 +255,23 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 	return failed
 }
 
-// startShadows starts the shadows owed, as the pick starts a run: under the
-// cap, as the shadow's Builder, whatever other runs of it go; registered,
-// before any file is looked at by its name; not paused, no run of it going
-// that an older saasy started (olderRunHolds), and owed under this charter
+// startShadows starts the shadows owed, as the pick starts a run: while a
+// place is free, as the shadow's Builder, whatever other runs of it go;
+// registered, before any file is looked at by its name; not paused, no shadow
+// of its ticket going here (waitsForTicketsRun), no run of it going
+// that an older saasy started (waitsForOlderRun), and owed under this charter
 // with room in its batch, every shadow going here counted, the ones started
 // this tick among them (notOwedUnder), these ordinary waits asked before the
 // charter's causes; still another Builder of the ticket's
-// repository whose entry takes work (ticket.ShadowRule); ready to start, its
+// repository whose entry takes work (ticket.ShadowRule); the tick's first
+// shadow on its account; ready to start, its
 // account's holds asked before and after its readiness (readyToStart); within
 // the account's usage share (shadowUsageRefusal), so that a shadow on a held
 // account is said by its hold, the one look at the machine's run folders,
 // each record read whole, a history that only grows; and the holds once more
 // (heldAtLaunch) and the fail-to-pass check's lock (startWaits)
-// right before its child starts. One that must wait stays
+// right before its child starts, with a place taken last (start). One that
+// must wait stays
 // owed; its refusal holds its own key alone, never the ticket's, and is said
 // once a ticket until it changes. One passed over for its Builder's
 // registration, its mark, its Builder's entry, its account, or its readiness
@@ -277,8 +280,9 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 // is another machine's, no longer goes (heldBack).
 func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 	usage := map[config.AccountKey][]run.Reading{}
+	began := map[config.AccountKey]bool{}
 	for _, o := range owed {
-		if s.running() >= s.cap || s.check.found {
+		if s.check.found || !s.placeFree() {
 			return
 		}
 		t, name, key := o.t, o.t.Shadow, keyOf(o.t.ID, true)
@@ -288,7 +292,7 @@ func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 			s.passedOver(key, t, startShadow, reason{builder: printableBuilder(name), kind: waitUnregistered}, heldBack)
 			continue
 		}
-		if s.builderPaused(name) || s.olderRunHolds(name) || s.notOwedUnder(ch, t, o.shadowed) {
+		if s.builderPaused(name) || s.waitsForTicketsRun(t.ID, true) || s.waitsForOlderRun(name) || s.notOwedUnder(ch, t, o.shadowed) {
 			continue
 		}
 		// The real ticket's own entry is its own, said in the log alone; the
@@ -310,12 +314,17 @@ func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 			s.passedOver(key, t, startShadow, reason{builder: printableBuilder(name), account: builder.AccountKey(), kind: waitShadowMark}, heldBack)
 			continue
 		}
+		// A second shadow of the tick on one account would go by the same
+		// reading of its usage as the first.
+		acct := builder.AccountKey()
+		if began[acct] {
+			continue
+		}
 		secrets, why, ok := s.readyToStart(name, builder)
 		if !ok {
 			s.passOver(key, t, startShadow, why, heldBack)
 			continue
 		}
-		acct := builder.AccountKey()
 		readings, read := usage[acct]
 		if !read {
 			readings = s.readingsOf(acct)
@@ -335,9 +344,13 @@ func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 		if s.startWaits() {
 			return
 		}
-		s.judgedWithout(key)
 		c := s.shadowChild(ch, o)
-		if s.start(c, secrets) {
+		switch s.start(c, secrets) {
+		case noPlace:
+			return
+		case runNotStarted:
+		case runStarted:
+			began[acct] = true
 			s.countStart(t.ID, shadowStart{builder: name, level: o.shadowed.Level, claimed: o.shadowed.StartedAt, child: c})
 			delete(s.shadowSaid, t.ID)
 		}
@@ -457,11 +470,13 @@ func (s *server) pruneStarts() {
 // countHeld finds which of the marked tickets, none with a shadow of this
 // daemon's going, has a shadow going here by its lock, and counts each as
 // started: a daemon before this one, or a person, started it, and until its
-// record lands nothing else shows that it takes a place in its batch.
+// record lands nothing else shows that it takes a place in its batch. A lock
+// not known shows no shadow, so its ticket's stays owed and counts for no
+// place, and its start waits and says why (startShadows).
 func (s *server) countHeld(marked []*ticket.Ticket) map[string]bool {
 	held := map[string]bool{}
 	for _, t := range marked {
-		if !s.ticketRuns(t.ID, true) {
+		if run.LookAtLock(s.ticketLock(t.ID, true)).State != run.LookHeld {
 			continue
 		}
 		held[t.ID] = true

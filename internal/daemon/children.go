@@ -84,8 +84,12 @@ type child struct {
 	GateAgain bool
 	// Shadow marks a child started as `run --shadow <Builder>`, a shadow run
 	// of the ticket by Builder, kept apart from the ticket's real run by its
-	// key, never holding the ticket, and counted by the cap.
+	// key, never holding the ticket, and holding one of the machine's places
+	// as any run does.
 	Shadow bool
+	// place is the file of the machine's place that the child inherits as
+	// placeFD, for its start alone (start).
+	place *os.File
 	// adopted is set on a run a daemon before this one started, which this
 	// one took up (reconcile): no pipes, no exec.Cmd, and no exit status of
 	// its own; its end is its run lock freeing, or its process gone (adopt).
@@ -122,11 +126,15 @@ type child struct {
 // whether the process the reconcile confirmed is still the one under its
 // number, alive and leading its group. The daemon is not its parent, so
 // nothing keeps its number from passing to another process once it ends,
-// and nothing is signalled on the number alone. session reports whether a
-// process group its run directory's session.pgid names is the run's session
-// now (sessionWhy), which its kill is judged by, and says it when it is not.
+// and nothing is signalled on the number alone. gone reports whether that
+// process is shown to have ended, and its error that this could not be told:
+// same answers no there too, so no end is read out of same. session reports
+// whether a process group its run directory's session.pgid names is the run's
+// session now (sessionWhy), which its kill is judged by, and says it when it is
+// not.
 type adoption struct {
 	same    func() bool
+	gone    func() (bool, error)
 	session func(pgid int) bool
 }
 
@@ -183,9 +191,8 @@ func (c *child) RunID() string {
 // Children are the runs a daemon has going, by key (child.key): a ticket's
 // real run and its shadow apart. A child is in the set from its start until
 // its end has been handled (launch): a run whose failure the daemon is still
-// writing is still going, for the cap, for its repository where it is no
-// shadow's, and for a daemon that waits for its children before it lets go of
-// its lease.
+// writing is still going, for its repository where it is no shadow's, and for
+// a daemon that waits for its children before it lets go of its lease.
 type Children struct {
 	mu       sync.Mutex
 	byTicket map[string]*child
@@ -436,13 +443,17 @@ func secretsPipe(secrets []byte) (*os.File, error) {
 // from program with env, and its standard error goes to the daemon's log
 // line by line, tagged with the ticket. secrets, where given, are written
 // whole on a pipe before the child starts, which it inherits as secretsFD:
-// a pipe that cannot be written starts no child.
+// a pipe that cannot be written starts no child. It inherits its place, where
+// c has one, as placeFD, and the daemon's own copy stays the caller's.
 func (cs *Children) launch(program string, c *child, args, env []string, secrets []byte, dir string, log *slog.Logger, onEnd func(*child)) error {
 	cmd := exec.Command(program, args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdin = nil
+	// By descriptor, secretsFD and then placeFD: one left nil is closed in the
+	// child, and moves no other.
+	extra := []*os.File{nil, c.place}
 	if secrets != nil {
 		r, err := secretsPipe(secrets)
 		if err != nil {
@@ -451,8 +462,9 @@ func (cs *Children) launch(program string, c *child, args, env []string, secrets
 		// The daemon's copy of the child's end is closed once the child holds
 		// its own, so the pipe is the child's alone.
 		defer r.Close()
-		cmd.ExtraFiles = []*os.File{r}
+		extra[0] = r
 	}
+	cmd.ExtraFiles = extra
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

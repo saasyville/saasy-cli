@@ -530,6 +530,20 @@ func TestServesHelpSaysThePickAndTheMarkAsTheyAre(t *testing.T) {
 	}
 }
 
+// Serve's help names the config's key for how many machine Builder lanes there
+// are, with its default, and no older one.
+func TestServesHelpNamesTheKeyOfTheMachinesBuilderLanes(t *testing.T) {
+	help := strings.Join(strings.Fields(newServeCmd(nil, "test").Long), " ")
+	for _, want := range []string{"max_builder_lanes_per_machine", "[daemon]", fmt.Sprintf("%d by default", config.DefaultMaxBuilderLanesPerMachine), "machine Builder lane"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("serve's help lacks %q:\n%s", want, help)
+		}
+	}
+	if strings.Contains(help, "max_runs") {
+		t.Errorf("serve's help names the old key:\n%s", help)
+	}
+}
+
 // Serve's help says what a second Ctrl-C leaves: the runs and their sessions
 // killed at once, and each run's clone spared for a person with the commits it
 // holds that origin does not.

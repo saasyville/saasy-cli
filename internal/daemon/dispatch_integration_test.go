@@ -100,9 +100,10 @@ hang)
   echo "run ` + fakeRunID + `"
   # A session in a process group of its own, as the launcher starts one,
   # with its group written where the launcher writes it, and its number in
-  # the record folder, by the session itself (sessionPerl).
+  # the record folder, by the session itself (sessionPerl), and without the
+  # run's place, which a run closes to every program it starts.
   mkdir -p "$7/runs/` + fakeRunID + `"
-  perl -e '` + sessionPerl + `' -- "$7/runs/` + fakeRunID + `/` + runner.GroupFile + `" "$rec/session-$ticket" &
+  perl -e '` + sessionPerl + `' -- "$7/runs/` + fakeRunID + `/` + runner.GroupFile + `" "$rec/session-$ticket" 4>&- &
   while true; do sleep 0.2; done
   ;;
 fail)
@@ -220,6 +221,7 @@ func newDispatcherOn(t *testing.T, builders []string, remotes map[string]string,
 		toml += testutil.ShadowBatch(b)
 	}
 	testutil.Charter(t, p.Charter("p"), toml)
+	setCap(t, p, cap)
 	program, record := fakeProgram(t)
 	prog, err := rememberProgram(program)
 	if err != nil {
@@ -386,7 +388,7 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 		t.Fatalf("the first pick: b %v, e %v, c %v, f %v", d.started(tb.ID), d.started(te.ID), d.started(tc.ID), d.started(tf1.ID))
 	}
 	args, _ := os.ReadFile(filepath.Join(d.record, "args-"+te.ID))
-	want := "run\n" + te.ID + "\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--picked-for\n" + te.To + "\n--json\n--secrets-fd\n3\n"
+	want := "run\n" + te.ID + "\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--picked-for\n" + te.To + "\n--place-fd\n4\n--json\n--secrets-fd\n3\n"
 	if string(args) != want {
 		t.Errorf("the child's arguments:\n%s\nwant:\n%s", args, want)
 	}
@@ -578,7 +580,7 @@ func TestTheDaemonPicksAChangesRequestedTaskFirst(t *testing.T) {
 		t.Fatalf("the first pick: the older ready task %v, the round waiting on its dependency %v", d.started(older.ID), d.started(waiting.ID))
 	}
 	args, _ := os.ReadFile(filepath.Join(d.record, "args-"+round.ID))
-	if want := "run\n" + round.ID + "\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--picked-for\n" + round.To + "\n--json\n--secrets-fd\n3\n"; string(args) != want {
+	if want := "run\n" + round.ID + "\n--unattended\n--project\np\n--root\n" + d.p.Root + "\n--picked-for\n" + round.To + "\n--place-fd\n4\n--json\n--secrets-fd\n3\n"; string(args) != want {
 		t.Errorf("the round's arguments:\n%s\nwant:\n%s", args, want)
 	}
 	d.finish(round.ID)

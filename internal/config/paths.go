@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/saasyville/saasy-cli/internal/vcs"
@@ -17,10 +18,14 @@ const EnvHome = "SAASY_HOME"
 const defaultDirName = ".saasy"
 
 const (
-	// lockSuffix ends the name of every lock in Locks.
+	// lockSuffix ends the name of every lock in Locks and in RunPlaces.
 	lockSuffix = ".lock"
 	// ticketLocksDir is the folder of Locks that holds the tickets' locks.
 	ticketLocksDir = "tickets"
+	runPlacesDir   = "run-places"
+	// placesCount is the name, before lockSuffix, of the lock of RunPlaces that
+	// is no place.
+	placesCount = "count"
 )
 
 // RootOverride is set by the global --root flag and wins over $SAASY_HOME.
@@ -552,6 +557,31 @@ func (p Paths) AfterHoursRequest(project string) string {
 // machine. It is held on the open file, which is never replaced or removed,
 // since a new file at this path would be a second lock.
 func (p Paths) FailToPassLock() string { return filepath.Join(p.Root, "fail-to-pass.lock") }
+
+// RunPlaces is the folder of the machine's places, the same for every project:
+// a lock file for each run that may go at once (RunPlace), and the lock under
+// which they are counted and taken (RunPlacesLock). It is made by the first
+// look at them. No file in it is ever removed, since a new file at a held
+// one's path would be a second lock.
+func (p Paths) RunPlaces() string { return filepath.Join(p.Root, runPlacesDir) }
+
+// RunPlace is the lock file of the machine's place number n, from 1. A run
+// holds it to its process's end, and its line says whose run that is.
+func (p Paths) RunPlace(n int) string {
+	return filepath.Join(p.RunPlaces(), strconv.Itoa(n)+lockSuffix)
+}
+
+// PlaceNumber is the place that a file of RunPlaces, by its name, is the lock
+// of.
+func PlaceNumber(name string) (n int, ok bool) {
+	number, isLock := strings.CutSuffix(name, lockSuffix)
+	n, err := strconv.Atoi(number)
+	return n, isLock && err == nil && n > 0 && strconv.Itoa(n) == number
+}
+
+// RunPlacesLock is held for as long as a count of the places, or the taking of
+// one, takes: two processes never count them at once.
+func (p Paths) RunPlacesLock() string { return filepath.Join(p.RunPlaces(), placesCount+lockSuffix) }
 
 // AfterHoursPause is the machine's one pause flag for the work saasy does
 // after hours, the same for every project: while it is there, none of that work

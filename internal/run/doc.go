@@ -27,9 +27,11 @@
 // run goes on when the daemon reading its output has gone. A run holds two
 // locks to its end (runlocks.go): its ticket's, which keeps one run of the
 // ticket and one of its shadow going on a machine, and its own, by which the
-// daemon, a sign-in, and its Builder's other runs know that it goes. The
-// daemon lists the runs' own locks (RunLocks), probes each and reads its line
-// (ProbeLock, ParseLockLine), reads this machine's copy of a run's record (Kept), and
+// daemon, a sign-in, and its Builder's other runs know that it goes. Beside
+// them it holds one of the machine's places until its process ends (places.go),
+// which the daemons of every project count. The
+// daemon lists the runs' own locks (RunLocks), looks at each and reads its line
+// (LookAtLock, ParseLockLine), reads this machine's copy of a run's record (Kept), and
 // records the failure of a run whose own process could not (FailDead). The
 // package also owns the pull request's body, `saasy spec check`, and pause,
 // unpause, and paused: a Builder's pause flag on this machine, and with no

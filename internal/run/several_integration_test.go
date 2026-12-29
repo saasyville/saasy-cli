@@ -157,9 +157,9 @@ func TestTheCheckoutsLockIsHeldThroughTheWholeSetup(t *testing.T) {
 		run, step, _ := strings.Cut(fmt.Sprintf(format, args...), ": ")
 		for _, name := range []string{"fetching", "continuing", "prefetching", "making the clone"} {
 			if strings.HasPrefix(step, name) {
-				held, _, err := ProbeLock(s.p.CheckoutLock("proj", repo))
+				look := LookAtLock(s.p.CheckoutLock("proj", repo))
 				mu.Lock()
-				steps = append(steps, fmt.Sprintf("%s|%s|%v", run, name, held && err == nil))
+				steps = append(steps, fmt.Sprintf("%s|%s|%v", run, name, look.State == LookHeld && look.Err == nil))
 				mu.Unlock()
 			}
 		}
@@ -294,8 +294,8 @@ func TestARunHoldsItsRepositorysCheckoutUntilItsClone(t *testing.T) {
 	held.Store(true)
 	s.session.work = func(spec runner.RunSpec) {
 		// The clone is made and the session started: the checkout is free.
-		if locked, _, err := ProbeLock(s.p.CheckoutLock("proj", repo)); locked || err != nil {
-			t.Errorf("the checkout's lock is held during the session: %v, %v", locked, err)
+		if look := LookAtLock(s.p.CheckoutLock("proj", repo)); look.State != LookFree {
+			t.Errorf("the checkout's lock is held during the session: %+v", look)
 		}
 		goodWork(t)(spec)
 	}

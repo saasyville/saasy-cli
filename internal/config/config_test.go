@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/saasyville/saasy-cli/internal/cli"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -111,7 +113,7 @@ func TestValidateRejects(t *testing.T) {
 		{"a denied folder with a trailing slash", func(c *Config) { c.DenyRead = []string{"/data/"} }, "deny_read"},
 		{"a denied folder with dot-dot", func(c *Config) { c.DenyRead = []string{"/data/../etc"} }, "deny_read"},
 		{"the whole disk as a denied folder", func(c *Config) { c.DenyRead = []string{"/"} }, "deny_read"},
-		{"a cap below zero", func(c *Config) { c.Daemon.MaxRuns = -1 }, "max_runs"},
+		{"a cap below zero", func(c *Config) { c.Daemon.MaxBuilderLanesPerMachine = -1 }, "max_builder_lanes_per_machine"},
 		{"project name uppercase", func(c *Config) { c.Projects["Bad"] = Project{} }, "project name"},
 		{"project name leading dash", func(c *Config) { c.Projects["-bad"] = Project{} }, "project name"},
 	}
@@ -279,15 +281,15 @@ func TestLoadReadsDenyRead(t *testing.T) {
 // what anyone wrote it for.
 func TestTheDaemonsCapIsTheMachines(t *testing.T) {
 	cfg, err := loadFile(writeConfig(t, "schema_version = 1\n"))
-	if err != nil || cfg.Daemon.Cap() != DefaultMaxRuns {
+	if err != nil || cfg.Daemon.Cap() != DefaultMaxBuilderLanesPerMachine {
 		t.Fatalf("with no [daemon] table: cap %d, %v", cfg.Daemon.Cap(), err)
 	}
-	cfg, err = loadFile(writeConfig(t, "schema_version = 1\n[daemon]\nmax_runs = 3\n"))
+	cfg, err = loadFile(writeConfig(t, "schema_version = 1\n[daemon]\nmax_builder_lanes_per_machine = 3\n"))
 	if err != nil || cfg.Daemon.Cap() != 3 {
-		t.Fatalf("with max_runs = 3: cap %d, %v", cfg.Daemon.Cap(), err)
+		t.Fatalf("with max_builder_lanes_per_machine = 3: %+v, %v", cfg, err)
 	}
-	for _, text := range []string{"max_runs = 0", "max_runs = -1"} {
-		if _, err := loadFile(writeConfig(t, "schema_version = 1\n[daemon]\n"+text+"\n")); err == nil || !strings.Contains(err.Error(), "max_runs") {
+	for _, text := range []string{"max_builder_lanes_per_machine = 0", "max_builder_lanes_per_machine = -1"} {
+		if _, err := loadFile(writeConfig(t, "schema_version = 1\n[daemon]\n"+text+"\n")); err == nil || !strings.Contains(err.Error(), "max_builder_lanes_per_machine") {
 			t.Errorf("%s: %v", text, err)
 		}
 	}
@@ -295,13 +297,35 @@ func TestTheDaemonsCapIsTheMachines(t *testing.T) {
 		t.Errorf("a misspelled key: %v", err)
 	}
 	// Written back as it was read: a cap survives a rewrite of the file.
-	path := writeConfig(t, "schema_version = 1\n[daemon]\nmax_runs = 3\n")
+	path := writeConfig(t, "schema_version = 1\n[daemon]\nmax_builder_lanes_per_machine = 3\n")
 	cfg, _ = loadFile(path)
 	if err := Write(path, cfg); err != nil {
 		t.Fatal(err)
 	}
 	if cfg, err = loadFile(path); err != nil || cfg.Daemon.Cap() != 3 {
-		t.Fatalf("after a rewrite: cap %d, %v", cfg.Daemon.Cap(), err)
+		t.Fatalf("after a rewrite: %+v, %v", cfg, err)
+	}
+}
+
+// A config that holds the cap's old key is refused under a code of its own,
+// with a hint that names the key that takes its place and says what that one
+// counts; and the config's header names the new key alone.
+func TestTheDaemonsOldCapIsRefusedNamingTheNewOne(t *testing.T) {
+	path := writeConfig(t, "schema_version = 1\n[daemon]\nmax_runs = 3\n")
+	_, err := loadFile(path)
+	if err == nil {
+		t.Fatal("max_runs = 3 is read")
+	}
+	refusal := cli.ValuesOf(err)
+	if refusal.Code != CodeDaemonMaxRunsRetired || !strings.Contains(refusal.Message, path) || !strings.Contains(refusal.Message, "daemon.max_runs") ||
+		!strings.Contains(refusal.Hint, "max_builder_lanes_per_machine") || !strings.Contains(refusal.Hint, "projects together") {
+		t.Errorf("the refusal is %+v", refusal)
+	}
+	if strings.Contains(err.Error(), "does not know") {
+		t.Errorf("the old key is refused as one never heard of: %v", err)
+	}
+	if strings.Contains(configHeader, "max_runs") || !strings.Contains(configHeader, "max_builder_lanes_per_machine = 2") {
+		t.Error("the config's header does not name the new key alone")
 	}
 }
 
@@ -348,11 +372,11 @@ func TestTheHostsTableIsReadKeptAndChecked(t *testing.T) {
 	}
 	// Kept by a rewrite, as every command that rewrites the file makes one:
 	// it loads the file, changes its own part, and writes the whole back.
-	cfg.Daemon.MaxRuns = 3
+	cfg.Daemon.MaxBuilderLanesPerMachine = 3
 	if err := Write(path, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg, err = loadFile(path); err != nil || !reflect.DeepEqual(cfg.Hosts, want) || cfg.Daemon.MaxRuns != 3 {
+	if cfg, err = loadFile(path); err != nil || !reflect.DeepEqual(cfg.Hosts, want) || cfg.Daemon.MaxBuilderLanesPerMachine != 3 {
 		t.Fatalf("after a rewrite: %+v, %v", cfg, err)
 	}
 	if body, _ := os.ReadFile(path); !strings.Contains(string(body), `[hosts."github.com"]`) {
@@ -1077,9 +1101,10 @@ func TestTheTopLevelKeysDefaultsAndForms(t *testing.T) {
 // The daemon's cap written as zero is refused, the refusal naming the
 // default, two, which a file with no cap gets.
 func TestADaemonCapOfZeroIsRefusedNamingTheDefault(t *testing.T) {
-	_, err := loadFile(writeConfig(t, "schema_version = 1\n[daemon]\nmax_runs = 0\n"))
-	if err == nil || !strings.Contains(err.Error(), "daemon.max_runs is 0; the cap is a number of runs above zero. Remove the line to get the default, 2") {
-		t.Errorf("max_runs = 0: %v", err)
+	_, err := loadFile(writeConfig(t, "schema_version = 1\n[daemon]\nmax_builder_lanes_per_machine = 0\n"))
+	if err == nil || !strings.Contains(err.Error(), "daemon.max_builder_lanes_per_machine is 0") || !strings.Contains(err.Error(), "above zero") ||
+		!strings.Contains(err.Error(), "Remove the line") || !strings.Contains(err.Error(), "the default, 2") {
+		t.Errorf("max_builder_lanes_per_machine = 0: %v", err)
 	}
 	if cfg, err := loadFile(writeConfig(t, "schema_version = 1\n")); err != nil || cfg.Daemon.Cap() != 2 {
 		t.Errorf("no cap: %v, %v; want 2", cfg, err)

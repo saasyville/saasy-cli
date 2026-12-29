@@ -190,6 +190,10 @@ type Driver struct {
 	// Started is when the command started, which the run's bound is counted
 	// from; the moment Run or GateAgain is called when zero.
 	Started time.Time
+	// Place is the run's place on the machine, which it holds to its process's
+	// end and never lets go of: the one the daemon handed over (PlaceFlag), or
+	// nil for a run that takes one of its own as it starts (holdPlace).
+	Place *Place
 
 	// now and newID are replaced by tests, and so is continueAt, the second
 	// of a round's two calls (vcs.BuilderRepo.ContinueAt when nil), so that a

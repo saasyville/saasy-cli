@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,15 +37,24 @@ func refusedNotNow(t *testing.T, what string, err error, code cli.ErrorCode) {
 	}
 }
 
-// asItWas remembers the ticket, its records, and the sessions started, and
-// returns the check that a refused run, whose result is res, left them so.
+// asItWas remembers the ticket, its records, its pull requests, the clones with
+// no record, and the sessions started, and returns the check that a refused
+// run, whose result is res, left them so.
 func (s *scratch) asItWas(id string) func(what string, res Result) {
 	s.t.Helper()
 	before, runs, claims, sessions := s.read(id), len(s.runs()), len(s.transitions()), s.session.launched
+	opened, clones := len(s.host.opened), s.unrecorded()
 	return func(what string, res Result) {
 		s.t.Helper()
-		if after := s.read(id); res.RunID != "" || res.Status != "" || after.Version != before.Version || len(s.runs()) != runs || len(s.transitions()) != claims || s.session.launched != sessions {
+		after := s.read(id)
+		if res.RunID != "" || res.Status != "" || after.Version != before.Version || len(s.runs()) != runs || len(s.transitions()) != claims || s.session.launched != sessions {
 			s.t.Errorf("%s: the refused run left something: %+v; the ticket %+v; %d records, was %d", what, res, after, len(s.runs()), runs)
+		}
+		if after.Status != before.Status || !reflect.DeepEqual(after.Comments, before.Comments) {
+			s.t.Errorf("%s: the refused run changed its ticket, was %s: %+v", what, before.Status, after)
+		}
+		if left := s.unrecorded(); len(s.host.opened) != opened || !slices.Equal(left, clones) {
+			s.t.Errorf("%s: %d pull requests, was %d; the clones with no record %q, was %q", what, len(s.host.opened), opened, left, clones)
 		}
 	}
 }
@@ -218,13 +228,9 @@ func TestAShadowHoldsItsLocksUntilItsCopyIsMade(t *testing.T) {
 			return
 		}
 		copying++
-		held, _, err := ProbeLock(s.p.TicketShadowLock("proj", tk.ID))
-		locks, lerr := RunLocks(s.p, "proj")
-		if !held || err != nil || lerr != nil || len(locks) != 1 {
-			free++
-			return
-		}
-		if goes, err := RunGoes(s.p, "proj", "web", locks[0].RunID); !goes || err != nil {
+		look := LookAtLock(s.p.TicketShadowLock("proj", tk.ID))
+		locks, err := RunLocks(s.p, "proj")
+		if look.State != LookHeld || look.Err != nil || err != nil || len(locks) != 1 || RunGoes(s.p, "proj", "web", locks[0].RunID).State != LookHeld {
 			free++
 		}
 	}

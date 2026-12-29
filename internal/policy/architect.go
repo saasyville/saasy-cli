@@ -102,8 +102,9 @@ import (
 // the public repository (config.Paths.Mirror), the project's dependency
 // cache, the run locks, the pause flags, what the fail-to-pass check keeps of
 // the project, which the daemon tells of in saasy's name, the runs' working
-// directories, the pinned tools, the machine's config in its own folder, and
-// the folder of every other project of the machine (others, by name), whole.
+// directories, the pinned tools, the machine's config in its own folder, the
+// machine's places for runs, whose locks every daemon here counts, and the
+// folder of every other project of the machine (others, by name), whole.
 // Files: the
 // config's old place, config.toml beside the folder, which a saasy before the
 // folder reads, the workspace files saasy writes and the two it never writes
@@ -220,6 +221,11 @@ func ArchitectFloor(p config.Paths, project string, others []string, credentials
 		if err := add(f, false); err != nil {
 			return floor, err
 		}
+	}
+	// The machine's places for runs: a daemon counts by the locks in the folder
+	// how many go.
+	if err := add(p.RunPlaces(), true); err != nil {
+		return floor, err
 	}
 	// A read is closed whole, so it gains no agent folders' entries: those
 	// are the grants' alone. The pulls folder is the session's read of

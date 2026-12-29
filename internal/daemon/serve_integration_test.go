@@ -459,6 +459,9 @@ func TestTheStartSaysItsStepsInOrder(t *testing.T) {
 	if taken < 0 || host <= taken || reconciled <= host || ticked <= reconciled {
 		t.Errorf("the start's lines are at %d (lease), %d (host), %d (reconcile), %d (first tick):\n%s", taken, host, reconciled, ticked, d.logged.String())
 	}
+	if said(d.logged.String(), "msg=serving", "max_builder_lanes_per_machine=2") != 1 {
+		t.Errorf("the first line does not say how many machine Builder lanes there are:\n%s", d.logged.String())
+	}
 	if atHost.pid != 1 || atReconcile.pid != os.Getpid() || atReconcile.holds != 0 {
 		t.Errorf("the holds file held process %d's as the host's line was said, and %d's with %d holds as the reconcile's was; want 1's, then this process's (%d) with none", atHost.pid, atReconcile.pid, atReconcile.holds, os.Getpid())
 	}

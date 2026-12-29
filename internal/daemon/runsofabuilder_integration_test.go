@@ -18,8 +18,9 @@ import (
 // test left.
 const secondRun = "33333333-4444-4555-8666-777777777778"
 
-// Two runs of one Builder are adopted at one start, each counted under the
-// cap. One then ends as a run does, its own lock file removed a moment before
+// Two runs of one Builder are adopted at one start, each counted once under
+// the cap: the first, an older saasy's, by its adoption, and the second by the
+// machine's place it holds. The first then ends as a run does, its own lock file removed a moment before
 // its process goes, over several looks at it: that is said as its end and as
 // nothing else, the other goes on, still counted, and the room it left is
 // another Builder's ticket's.
@@ -34,9 +35,10 @@ func TestTwoRunsOfOneBuilderAreAdoptedAndEndApart(t *testing.T) {
 	plantRecord(t, d.p, tb, leftRun, d.clock.Now(), nil)
 	plantRecord(t, d.p, tb2, secondRun, d.clock.Now(), nil)
 	first, second := startLiveRun(t, d.p, "b", leftRun, false), startLiveRun(t, d.p, "b", secondRun, false)
+	takePlaceOf(t, d.p, second.pid)
 	d.start()
-	if d.server.children.Count() != 2 || !d.server.children.Running(tb.ID) || !d.server.children.Running(tb2.ID) {
-		t.Fatalf("the adoptions: %d children, want both runs\n%s", d.server.children.Count(), d.logged.String())
+	if d.server.children.Count() != 2 || !d.server.children.Running(tb.ID) || !d.server.children.Running(tb2.ID) || d.server.counted(t) != 2 {
+		t.Fatalf("the adoptions: %d children, want both runs, counted %d\n%s", d.server.children.Count(), d.server.counted(t), d.logged.String())
 	}
 	d.tick()
 	if d.started(tc.ID) {

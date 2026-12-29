@@ -66,20 +66,35 @@ registered and not paused here, and whose repository is free (no ticket of a
 builder on it claimed, in progress, or verifying on any machine, and no real
 run of one going here): one real run per repository at a time, another
 repository's task taking the turn meanwhile, one turn for each builder each
-time, and at most max_runs runs at once (the [daemon] table of the config; 2
-by default): a builder's turn goes to its first task at changes_requested
-where it has one, a branch a person has read, before any of its at ready, and
-else to its first at ready, first meaning urgent first, then by priority, then
-the oldest; the turns are taken in the order of the tasks they go to. A run
-is a child
+time, while a machine Builder lane is free: a builder's turn goes to its
+first task at changes_requested where it has one, a branch a person has read,
+before any of its at ready, and else to its first at ready, first meaning
+urgent first, then by priority, then the oldest, a task whose lock cannot be
+looked at passed over; the turns are taken in the order of the tasks they go
+to.
+
+max_builder_lanes_per_machine, in the [daemon] table of the config, is how many
+runs may go at once on this machine, 2 by default: the runs of all its projects
+together, gate-agains and shadows among them. Each run holds a machine Builder
+lane, a lock in run-places in the config root, from its start until its process
+ends, and a daemon takes one right before it starts a run, and starts none while
+that many are held. A run that a person starts takes one too, and is never
+refused for their number. The number is read again each minute, with no restart:
+a higher one lets waiting tasks start, and a lower one stops no run that goes.
+Machine Builder lanes that cannot be looked at or taken stop every start of the
+daemon until they can be, and the log says why.
+
+A run is a child
 ` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started
 from the program file this daemon started from: after a make install, no run
 starts until the daemon is restarted. A run that is refused before it claims
 holds its ticket until the ticket changes, the charter moves, a saasy studio
 sync changes the commit this machine reads the project's rules at, or the
 daemon restarts; the reason is in the log. One that is refused for another
-run, a pause, or a sign-in or a removal of its account holds nothing, and its
-ticket is picked again once that has ended. A charter with uncommitted changes,
+run, a pause, or a sign-in or a removal of its account, or because it cannot
+make, write, or look at one of its own locks or a machine Builder lane, or
+cannot look for a shadow's record, holds nothing, and its ticket is picked again
+once that has ended. A charter with uncommitted changes,
 or one that has diverged from or is ahead of its origin, holds every run. A run
 whose code host does not hold the rule that keeps the run's identity from
 merging into the base branch, the weaker mode, is refused so unless the
@@ -139,25 +154,28 @@ for a session it ended, and a session that reached a result is an answer,
 whatever Codex retried past on the way.
 
 A Builder may have several runs going at once here, each on a ticket of its
-own. A Builder's turn asks, in this order: the cap; whether its repository is
-busy, one real run going on a repository at a time; whether a run of the
-ticket goes here already; whether the charter registers the Builder; the
+own. A Builder's turn asks, in this order: whether its repository is busy, one
+real run going on a repository at a time; whether a run of the ticket goes here
+already; whether the charter registers the Builder; the
 Builder's pause flag; whether a run that an older saasy started goes for it;
 the account's holds; the Builder's readiness; the holds again; and the
 server's passing trouble with the holds, right before the launch. So
 a held account is said by its hold, and its token is not renewed by the
 pick; the first pick after the hold lifts renews it, waiting up to a minute.
-A pause or a run that cannot be looked for counts as there, and the log says
-why.
+A pause that cannot be looked at counts as there, and a start waits for a run
+that cannot be looked for as it does for one that goes; the log says why.
 A gate-again asks first whether its ticket is still addressed to the Builder
-whose run it judges; then the cap, whether the ticket is still failed, and
-whether the charter registers the Builder; then the rest in the same order.
-A shadow neither waits for its repository nor keeps it busy. It asks first
-whether a run of it goes here already; then the cap, whether the charter
-registers its Builder, the pause flag, and a run of an older saasy; then its
-batch, its ticket's own entry and its Builder's, and the shadow rule; then
-the holds, the readiness, and the holds again; and its share of the usage and
-the holds once more, right before its start.
+whose run it judges; then whether the ticket is still failed, and whether the
+charter registers the Builder; then the rest in the same order. A shadow
+neither waits for its repository nor keeps it busy. It asks first whether the
+charter registers its Builder, the pause flag, a run of it that goes here
+already, and a run of an older saasy; then its batch, its ticket's own entry
+and its Builder's, and the shadow rule; then whether another shadow began on
+its account in the same minute's look, since both would go by one reading of
+its usage; then the holds, the readiness, and the holds again; and its share of
+the usage and the holds once more, right before its start. Each takes a machine
+Builder lane last, after every other wait, and asks nothing while none is
+free.
 
 A Builder's turn, an owed gate-again, or an owed shadow passed over because
 the Builder cannot start on this machine, its account is held, or the
@@ -185,12 +203,14 @@ it was picked for, and one whose ticket is another's by the time it reads it
 is refused before its claim, for the next pick to take it for that one.
 A wait for a pause, a fail-to-pass check going on this machine, a busy
 repository, a run of the ticket going here already, a run of an older saasy,
-the cap, a dependency not done, a batch full or not begun, a shadow's share
-of the usage, a sign-in or a removal going or its lock held, a renewal not
-answered or still going, or a server's passing trouble; a run refused before
-its claim or a shadow before its start; a child that cannot be started; and a
-problem of the whole project, are said on no ticket; serve status says the
-Builders passed over and the project's problems.
+a lock that cannot be looked at, no machine Builder lane free, a dependency
+not done, a batch full or not begun, another shadow that began on the account,
+a shadow's share of the usage, a sign-in or a removal going or its lock held,
+a renewal not answered or still going, or a server's passing trouble; a run
+refused before its claim or a shadow before its start; a child that cannot be
+started, but for a gate-again of a real run, whose ticket is told that it was
+not; and a problem of the whole project, are said on no ticket; serve
+status says the Builders passed over and the project's problems.
 
 While a piece of the fail-to-pass check's work goes on this machine, which
 tests merged tickets again and fills the machine for minutes, no daemon here

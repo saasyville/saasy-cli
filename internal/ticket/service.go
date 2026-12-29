@@ -2757,6 +2757,32 @@ func (s *Service) ConflictFields(ref string) ([]FieldDiff, error) {
 	return diffs, nil
 }
 
+// CodeRunRecordUnseen is of a run whose record could not be looked for before a
+// write of it.
+const CodeRunRecordUnseen cli.ErrorCode = "run-record-unseen"
+
+// RecordUnseenError is a write of a run's record refused, with nothing written,
+// because whether the run has a record already could not be looked at.
+type RecordUnseenError struct {
+	RunID string
+	// First is set where no write of the record went before, so that the run has
+	// done nothing yet and may be started again.
+	First bool
+	Err   error
+}
+
+func (e *RecordUnseenError) coded() *cli.CodedError {
+	hint := "mend what keeps saasy from reading the project's records"
+	if e.First {
+		hint += ", then start the run again"
+	}
+	return cli.WithHint(CodeRunRecordUnseen, fmt.Errorf("whether run %s has a record already could not be looked at, so none was written: %w", e.RunID, e.Err), "; ", hint)
+}
+
+func (e *RecordUnseenError) Error() string           { return e.coded().Error() }
+func (e *RecordUnseenError) Unwrap() error           { return e.Err }
+func (e *RecordUnseenError) Values() cli.ErrorValues { return e.coded().Values() }
+
 // WriteRun persists a run record and indexes it.
 func (s *Service) WriteRun(ctx context.Context, r *RunRecord) error {
 	release, err := s.lock(ctx)
@@ -2771,7 +2797,7 @@ func (s *Service) WriteRun(ctx context.Context, r *RunRecord) error {
 				return err
 			}
 		case err != nil:
-			return fmt.Errorf("looking whether run %s has a record: %w", r.RunID, err)
+			return &RecordUnseenError{RunID: r.RunID, First: r.SchemaVersion == 0, Err: err}
 		}
 	}
 	r.SchemaVersion = SchemaVersion

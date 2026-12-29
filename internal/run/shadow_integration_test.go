@@ -110,9 +110,8 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "a run of the shadow of ticket "+tk.ID+" is going on this machine") {
-		t.Errorf("a shadow while another run of it goes: %v", err)
-	}
+	_, err = s.driver.Shadow(t.Context(), tk.ID, "web")
+	refusedUnder(t, "a shadow while another run of it goes", err, CodeShadowRunning, true, "shadow of ticket "+tk.ID, "on this machine")
 	held()
 	if held, err = acquireTicketLock(s.p, "proj", tk.ID, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e71", false); err != nil {
 		t.Fatal(err)
@@ -137,7 +136,7 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	locked := false
 	s.driver.Say = func(format string, args ...any) {
 		if strings.Contains(format, "making the shadow's clone") {
-			locked, _, _ = ProbeLock(s.p.CheckoutLock("proj", repo))
+			locked = LookAtLock(s.p.CheckoutLock("proj", repo)).State == LookHeld
 		}
 	}
 	var at string

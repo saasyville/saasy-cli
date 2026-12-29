@@ -273,7 +273,7 @@ func (s *server) heldHere(ctx context.Context) (night config.Night, held afterHo
 	listed := s.lookedAt(holdRunUnread, "the project's run locks could not be listed; no after-hours work starts until they can", s.recheckLocks())
 	going, unread := s.children.Count() > 0, ""
 	for _, path := range slices.Sorted(maps.Keys(s.locks)) {
-		if lock := s.locks[path]; lock.unread {
+		if lock := s.locks[path]; lock.kind == lockUnread {
 			unread = cmp.Or(unread, lock.why)
 		} else {
 			going = true

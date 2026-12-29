@@ -20,6 +20,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
@@ -314,23 +315,28 @@ func (p Price) check(model string) error {
 	return nil
 }
 
-// DefaultMaxRuns is how many runs a daemon carries at once when its config
-// does not say.
-const DefaultMaxRuns = 2
+// DefaultMaxBuilderLanesPerMachine is how many Builder lanes a machine has
+// where its config does not say.
+const DefaultMaxBuilderLanesPerMachine = 2
+
+// CodeDaemonMaxRunsRetired is of a config that holds the daemon's old cap,
+// which counted each project's runs apart.
+const CodeDaemonMaxRunsRetired cli.ErrorCode = "daemon-max-runs-retired"
 
 // Daemon is the [daemon] table of the config.
 type Daemon struct {
-	// MaxRuns is the cap on the runs the daemon has going at once; 0 is
-	// the default. One real run per repository at a time is not a setting.
-	MaxRuns int `toml:"max_runs,omitempty"`
+	// MaxBuilderLanesPerMachine is how many runs, of all the machine's projects
+	// together, may go before a daemon starts no other; 0 is the default. One
+	// real run per repository at a time is not a setting.
+	MaxBuilderLanesPerMachine int `toml:"max_builder_lanes_per_machine,omitempty"`
 }
 
-// Cap is the daemon's cap: MaxRuns, or the default when none is set.
+// Cap is MaxBuilderLanesPerMachine, or the default where none is set.
 func (d Daemon) Cap() int {
-	if d.MaxRuns == 0 {
-		return DefaultMaxRuns
+	if d.MaxBuilderLanesPerMachine == 0 {
+		return DefaultMaxBuilderLanesPerMachine
 	}
-	return d.MaxRuns
+	return d.MaxBuilderLanesPerMachine
 }
 
 // The kinds of code host, and the identities a run takes on one.
@@ -656,6 +662,10 @@ func load(path, root string, legacy bool) (*Config, error) {
 			if strings.HasPrefix(k, "hosts.") {
 				return nil, fmt.Errorf("%s has keys saasy does not know: %s. A host's table holds kind, identity, app_client_id, publisher_app_client_id, and reviewer_app_client_id and nothing else, and a host's name is written in quotes, as in [hosts.\"github.com\"], since it holds dots", path, strings.Join(keys, ", "))
 			}
+			if k == "daemon.max_runs" {
+				return nil, cli.WithHint(CodeDaemonMaxRunsRetired, fmt.Errorf("%s sets %s, which saasy no longer reads: it counted each project's runs apart", path, k),
+					". ", "Put max_builder_lanes_per_machine in its place, which counts the runs of all of this machine's projects together")
+			}
 			if k == "after_hours.job" {
 				return nil, fmt.Errorf("%s sets %s; the jobs for after hours are the project's, each in an [[after_hours]] table of its charter's charter.toml, and this file's [after_hours] holds start and end alone", path, k)
 			}
@@ -672,9 +682,9 @@ func load(path, root string, legacy bool) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	// A cap written as zero is not a cap left out: a daemon that starts no
-	// run is not what anyone wrote `max_runs = 0` for.
-	if md.IsDefined("daemon", "max_runs") && cfg.Daemon.MaxRuns < 1 {
-		return nil, fmt.Errorf("%s: daemon.max_runs is %d; the cap is a number of runs above zero. Remove the line to get the default, %d", path, cfg.Daemon.MaxRuns, DefaultMaxRuns)
+	// run is not what anyone wrote `max_builder_lanes_per_machine = 0` for.
+	if md.IsDefined("daemon", "max_builder_lanes_per_machine") && cfg.Daemon.MaxBuilderLanesPerMachine < 1 {
+		return nil, fmt.Errorf("%s: daemon.max_builder_lanes_per_machine is %d; the cap is a number of Builder lanes of this machine above zero. Remove the line to get the default, %d", path, cfg.Daemon.MaxBuilderLanesPerMachine, DefaultMaxBuilderLanesPerMachine)
 	}
 	// Nor is an empty time one left out.
 	for key, text := range map[string]string{"start": cfg.AfterHours.Start, "end": cfg.AfterHours.End} {
@@ -898,8 +908,8 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	if c.Daemon.MaxRuns < 0 {
-		return fmt.Errorf("daemon.max_runs is %d; the cap is a number of runs above zero", c.Daemon.MaxRuns)
+	if c.Daemon.MaxBuilderLanesPerMachine < 0 {
+		return fmt.Errorf("daemon.max_builder_lanes_per_machine is %d; the cap is a number of Builder lanes of this machine above zero", c.Daemon.MaxBuilderLanesPerMachine)
 	}
 	if _, err := c.AfterHours.Hours(); err != nil {
 		return err

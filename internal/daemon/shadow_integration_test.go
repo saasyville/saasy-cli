@@ -370,7 +370,7 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	d.shadowEnds(tk, shadowTries[0], ticket.StatusFailed, true)
 	d.finish(tf.ID)
 	d.await("the shadow's first try to end", func() bool { return d.server.children.Count() == 0 })
-	d.server.cap = 1
+	setCap(t, d.p, 1)
 	for i := 0; i < 40 && !d.started(key) && !d.started(te.ID); i++ {
 		d.clock.Advance(RenewEvery)
 		d.tick()

@@ -139,7 +139,7 @@ func daemonOver(t *testing.T, p config.Paths, svc *ticket.Service) (*server, *cl
 		t.Fatal(err)
 	}
 	clk, logged := newClock(), &lockedLog{}
-	s := &server{o: Options{Paths: p, Project: "p", Now: clk.Now}, log: slog.New(slog.NewTextHandler(logged, nil)), program: prog, svc: svc, children: NewChildren(), held: map[string]int{}}
+	s := &server{o: Options{Paths: p, Project: "p", Now: clk.Now}, log: slog.New(slog.NewTextHandler(logged, nil)), program: prog, svc: svc, children: NewChildren(), cap: config.DefaultMaxBuilderLanesPerMachine, held: map[string]int{}}
 	s.children.runDir = p.Run
 	return s, clk, logged
 }

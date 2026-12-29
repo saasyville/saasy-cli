@@ -81,9 +81,8 @@ func (w *waitWorld) tickWith(ctx context.Context) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	picked := turns(candidates, func(t *ticket.Ticket) bool { return w.s.isHeld(t.ID, t.Version) })
 	owed, shadows := w.s.owedTickets(), w.s.shadowsOwed()
-	w.s.keepOnly(picked, owed, shadows)
+	picked := w.s.beginTurns(candidates, owed, shadows)
 	w.s.lastCharter, w.s.charterCommit = w.ch, w.ch.Commit
 	w.s.pick(ctx, w.ch, picked, owed, shadows, busy)
 	w.s.sayView()
@@ -609,7 +608,8 @@ func (w *waitWorld) shadowOf(id string, real *ticket.RunRecord, runID, machine, 
 
 // Each wait left out of the comments writes none, though the Builder's
 // account is held where the row says so, each row's condition met as the
-// pick meets it: the cap, a dependency not done, a ticket held after a run
+// pick meets it: no place free on the machine, a dependency not done, a ticket
+// held after a run
 // refused before its claim, a shadow owed none for want of a batch, a batch
 // not begun, a batch full, a shadow whose copy was not made, which is its own
 // end; and, the account free, a shadow's share of the usage alone, a
@@ -632,10 +632,11 @@ func TestEachWaitLeftOutWritesNoComment(t *testing.T) {
 		ready func(w *waitWorld) *ticket.Ticket
 		met   func(w *waitWorld, tk *ticket.Ticket) bool
 	}{
-		{"the cap", true, func(w *waitWorld) *ticket.Ticket {
-			w.s.cap = 0
-			return w.file("b", "under the cap", false)
-		}, func(w *waitWorld, _ *ticket.Ticket) bool { return w.s.running() >= w.s.cap }},
+		{"no place free", true, func(w *waitWorld) *ticket.Ticket {
+			w.s.cap = 1
+			takePlaceOf(w.t, w.s.o.Paths, 100)
+			return w.file("b", "with no place free", false)
+		}, func(w *waitWorld, _ *ticket.Ticket) bool { return w.s.counted(w.t) == w.s.cap }},
 		{"a dependency not done", true, func(w *waitWorld) *ticket.Ticket {
 			dep, err := w.svc.Create(context.Background(), ticket.Ticket{To: "e", Title: "not done", Status: ticket.StatusBacklog})
 			if err != nil {

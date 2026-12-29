@@ -31,7 +31,7 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Fifty-eight write paths: fifteen folders (the charter, the studio's
+	// Fifty-nine write paths: fifteen folders (the charter, the studio's
 	// git folder, the workspace's vendor folder, the records, the Builders'
 	// clones, the checkouts, the mirror's copy of the public repository, the
 	// cache, the run locks, the pause flags, the fail-to-pass check's folder,
@@ -40,7 +40,8 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	// files saasy writes, the two it never writes and the vendor would load,
 	// the project's three locks, the machine's lock of the fail-to-pass check
 	// and its pause flag for after hours, the index and its three side files,
-	// the daemon's log and socket, the project's pulls
+	// the daemon's log and socket, the folder of the machine's places for runs,
+	// the project's pulls
 	// folder, closed whole as a read, the twenty-four
 	// patterns of the agent folders in the four folders the session writes,
 	// the temp folder among them, its name's and its twin's for each of the
@@ -48,8 +49,8 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	// TestTheFloorClosesEveryAgentFolderTheSessionCouldWrite, holds them), the
 	// brokers' sockets' folder, and last the logins folder. The folders' rules
 	// end in /**, the files' do not; every rule is an Edit rule on an absolute
-	// path, which the vendor spells with two slashes. The write paths' 58 Edit
-	// rules come first of the 287 in Deny, then the read floor's 68, a Read
+	// path, which the vendor spells with two slashes. The write paths' 59 Edit
+	// rules come first of the 288 in Deny, then the read floor's 68, a Read
 	// rule and an Edit rule for each of its 34 paths, the logins folder last,
 	// then the command floor's 161: the git writes and the git keychain
 	// readers each in the three spellings a session uses, a twin with no
@@ -57,7 +58,7 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 	// saasy records migrate's four patterns each, which the floor's other
 	// tests, here and in architect_floor_test.go and credentials_test.go, hold
 	// one by one.
-	if len(floor.DenyWrite) != 58 || len(floor.Deny) != 287 || len(floor.DenyRead) != 34 {
+	if len(floor.DenyWrite) != 59 || len(floor.Deny) != 288 || len(floor.DenyRead) != 34 {
 		t.Fatalf("floor (%d, %d, %d): %+v", len(floor.DenyWrite), len(floor.Deny), len(floor.DenyRead), floor)
 	}
 	// The paths are real: the temp folder on macOS is reached through a link.
@@ -77,14 +78,14 @@ func TestTheFloorIsHeldInBothLayers(t *testing.T) {
 		filepath.Join(realRoot, "fail-to-pass.lock"), filepath.Join(realRoot, "after-hours-paused.json"),
 		filepath.Join(realRoot, "index.db"), filepath.Join(realRoot, "index.db-wal"), filepath.Join(realRoot, "index.db-shm"), filepath.Join(realRoot, "index.db-journal"),
 		filepath.Join(realRoot, "daemon.log"), filepath.Join(realRoot, "daemon.sock"),
-		filepath.Join(realProject, "pulls"),
+		filepath.Join(realRoot, "run-places"), filepath.Join(realProject, "pulls"),
 	}
 	for i, want := range wantPaths {
 		if floor.DenyWrite[i] != want {
 			t.Errorf("denyWrite[%d] = %q, want %q", i, floor.DenyWrite[i], want)
 		}
 		rule := "Edit(/" + want + ")"
-		if i < 15 || i == len(wantPaths)-1 {
+		if i < 15 || i >= len(wantPaths)-2 {
 			rule = "Edit(/" + want + "/**)"
 		}
 		if floor.Deny[i] != rule {

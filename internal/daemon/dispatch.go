@@ -120,11 +120,8 @@ func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 	s.recordsSaid = ""
 	owed := s.owedTickets()
 	shadows := s.shadowsOwed()
-	// Each Builder's turn: a held ticket stands aside, and the Builder's next
-	// one takes its turn.
-	picked := turns(candidates, func(t *ticket.Ticket) bool { return s.isHeld(t.ID, t.Version) })
-	s.keepOnly(picked, owed, shadows)
-	if (len(candidates) == 0 && len(owed) == 0 && len(shadows) == 0) || s.staleSaid || s.running() >= s.cap {
+	picked := s.beginTurns(candidates, owed, shadows)
+	if (len(candidates) == 0 && len(owed) == 0 && len(shadows) == 0) || s.staleSaid || !s.placeFree() {
 		return fetched
 	}
 	// The charter, at origin's commit, as run reads it: a charter that is
@@ -155,9 +152,37 @@ func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 	s.lookAtRules(ctx, ch)
 	// The turns again: the ticket holds are judged after the charter and the
 	// project's rules, either of which may have let them go.
-	picked = turns(candidates, func(t *ticket.Ticket) bool { return s.isHeld(t.ID, t.Version) })
+	picked, _ = s.turnsNow(candidates)
 	s.pick(ctx, ch, picked, owed, shadows, busy)
 	return fetched
+}
+
+// beginTurns is the tick's turns (turnsNow), with what was kept of the tickets
+// and the locks that no start asks for any more let go.
+func (s *server) beginTurns(candidates []*ticket.Ticket, owed []string, shadows []shadowOwed) []*ticket.Ticket {
+	picked, unread := s.turnsNow(candidates)
+	s.keepOnly(slices.Concat(picked, unread), owed, shadows)
+	s.keepUnread(candidates, owed, shadows)
+	return picked
+}
+
+// turnsNow is each Builder's turn (turns) as the holds and the tickets' locks
+// are now: a held ticket stands aside, and so does one whose lock is not known,
+// and the Builder's next one takes its turn. unread are those that would have
+// had a turn but for their locks, which keep what was said of them.
+func (s *server) turnsNow(candidates []*ticket.Ticket) (picked, unread []*ticket.Ticket) {
+	for {
+		picked = turns(candidates, func(t *ticket.Ticket) bool { return s.isHeld(t.ID, t.Version) || slices.Contains(unread, t) })
+		known := len(unread)
+		for _, t := range picked {
+			if s.lookAt(s.ticketLock(t.ID, false)) == run.LookNotKnown {
+				unread = append(unread, t)
+			}
+		}
+		if len(unread) == known {
+			return picked, unread
+		}
+	}
 }
 
 // lookAtRules lets every held ticket go where the commit this machine keeps
@@ -183,12 +208,12 @@ func (s *server) lookAtRules(ctx context.Context, ch *charter.Charter) {
 	}
 }
 
-// keepOnly lets go of each reason kept of a ticket no longer among the
-// turns picked, the gate-agains owed, or the shadows owed (waits.go), and
-// begins the tick's judgement.
-func (s *server) keepOnly(picked []*ticket.Ticket, owed []string, shadows []shadowOwed) {
+// keepOnly lets go of each reason kept of a ticket no longer among turns, those
+// that a lock not known took from it among them, the gate-agains owed, or the
+// shadows owed (waits.go), and begins the tick's judgement.
+func (s *server) keepOnly(turns []*ticket.Ticket, owed []string, shadows []shadowOwed) {
 	present := map[string]bool{}
-	for _, t := range picked {
+	for _, t := range turns {
 		present[t.ID] = true
 	}
 	for _, id := range owed {
@@ -212,16 +237,17 @@ func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket
 	// The gate-again runs owed first: they cost no session, and the
 	// repository of one taken up is busy for the pick below.
 	s.startOwed(ch, owed, busy)
-	// The pick: each Builder's turn (turns), under the cap, on a repository
+	// The pick: each Builder's turn (turns), while a place is free, on a repository
 	// that is free and of a ticket with no run going here, ordinary waits asked
 	// first and unsaid; its Builder registered, before its pause flag, another
 	// ordinary wait, is looked at by its name; and ready to start, its
-	// account's holds asked before and after its readiness (readyToStart). A
+	// account's holds asked before and after its readiness (readyToStart); a
+	// place is taken last, after every other wait (start). A
 	// turn passed over for its registration, its account, or its readiness is
 	// said on its ticket (waits.go). The ticket holds are judged after the
 	// charter, which may have let them go.
 	for _, t := range picked {
-		if s.running() >= s.cap || s.check.found {
+		if s.check.found || !s.placeFree() {
 			break
 		}
 		// One real run per repository: by the records, which are the truth
@@ -230,7 +256,7 @@ func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket
 		// not adopted (reconcile), for every Builder on the ticket's Builder's
 		// repository, real runs alone. Another repository's ticket takes the
 		// turn.
-		if s.repositoryBusy(ch, t.To, busy) || s.ticketRuns(t.ID, false) {
+		if s.repositoryBusy(ch, t.To, busy) || s.waitsForTicketsRun(t.ID, false) {
 			continue
 		}
 		// Registered before its pause flag is looked at: a name read from a
@@ -241,7 +267,7 @@ func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket
 			s.passedOver(t.ID, t, startTurn, reason{builder: printableBuilder(t.To), kind: waitUnregistered}, false)
 			continue
 		}
-		if s.builderPaused(t.To) || s.olderRunHolds(t.To) {
+		if s.builderPaused(t.To) || s.waitsForOlderRun(t.To) {
 			continue
 		}
 		secrets, why, ok := s.readyToStart(t.To, builder)
@@ -252,12 +278,13 @@ func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket
 		if s.startWaits() {
 			break
 		}
-		s.judgedWithout(t.ID)
 		// The child's bound is read here, from the ticket and the charter the
 		// pick was made against, and never from what the child says.
-		s.launch(t, secrets, t.LimitsOver(builder.Limits).RunTimeout.Std(), false)
+		if s.launch(t, secrets, t.LimitsOver(builder.Limits).RunTimeout.Std(), false) == noPlace {
+			break
+		}
 	}
-	// The shadows owed, after the real runs, in the room the cap leaves; then
+	// The shadows owed, after the real runs, in the places they leave; then
 	// the tick's comments, after every start.
 	s.startShadows(ch, shadows)
 	s.sayWaits(ctx)
@@ -291,58 +318,93 @@ func (s *server) repositoryBusy(ch *charter.Charter, builder string, busy map[st
 	return false
 }
 
-// ticketRuns reports whether a run of the ticket goes here, or with shadow one
-// of its shadow's: a child of this daemon's, or any run that holds the
-// ticket's lock (lockStands), a run by hand that has not claimed yet among
-// them, which the records do not show.
-func (s *server) ticketRuns(id string, shadow bool) bool {
-	path := s.o.Paths.TicketLock(s.o.Project, id)
+// waitsForTicketsRun reports whether a start of the ticket waits for a run of
+// it, or with shadow for one of its shadow's: a child of this daemon's, or any
+// run that holds the ticket's lock (waitsForLock), a run by hand that has not
+// claimed yet among them, which the records do not show.
+func (s *server) waitsForTicketsRun(id string, shadow bool) bool {
+	return s.children.running(keyOf(id, shadow)) || s.waitsForLock(s.ticketLock(id, shadow))
+}
+
+// ticketLock is the file of the lock that a run of the ticket holds, or with
+// shadow a run of its shadow.
+func (s *server) ticketLock(id string, shadow bool) string {
 	if shadow {
-		path = s.o.Paths.TicketShadowLock(s.o.Project, id)
+		return s.o.Paths.TicketShadowLock(s.o.Project, id)
 	}
-	return s.children.running(keyOf(id, shadow)) || s.lockStands(path)
+	return s.o.Paths.TicketLock(s.o.Project, id)
 }
 
-// olderRunHolds reports whether a run that an older saasy started goes here
-// for the Builder (lockStands), a shadow's among them: it would remove another
-// run's clone, so every other run of the Builder is refused until it ends.
-// Asked of a registered Builder alone, since the lock is a file of its name.
-func (s *server) olderRunHolds(builder string) bool {
-	return s.lockStands(s.o.Paths.BuilderLock(s.o.Project, builder))
+// waitsForOlderRun reports whether a start for the Builder waits for a run that
+// an older saasy started (waitsForLock), a shadow's among them: it would remove
+// another run's clone, so every other run of the Builder is refused until it
+// ends. Asked of a registered Builder alone, since the lock is a file of its
+// name.
+func (s *server) waitsForOlderRun(builder string) bool {
+	return s.waitsForLock(s.o.Paths.BuilderLock(s.o.Project, builder))
 }
 
-// lockStands reports whether the lock at path is held, for a start that waits
-// while it is. One that cannot be looked at is taken for held: a run started
-// all the same would be refused by it, and its ticket then held, or its
-// gate-again lost, with nothing to start it once the lock is mended.
-func (s *server) lockStands(path string) bool {
-	held, _, err := run.ProbeLock(path)
-	if held || err == nil {
+// waitsForLock reports whether a start waits for the lock at path: while it is
+// held, and while it is not known, since the run would be refused by it.
+func (s *server) waitsForLock(path string) bool { return s.lookAt(path) != run.LookFree }
+
+// lookAt looks at the lock at path for a start that asks for it, and says once
+// where the lock is not known.
+func (s *server) lookAt(path string) run.LookState {
+	look := run.LookAtLock(path)
+	if look.State == run.LookNotKnown {
+		s.sayUnread(path, "a lock could not be looked at; the start that asks for it waits until it can be, and nothing is held for it", look.Err.Error(), "lock", path)
+	} else {
 		delete(s.unreadLocks, path)
-		return held
 	}
-	said := s.unreadLocks[path]
-	s.sayOnce(&said, "a lock could not be looked at; the start that asks for it waits until it can be, and nothing is held for it", err.Error(), "lock", path)
+	return look.State
+}
+
+// sayUnread says why the lock at path is not known, once until that changes,
+// whichever of its readers says it.
+func (s *server) sayUnread(path, msg, why string, attrs ...any) {
 	if s.unreadLocks == nil {
 		s.unreadLocks = map[string]string{}
 	}
+	said := s.unreadLocks[path]
+	s.sayOnce(&said, msg, why, attrs...)
 	s.unreadLocks[path] = said
-	return true
 }
 
-// running is how many runs go here, for the cap: the children, the adopted
-// among them, and each run that holds its own lock and has no record yet
-// (reconcile). Once the record is there, a later tick adopts a daemon's run,
-// and one started by hand counts no more.
-// On the tick's goroutine, which alone writes locks.
-func (s *server) running() int {
-	n := s.children.Count()
-	for _, h := range s.locks {
-		if h.kind == lockBeforeClaim {
-			n++
+// keepUnread lets go of what was said of each lock that nothing waits for any
+// more: no ticket that a start may be of asks for it, and it holds back no
+// repository (keepLock).
+func (s *server) keepUnread(candidates []*ticket.Ticket, owed []string, shadows []shadowOwed) {
+	if len(s.unreadLocks) == 0 {
+		return
+	}
+	asked := map[string]bool{}
+	asks := func(id, builder string, shadow bool) {
+		asked[s.ticketLock(id, shadow)], asked[s.o.Paths.BuilderLock(s.o.Project, builder)] = true, true
+	}
+	for _, t := range candidates {
+		asks(t.ID, t.To, false)
+	}
+	for _, id := range owed {
+		e, err := s.svc.Index.Get(s.o.Project, id)
+		var none *ticket.ErrNoTicket
+		switch {
+		case err == nil:
+			asks(id, e.Ticket.To, false)
+		case !errors.As(err, &none):
+			// Which locks its start asks for is not known.
+			s.log.Warn("a ticket owed a gate-again could not be looked up; what was said of the locks that could not be looked at is kept", "ticket", id, "error", err.Error())
+			return
 		}
 	}
-	return n
+	for _, o := range shadows {
+		asks(o.t.ID, o.t.Shadow, true)
+	}
+	for path := range s.unreadLocks {
+		if !asked[path] && s.locks[path].kind != lockUnread {
+			delete(s.unreadLocks, path)
+		}
+	}
 }
 
 // startable reports whether a Builder's run can start here, and the secrets
@@ -441,15 +503,17 @@ func (s *server) builderPaused(builder string) bool {
 }
 
 // startOwed starts the gate-again runs owed (retry), as the pick starts a run:
-// under the cap, for a Builder that is registered, on a repository with no real
-// run going by the records and here (repositoryBusy), of a ticket with no run
-// going here (ticketRuns), its Builder not paused, with no older saasy's run
-// going for it (olderRunHolds), and ready to start, its account's holds asked
-// before and after its readiness (readyToStart), the fail-to-pass check's lock
-// last (startWaits); one that must wait stays owed, and one passed over because
+// while a place is free, for a Builder that is registered, on a repository with
+// no real run going by the records and here (repositoryBusy), of a ticket with
+// no run going here (waitsForTicketsRun), its Builder not paused, with no older
+// saasy's run going for it (waitsForOlderRun), and ready to start, its
+// account's holds asked before and after its readiness (readyToStart), then the
+// fail-to-pass check's lock (startWaits), and a place taken last (start); one
+// that must wait stays owed, and one passed over because
 // its Builder cannot start here or its account is held is said on its ticket
 // (waits.go). One whose Builder the charter does not register, asked before
-// anything else but the cap, is dropped at once, and its comment, that it is
+// anything else but whether a place is free, is dropped at once, and its
+// comment, that it is
 // dropped and to be run by hand, written in this tick (sayWaits); one whose
 // ticket is another Builder's than the run it judges is dropped and said the
 // same way, before any of the tick's starts (stillItsRuns). A ticket that is no
@@ -457,7 +521,7 @@ func (s *server) builderPaused(builder string) bool {
 // any more.
 func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]bool) {
 	for _, id := range s.stillItsRuns(owed) {
-		if s.running() >= s.cap {
+		if !s.placeFree() {
 			return
 		}
 		e, err := s.svc.Index.Get(s.o.Project, id)
@@ -476,7 +540,7 @@ func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]b
 			s.log.Warn("the gate-again run owed is not started: its builder is not registered in the charter", "ticket", id, "builder", t.To)
 			continue
 		}
-		if s.repositoryBusy(ch, t.To, busy) || s.ticketRuns(id, false) || s.builderPaused(t.To) || s.olderRunHolds(t.To) {
+		if s.repositoryBusy(ch, t.To, busy) || s.waitsForTicketsRun(id, false) || s.builderPaused(t.To) || s.waitsForOlderRun(t.To) {
 			continue
 		}
 		secrets, why, ok := s.readyToStart(t.To, builder)
@@ -487,9 +551,9 @@ func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]b
 		if s.startWaits() {
 			return
 		}
-		s.judgedWithout(id)
-		s.paid(id)
-		s.launch(t, secrets, t.LimitsOver(builder.Limits).RunTimeout.Std(), true)
+		if s.launch(t, secrets, t.LimitsOver(builder.Limits).RunTimeout.Std(), true) == noPlace {
+			return
+		}
 	}
 }
 
@@ -698,41 +762,57 @@ func (s *server) dependenciesDone(t *ticket.Ticket) bool {
 // were weighed: a child that reads its ticket addressed to another refuses it
 // before its claim. A pipe that cannot be written
 // starts no child, and the log says so. What the child says and how it ends
-// go to the log (ended).
-func (s *server) launch(t *ticket.Ticket, given run.Secrets, bound time.Duration, gateAgain bool) {
-	s.start(&child{Ticket: t.ID, Builder: t.To, Version: t.Version, Started: s.now(), Bound: bound, GateAgain: gateAgain}, given)
+// go to the log (ended). The caller has asked every wait of the start but a
+// place (start).
+func (s *server) launch(t *ticket.Ticket, given run.Secrets, bound time.Duration, gateAgain bool) startOutcome {
+	return s.start(&child{Ticket: t.ID, Builder: t.To, Version: t.Version, Started: s.now(), Bound: bound, GateAgain: gateAgain}, given)
 }
 
 // start is launch of c, `saasy run <ticket> --shadow <builder> --unattended`
-// for a shadow, with --gate-again too for a shadow's gate-again, and reports
-// whether it started; a child that cannot be started holds its own key
+// for a shadow, with --gate-again too for a shadow's gate-again. It takes one
+// of the machine's places first, and with none free touches nothing. The start
+// is judged with the place taken: the reason kept of it goes, and so does a
+// real gate-again owed, before the child is started, whose end may owe it
+// again. The child has the place from its start, and the daemon's copy is
+// closed at once, whether it started or not, since what is said of a start that
+// failed may take minutes. A child that cannot be started holds its own key
 // alone, so that a shadow's holds no real run.
-func (s *server) start(c *child, given run.Secrets) bool {
+func (s *server) start(c *child, given run.Secrets) startOutcome {
+	place := s.takePlace(c)
+	if place == nil {
+		return noPlace
+	}
+	c.place = place.File()
+	s.judgedWithout(c.key())
+	if c.GateAgain && !c.Shadow {
+		s.paid(c.Ticket)
+	}
 	args := append(childForm(c), "--unattended", "--project", s.o.Project, "--root", s.o.Paths.Root)
 	if !c.Shadow {
 		args = append(args, "--"+run.PickedForFlag, c.Builder)
 	}
-	args = append(args, "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
+	args = append(args, "--"+run.PlaceFlag, strconv.Itoa(placeFD), "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
 	env := childEnv(os.Environ())
 	secrets, err := given.Pipe(s.o.Credentials.Key)
 	if err == nil {
 		err = s.children.launch(s.program.Path, c, args, env, secrets, s.o.Paths.Project(s.o.Project), s.log, s.ended)
 		clear(secrets)
 	}
+	place.Close()
 	if err != nil {
 		s.log.Error("the run could not be started", "ticket", c.Ticket, "builder", c.Builder, "gate_again", c.GateAgain, "shadow", c.Shadow, "error", err.Error())
 		s.hold(c.key(), c.Version)
 		if c.GateAgain && !c.Shadow {
 			s.owedUnstarted(c.Ticket, err)
 		}
-		return false
+		return runNotStarted
 	}
 	what := "run started"
 	if c.Shadow {
 		what = "shadow started"
 	}
 	s.log.Info(what, "ticket", c.Ticket, "builder", c.Builder, "pid", c.PID, "version", c.Version, "bound", c.Bound.String(), "gate_again", c.GateAgain, "shadow", c.Shadow)
-	return true
+	return runStarted
 }
 
 // childForm is the run command's form c is started in: `run <ticket>`, with

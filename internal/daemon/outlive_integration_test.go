@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"syscall"
 	"testing"
@@ -73,15 +74,34 @@ func serveAlone() int {
 		VerifyPin: func() error { return nil }, Program: prog,
 		Secrets: run.Secrets{Accounts: map[string]runner.Secret{testutil.ClaudeSecret: claudeLogin}, GitHub: "github-token-of-twenty-chars"},
 		Cap:     2, Log: slog.New(slog.NewTextHandler(logFile, nil)), Now: func() time.Time { return start },
-		Ready: func() { _ = os.WriteFile(filepath.Join(record, "daemon-ready"), nil, 0o644) },
+		Ready: func() {
+			if err := os.WriteFile(filepath.Join(record, "daemon-ready"), nil, 0o644); err != nil {
+				fmt.Fprintln(logFile, err)
+			}
+		},
 	})
 	fmt.Fprintln(logFile, "serve ended:", err)
 	return 1
 }
 
+// placeHanded is the place that the daemon handed this process, taken as the
+// run command takes it, nil where the arguments name none.
+func placeHanded(p config.Paths) (*run.Place, error) {
+	i := slices.Index(os.Args, "--"+run.PlaceFlag)
+	if i < 0 || i+1 == len(os.Args) {
+		return nil, nil
+	}
+	fd, err := strconv.Atoi(os.Args[i+1])
+	if err != nil {
+		return nil, err
+	}
+	return run.HandedPlace(p, fd)
+}
+
 // outliving stands in for `saasy run --unattended` once its daemon has
 // started it: a Go program on the daemon's pipes, which takes the
-// broken-pipe signal as the run does (cli.KeepOnBrokenPipe), takes its own run
+// broken-pipe signal as the run does (cli.KeepOnBrokenPipe), writes itself in
+// the place it was handed, takes its own run
 // lock with the line a run writes, says its run ID, writes its process ID
 // to record/claimed, and then says a line on standard output and one on
 // standard error every 50 milliseconds, as a run says its stages, until
@@ -104,6 +124,17 @@ func outliving() int {
 		fmt.Fprintln(os.Stderr, "the stand-in:", err)
 		return 2
 	}
+	place, err := placeHanded(config.Paths{Root: root})
+	if err == nil && place == nil {
+		err = errors.New("the daemon handed it no place")
+	}
+	if err == nil {
+		err = place.Names(config.Paths{Root: root}, run.PlaceHolder{Project: "p", Ticket: os.Args[2], PID: os.Getpid(), Since: time.Now()})
+	}
+	if err != nil {
+		return refused(err)
+	}
+	defer place.Close()
 	path := config.Paths{Root: root}.RunLock("p", "b", leftRun)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return refused(err)
@@ -123,7 +154,9 @@ func outliving() int {
 	if _, err := lock.WriteAt([]byte(run.LockLine(leftRun, os.Getpid(), time.Now())), 0); err != nil {
 		return refused(err)
 	}
-	fmt.Printf("run %s\n", leftRun)
+	if _, err := fmt.Printf("run %s\n", leftRun); err != nil {
+		return refused(err)
+	}
 	if err := os.WriteFile(filepath.Join(record, "claimed"), []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
 		return refused(err)
 	}
@@ -131,11 +164,20 @@ func outliving() int {
 		runtime.GC()
 		if _, err := os.Lstat(filepath.Join(record, "end")); err == nil {
 			return 0
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return refused(err)
 		}
 		_, outErr := fmt.Fprintf(os.Stdout, "still going %d\n", n)
 		_, errErr := fmt.Fprintf(os.Stderr, "run %s: still going %d\n", leftRun, n)
-		if errors.Is(outErr, syscall.EPIPE) && errors.Is(errErr, syscall.EPIPE) {
-			_ = os.WriteFile(filepath.Join(record, "broken"), []byte(strconv.Itoa(n)), 0o644)
+		for _, err := range []error{outErr, errErr} {
+			if err != nil && !errors.Is(err, syscall.EPIPE) {
+				return refused(err)
+			}
+		}
+		if outErr != nil && errErr != nil {
+			if err := os.WriteFile(filepath.Join(record, "broken"), []byte(strconv.Itoa(n)), 0o644); err != nil {
+				return refused(err)
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -148,7 +190,8 @@ func outliving() int {
 // are not stopped, and its pipes are left with no reader. The run's writes
 // after that fail with EPIPE, and it goes on; the daemon started next adopts
 // it by its lock and this machine's copy of its record, the run still
-// writing, and stops it with its own stop.
+// writing, counts it once, by the place that the first daemon handed it, and
+// stops it with its own stop, which gives the place back.
 func TestARunOutlivesTheDaemonThatStartedIt(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "outlives its daemon", false, ticket.PriorityNormal)
@@ -212,6 +255,9 @@ func TestARunOutlivesTheDaemonThatStartedIt(t *testing.T) {
 	if said(d.logged.String(), "run adopted", "run="+leftRun, "pid="+strconv.Itoa(pid)) != 1 {
 		t.Errorf("the adoption was not said once:\n%s", d.logged.String())
 	}
+	if held := placesHeld(t, d.p); len(held) != 1 || held[0].PID != pid || held[0].Ticket != tb.ID || d.server.counted(t) != 1 {
+		t.Errorf("the adopted run is counted %d times; the places held: %+v", d.server.counted(t), held)
+	}
 	// Adopted, it is still going, and still writing to the pipes nobody reads.
 	if err := os.Remove(filepath.Join(d.record, "broken")); err != nil {
 		t.Fatal(err)
@@ -224,5 +270,8 @@ func TestARunOutlivesTheDaemonThatStartedIt(t *testing.T) {
 	// Its end is its lock freeing, which its exit does.
 	if f, err := (kernelProcs{}).facts(pid); said(d.logged.String(), "adopted run ended", "run="+leftRun) != 1 || (err == nil && !f.Zombie) {
 		t.Errorf("the adopted run after the stop: %+v, %v\n%s", f, err, d.logged.String())
+	}
+	if held := placesHeld(t, d.p); len(held) != 0 {
+		t.Errorf("the places held once the adopted run has ended: %+v", held)
 	}
 }

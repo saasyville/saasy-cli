@@ -26,8 +26,8 @@ import (
 func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 	p := config.Paths{Root: t.TempDir()}
 	path := p.TicketLock("proj", "ex-1234567")
-	if held, _, err := ProbeLock(path); held || err != nil {
-		t.Fatalf("a lock that is not there: held %v, %v", held, err)
+	if look := LookAtLock(path); look.State != LookFree || !look.NoFile {
+		t.Fatalf("a lock that is not there: %+v", look)
 	}
 	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e12"
 	take := func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", runID, false) }
@@ -36,21 +36,20 @@ func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held, line, err := ProbeLock(path)
-	if !held || err != nil {
-		t.Fatalf("a lock a run holds: held %v, %v", held, err)
+	look := LookAtLock(path)
+	if look.State != LookHeld || look.Err != nil {
+		t.Fatalf("a lock a run holds: %+v", look)
 	}
-	h, err := ParseLockLine(line)
+	h, err := ParseLockLine(look.Line)
 	if err != nil || h.RunID != runID || h.PID != os.Getpid() || h.Since.Before(before) || h.Since.After(time.Now()) {
-		t.Errorf("the line %q read as %+v, %v", line, h, err)
+		t.Errorf("the line %q read as %+v, %v", look.Line, h, err)
 	}
 	// The probe took nothing: the run still holds it.
-	if _, err := take(); err == nil || !strings.Contains(err.Error(), "is going on this machine already (run "+runID) {
-		t.Errorf("a second run after the probe: %v", err)
-	}
+	_, err = take()
+	refusedUnder(t, "a second run after the probe", err, CodeTicketRunGoing, true, runID, "on this machine")
 	release()
-	if held, _, err := ProbeLock(path); held || err != nil {
-		t.Errorf("a lock its run let go of: held %v, %v", held, err)
+	if look := LookAtLock(path); look.State != LookFree || look.NoFile {
+		t.Errorf("a lock its run let go of, its file left: %+v", look)
 	}
 	// Nor does a probe of a free lock keep it.
 	again, err := take()
@@ -64,15 +63,15 @@ func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ProbeLock(link); err == nil {
-		t.Error("a link at a run lock was probed through")
+	if look := LookAtLock(link); look.State != LookNotKnown || look.Err == nil {
+		t.Errorf("a link at a run lock was looked through: %+v", look)
 	}
 	folder := p.RunLock("proj", "d", runID)
 	if err := os.Mkdir(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ProbeLock(folder); err == nil {
-		t.Error("a folder at a run lock was probed")
+	if look := LookAtLock(folder); look.State != LookNotKnown || look.Err == nil {
+		t.Errorf("a folder at a run lock was looked at as a lock: %+v", look)
 	}
 }
 
@@ -86,15 +85,25 @@ func TestARunTriesItsLockAgainAndWritesItsLineOrIsRefused(t *testing.T) {
 	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e12"
 	p := config.Paths{Root: t.TempDir()}
 	for _, lock := range []struct {
-		path, what, held string
-		take             func() (func(), error)
+		path, what string
+		take       func() (func(), error)
+		held       func(what string, err error)
 	}{
-		{p.TicketLock("proj", "ex-1234567"), "the lock of ticket ex-1234567", "a run of ticket ex-1234567 is going on this machine",
-			func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", runID, false) }},
-		{p.TicketShadowLock("proj", "ex-1234567"), "the lock of the shadow of ticket ex-1234567", "a run of the shadow of ticket ex-1234567 is going on this machine",
-			func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", runID, true) }},
-		{p.RunLock("proj", "b", runID), "the lock of run " + runID, "the lock of run " + runID + " is held by another process",
-			func() (func(), error) { return acquireRunLock(p, "proj", "b", runID) }},
+		{p.TicketLock("proj", "ex-1234567"), "the lock of ticket ex-1234567",
+			func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", runID, false) },
+			func(what string, err error) {
+				refusedUnder(t, what, err, CodeTicketRunGoing, true, "ticket ex-1234567", "on this machine")
+			}},
+		{p.TicketShadowLock("proj", "ex-1234567"), "the lock of the shadow of ticket ex-1234567",
+			func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", runID, true) },
+			func(what string, err error) {
+				refusedUnder(t, what, err, CodeShadowRunning, true, "shadow of ticket ex-1234567", "on this machine")
+			}},
+		{p.RunLock("proj", "b", runID), "the lock of run " + runID,
+			func() (func(), error) { return acquireRunLock(p, "proj", "b", runID) },
+			func(what string, err error) {
+				refusedUnder(t, what, err, CodeRunLockHeld, false, "run "+runID, "another process")
+			}},
 	} {
 		triesItsLock(t, lock.path, lock.what, lock.held, lock.take)
 		if own := lock.path == p.RunLock("proj", "b", runID); isFile(t, lock.path) == own {
@@ -103,7 +112,7 @@ func TestARunTriesItsLockAgainAndWritesItsLineOrIsRefused(t *testing.T) {
 	}
 }
 
-func triesItsLock(t *testing.T, path, what, held string, take func() (func(), error)) {
+func triesItsLock(t *testing.T, path, what string, held func(what string, err error), take func() (func(), error)) {
 	t.Helper()
 	waits, wait, write := 0, lockWait, writeLock
 	defer func() { lockWait, writeLock = wait, write }()
@@ -131,7 +140,8 @@ func triesItsLock(t *testing.T, path, what, held string, take func() (func(), er
 	other := hold()
 	defer other.Close()
 	waits, lockWait = 0, func() { waits++ }
-	if _, err := take(); err == nil || !strings.Contains(err.Error(), held) || waits != lockTries-1 {
+	_, err = take()
+	if held(what+", held through the tries", err); waits != lockTries-1 {
 		t.Errorf("%s, held through the tries: %v, after %d waits", what, err, waits)
 	}
 	other.Close()
@@ -140,8 +150,8 @@ func triesItsLock(t *testing.T, path, what, held string, take func() (func(), er
 	if _, err := take(); err == nil || !strings.Contains(err.Error(), "writing "+what) || !strings.Contains(err.Error(), "Nothing was claimed") {
 		t.Errorf("%s, its line one that cannot be written: %v", what, err)
 	}
-	if held, _, err := ProbeLock(path); held || err != nil {
-		t.Errorf("%s, after a line that could not be written: held %v, %v", what, held, err)
+	if look := LookAtLock(path); look.State != LookFree {
+		t.Errorf("%s, after a line that could not be written: %+v", what, look)
 	}
 }
 
@@ -219,13 +229,11 @@ func TestACheckoutsLockNamesSaasyPublishAsItsHolderOrItsWaiter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, line, err := ProbeLock(p.CheckoutLock("proj", "api")); err != nil || !strings.HasPrefix(line, "saasy publish "+publishID+", process ") {
-		t.Errorf("the line saasy publish writes: %q, %v", line, err)
+	if look := LookAtLock(p.CheckoutLock("proj", "api")); look.Err != nil || !strings.HasPrefix(look.Line, "saasy publish "+publishID+", process ") {
+		t.Errorf("the line saasy publish writes: %+v", look)
 	}
 	_, err = acquireCheckoutLock(t.Context(), p, "proj", "api", runID, nil)
-	if err == nil || !strings.Contains(err.Error(), "is being moved by saasy publish on this machine (saasy publish "+publishID) || !strings.Contains(err.Error(), "past the 150ms this run waits") || !strings.HasSuffix(err.Error(), "Start the run again once it has let go of it") {
-		t.Errorf("a run refused while saasy publish holds the lock: %v", err)
-	}
+	refusedUnder(t, "a run refused while saasy publish holds the lock", err, CodeRepositoryBusy, true, "repository api", "on this machine", "(saasy publish "+publishID, "150ms this run waits", "Start the run again")
 	release()
 
 	if release, err = acquireCheckoutLock(t.Context(), p, "proj", "api", runID, nil); err != nil {
@@ -233,13 +241,38 @@ func TestACheckoutsLockNamesSaasyPublishAsItsHolderOrItsWaiter(t *testing.T) {
 	}
 	defer release()
 	_, err = CheckoutLock(t.Context(), p, "proj", "api", publishID, nil)
-	if err == nil || !strings.Contains(err.Error(), "is being moved by another run on this machine (run "+runID) || !strings.Contains(err.Error(), "past the 150ms saasy publish waits") || !strings.HasSuffix(err.Error(), "Run saasy publish again once that one has made its clone") || strings.Contains(err.Error(), "this run") {
-		t.Errorf("saasy publish refused while a run holds the lock: %v", err)
+	refusedUnder(t, "saasy publish refused while a run holds the lock", err, CodeRepositoryBusy, true, "repository api", "on this machine", "(run "+runID, "150ms saasy publish waits", "Run saasy publish again")
+	if err != nil && strings.Contains(err.Error(), "this run") {
+		t.Errorf("saasy publish refused is said as a run: %v", err)
 	}
 	stopped, stop := context.WithCancel(t.Context())
 	stop()
-	if _, err := CheckoutLock(stopped, p, "proj", "api", publishID, nil); err == nil || !strings.Contains(err.Error(), "and saasy publish stopped while it waited for it") {
+	if _, err := CheckoutLock(stopped, p, "proj", "api", publishID, nil); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "saasy publish stopped") {
 		t.Errorf("saasy publish stopped in its wait: %v", err)
+	}
+}
+
+// A held lock whose line cannot be read is held all the same, and a refusal
+// says why the line names nobody, as it says of an empty one that nothing was
+// said yet.
+func TestAHeldLockWhoseLineCannotBeReadSaysWhy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "held.lock")
+	holds, _, err := takeLock(path, "the lock", lockRunA, func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holds.Close()
+	unread, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unread.Close()
+	look := tryLock(unread)
+	if look.State != LookHeld || look.Err == nil || !strings.Contains(look.holder(), look.Err.Error()) {
+		t.Errorf("a held lock's line that cannot be read: %+v, its holder %q", look, look.holder())
+	}
+	if who := (LockLook{State: LookHeld}).holder(); who == "" || strings.Contains(who, "read") {
+		t.Errorf("a held lock's empty line: its holder %q", who)
 	}
 }
 

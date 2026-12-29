@@ -44,23 +44,26 @@ const (
 	// lockUnknown: a holder not confirmed as a run of the daemon's or a
 	// person's.
 	lockUnknown = "unknown"
+	// lockUnread: a lock that could not be looked at. Its Builder's repository
+	// waits for it as for one held, but it is no run that goes.
+	lockUnread = "a lock that could not be looked at"
 )
 
 // listRunLocks is the daemon's listing of the runs' own locks; a test stands in
 // for it.
 var listRunLocks = run.RunLocks
 
-// heldLock is a run lock held by a run the daemon has not adopted (the kinds
-// above), as the last look found it: its Builder's repository is busy until it
-// frees, but for a shadow's. why says what was not confirmed, for an unknown;
-// shadow is set where this machine's record says the run is a shadow's, which
-// holds back no real run of its repository;
-// unread is a lock that is taken for held because it could not be probed.
+// heldLock is a run lock held by a run the daemon has not adopted, or one that
+// could not be looked at (the kinds above), as the last look found it: its
+// Builder's repository is busy until it frees, but for a shadow's. why says
+// what was not confirmed, for an unknown, or what stopped the look; shadow is
+// set where this machine's record says the run is a shadow's, which holds back
+// no real run of its repository.
 type heldLock struct {
 	lock             run.RunLock
 	kind, runID, why string
 	pid              int
-	shadow, unread   bool
+	shadow           bool
 }
 
 // reconcile is the pass at start, after the lease is taken and before the
@@ -152,19 +155,29 @@ func (s *server) ofChild(lock run.RunLock, line string) bool {
 // and whether a daemon started the run. A confirmed run of the daemon's is
 // adopted; anything else that holds the lock is kept in locks, said once
 // until it changes, and left alone, a line still empty at its second look an
-// unknown. A lock that cannot be probed is taken for held, as a pause flag that
-// cannot be read is a pause. The file of a run that ended without removing it
+// unknown. A lock that is not known is kept too, as lockUnread. The file of a
+// run that ended without removing it
 // is removed here; the lock that an older saasy's run held is its Builder's and
 // stays, since another such run may be opening it. The error is of a file that
 // could not be removed.
 func (s *server) lookAtLock(lock run.RunLock) error {
 	builder := lock.Builder
-	held, line, err := run.ProbeLock(lock.Path)
-	switch {
-	case err != nil:
-		s.keepLock(heldLock{lock: lock, kind: lockUnknown, why: err.Error(), unread: !held})
+	look := run.LookAtLock(lock.Path)
+	line := look.Line
+	if look.State != run.LookNotKnown {
+		delete(s.unreadLocks, lock.Path)
+	}
+	// A child's own lock holds nothing back beside the child, however little of
+	// it could be looked at.
+	if look.State != run.LookFree && s.ofChild(lock, line) {
+		delete(s.locks, lock.Path)
 		return nil
-	case !held:
+	}
+	switch look.State {
+	case run.LookNotKnown:
+		s.keepLock(heldLock{lock: lock, kind: lockUnread, why: look.Err.Error()})
+		return nil
+	case run.LookFree:
 		if was, ok := s.locks[lock.Path]; ok {
 			delete(s.locks, lock.Path)
 			s.log.Info("the run lock is free; it holds nothing back any more", "builder", builder, "run", cmp.Or(was.runID, lock.RunID), "was", was.kind)
@@ -173,8 +186,10 @@ func (s *server) lookAtLock(lock run.RunLock) error {
 			return nil
 		}
 		return run.ClearRunLock(lock.Path)
-	case s.ofChild(lock, line):
-		delete(s.locks, lock.Path)
+	case run.LookHeld:
+	}
+	if look.Err != nil {
+		s.keepLock(heldLock{lock: lock, kind: lockUnknown, why: look.Err.Error()})
 		return nil
 	}
 	if _, seen := s.locks[lock.Path]; line == "" && !seen {
@@ -230,6 +245,8 @@ func (s *server) keepLock(h heldLock) {
 	s.locks[h.lock.Path] = h
 	attrs := []any{"builder", h.lock.Builder, "run", cmp.Or(h.runID, h.lock.RunID), "pid", h.pid, "shadow", h.shadow}
 	switch h.kind {
+	case lockUnread:
+		s.sayUnread(h.lock.Path, "a run lock could not be looked at, so its holder is not confirmed as its run's; its builder's repository is busy until it can be", h.why, "builder", h.lock.Builder, "run", h.lock.RunID)
 	case lockBeforeClaim:
 		s.log.Info("a run before its claim holds its run lock; its builder's repository is busy, and the lock is looked at again each tick", attrs...)
 	case lockHandRun:
@@ -294,14 +311,16 @@ func (s *server) procTable() processTable {
 }
 
 // adopt takes a confirmed run of the daemon's up as a child (rule 1 of the
-// reconcile): counted under the cap, held to its bound by the
+// reconcile): counted among the machine's runs, by its place or without one
+// (unplaced), held to its bound by the
 // backstop from its record's started_at and limits, stopped with the others
 // by its group, and judged at its end as any child is (ended), its exit
-// status unknown. Its end is its run lock freeing; a lock that cannot be
-// probed, or that is held under a line not the run's, leaves it to the
+// status unknown. Its end is its run lock freeing; a lock that is not known,
+// or that is held under a line not the run's, leaves it to the
 // process, and so does a lock file that is not there while the process
 // lives, said once where it lives on past lockGoneGrace: a probe that finds no
-// file is not an end. Its
+// file is not an end. Nor is a process that could not be looked up, said once
+// until the reason changes. Its
 // process group is signalled only while its process is the one confirmed,
 // by its number and its start, alive and leading its group.
 func (s *server) adopt(lock run.RunLock, h run.LockHolder, started time.Time, rec *ticket.RunRecord) {
@@ -310,13 +329,31 @@ func (s *server) adopt(lock run.RunLock, h run.LockHolder, started time.Time, re
 		f, err := procs.facts(h.PID)
 		return err == nil && !f.Zombie && f.PGID == h.PID && f.Started.Equal(started)
 	}
+	gone := func() (bool, error) {
+		f, err := procs.facts(h.PID)
+		if errors.Is(err, errNoProcess) {
+			return true, nil
+		}
+		return err == nil && (f.Zombie || !f.Started.Equal(started)), err
+	}
 	// On the child's own goroutine alone, as freed is.
 	var missing time.Time
-	said := false
+	said, unseen := false, ""
+	ended := func() bool {
+		is, err := gone()
+		if err != nil {
+			s.sayOnce(&unseen, "the process of an adopted run could not be looked up; the run goes on, and is looked for again", err.Error(), "ticket", rec.Ticket, "builder", builder, "run", rec.RunID, "pid", h.PID)
+		} else {
+			unseen = ""
+		}
+		return is
+	}
 	freed := func() bool {
-		held, line, err := run.ProbeLock(lock.Path)
-		if err == nil && !held {
-			if _, err := os.Lstat(lock.Path); err == nil || !same() {
+		look := run.LookAtLock(lock.Path)
+		switch look.State {
+		case run.LookNotKnown:
+		case run.LookFree:
+			if !look.NoFile || ended() {
 				return true
 			}
 			if missing.IsZero() {
@@ -327,17 +364,16 @@ func (s *server) adopt(lock run.RunLock, h run.LockHolder, started time.Time, re
 				s.log.Warn("the adopted run's lock file is not there, and its process lives; the run goes on, and its end is its process's", "ticket", rec.Ticket, "builder", builder, "run", rec.RunID, "pid", h.PID)
 			}
 			return false
-		}
-		if err == nil {
-			if now, err := run.ParseLockLine(line); err == nil && now.RunID == h.RunID {
+		case run.LookHeld:
+			if now, err := run.ParseLockLine(look.Line); err == nil && now.RunID == h.RunID {
 				return false
 			}
 		}
-		return !same()
+		return ended()
 	}
 	c := &child{
 		Ticket: rec.Ticket, Builder: builder, PID: h.PID, Started: rec.StartedAt, Bound: bound, Shadow: rec.IsShadow(),
-		GateAgain: gateAgainRecord(rec), adopted: &adoption{same: same, session: s.adoptedSession(rec.Ticket, rec.RunID)},
+		GateAgain: gateAgainRecord(rec), adopted: &adoption{same: same, gone: gone, session: s.adoptedSession(rec.Ticket, rec.RunID)},
 		runID: rec.RunID,
 	}
 	// Said before the child is watched: a run that ends at once is said to

@@ -97,7 +97,8 @@ type Options struct {
 	// whose entry names one (run.ReviewerFor), which the poll keeps beside the
 	// host's own and nothing calls yet.
 	ReviewerFor func(name string, h config.Host) (codehost.Reviewer, error)
-	// Cap is how many runs go at once; the config's default when zero.
+	// Cap is how many runs may go at once on the machine, as the command read
+	// it; the config's default when zero. Each tick reads it again (readCap).
 	Cap int
 	// AfterHours are the machine's after hours as the command read them, for
 	// a daemon that cannot read the config again; none when zero.
@@ -203,14 +204,14 @@ func Serve(ctx context.Context, o Options) error {
 	}
 	cap := o.Cap
 	if cap <= 0 {
-		cap = config.DefaultMaxRuns
+		cap = config.DefaultMaxBuilderLanesPerMachine
 	}
 	children := o.Children
 	if children == nil {
 		children = NewChildren()
 	}
 	children.runDir, children.redact = o.Paths.Run, o.Secrets.Redact
-	log.Info("serving", "project", o.Project, "machine", machine, "pid", os.Getpid(), "program", program.Path, "git", gitVersion, "saasy", o.Version, "max_runs", cap)
+	log.Info("serving", "project", o.Project, "machine", machine, "pid", os.Getpid(), "program", program.Path, "git", gitVersion, "saasy", o.Version, "max_builder_lanes_per_machine", cap)
 	sayHosts(log, o.Hosts, apps)
 	sayReviewers(log, o.Hosts, reviewers)
 
@@ -491,9 +492,18 @@ type server struct {
 	program Program
 	// svc is the project's records as the daemon reads them.
 	svc *ticket.Service
-	// children are the runs going, cap how many may.
-	children *Children
-	cap      int
+	// children are this project's runs going. cap is how many runs of every
+	// project may go on the machine, as the config last read says (readCap),
+	// and capSaid what was said of a config that does not read; placesSaid,
+	// holdersSaid, and takeSaid are what was said of places that could not be
+	// looked at, whose lines could not be read, or of which none could be taken
+	// (places.go). The tick's goroutine alone reads and writes the five.
+	children    *Children
+	cap         int
+	capSaid     string
+	placesSaid  string
+	holdersSaid string
+	takeSaid    string
 	// held are the tickets a child refused before claiming, or that a child
 	// could not be started for, by version; a child's end writes it from its
 	// own goroutine, a failed start from the tick's.
@@ -522,8 +532,8 @@ type server struct {
 	// locks are the run locks held by runs the daemon has not adopted, by
 	// their files' paths (reconcile), leftLocksSaid what was said of the files
 	// of ended runs that could not be removed, and unreadLocks what was said of
-	// each lock that a start waits for and that could not be looked at, by its
-	// path (lockStands); the tick's goroutine alone reads and writes them. procs
+	// each lock not known, by its path, whichever reader found it so
+	// (sayUnread); the tick's goroutine alone reads and writes them. procs
 	// is the kernel's process table the reconcile confirms a run's process by;
 	// kernelProcs when nil.
 	locks         map[string]heldLock
@@ -637,7 +647,8 @@ func (s *server) now() time.Time {
 // (checklock.go), the daemon's own piece of after-hours work looked at
 // (afterhours.go), the Sign in with ChatGPT sign-ins renewed
 // where due and the plans' limits tried where their time has come, each on a
-// goroutine of its own (signin.go), the lease, then the dispatcher's steps
+// goroutine of its own (signin.go), the lease, then how many runs may go,
+// read once for the whole tick (readCap), and the dispatcher's steps
 // while the lease lets the daemon dispatch, the tickets passed over told why
 // among them, and the Builders passed over, the project's problems, and what is
 // known of the after-hours work written beside the holds (sayView). A lease
@@ -686,6 +697,7 @@ func (s *server) tick(ctx context.Context) error {
 	if !s.lease.Dispatching() {
 		return nil
 	}
+	s.readCap()
 	s.dispatch(ctx)
 	// The Builders passed over, the project's problems, and what is known of the
 	// after-hours work, a piece that this tick started among it, beside the holds

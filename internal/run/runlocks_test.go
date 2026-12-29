@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,13 +33,28 @@ func holdBuilderLock(t *testing.T, p config.Paths, builder, runID string) (relea
 }
 
 // refusedUnder checks that err is a refusal under code that says what to do,
-// and one for what frees by itself where frees is set.
-func refusedUnder(t *testing.T, what string, err error, code cli.ErrorCode, frees bool) {
+// that is for what frees by itself where frees is set, and that names each of
+// names.
+func refusedUnder(t *testing.T, what string, err error, code cli.ErrorCode, frees bool, names ...string) {
 	t.Helper()
-	var coded *cli.CodedError
-	if !errors.As(err, &coded) || coded.Code != code || coded.Hint == "" || freesItself(err) != frees {
-		t.Errorf("%s: %v, want a refusal under %s with a hint, for what frees by itself: %v", what, err, code, frees)
+	var values cli.ErrorValues
+	if err != nil {
+		values = cli.ValuesOf(err)
 	}
+	if values.Code != code || values.Hint == "" || freesItself(err) != frees {
+		t.Errorf("%s: %v, want a refusal under %s with a hint, for what frees by itself: %v", what, err, code, frees)
+		return
+	}
+	for _, name := range names {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: the refusal does not name %q: %v", what, name, err)
+		}
+	}
+}
+
+// takeLock takes the lock at path with the line of run runID, as a run does.
+func takeLock(path, what, runID string, again func(string) bool) (*os.File, string, error) {
+	return takeLockLine(path, what, func() string { return LockLine(runID, os.Getpid(), time.Now()) }, runUnwritten, again)
 }
 
 func isFile(t *testing.T, path string) bool {
@@ -107,9 +123,14 @@ func TestARunNeverHoldsALockFileThatWasTakenAway(t *testing.T) {
 	path, write := p.RunLock("proj", "b", lockRunA), writeLock
 	t.Cleanup(func() { writeLock = write })
 	taken := 0
+	takeAway := func() {
+		if err := os.Remove(path); err != nil {
+			t.Errorf("taking the lock's file away: %v", err)
+		}
+	}
 	writeLock = func(f *os.File, line string) error {
 		if taken++; taken == 1 {
-			_ = os.Remove(path)
+			takeAway()
 		}
 		return write(f, line)
 	}
@@ -117,12 +138,12 @@ func TestARunNeverHoldsALockFileThatWasTakenAway(t *testing.T) {
 	if err != nil || taken != 2 {
 		t.Fatalf("a file taken away once: %v, taken %d times", err, taken)
 	}
-	if held, line, err := ProbeLock(path); !held || err != nil || !strings.Contains(line, lockRunA) {
-		t.Errorf("the lock the run holds: held %v, %q, %v", held, line, err)
+	if look := LookAtLock(path); look.State != LookHeld || !strings.Contains(look.Line, lockRunA) {
+		t.Errorf("the lock the run holds: %+v", look)
 	}
 	release()
 	taken = 0
-	writeLock = func(f *os.File, line string) error { taken++; _ = os.Remove(path); return write(f, line) }
+	writeLock = func(f *os.File, line string) error { taken++; takeAway(); return write(f, line) }
 	_, err = acquireRunLock(p, "proj", "b", lockRunA)
 	refusedUnder(t, "a file taken away each time", err, CodeRunLockTakenAway, false)
 	if taken != lockTries {
@@ -132,8 +153,8 @@ func TestARunNeverHoldsALockFileThatWasTakenAway(t *testing.T) {
 
 // A run is refused under a code of its own where another process holds its
 // lock, where it cannot look whether its lock's file is still there, and where
-// it cannot look at an older saasy's lock of its Builder, which alone a daemon
-// waits out, since only there may another run be going.
+// it cannot look at an older saasy's lock of its Builder; a daemon waits out
+// the last two, which say nothing of the ticket.
 func TestARunWhoseOwnLockIsNotSureIsRefusedUnderItsOwnCode(t *testing.T) {
 	p, write := config.Paths{Root: t.TempDir()}, writeLock
 	t.Cleanup(func() { writeLock = write })
@@ -153,7 +174,7 @@ func TestARunWhoseOwnLockIsNotSureIsRefusedUnderItsOwnCode(t *testing.T) {
 		return errors.Join(write(f, line), os.Rename(locks, locks+".away"), os.WriteFile(locks, nil, 0o600))
 	}
 	_, err = acquireRunLock(p, "proj", "b", lockRunA)
-	refusedUnder(t, "its lock's file out of sight", err, CodeRunLockUnreadable, false)
+	refusedUnder(t, "its lock's file out of sight", err, CodeRunLockUnreadable, true)
 	writeLock = write
 
 	p = config.Paths{Root: t.TempDir()}
@@ -164,6 +185,113 @@ func TestARunWhoseOwnLockIsNotSureIsRefusedUnderItsOwnCode(t *testing.T) {
 	refusedUnder(t, "an older saasy's lock that cannot be looked at", err, CodeOlderSaasyLockUnreadable, true)
 	if isFile(t, p.RunLock("proj", "b", lockRunA)) {
 		t.Error("the run refused for an older saasy's lock left a lock file")
+	}
+}
+
+// lockCause is something that keeps a run from the use of one of its own locks,
+// brought about at the lock's path right before the run takes it, and mended;
+// and the code the run is refused under.
+type lockCause struct {
+	breaks, mends func(path string) error
+	code          cli.ErrorCode
+}
+
+// lockCauses are the four, two of which put a stand-in in writeLock's place:
+// who takes one puts writeLock back.
+func lockCauses() map[string]lockCause {
+	write := writeLock
+	return map[string]lockCause{
+		// A link to nothing: the folder is not there, and cannot be made.
+		"the folder that cannot be made": {
+			func(path string) error {
+				dir := filepath.Dir(path)
+				err := os.Rename(dir, dir+".away")
+				if errors.Is(err, os.ErrNotExist) {
+					err = os.MkdirAll(filepath.Dir(dir), 0o755)
+				}
+				return errors.Join(err, os.Symlink(filepath.Join(filepath.Dir(dir), "nowhere"), dir))
+			},
+			func(path string) error {
+				dir := filepath.Dir(path)
+				err := os.Remove(dir)
+				if away := os.Rename(dir+".away", dir); !errors.Is(away, os.ErrNotExist) {
+					err = errors.Join(err, away)
+				}
+				return err
+			}, CodeRunLockUnusable},
+		"the file that cannot be opened": {
+			func(path string) error {
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				return os.MkdirAll(path, 0o755)
+			}, os.Remove, CodeRunLockUnusable},
+		"the line that cannot be written": {
+			func(string) error {
+				writeLock = func(*os.File, string) error { return errors.New("no room") }
+				return nil
+			},
+			func(string) error { return nil }, CodeRunLockUnusable},
+		"the file that cannot be looked at again": {
+			func(path string) error {
+				dir := filepath.Dir(path)
+				writeLock = func(f *os.File, line string) error {
+					return errors.Join(write(f, line), os.Rename(dir, dir+".away"), os.WriteFile(dir, nil, 0o600))
+				}
+				return nil
+			},
+			func(path string) error {
+				dir := filepath.Dir(path)
+				return errors.Join(os.Remove(dir), os.Rename(dir+".away", dir))
+			}, CodeRunLockUnreadable},
+	}
+}
+
+// A run that cannot make the folder of one of its two locks, open its file,
+// write its line, or look whether the file is still there is refused for what
+// says nothing of its ticket, so that a daemon holds nothing for it; the lock
+// is free after it, and the run takes it once the cause is mended.
+func TestARunThatCannotUseOneOfItsOwnLocksIsRefusedForWhatFreesItself(t *testing.T) {
+	write := writeLock
+	t.Cleanup(func() { writeLock = write })
+	for lock, form := range map[string]struct {
+		path func(p config.Paths) string
+		take func(p config.Paths) (func(), error)
+	}{
+		"its ticket's lock": {func(p config.Paths) string { return p.TicketLock("proj", "ex-1234567") },
+			func(p config.Paths) (func(), error) {
+				return acquireTicketLock(p, "proj", "ex-1234567", lockRunA, false)
+			}},
+		"its shadow's lock": {func(p config.Paths) string { return p.TicketShadowLock("proj", "ex-1234567") },
+			func(p config.Paths) (func(), error) {
+				return acquireTicketLock(p, "proj", "ex-1234567", lockRunA, true)
+			}},
+		"its own lock": {func(p config.Paths) string { return p.RunLock("proj", "b", lockRunA) },
+			func(p config.Paths) (func(), error) { return acquireRunLock(p, "proj", "b", lockRunA) }},
+	} {
+		for cause, row := range lockCauses() {
+			p, name := config.Paths{Root: t.TempDir()}, lock+", "+cause
+			if err := row.breaks(form.path(p)); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			release, err := form.take(p)
+			writeLock = write
+			if err == nil {
+				release()
+			}
+			refusedUnder(t, name, err, row.code, true)
+			if err := row.mends(form.path(p)); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if look := LookAtLock(form.path(p)); look.State != LookFree {
+				t.Errorf("%s: the refused run left the lock %+v", name, look)
+			}
+			if release, err = form.take(p); err != nil {
+				t.Errorf("%s, mended: %v", name, err)
+			} else {
+				release()
+			}
+		}
 	}
 }
 
@@ -192,9 +320,8 @@ func TestASecondRunOfATicketIsRefusedWhileTheFirstGoes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first run: %v", err)
 	}
-	if _, err := acquireTicketLock(p, "proj", "ex-1234567", "run-two", false); err == nil || !strings.Contains(err.Error(), "a run of ticket ex-1234567 is going on this machine already (run run-one, process") {
-		t.Errorf("a second run of the same ticket: %v", err)
-	}
+	_, err = acquireTicketLock(p, "proj", "ex-1234567", "run-two", false)
+	refusedUnder(t, "a second run of the same ticket", err, CodeTicketRunGoing, true, "ex-1234567", "run-one", strconv.Itoa(os.Getpid()), "on this machine")
 	for name, row := range map[string]struct {
 		id     string
 		shadow bool
@@ -245,14 +372,14 @@ func TestARunIsRefusedWhileAnOlderSaasysRunOfItsBuilderGoes(t *testing.T) {
 
 // A run goes while its own lock is held, or an older saasy's lock of its
 // Builder under its line or one that names no run; another run's lock says
-// nothing of it, and a lock that cannot be looked at is an error, never a run
-// that has ended.
+// nothing of it, and where either lock cannot be looked at the run is neither
+// one that goes nor one that has ended.
 func TestWhetherARunGoesIsToldByItsOwnLock(t *testing.T) {
 	p := config.Paths{Root: t.TempDir()}
 	goes := func(what string, want bool) {
 		t.Helper()
-		if got, err := RunGoes(p, "proj", "b", lockRunA); got != want || err != nil {
-			t.Errorf("%s: goes %v, %v; want %v", what, got, err, want)
+		if look := RunGoes(p, "proj", "b", lockRunA); look.State != LookHeld && look.State != LookFree || (look.State == LookHeld) != want || look.Err != nil {
+			t.Errorf("%s: %+v; want it to go: %v", what, look, want)
 		}
 	}
 	goes("no lock", false)
@@ -277,12 +404,27 @@ func TestWhetherARunGoesIsToldByItsOwnLock(t *testing.T) {
 	older = holdBuilderLock(t, p, "b", "nothing-that-names-a-run")
 	goes("an older saasy's lock that names no run", true)
 	older()
+	notKnown := func(what string) {
+		t.Helper()
+		if look := RunGoes(p, "proj", "b", lockRunA); look.State != LookNotKnown || look.Err == nil {
+			t.Errorf("%s: %+v", what, look)
+		}
+		// The sweep keeps the clone of a run that it is given an error for.
+		if goes, err := (&Driver{Paths: p, Project: "proj"}).goes("b")(lockRunA); err == nil {
+			t.Errorf("%s: the sweep is told that the run goes: %v", what, goes)
+		}
+	}
 	if err := os.Mkdir(p.RunLock("proj", "b", lockRunA), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := RunGoes(p, "proj", "b", lockRunA); err == nil {
-		t.Errorf("a lock that cannot be looked at: goes %v and no error", got)
+	notKnown("a lock that cannot be looked at")
+	if err := os.Remove(p.RunLock("proj", "b", lockRunA)); err != nil {
+		t.Fatal(err)
 	}
+	if err := errors.Join(os.Remove(p.BuilderLock("proj", "b")), os.Mkdir(p.BuilderLock("proj", "b"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	notKnown("an older saasy's lock that cannot be looked at")
 }
 
 // The run locks are listed with their Builders and their runs, an older

@@ -1165,9 +1165,9 @@ func (d *Driver) shadowHeld(h shadowHold) (Result, error) {
 	}
 	a := &attempt{ctx: context.Background(), own: d.shadowService(h.name, h.runID), rec: rec, res: h.res, now: h.now, secrets: h.secrets, dir: d.Paths.Run(h.runID), warn: h.warn}
 	err := a.shadowWrite()
-	if freesItself(err) {
+	if err != nil && rec.SchemaVersion == 0 {
 		_ = os.Remove(a.dir) // only if nothing is in it
-		return *h.res, fmt.Errorf("no shadow of ticket %s was started: %w", rec.Ticket, err)
+		return *h.res, fmt.Errorf("no shadow of ticket %s was started, and that it waits (%s) could not be recorded: %w", rec.Ticket, rec.Held.Said, err)
 	}
 	h.res.RunID, h.res.Status, h.res.RunDir, h.res.Held = h.runID, ticket.StatusBlocked, a.dir, rec.Held
 	if err != nil {
@@ -1364,7 +1364,14 @@ func (a *attempt) shadowEnded(status string, failure *ticket.RunFailure, said st
 	err := a.shadowWrite()
 	switch {
 	case err != nil:
-		return *a.res, fmt.Errorf("shadow run %s of ticket %s ended %s, and its record could not be written (%v); this machine's copy keeps it", a.rec.RunID, a.rec.Ticket, a.rec.Status, err)
+		// The code and the hint alone: by its type, the error would refuse a run
+		// that has run as one to start again (freesItself).
+		told := cli.ValuesOf(err)
+		unwritten := fmt.Errorf("shadow run %s of ticket %s ended %s, and its record could not be written (%s); this machine's copy keeps it", a.rec.RunID, a.rec.Ticket, a.rec.Status, told.Message)
+		if told.Hint == "" {
+			return *a.res, &cli.CodedError{Code: told.Code, Err: unwritten}
+		}
+		return *a.res, cli.WithHint(told.Code, unwritten, "; ", told.Hint)
 	case failure != nil:
 		return *a.res, fmt.Errorf("shadow run %s of ticket %s failed at %s: %s", a.rec.RunID, a.rec.Ticket, failure.Stage, failure.Reason)
 	case status == ticket.StatusBlocked:
@@ -1376,14 +1383,15 @@ func (a *attempt) shadowEnded(status string, failure *ticket.RunFailure, said st
 
 // shadowWrite writes a shadow's record alone, scrubbed of the run's secrets,
 // in a records write bounded as any run's (records), and keeps this machine's
-// copy whatever became of the write, but for a first write that a pause
-// refused, after which the run has written nothing.
+// copy whatever became of the write, but for a first one that was refused before
+// it took the record up, by a pause or the records' lock say: the record then
+// has no version, and a copy with none cannot be read.
 func (a *attempt) shadowWrite() error {
 	ctx, cancel := a.records()
 	defer cancel()
 	a.scrub()
 	err := a.own.WriteRun(ctx, a.rec)
-	if freesItself(err) {
+	if err != nil && a.rec.SchemaVersion == 0 {
 		return err
 	}
 	a.keep("")

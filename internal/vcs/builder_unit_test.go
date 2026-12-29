@@ -887,7 +887,11 @@ func TestTheSweepKeepsTheCloneOfARunThatGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range kept {
-		if _, err := os.Stat(filepath.Join(parent, name)); (err == nil) != want {
+		_, err := os.Stat(filepath.Join(parent, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if (err == nil) != want {
 			t.Errorf("clone %s: kept %v, want %v", name, err == nil, want)
 		}
 	}

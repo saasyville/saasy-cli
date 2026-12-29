@@ -87,9 +87,15 @@ const configHeader = `# saasy config (schema_version %d), created by ` + "`saasy
 #                         # "api_key", with secret = "<NAME>".
 #
 # [daemon]
-#   max_runs = 2          # optional: how many runs ` + "`saasy serve`" + ` carries at once
-#                         # on this machine (one real run a repository, and one
-#                         # shadow a ticket, at a time either way)
+#   max_builder_lanes_per_machine = 2
+#                         # optional: how many machine Builder lanes there are.
+#                         # Each builder run holds one while it goes, whichever
+#                         # of this machine's projects it is of, and
+#                         # ` + "`saasy serve`" + ` starts none past them. A run started
+#                         # by hand counts, and is never refused for it. (One
+#                         # real run a repository, and one shadow a ticket, at a
+#                         # time either way.) A change is taken up with no
+#                         # restart
 #
 # [after_hours]           # optional: when ` + "`saasy serve`" + ` does the work a
 #   start = "02:00"       # project's charter lists for after hours, and none

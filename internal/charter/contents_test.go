@@ -147,7 +147,7 @@ func TestAMachineKeyInTheCharterIsRefused(t *testing.T) {
 		"deny_read = [\"/data\"]\n", "log_level = \"debug\"\n", "records_remote = \"r\"\n", "studio_remote = \"s\"\n",
 		"charter_remote = \"c\"\n", "architect_grants = [\"/x\"]\n", "architect_tmux = true\n",
 		"[pin.claude]\nversion = \"1.0.0\"\n", "[projects.p]\nrecords_remote = \"r\"\n",
-		"[daemon]\nmax_runs = 3\n", "[hosts.\"github.com\"]\nkind = \"github\"\n",
+		"[daemon]\nmax_builder_lanes_per_machine = 3\n", "[hosts.\"github.com\"]\nkind = \"github\"\n",
 	} {
 		_, err := Parse([]byte(head + key))
 		if err == nil || !strings.Contains(err.Error(), "a fact about one machine") || !strings.Contains(err.Error(), "config.toml") {

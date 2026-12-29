@@ -25,8 +25,9 @@ import (
 // server's hold, a renewal not answered or still going, the ordinary waits
 // (a pause, a fail-to-pass check going on the machine, a busy repository, a
 // run of the ticket going here already, a run of an older saasy going for the
-// Builder, the cap, a dependency not done, a batch full or not begun, a
-// shadow's share of the usage), a run or a shadow
+// Builder, either's lock not known, no place on the machine free, a dependency
+// not done, a batch full or not begun, a second shadow of the tick on one
+// account, a shadow's share of the usage), a run or a shadow
 // refused before its start, a child that cannot be started, the real
 // ticket's own entry where its shadow is asked, and a problem of the whole
 // project, which serve status says (statusView).
@@ -37,7 +38,8 @@ import (
 // said (standing). A ticket's reason is said once while it stands; it is said
 // again only once the ticket was started, left the turns, the gate-agains
 // owed, and the shadows owed, or was judged without it. A pass for a pause, a
-// busy repository, a run of the ticket or of an older saasy, or the cap judges
+// busy repository, a run of the ticket or of an older saasy, a lock not known,
+// another shadow of the tick on the account, or no place free judges
 // nothing and keeps it, and no
 // move of the ticket's version says it again. The memory is the daemon's
 // alone, so a daemon started again says each standing reason once more, and

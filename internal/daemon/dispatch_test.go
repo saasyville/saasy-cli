@@ -185,10 +185,12 @@ func goingChild(t *testing.T, s *server, id, builder string) (end func()) {
 	if err := os.WriteFile(program, []byte("#!/bin/sh\nwhile [ ! -f '"+record+"/end' ]; do sleep 0.05; done\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	c := &child{Ticket: id, Builder: builder, Started: s.now(), Bound: time.Hour}
+	place := takePlaceOf(t, s.o.Paths, os.Getpid())
+	c := &child{Ticket: id, Builder: builder, Started: s.now(), Bound: time.Hour, place: place.File()}
 	if err := s.children.launch(program, c, nil, nil, nil, t.TempDir(), s.log, func(*child) {}); err != nil {
 		t.Fatal(err)
 	}
+	place.Close()
 	t.Cleanup(func() { _ = syscall.Kill(-c.PID, syscall.SIGKILL) })
 	return func() {
 		t.Helper()

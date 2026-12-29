@@ -34,7 +34,7 @@ func RegisterCommands(root *cobra.Command, out *cli.Output, version string) {
 func newRunCmd(out *cli.Output, version string) *cobra.Command {
 	var projectName, shadow, pickedFor string
 	var quiet, again, unattended bool
-	var secretsFD int
+	var secretsFD, placeFD int
 	cmd := &cobra.Command{
 		Use:         "run <ticket>",
 		Annotations: map[string]string{cli.OwnSecrets: "read at its start"},
@@ -248,8 +248,16 @@ A run refused for what frees with no change of its ticket exits 75, and the
 daemon picks its ticket again once it has: another run of the ticket going on
 this machine, or one of its builder's that an older saasy started; another run
 on its repository; a sign-in or a removal of its account; a pause of its
-builder, whether it was there at the start or came before the claim; and, for
-a run with --unattended, a pause of its project.`,
+builder, whether it was there at the start or came before the claim; for a run
+with --unattended, a pause of its project; a lock of the run's that it cannot
+make, open, write, or look at; and, for a shadow, a record that cannot be
+looked for before its first write.
+
+Every run holds a machine Builder lane until its process ends, and ` + "`saasy serve`" + `
+starts none while max_builder_lanes_per_machine of them are held (the [daemon]
+table of the machine's config). A run that a person starts takes one too, and is
+never refused for how many are held; it is refused, exit 75, where the machine
+Builder lanes cannot be looked at, or its own cannot be made or written.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The run's bound is counted from here.
@@ -261,6 +269,20 @@ a run with --unattended, a pause of its project.`,
 				// adopts it: once the daemon is gone, what the run says there
 				// is dropped, and the run goes on to its end.
 				cli.KeepOnBrokenPipe()
+			}
+			root, err := config.Root()
+			if err != nil {
+				return err
+			}
+			p := config.Paths{Root: root}
+			// Before anything is started, which would hold the place on after
+			// the run.
+			var place *Place
+			if cmd.Flags().Changed(PlaceFlag) {
+				if place, err = HandedPlace(p, placeFD); err != nil {
+					return refusal(placeRefused(err))
+				}
+				placeToTheEnd.Store(place)
 			}
 			// First, so that nothing started below inherits them: from the
 			// pipe the daemon hands a run it starts (secretpipe.go), or from
@@ -274,11 +296,6 @@ a run with --unattended, a pause of its project.`,
 			// Read at the run's end, when secrets holds what is added to it
 			// below too.
 			out.Redact = func(text string) string { return secrets.Redact(text) }
-			root, err := config.Root()
-			if err != nil {
-				return err
-			}
-			p := config.Paths{Root: root}
 			cfg, err := config.Read(p)
 			if err != nil {
 				return err
@@ -328,8 +345,9 @@ a run with --unattended, a pause of its project.`,
 				Say:     func(format string, args ...any) { fmt.Fprintf(out.Stderr, out.Color.Dim(format)+"\n", args...) },
 				Warn:    out.Warnf,
 				Quiet:   quietRun(quiet, unattended),
-				Started: started, PickedFor: pickedFor,
+				Started: started, PickedFor: pickedFor, Place: place,
 			}
+			defer func() { placeToTheEnd.Store(driver.Place) }()
 			// A Codex Builder's run: the pinned Codex, its account's key
 			// handed to the run's broker alone.
 			l := &codex.Launcher{Sandbox: pinned.Runtime.Path, Node: pinned.Node.Path, RuntimeVersion: pinned.Runtime.Version, Prices: cfg.Prices}
@@ -358,6 +376,7 @@ a run with --unattended, a pause of its project.`,
 	cmd.Flags().BoolVar(&unattended, "unattended", false, "the daemon's form: the claim is a claim once pushed, the output is --quiet's plus the run ID line")
 	cmd.Flags().StringVar(&shadow, "shadow", "", "run the ticket's shadow as this Builder, the one its shadow mark names: its first run from its real run's base under that run's limits, a later one continuing its own branch where its last run left it at origin, else anew from that base, under the ticket's limits, through the same gate, its branch pushed as shadow/<builder>/<ticket>, no pull request opened and nothing of the ticket moved")
 	cmd.Flags().IntVar(&secretsFD, SecretsFlag, -1, "the daemon's form: the descriptor of the pipe the run's secrets come on, read once at start")
+	cmd.Flags().IntVar(&placeFD, PlaceFlag, -1, "the daemon's form: the descriptor of the machine Builder lane it took for the run, held until the run's process ends")
 	cmd.Flags().StringVar(&pickedFor, PickedForFlag, "", "the daemon's form: the builder it picked the ticket for; the run is refused before its claim, nothing written, where the ticket is addressed to another by then")
 	return cmd
 }

@@ -33,24 +33,32 @@ const (
 	CodeOlderSaasyLockUnreadable cli.ErrorCode = "older-saasy-lock-unreadable"
 	// CodeRunLockHeld is of a run whose own lock another process holds.
 	CodeRunLockHeld cli.ErrorCode = "run-lock-held"
-	// CodeRunLockTakenAway is of a run whose own lock file was removed each
-	// time the run took it.
+	// CodeRunLockTakenAway is of a run for which the file of one of its two
+	// locks was removed each time the run took the lock.
 	CodeRunLockTakenAway cli.ErrorCode = "run-lock-taken-away"
-	// CodeRunLockUnreadable is of a run that took its own lock and could not
-	// look whether the lock's file is still there.
+	// CodeRunLockUnreadable is of a run that took one of its two locks and
+	// could not look whether the lock's file is still there.
 	CodeRunLockUnreadable cli.ErrorCode = "run-lock-unreadable"
+	// CodeRunLockUnusable is of a run that could not make, open, take, or write
+	// one of its two locks.
+	CodeRunLockUnusable cli.ErrorCode = "run-lock-unusable"
 	// CodeRunLocksUnlistable is of a project whose run locks cannot be listed,
 	// so that nothing tells whether a run of it is going on this machine.
 	CodeRunLocksUnlistable cli.ErrorCode = "run-locks-unlistable"
 )
 
-// mendTheRead is what to do where a lock or a pause could not be looked at.
-const mendTheRead = "mend what keeps saasy from reading it, then start the run again"
+// mendTheRead is what to do where a lock or a pause could not be looked at, and
+// mendTheFile where a lock could not be made, taken, or written.
+const (
+	mendTheRead = "mend what keeps saasy from reading it, then start the run again"
+	mendTheFile = "mend what keeps saasy from making or writing it, then start the run again"
+)
 
 // NotNowError is a run refused before its claim for what says nothing of its
-// ticket and ends without a change of it: another run going on this machine,
-// or a pause. The daemon holds no ticket for it and picks it again: the
-// command exits BusyExit.
+// ticket and ends without a change of it: another run going on this machine, a
+// pause, or a lock or a place that it could not take, write, or look at. The
+// daemon holds no ticket for it and picks it again: the command exits
+// BusyExit.
 type NotNowError struct{ Err *cli.CodedError }
 
 func (e *NotNowError) Error() string { return e.Err.Error() }
@@ -58,46 +66,100 @@ func (e *NotNowError) Unwrap() error { return e.Err }
 
 // freesItself reports whether err refuses a run for what ends with no change
 // of its ticket: another run on its repository (RepositoryBusyError), another
-// run or a pause (NotNowError), or a sign-in or a removal of its account
-// (shareAccount).
+// run, a pause, or a lock out of reach (NotNowError), a sign-in or a removal of
+// its account (shareAccount), or a record that could not be looked for
+// (ticket.RecordUnseenError).
 func freesItself(err error) bool {
 	var busy *RepositoryBusyError
 	var notNow *NotNowError
-	return errors.As(err, &busy) || errors.As(err, &notNow) || errors.Is(err, credentials.ErrAccountLocked)
+	var unseen *ticket.RecordUnseenError
+	return errors.As(err, &busy) || errors.As(err, &notNow) || errors.As(err, &unseen) || errors.Is(err, credentials.ErrAccountLocked)
+}
+
+// ownLock is one of a run's two locks, as the run takes it.
+type ownLock struct {
+	path, what string
+	// removed is set where the lock's file goes with the run.
+	removed bool
+	// held is the refusal of a run that finds another holding the lock.
+	held func(who string) error
+}
+
+// take takes the lock for run runID and writes its line. The release lets go of
+// it, and a refusal leaves it free. A daemon's look holds a free lock for an
+// instant, so one found held is tried again, lockTries times in all.
+func (l ownLock) take(runID string) (release func(), err error) {
+	for tries := 1; ; tries++ {
+		f, who, err := takeLockFile(l.path, l.what, lockTried())
+		switch {
+		case errors.Is(err, syscall.EWOULDBLOCK):
+			return nil, l.held(who)
+		case err != nil:
+			return nil, &NotNowError{cli.WithHint(CodeRunLockUnusable, fmt.Errorf("%w. Nothing was claimed", err), "; ", mendTheFile)}
+		}
+		// Removed while it is held, so that nobody removes the file of another
+		// holder. One that cannot be removed is a daemon's to clear.
+		release := func() {
+			if l.removed {
+				_ = os.Remove(l.path)
+			}
+			_ = f.Close()
+		}
+		if err := writeLine(f, l.what, LockLine(runID, os.Getpid(), time.Now()), runUnwritten); err != nil {
+			release()
+			return nil, &NotNowError{cli.WithHint(CodeRunLockUnusable, err, "; ", mendTheFile)}
+		}
+		// The file may have gone between its opening and its locking: a daemon
+		// takes a run's own for a killed run's and removes it. The lock held is
+		// then of a file that no other process finds.
+		switch at, err := stillAt(f, l.path); {
+		case err != nil:
+			release()
+			return nil, &NotNowError{cli.WithHint(CodeRunLockUnreadable, fmt.Errorf("whether the file of %s is still there could not be looked at: %w. Nothing was claimed", l.what, err), "; ", mendTheRead)}
+		case at:
+			return release, nil
+		case tries == lockTries:
+			_ = f.Close()
+			return nil, cli.WithHint(CodeRunLockTakenAway, fmt.Errorf("the file of %s was taken away each of the %d times the run took it, so the run is refused. Nothing was claimed", l.what, tries), "; ", "start the run again")
+		}
+		_ = f.Close()
+	}
 }
 
 // acquireTicketLock takes the lock of the ticket's runs, or with shadow that
 // of its shadow's, the first of a run's two: no other run of this version goes
 // for the ticket while it is held, and what is read of the earlier ones stays
 // so. A run that an older saasy started holds no ticket's lock, and is asked
-// about by its Builder (olderRunGone). A daemon's probe holds a free lock for
-// an instant, so one found held is tried again, lockTries times in all.
+// about by its Builder (olderRunGone).
 func acquireTicketLock(p config.Paths, project, id, runID string, shadow bool) (release func(), err error) {
 	path, of, code := p.TicketLock(project, id), "ticket "+id, CodeTicketRunGoing
 	if shadow {
 		path, of, code = p.TicketShadowLock(project, id), "the shadow of ticket "+id, CodeShadowRunning
 	}
-	f, who, err := takeLock(path, "the lock of "+of, runID, lockTried())
-	switch {
-	case errors.Is(err, syscall.EWOULDBLOCK):
-		return nil, &NotNowError{cli.WithHint(code, fmt.Errorf("a run of %s is going on this machine already (%s), and one goes at a time. Nothing was claimed", of, who),
+	return ownLock{path: path, what: "the lock of " + of, held: func(who string) error {
+		return &NotNowError{cli.WithHint(code, fmt.Errorf("a run of %s is going on this machine already (%s), and one goes at a time. Nothing was claimed", of, who),
 			"; ", "start it again once that run has ended")}
-	case err != nil:
-		return nil, err
-	}
-	return func() { _ = f.Close() }, nil
+	}}.take(runID)
 }
 
 // lockedTicket finds the ticket that ref names for run runID, takes the lock of
-// its runs, or with shadow of its shadow's (acquireTicketLock), and reads the
-// ticket again under it, so that nothing the run goes by was written by a run
-// that has ended since. res names the ticket once it is found.
+// its runs, or with shadow of its shadow's (acquireTicketLock), has the run
+// hold its place on the machine (holdPlace), and reads the ticket again under
+// the lock, so that nothing the run goes by was written by a run that has ended
+// since. The release leaves the place, which is the process's to its end. res
+// names the ticket once it is found.
 func (d *Driver) lockedTicket(ref, runID string, shadow bool, res *Result) (entry *ticket.Entry, release func(), err error) {
 	if entry, err = d.Service.Get(ref); err != nil {
 		return nil, nil, err
 	}
 	res.Ticket = entry.Ticket.ID
 	if release, err = acquireTicketLock(d.Paths, d.Project, entry.Ticket.ID, runID, shadow); err != nil {
+		return nil, nil, err
+	}
+	// Before the run's own lock is there for a daemon to find, whose count goes
+	// by the process that the place's line names.
+	if err = d.holdPlace(entry.Ticket.ID); err != nil {
+		release()
 		return nil, nil, err
 	}
 	if entry, err = d.Service.Get(entry.Ticket.ID); err != nil {
@@ -108,9 +170,20 @@ func (d *Driver) lockedTicket(ref, runID string, shadow bool, res *Result) (entr
 }
 
 // goes is the sweep's first question of a clone of the Builder's
-// (vcs.BuilderRepo.Goes), answered by the locks alone.
+// (vcs.BuilderRepo.Goes), answered by the locks alone. A run that is not known
+// to go or to have ended is an error.
 func (d *Driver) goes(builder string) func(run string) (bool, error) {
-	return func(run string) (bool, error) { return RunGoes(d.Paths, d.Project, builder, run) }
+	return func(run string) (bool, error) {
+		look := RunGoes(d.Paths, d.Project, builder, run)
+		switch look.State {
+		case LookFree:
+			return false, nil
+		case LookHeld:
+			return true, nil
+		case LookNotKnown:
+		}
+		return false, look.Err
+	}
 }
 
 // acquireRunLock takes the run's own lock, the second of its two, by which a
@@ -122,41 +195,13 @@ func acquireRunLock(p config.Paths, project, builder, runID string) (release fun
 	if err := olderRunGone(p, project, builder); err != nil {
 		return nil, err
 	}
-	const again = "start the run again"
-	path, what := p.RunLock(project, builder, runID), "the lock of run "+runID
-	for tries := 1; ; tries++ {
-		f, who, err := takeLockFile(path, what, lockTried())
-		switch {
-		case errors.Is(err, syscall.EWOULDBLOCK):
-			return nil, cli.WithHint(CodeRunLockHeld, fmt.Errorf("%s is held by another process on this machine (%s), so the run is refused. Nothing was claimed", what, who), "; ", again)
-		case err != nil:
-			return nil, err
-		}
-		// Removed while it is held, so that nobody removes the file of another
-		// holder. One that cannot be removed is a daemon's to clear.
-		release := func() { _ = os.Remove(path); _ = f.Close() }
-		if err := writeLine(f, what, LockLine(runID, os.Getpid(), time.Now()), runUnwritten); err != nil {
-			release()
-			return nil, err
-		}
-		// A daemon that found the file between its making and its locking took
-		// it for a killed run's and removed it: the lock held is then of a file
-		// no other process finds.
-		switch at, err := stillAt(f, path); {
-		case err != nil:
-			release()
-			return nil, cli.WithHint(CodeRunLockUnreadable, fmt.Errorf("whether the file of %s is still there could not be looked at: %w. Nothing was claimed", what, err), "; ", mendTheRead)
-		case at:
-			return release, nil
-		case tries == lockTries:
-			_ = f.Close()
-			return nil, cli.WithHint(CodeRunLockTakenAway, fmt.Errorf("the file of %s was taken away each of the %d times the run took it, so the run is refused. Nothing was claimed", what, tries), "; ", again)
-		}
-		_ = f.Close()
-	}
+	what := "the lock of run " + runID
+	return ownLock{path: p.RunLock(project, builder, runID), what: what, removed: true, held: func(who string) error {
+		return cli.WithHint(CodeRunLockHeld, fmt.Errorf("%s is held by another process on this machine (%s), so the run is refused. Nothing was claimed", what, who), "; ", "start the run again")
+	}}.take(runID)
 }
 
-// lockTried is takeLock's again for a run's locks: lockTries tries in all,
+// lockTried is takeLockFile's again for a run's locks: lockTries tries in all,
 // lockWait between them.
 func lockTried() func(who string) bool {
 	tries := 0
@@ -171,20 +216,22 @@ func lockTried() func(who string) bool {
 
 // olderRunGone refuses a run while one that an older saasy started for the
 // same Builder goes on this machine. That run holds its Builder's lock alone,
-// and clears the clones of every other run of its Builder, so a lock that cannot
-// be looked at is taken for held.
+// and clears the clones of every other run of its Builder, so a lock that is not
+// known refuses the run too.
 func olderRunGone(p config.Paths, project, builder string) error {
 	again := lockTried()
 	for {
-		held, line, err := ProbeLock(p.BuilderLock(project, builder))
-		switch {
-		case !held && err != nil:
-			return &NotNowError{cli.WithHint(CodeOlderSaasyLockUnreadable, fmt.Errorf("whether a run that an older saasy started is going for builder %s could not be told: %w. Nothing was claimed", builder, err),
-				"; ", mendTheRead)}
-		case !held:
+		look := LookAtLock(p.BuilderLock(project, builder))
+		switch look.State {
+		case LookFree:
 			return nil
-		case !again(line):
-			return &NotNowError{cli.WithHint(CodeOlderSaasyRunGoing, fmt.Errorf("a run of builder %s that an older saasy started is going on this machine (%s), and it would remove this run's clone. Nothing was claimed", builder, saidBy(line)),
+		case LookNotKnown:
+			return &NotNowError{cli.WithHint(CodeOlderSaasyLockUnreadable, fmt.Errorf("whether a run that an older saasy started is going for builder %s could not be told: %w. Nothing was claimed", builder, look.Err),
+				"; ", mendTheRead)}
+		case LookHeld:
+		}
+		if !again(look.Line) {
+			return &NotNowError{cli.WithHint(CodeOlderSaasyRunGoing, fmt.Errorf("a run of builder %s that an older saasy started is going on this machine (%s), and it would remove this run's clone. Nothing was claimed", builder, look.holder()),
 				"; ", "start it again once that run has ended")}
 		}
 	}
@@ -242,31 +289,6 @@ func RunLocks(p config.Paths, project string) ([]RunLock, error) {
 	return locks, nil
 }
 
-// RunGoes reports whether the Builder's run runID goes on this machine: its
-// own lock is held, or an older saasy's lock of its Builder is, by this run or
-// under a line that does not say by which. With an error it is not known, and
-// the run is to be taken for one that goes.
-func RunGoes(p config.Paths, project, builder, runID string) (bool, error) {
-	if held, _, err := ProbeLock(p.RunLock(project, builder, runID)); held || err != nil {
-		return held, unlessHeld(held, err)
-	}
-	held, line, err := ProbeLock(p.BuilderLock(project, builder))
-	if !held {
-		return false, err
-	}
-	h, err := ParseLockLine(line)
-	return err != nil || h.RunID == runID, nil
-}
-
-// unlessHeld is a probe's error where it leaves open whether the lock is held,
-// and nil where only the holder's line could not be read.
-func unlessHeld(held bool, err error) error {
-	if held {
-		return nil
-	}
-	return err
-}
-
 // ClearRunLock removes the lock file of a run that was killed. It removes
 // none that is held, and none that took the place of the file it looked at.
 func ClearRunLock(path string) error {
@@ -278,11 +300,12 @@ func ClearRunLock(path string) error {
 		return err
 	}
 	defer f.Close()
-	switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
-	case errors.Is(err, syscall.EWOULDBLOCK):
+	switch look := tryLock(f); look.State {
+	case LookHeld:
 		return nil
-	case err != nil:
-		return fmt.Errorf("taking the run lock %s to remove it: %w", path, err)
+	case LookNotKnown:
+		return look.Err
+	case LookFree:
 	}
 	if at, err := stillAt(f, path); err != nil || !at {
 		return err

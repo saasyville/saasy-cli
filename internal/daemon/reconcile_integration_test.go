@@ -230,8 +230,8 @@ func TestADaemonStartedOverALiveRunAdoptsItAndStopsIt(t *testing.T) {
 	if idx := strings.Index(log, "adopted run ended"); idx < 0 || !strings.Contains(log[idx:], "every run has ended") || !strings.Contains(log[idx:], "lease released") {
 		t.Errorf("the lease went before the adopted run's end was handled:\n%s", log)
 	}
-	if held, _, err := run.ProbeLock(d.p.RunLock("p", "b", leftRun)); held || err != nil {
-		t.Errorf("the run lock after the stop: held %v, %v", held, err)
+	if look := run.LookAtLock(d.p.RunLock("p", "b", leftRun)); look.State != run.LookFree {
+		t.Errorf("the run lock after the stop: %+v", look)
 	}
 }
 
@@ -384,7 +384,8 @@ func TestARunBeforeItsClaimIsAdoptedOnceItsRecordIsThere(t *testing.T) {
 // Rule 1: a run before its claim counts under the cap, as the run it becomes
 // once adopted does: with a cap of one, another Builder's ticket is not
 // started beside it, at the tick before its record is there or the one that
-// adopts it; once it ends, the ticket is.
+// adopts it; once it ends, the ticket is. The run holds no place, as an older
+// saasy's does not, so it is counted by its own lock and then as adopted.
 func TestARunBeforeItsClaimCountsUnderTheCap(t *testing.T) {
 	d := newDispatcher(t, []string{"b", "c"}, 1)
 	tb := d.file("b", "claimed late", false, ticket.PriorityNormal)
@@ -393,13 +394,13 @@ func TestARunBeforeItsClaimCountsUnderTheCap(t *testing.T) {
 	l := startLiveRun(t, d.p, "b", leftRun, false)
 	d.start()
 	d.tick()
-	if d.started(tc.ID) {
-		t.Fatalf("a run was started beside a run before its claim, over the cap of one\n%s", d.logged.String())
+	if n := d.server.counted(t); n != 1 || d.started(tc.ID) {
+		t.Fatalf("a run before its claim is counted %d times; beside it, over the cap of one, c's started %v\n%s", n, d.started(tc.ID), d.logged.String())
 	}
 	plantRecord(t, d.p, tb, leftRun, d.clock.Now(), nil)
 	d.tick()
-	if !d.server.children.Running(tb.ID) || d.started(tc.ID) {
-		t.Fatalf("once adopted: %v, c's started %v\n%s", d.server.children.Running(tb.ID), d.started(tc.ID), d.logged.String())
+	if n := d.server.counted(t); n != 1 || !d.server.children.Running(tb.ID) || d.started(tc.ID) {
+		t.Fatalf("once adopted: %v, counted %d times, c's started %v\n%s", d.server.children.Running(tb.ID), n, d.started(tc.ID), d.logged.String())
 	}
 	l.end(t)
 	d.await("the adopted run's end", func() bool { return d.server.children.Count() == 0 })
@@ -656,8 +657,8 @@ func TestAHandRunsLockThatFreesWritesNothingToItsTicket(t *testing.T) {
 	}
 }
 
-// A held run lock that cannot be opened, at mode 000, is an unknown, said
-// once, and its repository is busy: its ticket is not started.
+// A held run lock that cannot be opened, at mode 000, is not known, said once,
+// and its repository is busy: its ticket is not started.
 func TestALockThatCannotBeOpenedKeepsItsBuildersRepositoryBusy(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens a file whatever its mode")
@@ -677,7 +678,7 @@ func TestALockThatCannotBeOpenedKeepsItsBuildersRepositoryBusy(t *testing.T) {
 		t.Errorf("a ticket of b was started while its lock is held\n%s", d.logged.String())
 	}
 	if said(d.logged.String(), "builder=b ") != 1 || said(d.logged.String(), "not confirmed as its run's", "builder=b ", "opening the run lock") != 1 {
-		t.Errorf("the lock that cannot be opened was not said once as an unknown:\n%s", d.logged.String())
+		t.Errorf("that the lock could not be opened was not said once:\n%s", d.logged.String())
 	}
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)

@@ -206,9 +206,8 @@ from a session.`,
 	return cmd
 }
 
-// runsGoing refuses where a run of the project goes on this machine: any run's
-// own lock held, or one that cannot be probed, which is taken for held as the
-// daemon takes it.
+// runsGoing refuses where a run of the project goes on this machine, any run's
+// own lock held, or may go, a lock not known.
 func runsGoing(p config.Paths, project string) error {
 	locks, err := RunLocks(p, project)
 	if err != nil {
@@ -217,16 +216,16 @@ func runsGoing(p config.Paths, project string) error {
 	}
 	var going []string
 	for _, lock := range locks {
-		held, line, err := ProbeLock(lock.Path)
-		switch {
-		case err != nil:
-			going = append(going, fmt.Sprintf("%s (%v)", filepath.Base(lock.Path), err))
-		case held:
-			going = append(going, fmt.Sprintf("builder %s: %s", lock.Builder, saidBy(line)))
+		switch look := LookAtLock(lock.Path); look.State {
+		case LookFree:
+		case LookNotKnown:
+			going = append(going, fmt.Sprintf("%s could not be looked at, and a run may hold it (%v)", filepath.Base(lock.Path), look.Err))
+		case LookHeld:
+			going = append(going, fmt.Sprintf("builder %s: %s", lock.Builder, look.holder()))
 		}
 	}
 	if len(going) > 0 {
-		return fmt.Errorf("a run of project %s goes on this machine, so its records are not rewritten under it: %s. Wait for it to end, then run saasy records migrate again", project, strings.Join(going, "; "))
+		return fmt.Errorf("a run of project %s goes on this machine, or may go, so its records are not rewritten under it: %s. Wait for it to end, then run saasy records migrate again", project, strings.Join(going, "; "))
 	}
 	return nil
 }

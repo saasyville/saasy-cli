@@ -56,6 +56,15 @@ func TestRecordsMigrateRewritesEveryFileOnce(t *testing.T) {
 	if err := runsGoing(p, "proj"); err != nil {
 		t.Errorf("a lock let go: %v", err)
 	}
+	if path := p.RunLock("proj", "api", otherRun); os.Geteuid() != 0 { // root opens a file of any mode
+		if err := os.WriteFile(path, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		look := LookAtLock(path)
+		if err := runsGoing(p, "proj"); err == nil || look.Err == nil || !strings.Contains(err.Error(), look.Err.Error()) {
+			t.Errorf("a lock that cannot be looked at (%+v): %v", look, err)
+		}
+	}
 	// A file in the place of the locks' folder: they cannot be listed.
 	if err := errors.Join(os.MkdirAll(p.Project("other"), 0o755), os.WriteFile(p.Locks("other"), nil, 0o600)); err != nil {
 		t.Fatal(err)
