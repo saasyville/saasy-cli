@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -374,49 +373,51 @@ func loginClaude(ctx context.Context, out *cli.Output, account string, remove bo
 }
 
 // busyOn refuses, naming them, the runs on this machine that may be on the
-// subscription account key: each that holds a Builder's run lock in any
+// subscription account key: each that holds its own lock in any
 // project of the config whose record, this machine's copy in its run
 // directory, names the account on its server, a run on the other server's
 // account of the same name being on another account, and each that holds one
 // with no record that can be read yet, as before its claim, whose account is
-// not known. A lock that cannot be probed or read is taken for such a run's.
+// not known. A lock that cannot be probed or read, or whose line names another
+// run than its file is named for, is taken for such a run's.
 // It is asked every time, the account's lock held or not
-// (credentials.ClaudeSignIn's lock): a run holds its run lock until its end
+// (credentials.ClaudeSignIn's lock): a run holds its own lock until its end
 // is written, past the share of the account's lock it lets go when its
 // launch returns.
 func busyOn(p config.Paths, cfg *config.Config, key config.AccountKey) error {
 	account := key.Name
 	var going []string
 	for _, project := range cfg.ProjectNames() {
-		entries, err := os.ReadDir(p.Locks(project))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		locks, err := run.RunLocks(p, project)
+		if err != nil {
 			return fmt.Errorf("the run locks of project %s could not be listed (%v), so whether a run on account %s is going is not known; nothing was signed out", project, err, account)
 		}
-		for _, e := range entries {
-			builder, ok := strings.CutSuffix(e.Name(), ".lock")
-			if !ok || builder == "" || !e.Type().IsRegular() {
-				continue
+		for _, lock := range locks {
+			of := fmt.Sprintf("of builder %s of project %s", lock.Builder, project)
+			who := "a run " + of
+			if lock.RunID != "" {
+				who = "run " + lock.RunID + " " + of
 			}
-			who := fmt.Sprintf("builder %s of project %s", builder, project)
-			held, line, err := run.ProbeLock(p.BuilderLock(project, builder))
+			held, line, err := run.ProbeLock(lock.Path)
 			if err != nil {
-				going = append(going, fmt.Sprintf("a run of %s, whose lock could not be read (%v)", who, err))
+				going = append(going, fmt.Sprintf("%s, whose lock could not be read (%v)", who, err))
 				continue
 			}
 			if !held {
 				continue
 			}
-			holder, err := run.ParseLockLine(line)
+			holder, err := lock.Holder(line)
 			if err != nil {
-				going = append(going, fmt.Sprintf("a run of %s, whose lock's line could not be read (%v)", who, err))
+				going = append(going, fmt.Sprintf("%s, whose lock's line could not be read (%v)", who, err))
 				continue
 			}
+			who = "run " + holder.RunID + " " + of
 			rec, err := run.Kept(p, holder.RunID)
 			switch {
 			case err != nil:
-				going = append(going, fmt.Sprintf("run %s of %s, whose record names no account yet", holder.RunID, who))
+				going = append(going, who+", whose record names no account yet")
 			case run.RecordAccount(rec) == key:
-				going = append(going, fmt.Sprintf("run %s of %s", holder.RunID, who))
+				going = append(going, who)
 			}
 		}
 	}

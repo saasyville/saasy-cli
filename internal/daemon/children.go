@@ -183,8 +183,9 @@ func (c *child) RunID() string {
 // Children are the runs a daemon has going, by key (child.key): a ticket's
 // real run and its shadow apart. A child is in the set from its start until
 // its end has been handled (launch): a run whose failure the daemon is still
-// writing is still going, for the cap, for its Builder, and for a daemon that
-// waits for its children before it lets go of its lease.
+// writing is still going, for the cap, for its repository where it is no
+// shadow's, and for a daemon that waits for its children before it lets go of
+// its lease.
 type Children struct {
 	mu       sync.Mutex
 	byTicket map[string]*child
@@ -211,20 +212,14 @@ func (cs *Children) Count() int {
 	return len(cs.byTicket)
 }
 
-// Busy reports whether a run of the Builder is going here, a shadow's among
-// them: one run of a Builder at a time, and a child that has not claimed yet
-// is not in the records.
-func (cs *Children) Busy(builder string) bool { return cs.busy(builder, true) }
-
-// BusyReal is Busy of real runs alone: a shadow holds back no real run of its
-// repository.
-func (cs *Children) BusyReal(builder string) bool { return cs.busy(builder, false) }
-
-func (cs *Children) busy(builder string, shadows bool) bool {
+// BusyReal reports whether a real run of the Builder is going here, which
+// holds its repository: a child that has not claimed yet is not in the
+// records. A shadow holds back no real run of its repository.
+func (cs *Children) BusyReal(builder string) bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	for _, c := range cs.byTicket {
-		if c.Builder == builder && (shadows || !c.Shadow) {
+		if c.Builder == builder && !c.Shadow {
 			return true
 		}
 	}

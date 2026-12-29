@@ -25,7 +25,7 @@ import (
 // lease at the remote tells machines apart, and this lock tells processes
 // on one machine apart.
 //
-// The lock is held on the open file, as the run lock is (run/lock.go): the
+// The lock is held on the open file, as a run's are (run/runlocks.go): the
 // operating system drops it when the process ends, however it ends, so a
 // daemon killed with -9 leaves nothing to clear by hand. The file holds the
 // process's ID, which Wake reads.

@@ -81,7 +81,7 @@ func serveAlone() int {
 
 // outliving stands in for `saasy run --unattended` once its daemon has
 // started it: a Go program on the daemon's pipes, which takes the
-// broken-pipe signal as the run does (cli.KeepOnBrokenPipe), takes b's run
+// broken-pipe signal as the run does (cli.KeepOnBrokenPipe), takes its own run
 // lock with the line a run writes, says its run ID, writes its process ID
 // to record/claimed, and then says a line on standard output and one on
 // standard error every 50 milliseconds, as a run says its stages, until
@@ -104,7 +104,7 @@ func outliving() int {
 		fmt.Fprintln(os.Stderr, "the stand-in:", err)
 		return 2
 	}
-	path := config.Paths{Root: root}.BuilderLock("p", "b")
+	path := config.Paths{Root: root}.RunLock("p", "b", leftRun)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return refused(err)
 	}

@@ -558,13 +558,13 @@ func TestGateAgainIsRefusedWhenThereIsNothingItMayJudge(t *testing.T) {
 				t.Fatal(err)
 			}
 		}), "mark of its login: "},
-		{"another run of the builder going", failed(func(t *testing.T, s *scratch, _ *ticket.Ticket, _ Result) {
-			release, err := acquireLock(s.p, "proj", "api", "some-other-run")
+		{"another run of the ticket going", failed(func(t *testing.T, s *scratch, tk *ticket.Ticket, _ Result) {
+			release, err := acquireTicketLock(s.p, "proj", tk.ID, "some-other-run", false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(release)
-		}), "a run of builder api is going on this machine"},
+		}), "run some-other-run"},
 		{"a branch of the ticket on origin under another name", failed(func(t *testing.T, s *scratch, tk *ticket.Ticket, first Result) {
 			testutil.Git(t, s.p.Checkout("proj", "remote"), "push", "-q", "origin", "refs/saasy/verified/"+first.Branch+":refs/heads/agent/api/"+tk.ID+"-an-earlier-title")
 		}), "origin holds"},
@@ -1351,6 +1351,40 @@ func TestAGateAgainOfARoundThatCommittedNothingTakesTheCheckoutLock(t *testing.T
 	}
 	if after := s.read(tk.ID); after.Status != ticket.StatusFailed || after.Version != before.Version {
 		t.Errorf("the ticket moved: %s at version %d", after.Status, after.Version)
+	}
+}
+
+// A gate-again that finds another run of its Builder removing the clone of the
+// round that committed nothing waits until it is gone, and then takes the
+// capped run up, where a clone half removed could not be asked and would have
+// it refused.
+func TestAGateAgainWaitsForARoundsCloneThatIsBeingRemoved(t *testing.T) {
+	t.Parallel()
+	s := roundScratch(t, nil, "")
+	tk, capped := cappedWithNotes(t, s)
+	round := nothingNewOn(t, s, tk, capped, nil)
+	clone := s.p.RunClone("proj", "api", round.RunID)
+	release, err := acquireCheckoutLock(t.Context(), s.p, "proj", "api", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e52", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := os.Remove(filepath.Join(clone, ".git", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	s.driver.Say = func(format string, _ ...any) {
+		if waited || !strings.Contains(format, "waiting for the daemon's checkout") {
+			return
+		}
+		waited = true
+		if err := os.RemoveAll(clone); err != nil {
+			t.Error(err)
+		}
+		release()
+	}
+	if res, err := s.driver.GateAgain(t.Context(), tk.ID); err != nil || res.Status != ticket.StatusInReview || !waited {
+		t.Errorf("the gate-again, which waited %v: %+v, %v", waited, res, err)
 	}
 }
 

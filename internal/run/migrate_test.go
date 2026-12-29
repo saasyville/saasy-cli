@@ -1,7 +1,9 @@
 package run
 
 import (
+	"errors"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,8 +16,8 @@ import (
 )
 
 // saasy records migrate is refused from a session before it reads anything,
-// and while a run of the project holds its Builder's run lock on this machine,
-// naming the Builder; free, the locks refuse nothing. The pass itself is the
+// and while any run of the project holds its own lock on this machine, naming
+// each and its Builder; free, the locks refuse nothing. The pass itself is the
 // ticket package's test of this name.
 func TestRecordsMigrateRewritesEveryFileOnce(t *testing.T) {
 	t.Setenv(config.EnvHome, t.TempDir())
@@ -31,17 +33,34 @@ func TestRecordsMigrateRewritesEveryFileOnce(t *testing.T) {
 	if err := runsGoing(p, "proj"); err != nil {
 		t.Errorf("no lock: %v", err)
 	}
-	release, err := acquireLock(p, "proj", "api", boundRun)
+	release, err := acquireRunLock(p, "proj", "api", boundRun)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := runsGoing(p, "proj"); err == nil || !strings.Contains(err.Error(), "builder api: run "+boundRun) {
 		t.Errorf("a run going: %v", err)
 	}
+	const otherRun = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e41"
+	other, err := acquireRunLock(p, "proj", "api", otherRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runsGoing(p, "proj"); err == nil || !strings.Contains(err.Error(), "builder api: run "+boundRun) || !strings.Contains(err.Error(), "builder api: run "+otherRun) {
+		t.Errorf("two runs of one Builder going: %v", err)
+	}
 	release()
+	if err := runsGoing(p, "proj"); err == nil || strings.Contains(err.Error(), boundRun) || !strings.Contains(err.Error(), "builder api: run "+otherRun) {
+		t.Errorf("one of two runs of a Builder ended: %v", err)
+	}
+	other()
 	if err := runsGoing(p, "proj"); err != nil {
 		t.Errorf("a lock let go: %v", err)
 	}
+	// A file in the place of the locks' folder: they cannot be listed.
+	if err := errors.Join(os.MkdirAll(p.Project("other"), 0o755), os.WriteFile(p.Locks("other"), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	refusedUnder(t, "locks that cannot be listed", runsGoing(p, "other"), CodeRunLocksUnlistable, false)
 
 	// Its help names the version it writes, from SchemaVersion, and says a
 	// file of version 2 to the one before it is left as it is.

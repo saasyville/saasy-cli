@@ -408,12 +408,16 @@ func TestBranchNeverMakesACloneAtAPathARunHasUsed(t *testing.T) {
 }
 
 // A clone that cannot be moved into place leaves nothing at the run's path
-// and no staging folder beside it.
+// and no staging folder beside it, which names the run, so that a sweep can ask
+// about it.
 func TestProvisionLeavesNothingWhenTheMoveFails(t *testing.T) {
 	f := newFixture(t)
 	t.Cleanup(func() { osRename = os.Rename })
 	osRename = func(from, to string) error {
 		if to == f.repo.Clone {
+			if want := filepath.Join(filepath.Dir(to), stagedPrefix+filepath.Base(to)); from != want {
+				t.Errorf("the clone is staged at %s, want %s", from, want)
+			}
 			return errors.New("injected rename failure")
 		}
 		return os.Rename(from, to)

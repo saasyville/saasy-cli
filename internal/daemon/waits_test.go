@@ -153,7 +153,7 @@ func (w *waitWorld) hold(kind string, until time.Time) {
 // A Builder's turn passed over for its account's hold is said once on its
 // ticket, as the machine with no run, naming the machine, the Builder, its
 // account, the hold in plain words with how it lifts, and where to look for
-// the rest. A pass over a busy Builder or a paused one judges nothing and
+// the rest. A pass over a busy repository or a paused Builder judges nothing and
 // keeps the reason, unsaid again; so does a hold that lifts and comes back
 // as the same kind while the ticket is not judged, which the build decides
 // is the same reason still. A pass judged without it, the account free and
@@ -194,7 +194,7 @@ func TestAHeldBuildersTurnIsSaidOnceWhileItsReasonStands(t *testing.T) {
 	}
 	w.tick()
 	if said := w.said(tk.ID); len(said) != 1 {
-		t.Fatalf("a reason kept over a busy Builder, a hold back as the same kind, and a pause was said %d times: %q", len(said), said)
+		t.Fatalf("a reason kept over a busy repository, a hold back as the same kind, and a pause was said %d times: %q", len(said), said)
 	}
 
 	// Judged without it: the account's hold lifts, the server's trouble in
@@ -353,18 +353,18 @@ func TestAShadowOnAHeldAccountIsSaidByItsHoldBeforeItsUsageShare(t *testing.T) {
 	}
 }
 
-// A shadow whose Builder's own ready ticket waits on the repository its real
-// run makes busy is an ordinary wait, unsaid, and so is that ticket's turn,
-// until the run ends: then each is said.
-func TestAShadowWhoseBuildersOwnTicketWaitsOnTheBusyRepositoryIsUnsaidUntilTheRunEnds(t *testing.T) {
+// A shadow does not wait with its Builder's own ready ticket on the repository
+// its real run makes busy: held by its account, it is said at once, and once;
+// that ticket's turn is an ordinary wait, unsaid until the run ends.
+func TestAShadowIsSaidWhileItsBuildersOwnTicketWaitsUnsaidOnTheBusyRepository(t *testing.T) {
 	w := newWaitWorld(t)
 	tk, rec := w.markedFor("shadowed", "host-a", "77777777-8888-4999-8aaa-bbbbbbbbbbb5")
 	own := w.file("c", "c's own", false)
 	w.hold(HoldRefused, time.Time{})
 	w.tick()
 	w.tick()
-	if len(w.said(tk.ID)) != 0 || len(w.said(own.ID)) != 0 {
-		t.Fatalf("said while the real run keeps the repository busy: %q, %q", w.said(tk.ID), w.said(own.ID))
+	if len(w.said(tk.ID)) != 1 || len(w.said(own.ID)) != 0 {
+		t.Fatalf("said while the real run keeps the repository busy, want the shadow's alone, once: %q, %q", w.said(tk.ID), w.said(own.ID))
 	}
 	w.step(tk.ID, rec, ticket.StatusClaimed, ticket.StatusInReview)
 	w.tick()

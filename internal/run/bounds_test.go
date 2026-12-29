@@ -221,33 +221,47 @@ func TestTheSweepsQuestionIsBoundedAtThirtySeconds(t *testing.T) {
 // time's.
 func TestARunLockIsTriedThreeTimesAndNeverThroughALink(t *testing.T) {
 	p := config.Paths{Root: t.TempDir()}
-	held, _, err := takeLock(p.BuilderLock("proj", "api"), "the lock", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e00", func(string) bool { return false })
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer held.Close()
 	was := lockWait
 	t.Cleanup(func() { lockWait = was })
 	waits := 0
 	lockWait = func() { waits++ }
-	if _, err := acquireLock(p, "proj", "api", boundRun); err == nil || waits != 2 || lockTries != 3 || lockPause != 100*time.Millisecond {
-		t.Errorf("%d waits between the tries, %d tries %s apart: %v", waits, lockTries, lockPause, err)
-	}
-	lock, target := p.BuilderLock("proj", "linked"), filepath.Join(t.TempDir(), "target")
-	if err := os.WriteFile(target, []byte("mine\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, lock); err != nil {
-		t.Fatal(err)
-	}
-	if release, err := acquireLock(p, "proj", "linked", boundRun); err == nil || contents(t, target) != "mine\n" {
-		if err == nil {
-			release()
+	for name, lock := range map[string]struct {
+		path string
+		take func() (func(), error)
+	}{
+		"the ticket's":    {p.TicketLock("proj", "ex-1234567"), func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", boundRun, false) }},
+		"its shadow's":    {p.TicketShadowLock("proj", "ex-1234567"), func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", boundRun, true) }},
+		"the run's own":   {p.RunLock("proj", "api", boundRun), func() (func(), error) { return acquireRunLock(p, "proj", "api", boundRun) }},
+		"the older run's": {p.BuilderLock("proj", "api"), func() (func(), error) { return acquireRunLock(p, "proj", "api", boundRun) }},
+	} {
+		held, _, err := takeLock(lock.path, "the lock", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e00", func(string) bool { return false })
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Errorf("a link at the lock: %v; its target %q", err, contents(t, target))
+		waits = 0
+		if _, err := lock.take(); err == nil || waits != 2 || lockTries != 3 || lockPause != 100*time.Millisecond {
+			t.Errorf("%s: %d waits between the tries, %d tries %s apart: %v", name, waits, lockTries, lockPause, err)
+		}
+		held.Close()
+		target := filepath.Join(t.TempDir(), "target")
+		if err := os.WriteFile(target, []byte("mine\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(lock.path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, lock.path); err != nil {
+			t.Fatal(err)
+		}
+		if release, err := lock.take(); err == nil || contents(t, target) != "mine\n" {
+			if err == nil {
+				release()
+			}
+			t.Errorf("%s, a link: %v; its target %q", name, err, contents(t, target))
+		}
+		if err := os.Remove(lock.path); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := LockLine("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e00", 4242, time.Date(2026, 10, 11, 9, 30, 0, 0, time.UTC)); got != "run 0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e00, process 4242, since 2026-10-11T09:30:00Z\n" {
 		t.Errorf("the lock's line: %q", got)

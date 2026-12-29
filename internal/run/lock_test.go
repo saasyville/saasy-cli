@@ -25,13 +25,14 @@ import (
 // among them, and the probe just after the release would find it held.
 func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 	p := config.Paths{Root: t.TempDir()}
-	path := p.BuilderLock("proj", "b")
+	path := p.TicketLock("proj", "ex-1234567")
 	if held, _, err := ProbeLock(path); held || err != nil {
 		t.Fatalf("a lock that is not there: held %v, %v", held, err)
 	}
 	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e12"
+	take := func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", runID, false) }
 	before := time.Now().Truncate(time.Second)
-	release, err := acquireLock(p, "proj", "b", runID)
+	release, err := take()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +45,7 @@ func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 		t.Errorf("the line %q read as %+v, %v", line, h, err)
 	}
 	// The probe took nothing: the run still holds it.
-	if _, err := acquireLock(p, "proj", "b", runID); err == nil || !strings.Contains(err.Error(), "is going on this machine (run "+runID) {
+	if _, err := take(); err == nil || !strings.Contains(err.Error(), "is going on this machine already (run "+runID) {
 		t.Errorf("a second run after the probe: %v", err)
 	}
 	release()
@@ -52,39 +53,60 @@ func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 		t.Errorf("a lock its run let go of: held %v, %v", held, err)
 	}
 	// Nor does a probe of a free lock keep it.
-	again, err := acquireLock(p, "proj", "b", runID)
+	again, err := take()
 	if err != nil {
 		t.Fatalf("a run after the probe of a free lock: %v", err)
 	}
 	again()
 
 	// A link is never followed.
-	link := p.BuilderLock("proj", "c")
+	link := p.RunLock("proj", "c", runID)
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := ProbeLock(link); err == nil {
 		t.Error("a link at a run lock was probed through")
 	}
-	if err := os.Mkdir(filepath.Join(p.Locks("proj"), "d.lock"), 0o755); err != nil {
+	folder := p.RunLock("proj", "d", runID)
+	if err := os.Mkdir(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ProbeLock(p.BuilderLock("proj", "d")); err == nil {
+	if _, _, err := ProbeLock(folder); err == nil {
 		t.Error("a folder at a run lock was probed")
 	}
 }
 
-// A run that finds its Builder's lock held, as for the instant of a daemon's
+// A run that finds one of its locks held, as for the instant of a daemon's
 // probe after a restart, tries it again after a wait, twice, and takes it once
-// it is free; one held through the tries refuses the run with the message of a
-// second run. A line that cannot be written refuses the run and lets go of the
-// lock: a stale line would make the run look like another's.
+// it is free; one held through the tries refuses the run, naming the holder. A
+// line that cannot be written refuses the run and lets go of the
+// lock: a stale line would make the run look like another's. The refused run's
+// own file goes with it, and a ticket's stays.
 func TestARunTriesItsLockAgainAndWritesItsLineOrIsRefused(t *testing.T) {
 	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e12"
 	p := config.Paths{Root: t.TempDir()}
-	path := p.BuilderLock("proj", "b")
+	for _, lock := range []struct {
+		path, what, held string
+		take             func() (func(), error)
+	}{
+		{p.TicketLock("proj", "ex-1234567"), "the lock of ticket ex-1234567", "a run of ticket ex-1234567 is going on this machine",
+			func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", runID, false) }},
+		{p.TicketShadowLock("proj", "ex-1234567"), "the lock of the shadow of ticket ex-1234567", "a run of the shadow of ticket ex-1234567 is going on this machine",
+			func() (func(), error) { return acquireTicketLock(p, "proj", "ex-1234567", runID, true) }},
+		{p.RunLock("proj", "b", runID), "the lock of run " + runID, "the lock of run " + runID + " is held by another process",
+			func() (func(), error) { return acquireRunLock(p, "proj", "b", runID) }},
+	} {
+		triesItsLock(t, lock.path, lock.what, lock.held, lock.take)
+		if own := lock.path == p.RunLock("proj", "b", runID); isFile(t, lock.path) == own {
+			t.Errorf("%s, after a line that could not be written: its file there %v", lock.what, own)
+		}
+	}
+}
+
+func triesItsLock(t *testing.T, path, what, held string, take func() (func(), error)) {
+	t.Helper()
 	waits, wait, write := 0, lockWait, writeLock
-	t.Cleanup(func() { lockWait, writeLock = wait, write })
+	defer func() { lockWait, writeLock = wait, write }()
 	hold := func() *os.File {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -100,26 +122,26 @@ func TestARunTriesItsLockAgainAndWritesItsLineOrIsRefused(t *testing.T) {
 	}
 	probe := hold()
 	lockWait = func() { waits++; probe.Close() }
-	release, err := acquireLock(p, "proj", "b", runID)
+	release, err := take()
 	if err != nil || waits != 1 {
-		t.Fatalf("a lock held for an instant: %v, after %d waits", err, waits)
+		t.Fatalf("%s, held for an instant: %v, after %d waits", what, err, waits)
 	}
 	release()
 
 	other := hold()
 	defer other.Close()
 	waits, lockWait = 0, func() { waits++ }
-	if _, err := acquireLock(p, "proj", "b", runID); err == nil || !strings.Contains(err.Error(), "a run of builder b is going on this machine") || waits != lockTries-1 {
-		t.Errorf("a lock held through the tries: %v, after %d waits", err, waits)
+	if _, err := take(); err == nil || !strings.Contains(err.Error(), held) || waits != lockTries-1 {
+		t.Errorf("%s, held through the tries: %v, after %d waits", what, err, waits)
 	}
 	other.Close()
 
 	writeLock = func(*os.File, string) error { return syscall.ENOSPC }
-	if _, err := acquireLock(p, "proj", "b", runID); err == nil || !strings.Contains(err.Error(), "writing the run lock of builder b") || !strings.Contains(err.Error(), "Nothing was claimed") {
-		t.Errorf("a line that cannot be written: %v", err)
+	if _, err := take(); err == nil || !strings.Contains(err.Error(), "writing "+what) || !strings.Contains(err.Error(), "Nothing was claimed") {
+		t.Errorf("%s, its line one that cannot be written: %v", what, err)
 	}
 	if held, _, err := ProbeLock(path); held || err != nil {
-		t.Errorf("the lock after a line that could not be written: held %v, %v", held, err)
+		t.Errorf("%s, after a line that could not be written: held %v, %v", what, held, err)
 	}
 }
 

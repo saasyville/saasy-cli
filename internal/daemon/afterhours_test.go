@@ -219,12 +219,10 @@ func nightHolds() map[string]nightHold {
 		}, holdRun, 0},
 		"run locks that cannot be listed": {plant(ofP(config.Paths.Locks), ""), holdRunUnread, 0},
 		"a run lock that cannot be looked at": {func(w *nightWorld) {
-			must(w.t, os.MkdirAll(filepath.Join(w.p.Locks("p"), "b.lock"), 0o700))
-			w.s.lookAtLock("b")
+			must(w.t, w.s.lookAtLock(lockUnseen(w)))
 		}, holdRunUnread, 0},
 		"a run beside a lock that cannot be looked at": {func(w *nightWorld) {
-			must(w.t, os.MkdirAll(filepath.Join(w.p.Locks("p"), "b.lock"), 0o700))
-			w.s.lookAtLock("b")
+			must(w.t, w.s.lookAtLock(lockUnseen(w)))
 			w.t.Cleanup(goingChild(w.t, w.s, "ex-0000001", "c"))
 		}, holdRun, 0},
 		"a project's pause that cannot be looked for": {func(w *nightWorld) {
@@ -251,6 +249,15 @@ func nightHolds() map[string]nightHold {
 			w.opens = func() (*charter.Charter, error) { return &charter.Charter{Project: "p"}, nil }
 		}, holdUnlisted, 1},
 	}
+}
+
+// lockUnseen is the lock of a run of b's that is a folder, which no look reads.
+func lockUnseen(w *nightWorld) run.RunLock {
+	w.t.Helper()
+	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e64"
+	lock := run.RunLock{Builder: "b", RunID: runID, Path: w.p.RunLock("p", "b", runID)}
+	must(w.t, os.MkdirAll(lock.Path, 0o700))
+	return lock
 }
 
 // holdsBack hinders the start of a piece as hold does, and holds what comes of

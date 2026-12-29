@@ -769,28 +769,3 @@ func TestTheAppsPublicKeyOnOneLineHoldsLinesOfItsKey(t *testing.T) {
 		t.Errorf("the public key in PEM, in lines of 64, which start elsewhere in the modulus: %v", hits)
 	}
 }
-
-// One run of a Builder at a time on a machine; another Builder is not held.
-func TestASecondRunOfABuilderIsRefusedWhileTheFirstGoes(t *testing.T) {
-	t.Parallel()
-	p := config.Paths{Root: t.TempDir()}
-	release, err := acquireLock(p, "proj", "api", "run-one")
-	if err != nil {
-		t.Fatalf("the first run: %v", err)
-	}
-	if _, err := acquireLock(p, "proj", "api", "run-two"); err == nil || !strings.Contains(err.Error(), "a run of builder api is going on this machine (run run-one, process") {
-		t.Errorf("a second run of the same builder: %v", err)
-	}
-	other, err := acquireLock(p, "proj", "web", "run-three")
-	if err != nil {
-		t.Errorf("a run of another builder: %v", err)
-	} else {
-		other()
-	}
-	release()
-	again, err := acquireLock(p, "proj", "api", "run-four")
-	if err != nil {
-		t.Fatalf("a run after the first ended: %v", err)
-	}
-	again()
-}

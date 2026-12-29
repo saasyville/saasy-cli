@@ -81,8 +81,9 @@ func TestAShadowIsHandedTheInstructionFilesItsRealRunWas(t *testing.T) {
 const beforeReal, afterReal = "a comment from before the real run", "a comment from after the real run started"
 
 // A ticket marked to be shadowed by web, its real run by api in review and
-// main moved on since, has its shadow run as web: under web's run lock and not
-// api's, its clone at the real run's recorded base and not main's, no
+// main moved on since, has its shadow run as web: under the lock of the
+// ticket's shadow and not that of its real runs, whatever other runs of web's
+// and api's go, its clone at the real run's recorded base and not main's, no
 // one-real-run rule asked though a ticket of web's is claimed on the
 // repository, the real run's limits, level, and tags on its record with no
 // below_tier, its bridge's filing, comment, and acknowledgement answered and
@@ -105,18 +106,25 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held, err := acquireLock(s.p, "proj", "web", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e70")
+	held, err := acquireTicketLock(s.p, "proj", tk.ID, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e70", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "a run of builder web is going on this machine") {
-		t.Errorf("a shadow while its own Builder's lock is held: %v", err)
+	if _, err := s.driver.Shadow(t.Context(), tk.ID, "web"); err == nil || !strings.Contains(err.Error(), "a run of the shadow of ticket "+tk.ID+" is going on this machine") {
+		t.Errorf("a shadow while another run of it goes: %v", err)
 	}
 	held()
-	if held, err = acquireLock(s.p, "proj", "api", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e71"); err != nil {
+	if held, err = acquireTicketLock(s.p, "proj", tk.ID, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e71", false); err != nil {
 		t.Fatal(err)
 	}
 	defer held()
+	for _, name := range []string{"api", "web"} {
+		own, err := acquireRunLock(s.p, "proj", name, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e72")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer own()
+	}
 	before, opened, records := s.read(tk.ID), len(s.host.opened), s.svc.Store.RunsOf(tk.ID)
 	all, err := s.svc.Index.List(ticket.Filter{Project: "proj", IncludeClosed: true})
 	if err != nil {

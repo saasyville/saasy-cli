@@ -836,6 +836,22 @@ func TestTheSettledPullRequestsWriteStandsInPlaceOfTheClaim(t *testing.T) {
 	}
 }
 
+// A run's record that cannot be looked for is not a first write for the pause to
+// judge, and not a later one that goes on: the write is refused before it
+// touches the record.
+func TestARecordThatCannotBeLookedForIsNotWritten(t *testing.T) {
+	t.Parallel()
+	svc := newTestService(t, "p")
+	svc.Unpaused = func() error { t.Error("the pause was asked"); return nil }
+	if err := errors.Join(os.RemoveAll(svc.Store.Runs()), os.WriteFile(svc.Store.Runs(), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	run := &RunRecord{RunID: "run-1", Ticket: "ex-1234567"}
+	if err := svc.WriteRun(t.Context(), run); err == nil || run.SchemaVersion != 0 {
+		t.Errorf("the write: %v, the record taken up as version %d", err, run.SchemaVersion)
+	}
+}
+
 func TestExportImportReproducesFilesByteForByte(t *testing.T) {
 	t.Parallel()
 	src := newTestService(t, "p")
@@ -1145,7 +1161,7 @@ func TestAsNeitherCarriesNorReadsTheTakesMemory(t *testing.T) {
 		Place:    func(string, string, string) (charter.Placement, error) { return charter.Placement{}, nil },
 		TagWords: func(tags []string) ([]string, error) { return tags, nil }, Say: func(string) {},
 		Publishes: func(string) bool { return false }, Studio: vcs.Repo{Dir: "/studio", Held: true},
-		Warn: func(string) {}, Wake: func() {}, Now: time.Now, Architect: true, Unattended: true, Alone: func(*Ticket) error { return nil },
+		Warn: func(string) {}, Wake: func() {}, Now: time.Now, Architect: true, Unattended: true, Alone: func(*Ticket) error { return nil }, Unpaused: func() error { return nil },
 		claimPush:  func(context.Context, string, string) error { return nil },
 		fetched:    func(context.Context, string) (*Ticket, error) { return nil, nil },
 		takeMerge:  func(context.Context) (vcs.PullResult, error) { return vcs.PullResult{}, nil },

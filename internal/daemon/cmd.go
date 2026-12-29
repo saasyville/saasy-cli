@@ -62,21 +62,24 @@ Every minute, and at once when a saasy ticket command or saasy pause or
 unpause on this machine has written, it pulls the records, reads the charter
 at its origin's commit, and starts a run for each task at ready or at
 changes_requested whose dependencies are done and whose builder is
-registered, free (no ticket of its, nor of another builder on its repository,
-claimed, in progress, or verifying on any machine, and no run of either going
-here), and not paused here, one per builder and one per repository at a time,
-another repository's task taking the turn meanwhile, and at most max_runs
-runs at once (the [daemon] table of the config; 2 by default): a builder's
-turn goes to its first task at changes_requested where it has one, a branch
-a person has read, before any of its at ready, and else to its first at
-ready, first meaning urgent first, then by priority, then the oldest; the
-turns are taken in the order of the tasks they go to. A run is a child
+registered and not paused here, and whose repository is free (no ticket of a
+builder on it claimed, in progress, or verifying on any machine, and no real
+run of one going here): one real run per repository at a time, another
+repository's task taking the turn meanwhile, one turn for each builder each
+time, and at most max_runs runs at once (the [daemon] table of the config; 2
+by default): a builder's turn goes to its first task at changes_requested
+where it has one, a branch a person has read, before any of its at ready, and
+else to its first at ready, first meaning urgent first, then by priority, then
+the oldest; the turns are taken in the order of the tasks they go to. A run
+is a child
 ` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started
 from the program file this daemon started from: after a make install, no run
 starts until the daemon is restarted. A run that is refused before it claims
 holds its ticket until the ticket changes, the charter moves, a saasy studio
 sync changes the commit this machine reads the project's rules at, or the
-daemon restarts; the reason is in the log. A charter with uncommitted changes,
+daemon restarts; the reason is in the log. One that is refused for another
+run, a pause, or a sign-in or a removal of its account holds nothing, and its
+ticket is picked again once that has ended. A charter with uncommitted changes,
 or one that has diverged from or is ahead of its origin, holds every run. A run
 whose code host does not hold the rule that keeps the run's identity from
 merging into the base branch, the weaker mode, is refused so unless the
@@ -135,20 +138,26 @@ A Codex run's end is read from its broker's record: the server is held only
 for a session it ended, and a session that reached a result is an answer,
 whatever Codex retried past on the way.
 
-A Builder's turn asks, in this order: the cap; whether its repository or the
-Builder is busy; whether the charter registers the Builder; the Builder's
-pause flag; the account's holds; the Builder's readiness; the holds again;
-and the server's passing trouble with the holds, right before the launch. So
+A Builder may have several runs going at once here, each on a ticket of its
+own. A Builder's turn asks, in this order: the cap; whether its repository is
+busy, one real run going on a repository at a time; whether a run of the
+ticket goes here already; whether the charter registers the Builder; the
+Builder's pause flag; whether a run that an older saasy started goes for it;
+the account's holds; the Builder's readiness; the holds again; and the
+server's passing trouble with the holds, right before the launch. So
 a held account is said by its hold, and its token is not renewed by the
 pick; the first pick after the hold lifts renews it, waiting up to a minute.
-A gate-again asks, after the cap, whether its ticket is still failed and
-still addressed to the Builder whose run it judges, and whether the charter
-registers that Builder, then the rest in the same order.
-A shadow asks the same, its Builder busy too where the Builder's own ticket
-waits on a busy repository or Builder, with its batch, its ticket's own
-entry and its Builder's, and the shadow rule after the pause flag, and its
-share of the usage and the holds once more after the server's passing
-trouble, right before its start.
+A pause or a run that cannot be looked for counts as there, and the log says
+why.
+A gate-again asks first whether its ticket is still addressed to the Builder
+whose run it judges; then the cap, whether the ticket is still failed, and
+whether the charter registers the Builder; then the rest in the same order.
+A shadow neither waits for its repository nor keeps it busy. It asks first
+whether a run of it goes here already; then the cap, whether the charter
+registers its Builder, the pause flag, and a run of an older saasy; then its
+batch, its ticket's own entry and its Builder's, and the shadow rule; then
+the holds, the readiness, and the holds again; and its share of the usage and
+the holds once more, right before its start.
 
 A Builder's turn, an owed gate-again, or an owed shadow passed over because
 the Builder cannot start on this machine, its account is held, or the
@@ -175,13 +184,13 @@ its tick beside it, the latter with both ways on. A run is told the Builder
 it was picked for, and one whose ticket is another's by the time it reads it
 is refused before its claim, for the next pick to take it for that one.
 A wait for a pause, a fail-to-pass check going on this machine, a busy
-repository or Builder, the cap, a dependency not done, a batch full or not
-begun, a shadow's share of the usage, a sign-in or a removal going or its
-lock held, a renewal not answered or still going, or a server's passing
-trouble; a run refused before its claim or a shadow before its start; a
-child that cannot be started; and a problem of the whole project, are said
-on no ticket; serve status says the Builders passed over and the project's
-problems.
+repository, a run of the ticket going here already, a run of an older saasy,
+the cap, a dependency not done, a batch full or not begun, a shadow's share
+of the usage, a sign-in or a removal going or its lock held, a renewal not
+answered or still going, or a server's passing trouble; a run refused before
+its claim or a shadow before its start; a child that cannot be started; and a
+problem of the whole project, are said on no ticket; serve status says the
+Builders passed over and the project's problems.
 
 While a piece of the fail-to-pass check's work goes on this machine, which
 tests merged tickets again and fills the machine for minutes, no daemon here
@@ -329,15 +338,16 @@ a person, and exits without releasing the lease, which then runs out by
 itself.
 
 Started after a daemon of the project was killed on this machine, it takes up
-the runs that one left going, found by the builders' run locks: a run a
+the runs that one left going, each found by its own lock: a run a
 daemon started is adopted once its process is confirmed, and is held to its
 bound, stopped with the others, and judged at its end; a run started by hand,
-or one whose process is not confirmed, is left alone, and its builder is busy
-until its lock frees. A ticket a run of this machine left claimed, in
-progress, or verifying with no process going is failed, once what is left of
-the run's session is stopped (its process group, after the group's command
-lines are found to name the run), and is tried again as a failed run of the
-daemon's is. On every tick, a ticket whose run started more than its
+or one whose process is not confirmed, is left alone, and its builder's
+repository is busy until its lock frees, unless it is a shadow's. The lock
+file that a killed run left is removed. A ticket a run of this machine left
+claimed, in progress, or verifying with no process going is failed, once what
+is left of the run's session is stopped (its process group, after the group's
+command lines are found to name the run), and is tried again as a failed run
+of the daemon's is. On every tick, a ticket whose run started more than its
 run_timeout and thirty minutes ago, on any machine, is failed.
 
 At its start it moves the machine's config from its old place, config.toml

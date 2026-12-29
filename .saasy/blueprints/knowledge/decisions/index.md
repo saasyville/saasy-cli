@@ -8,8 +8,8 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-09-28-the-records-schema-beside-the-store.md` | The records' JSON Schema lives beside the store code, checked at every write and every index rebuild, older versions migrated on read | 2026-09-28 | intact |
 | `2026-09-29-built-in-templates-and-skills-in-the-binary.md` | How the built-in templates and skills are carried in the binary, read, and checked | 2026-09-29 | intact |
 | `2026-09-29-the-claude-builders-command-line.md` | How a Claude Code Builder's session is started: its flags, its guard hook, and its environment | 2026-09-29 | intact |
-| `2026-09-30-the-clones-git-mechanics.md` | How the daemon's clones and a run's checkout are made and read | 2026-09-30 | intact |
-| `2026-09-30-the-run-paths-mechanics.md` | How a run's path is held together in the code | 2026-09-30 | intact |
+| `2026-09-30-the-clones-git-mechanics.md` | How the daemon's clones and a run's checkout are made and read | 2026-09-30 | revised |
+| `2026-09-30-the-run-paths-mechanics.md` | How a run's path is held together in the code | 2026-09-30 | revised |
 | `2026-10-01-one-policy-package.md` | The boundary's rules described once, in `internal/policy`, with the names the clone keeps closed | 2026-10-01 | intact |
 | `2026-10-01-pinned-cli-paths.md` | Where a pinned CLI lives, how its copy is checked, and what a pinned run is told | 2026-10-01 | revised |
 | `2026-10-01-the-launch-self-checks-in-the-code.md` | How a launch's self-checks prove its settings and its boundary, and how its sweep runs | 2026-10-01 | revised |

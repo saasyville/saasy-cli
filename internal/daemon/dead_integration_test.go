@@ -286,7 +286,7 @@ func TestALeftSessionGroupIsCheckedAndItsFileRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
-	writeLockLine(t, holdLock(t, d.p, "c"), run.LockLine(runOf(6), sleeper.Process.Pid, time.Now()))
+	writeLockLine(t, holdLock(t, d.p, "c", runOf(6)), run.LockLine(runOf(6), sleeper.Process.Pid, time.Now()))
 	d.start()
 	d.tick()
 

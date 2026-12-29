@@ -77,7 +77,7 @@ func TestAdoptLabelsAGateAgainsChildByItsRecord(t *testing.T) {
 		s.procs = fakeProcs{}
 		rec := c.rec
 		rec.RunID, rec.Ticket, rec.Builder, rec.StartedAt = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e3"+string(rune('0'+i)), "ex-3f9a1c2", "b", time.Now()
-		s.adopt("b", run.LockHolder{RunID: rec.RunID, PID: 4242, Since: rec.StartedAt}, rec.StartedAt, &rec)
+		s.adopt(run.RunLock{Builder: "b", RunID: rec.RunID, Path: p.RunLock("p", "b", rec.RunID)}, run.LockHolder{RunID: rec.RunID, PID: 4242, Since: rec.StartedAt}, rec.StartedAt, &rec)
 		await(t, logged, "the adopted child's end", func() bool {
 			return s.children.Count() == 0 && strings.Contains(logged.String(), "adopted run ended")
 		})
@@ -177,12 +177,21 @@ func TestAnUnlistableLocksFolderIsSaidByTheStartAlone(t *testing.T) {
 	}
 }
 
-// takeRunLock takes the Builder's run lock under p in the test's own
-// process, as a run takes it, with line in it, and lets go of it when the test
-// ends.
+// takeRunLock takes under p the own lock of the run that line names, in the
+// test's own process, as the run takes it, with line in it, and lets go of it
+// when the test ends.
 func takeRunLock(t *testing.T, p config.Paths, builder, line string) *os.File {
 	t.Helper()
-	path := p.BuilderLock("p", builder)
+	h, err := run.ParseLockLine(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return takeLockAt(t, p.RunLock("p", builder, h.RunID), line)
+}
+
+// takeLockAt is takeRunLock for the lock at path, whatever run line names.
+func takeLockAt(t *testing.T, path, line string) *os.File {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +238,7 @@ func TestAnUnknownLockIsSaidAgainOnceItsLineNamesAnotherProcess(t *testing.T) {
 	if countLines(log, "not confirmed as its run's", "builder=b") != 2 || countLines(log, "not confirmed as its run's", "pid=100") != 1 || countLines(log, "not confirmed as its run's", "pid=101") != 1 {
 		t.Errorf("the unknown was not said once for each process its line named:\n%s", log)
 	}
-	if h := s.locks["b"]; h.kind != lockUnknown || h.pid != 101 {
+	if h := s.locks[p.RunLock("p", "b", runID)]; h.kind != lockUnknown || h.pid != 101 {
 		t.Errorf("what holds the lock, as kept: %+v", h)
 	}
 }
@@ -300,7 +309,8 @@ func TestAnAdoptedRunWithNoLimitsIsHeldToTwoHours(t *testing.T) {
 	me, started := os.Getuid(), clk.Now()
 	s.procs = fakeProcs{pgid: {PID: pgid, PPID: 1, PGID: pgid, RUID: me, EUID: me, Started: started}}
 	rec := &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e61", Ticket: "ex-3f9a1c2", Status: ticket.StatusInProgress, Unattended: true, StartedAt: started, BuilderPart: ticket.BuilderPart{Builder: "b"}}
-	s.adopt("b", run.LockHolder{RunID: rec.RunID, PID: pgid, Since: started}, started, rec)
+	lock := p.RunLock("p", "b", rec.RunID)
+	s.adopt(run.RunLock{Builder: "b", RunID: rec.RunID, Path: lock}, run.LockHolder{RunID: rec.RunID, PID: pgid, Since: started}, started, rec)
 	cs := s.children.all()
 	if len(cs) != 1 || cs[0].Bound != 2*time.Hour {
 		t.Fatalf("the adopted run: %+v", cs)
@@ -316,7 +326,6 @@ func TestAnAdoptedRunWithNoLimitsIsHeldToTwoHours(t *testing.T) {
 		t.Errorf("the adopted run was not stopped at two hours and five minutes:\n%s", logged.String())
 	}
 	// Its end: its lock file there, and free.
-	lock := p.BuilderLock("p", "b")
 	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
 		t.Fatal(err)
 	}

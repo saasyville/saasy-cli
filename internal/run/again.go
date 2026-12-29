@@ -269,9 +269,28 @@ func cappedUnder(p config.Paths, rec *ticket.RunRecord) (*ticket.RunRecord, []*t
 	return nil, nil, fmt.Sprintf("the runs it continues go back more than %d runs", chainMax)
 }
 
+// roundsHeldMore says why a gate-again does not take up the capped run under
+// round, its last run, or "": round (nothingNew), or one of earlier, the
+// rounds that committed nothing on that run's commit before it (passedOver),
+// may hold more. Their clones are asked under the lock of the repository's
+// checkout, since another run of the Builder removes them under it, and one
+// asked while it is being removed would answer as a broken one.
+func (d *Driver) roundsHeldMore(ctx context.Context, repo vcs.BuilderRepo, repoName, runID string, round *ticket.RunRecord, earlier []*ticket.RunRecord, secrets []held) (string, error) {
+	unlock, err := d.lockCheckout(ctx, repoName, runID)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if why := d.nothingNew(ctx, repo, round, secrets); why != "" {
+		return why, nil
+	}
+	return d.passedOver(ctx, repo, earlier, secrets), nil
+}
+
 // passedOver says why a gate-again does not pass over one of earlier, the
 // rounds that committed nothing on a capped run's commit before the one it
-// takes up (cappedUnder), each held to nothingNew, or "".
+// takes up (cappedUnder), each held to nothingNew, or "". A round's claim asks
+// it with no lock, its own sweep having removed each clone that may go.
 func (d *Driver) passedOver(ctx context.Context, repo vcs.BuilderRepo, earlier []*ticket.RunRecord, secrets []held) string {
 	for _, rec := range earlier {
 		if why := d.nothingNew(ctx, repo, rec, secrets); why != "" {
@@ -344,9 +363,7 @@ func recordedNew(rec *ticket.RunRecord) string {
 // continued among them where capped was a round
 // (vcs.BuilderRepo.CollectFromOrigin). The lock is let go once it is.
 func (d *Driver) verifiedAgain(ctx context.Context, repo vcs.BuilderRepo, repoName, runID, id string, capped *ticket.RunRecord) (vcs.Collected, error) {
-	unlock, err := acquireCheckoutLock(ctx, d.Paths, d.Project, repoName, runID, func(who string) {
-		d.say("run %s: waiting for the daemon's checkout of %s, which another run on this machine is moving (%s)", runID, repoName, who)
-	})
+	unlock, err := d.lockCheckout(ctx, repoName, runID)
 	if err != nil {
 		return vcs.Collected{}, err
 	}
@@ -469,12 +486,23 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	entry, err := svc.Get(ref)
+	// The ticket's lock first, and everything about the ticket's runs read
+	// under it: a run of the ticket that is still going holds it, unless an
+	// older saasy started that run, which acquireRunLock asks about below. So
+	// what is read from here on goes stale under no run of this version. A
+	// ticket whose run was killed after its commit was verified stands at
+	// verifying, and the two locks are what tell that from a ticket being
+	// worked on this machine.
+	runID, err := newID()
 	if err != nil {
 		return res, err
 	}
+	entry, release, err := d.lockedTicket(ref, runID, false, &res)
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	t := entry.Ticket
-	res.Ticket = t.ID
 	if entry.Conflict {
 		return res, &ticket.ErrConflict{ID: t.ID}
 	}
@@ -501,29 +529,11 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	refuse := func(format string, args ...any) (Result, error) {
 		return res, fmt.Errorf("ticket %s was not taken up again: %s", t.ID, fmt.Sprintf(format, args...))
 	}
-	// The Builder's lock first, and everything about the ticket's runs read
-	// under it: a run of the Builder that is still going holds it, so what is
-	// read from here on is of runs that have ended or died, and none of it
-	// goes stale while this run decides. A ticket whose run was killed after
-	// its commit was verified stands at verifying, and the lock is what tells
-	// that from a ticket being worked on this machine.
-	runID, err := newID()
+	unlockRun, err := acquireRunLock(d.Paths, d.Project, t.To, runID)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("ticket %s was not taken up again: %w", t.ID, err)
 	}
-	release, err := acquireLock(d.Paths, d.Project, t.To, runID)
-	if err != nil {
-		return res, err
-	}
-	defer release()
-	// The ticket again, as it is now that no run of the Builder is going.
-	if entry, err = svc.Get(t.ID); err != nil {
-		return res, err
-	}
-	if entry.Conflict || entry.Ticket.To != t.To {
-		return refuse("it changed while this run was starting; start it again")
-	}
-	t = entry.Ticket
+	defer unlockRun()
 	if t.Status != ticket.StatusFailed && t.Status != ticket.StatusVerifying && t.Status != ticket.StatusBlocked {
 		// A run that failed at collect after verifying its commit, whose move
 		// to verifying and whose failure were both lost, left the ticket in
@@ -651,12 +661,8 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	}
 	builder := ch.Builders[t.To]
 	res.Builder, res.Continues, res.GateAgain, res.Attempt = t.To, first.RunID, true, first.Attempt
-	pause, err := ReadPause(d.Paths, d.Project, t.To)
-	if err != nil {
-		return res, err
-	}
-	if pause != nil {
-		return refuse("builder %s is paused (%s); `saasy unpause %s` lifts it", t.To, pause, t.To)
+	if err := d.unpaused(t.To); err != nil {
+		return res, fmt.Errorf("ticket %s was not taken up again: %w", t.ID, err)
 	}
 	limits := t.LimitsOver(builder.Limits)
 	if err := pastCaps(t, builder, limits); err != nil {
@@ -756,10 +762,11 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	}
 	var collected vcs.Collected
 	if round != nil {
-		if why := d.nothingNew(ctx, repo, round, secrets); why != "" {
-			return refuse("its last run, %s, a round that committed nothing on the commit %s run %s left at a cap, is not taken up: %s. %s", round.RunID, shortCommit(prev.VerifiedCommit), prev.RunID, why, anew)
+		why, err := d.roundsHeldMore(ctx, repo, repoName, runID, round, earlier, secrets)
+		if err != nil {
+			return res, fmt.Errorf("ticket %s was not taken up again: %w", t.ID, err)
 		}
-		if why := d.passedOver(ctx, repo, earlier, secrets); why != "" {
+		if why != "" {
 			return refuse("its last run, %s, a round that committed nothing on the commit %s run %s left at a cap, is not taken up: %s. %s", round.RunID, shortCommit(prev.VerifiedCommit), prev.RunID, why, anew)
 		}
 	} else {
@@ -798,9 +805,10 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 		return refuse("%s before it changed anything: %v", stopped(ctx), err)
 	}
 	// One real run on the repository at a time, a gate judged again among them
-	// (realRunOn). It takes no lock of the repository's checkout but to verify
-	// again the commit of a capped run a round that committed nothing
-	// continued: else it moves nothing of the checkout, its commit read there
+	// (realRunOn). It takes no lock of the repository's checkout but after a
+	// round that committed nothing, to ask the rounds' clones and to verify
+	// again the commit of the capped run the round continued: else it moves
+	// nothing of the checkout, its commit read there
 	// as verified (Recollect), its gate's checkout filled from it (Snapshot),
 	// and its push sent from it. A run by hand looks at the records as origin
 	// has them now.
@@ -825,8 +833,10 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	// The daemon's form: the move below is pushed as a claim is, and a push
 	// that does not land undoes it and refuses the run.
 	own.Unattended = d.Unattended
-	// The one-real-run rule judged again inside the move, as a claim's is.
+	// The one-real-run rule and the pauses judged again inside the move, as a
+	// claim's are.
 	own.Alone = func(t *ticket.Ticket) error { return realRunOn(own, ch, t) }
+	own.Unpaused = func() error { return d.unpaused(t.To) }
 	// A gate judged again has no session and adds no row of its own: its
 	// entry and attempt are its session run's, which it continues, and it
 	// spends nothing; so are its level, tier,
@@ -887,9 +897,9 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 // takeUp is a gate-again's move of its ticket to verifying, its claim, from
 // failed or verifying, or from blocked where prev ended blocked at a cap
 // (CapEnded), which makes the run directory with this machine's copy
-// of the record in it; the Builder's lock is held, so a ticket that stands at
-// verifying is not being worked by a run that is still going. Its record, a's,
-// carries what it carries of first, the run whose session made the commit
+// of the record in it; the run's two locks are held, so a ticket that stands at
+// verifying is not being worked by a run still going (GateAgain). Its record,
+// a's, carries what it carries of first, the run whose session made the commit
 // (carry), and says pushed from this first write where origin's branches, on,
 // hold the branch at prev's verified commit already (takenUpAt), so that a
 // gate-again killed before its push leaves the proof that the branch was at

@@ -11,8 +11,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/safefs"
+	"github.com/saasyville/saasy-cli/internal/ticket"
+)
+
+const (
+	// CodeBuilderPaused is of a Builder that a person paused on this machine.
+	CodeBuilderPaused cli.ErrorCode = "builder-paused"
+	// CodeProjectPaused is of a project that a person paused on every machine,
+	// which holds the runs a daemon starts and no other.
+	CodeProjectPaused cli.ErrorCode = "project-paused"
+	// CodePauseUnreadable is of a run refused because nothing tells whether its
+	// Builder or its project is paused: the pause cannot be looked for.
+	CodePauseUnreadable cli.ErrorCode = "pause-unreadable"
 )
 
 // Pause is a pause flag on this machine: who paused, when, and why. While a
@@ -28,6 +41,32 @@ type Pause struct {
 	// Until is when a pause for after hours ends by itself, zero for one that
 	// stands until it is lifted. A Builder's has no end.
 	Until time.Time `json:"until,omitzero"`
+}
+
+// unpaused refuses a run of builder while its pause flag is on this machine,
+// and an unattended one while the project is paused, as the records on this
+// machine have it: the project's pause holds the daemons, and a run that a
+// person starts goes on under it. A pause that cannot be looked for is taken
+// for one, as the daemon takes it, or the ticket would be held for it.
+func (d *Driver) unpaused(builder string) error {
+	pause, err := ReadPause(d.Paths, d.Project, builder)
+	if err != nil {
+		return &NotNowError{cli.WithHint(CodePauseUnreadable, fmt.Errorf("builder %s is taken for paused, since its pause could not be looked for: %w", builder, err), "; ", mendTheRead)}
+	}
+	if pause != nil {
+		return &NotNowError{cli.WithHint(CodeBuilderPaused, fmt.Errorf("builder %s is paused (%s)", builder, pause), "; ", fmt.Sprintf("`saasy unpause %s` lifts it", builder))}
+	}
+	if !d.Unattended {
+		return nil
+	}
+	project, err := d.Service.Store.ReadPause()
+	if err != nil {
+		return &NotNowError{cli.WithHint(CodePauseUnreadable, fmt.Errorf("project %s is taken for paused, since its pause could not be looked for: %w", d.Project, err), "; ", mendTheRead)}
+	}
+	if project != nil {
+		return &NotNowError{cli.WithHint(CodeProjectPaused, fmt.Errorf("project %s is paused (%s), and a run that its daemon started does not go on under the pause", d.Project, project), "; ", "`"+ticket.UnpauseCommand(d.Project)+"` lifts it")}
+	}
+	return nil
 }
 
 // minuteLayout is a moment as a Builder's pause says it, by this shell's clock.

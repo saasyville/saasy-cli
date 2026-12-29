@@ -23,7 +23,8 @@ import (
 // that says what stops it and how it is mended or when it lifts (comment).
 // Every other wait is said on no ticket: a sign-in or a removal going, a
 // server's hold, a renewal not answered or still going, the ordinary waits
-// (a pause, a fail-to-pass check going on the machine, a busy repository or
+// (a pause, a fail-to-pass check going on the machine, a busy repository, a
+// run of the ticket going here already, a run of an older saasy going for the
 // Builder, the cap, a dependency not done, a batch full or not begun, a
 // shadow's share of the usage), a run or a shadow
 // refused before its start, a child that cannot be started, the real
@@ -36,7 +37,8 @@ import (
 // said (standing). A ticket's reason is said once while it stands; it is said
 // again only once the ticket was started, left the turns, the gate-agains
 // owed, and the shadows owed, or was judged without it. A pass for a pause, a
-// busy repository or Builder, or the cap judges nothing and keeps it, and no
+// busy repository, a run of the ticket or of an older saasy, or the cap judges
+// nothing and keeps it, and no
 // move of the ticket's version says it again. The memory is the daemon's
 // alone, so a daemon started again says each standing reason once more, and
 // nothing is ever read back from a comment.

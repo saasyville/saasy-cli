@@ -133,9 +133,9 @@ func TestARecordsWayOnIsTheEndOfItsWord(t *testing.T) {
 }
 
 // A refusal of an owed run of a shadow before its record frees by itself,
-// and writes nothing in its place, for another run on its repository, a
-// sign-in of its account, or an interrupt; any other, a time limit that
-// passed among them, is held.
+// and writes nothing in its place, for another run on its repository or of its
+// shadow, a pause, a sign-in of its account, or an interrupt; any other, a
+// time limit that passed among them, is held.
 func TestARefusalThatFreesByItselfIsNotHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -151,6 +151,7 @@ func TestARefusalThatFreesByItselfIsNotHeld(t *testing.T) {
 		passing bool
 	}{
 		{"a busy repository", ctx, fmt.Errorf("wrapped: %w", busy), true},
+		{"another run of the shadow, or a pause", ctx, fmt.Errorf("wrapped: %w", &NotNowError{cli.WithHint(CodeBuilderPaused, errors.New("builder b is paused"), "; ", "lift it")}), true},
 		{"a sign-in of its account", ctx, credentials.ErrAccountLocked, true},
 		{"an interrupt", interrupted, errors.New("the fetch was cut short"), true},
 		{"its own time limit", limited, errors.New("the fetch was cut short"), false},

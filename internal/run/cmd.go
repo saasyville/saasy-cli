@@ -111,8 +111,9 @@ recorded and the ticket stays where it was, ready or changes_requested, but
 at a round that waits for the Chief's approval, at the limit on the runs of
 its round, and on a settled pull request, whose writes are the three a run
 records before any claim. That
-covers the ticket's own problems, a paused builder, another run
-of the same builder, a real run of another builder on its repository (its
+covers the ticket's own problems, a paused builder, asked again last before
+the claim, another run of the ticket going on this machine, whichever builder
+it is of, another real run on the ticket's repository (its
 ticket claimed, in progress, or verifying), the repository's checkout moved
 by another run on this machine past the wait for it, a base branch that
 cannot be fetched, dependencies that cannot be prefetched, and instructions
@@ -205,7 +206,8 @@ the records at origin where the last pull left them, and a push that loses,
 because another machine claimed first, undoes the claim and refuses the run;
 the output is --quiet's, and one line "run <id>" on standard output once the
 ticket is claimed. With --gate-again too, the claim is the move of the failed
-or blocked ticket to verifying. The daemon names the builder it picked the
+or blocked ticket, or of one whose run was killed while verifying, to
+verifying. The daemon names the builder it picked the
 ticket for (--picked-for), whose account and holds it weighed, and a run that
 reads its ticket addressed to another by then is refused before its claim, with
 nothing written, for the daemon to judge the ticket afresh at its next tick.
@@ -214,7 +216,7 @@ was killed: what it says from then on is dropped.
 
 With --shadow <builder>, the form the daemon starts once a ticket marked to be
 shadowed has its real run's claim in the records, that Builder builds the
-ticket beside the real run: under its own run lock and in its own clone, its
+ticket beside the real run: under locks of its own and in its own clone, its
 first run made at the first real run's recorded base under that run's
 limits, and a later run on its own branch shadow/<builder>/<ticket> where its
 last run left that at origin, else from that base again, under the ticket's
@@ -238,11 +240,16 @@ starts, its first among them. With --gate-again too, a verified commit of the
 shadow's is judged again with no session, as a real run's gate-again judges
 one, pushed where origin does not hold it already and no pull request opened,
 its record a shadow's that continues the shadow's last run, the ticket
-untouched; one that cannot start or take its run up writes its record blocked
-in its place, saying why, and the shadow waits to be continued again.
+untouched; one that cannot start or take its run up, for a cause that does not
+free by itself, writes its record blocked in its place, saying why, and the
+shadow waits to be continued again.
 
-A run refused for another run on its repository exits 75, and the daemon picks
-its ticket again once the repository frees.`,
+A run refused for what frees with no change of its ticket exits 75, and the
+daemon picks its ticket again once it has: another run of the ticket going on
+this machine, or one of its builder's that an older saasy started; another run
+on its repository; a sign-in or a removal of its account; a pause of its
+builder, whether it was there at the start or came before the claim; and, for
+a run with --unattended, a pause of its project.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The run's bound is counted from here.
@@ -422,14 +429,12 @@ func (d *Driver) form(again bool, shadow string) (func(context.Context, string) 
 }
 
 // refusal is the command's error for a run refused before there was a run
-// to report: err, or for a run refused for another run on its repository
-// (RepositoryBusyError), or for a sign-in or a removal of its account
-// (shareAccount), an exit of BusyExit, after which the daemon picks the
-// ticket again once it frees, and holds nothing for it.
+// to report: err, or for one refused for what frees by itself (freesItself),
+// an exit of BusyExit, after which the daemon picks the ticket again and
+// holds nothing for it.
 func refusal(err error) error {
-	var busy *RepositoryBusyError
-	if errors.As(err, &busy) || errors.Is(err, credentials.ErrAccountLocked) {
-		// The repository's refusal has its own code, so the general one is only
+	if freesItself(err) {
+		// Every other such refusal has its own code, so the general one is only
 		// ever a locked account's.
 		return cli.ExitWith(BusyExit, CodeAccountLoginChanging, err)
 	}
@@ -775,16 +780,19 @@ func newPauseCmd(out *cli.Output) *cobra.Command {
 	var projectName, reason string
 	cmd := &cobra.Command{
 		Use:   "pause [builder]",
-		Short: "Hold a builder, or with no builder the whole project: no run starts until it is unpaused",
+		Short: "Hold a builder's runs, or with no builder the runs that daemons start, until it is unpaused",
 		Long: `With a builder, write the builder's pause flag on this machine. While it is
 there, saasy run refuses to start a run of that builder and claims nothing.
-Pause a builder while you work in its repo by hand; a run that is already
-going is not stopped. saasy unpause <builder> lifts it.
+Pause a builder while you work in its repo by hand. A run that has claimed its
+ticket is not stopped, and one that is still being set up claims nothing.
+saasy unpause <builder> lifts it.
 
 With no builder, pause the whole project on every machine: pause.json is
 written at the root of the project's records, committed, and pushed. While it
-is there no daemon of the project starts a run; the runs already going
-finish, and no after-hours work of the project starts. --reason is required. A
+is there no daemon of the project starts a run, and one that a daemon started
+and that has not claimed its ticket yet claims nothing; the runs that have
+finish, and no after-hours work of the project starts. A run that you start by
+hand goes on under it. --reason is required. A
 project that is paused already stays as it was. saasy unpause --project <name>
 lifts it.
 

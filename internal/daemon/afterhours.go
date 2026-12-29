@@ -3,9 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"slices"
@@ -272,15 +270,10 @@ func (s *server) heldHere(ctx context.Context) (night config.Night, held afterHo
 	}
 	// Looked at again: a run by hand may have begun since the tick did. A folder
 	// that cannot be listed hides one.
-	s.recheckLocks()
-	_, err = os.ReadDir(p.Locks(s.o.Project))
-	if errors.Is(err, fs.ErrNotExist) {
-		err = nil
-	}
-	listed := s.lookedAt(holdRunUnread, "the project's run locks could not be listed; no after-hours work starts until they can", err)
+	listed := s.lookedAt(holdRunUnread, "the project's run locks could not be listed; no after-hours work starts until they can", s.recheckLocks())
 	going, unread := s.children.Count() > 0, ""
-	for _, builder := range slices.Sorted(maps.Keys(s.locks)) {
-		if lock := s.locks[builder]; lock.unread {
+	for _, path := range slices.Sorted(maps.Keys(s.locks)) {
+		if lock := s.locks[path]; lock.unread {
 			unread = cmp.Or(unread, lock.why)
 		} else {
 			going = true

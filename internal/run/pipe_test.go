@@ -37,7 +37,7 @@ const envRole = "SAASY_TEST_RUN_ENV"
 // a test that runs beside others cannot unset it for itself, and a service
 // opened in its root reads it (ticket.NewService).
 //
-// And a run's tries of its Builder's lock wait a second apart, not lockWait's
+// And a run's tries of its ticket's lock wait a second apart, not lockWait's
 // instant: a run taking the lock just after another let it go finds it held
 // for as long as a program another test is starting holds a copy of the open
 // file, from its fork to its exec, which a machine busy with the tests side by

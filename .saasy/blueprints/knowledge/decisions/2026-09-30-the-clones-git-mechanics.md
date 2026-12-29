@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # How the daemon's clones and a run's checkout are made and read
 
-*Status: intact.*
+*Status: revised. Point 6's lock stands beside a run's two, its ticket's and its own, in place of the Builder's. What keeps a clone, or one still being made, from the sweep of its Builder's other runs is its own run's lock.*
 
 **Decision:**
 

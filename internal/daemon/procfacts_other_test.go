@@ -15,7 +15,7 @@ import (
 )
 
 // Off macOS the kernel's process table is not read: every read of a
-// process's facts errs, so a held run lock is an unknown, its Builder busy,
+// process's facts errs, so a held run lock is an unknown, its Builder's repository busy,
 // though the line names a group leader of this user's and this machine's
 // record says a daemon started the run; and the session check signals no
 // group, though a group left in the run's directory is there and its leader
@@ -57,8 +57,8 @@ func TestOffMacOSEveryReadOfAProcessErrs(t *testing.T) {
 	})
 	takeRunLock(t, p, "b", run.LockLine(runID, group.Process.Pid, time.Now()))
 	s.recheckLocks()
-	if h := s.locks["b"]; h.kind != lockUnknown || !s.builderBusy("b") || s.children.Count() != 0 {
-		t.Errorf("the held lock: %+v, busy %v, %d adopted\n%s", h, s.builderBusy("b"), s.children.Count(), logged.String())
+	if h := s.locks[p.RunLock("p", "b", runID)]; h.kind != lockUnknown || !s.lockHeldReal("b") || s.children.Count() != 0 {
+		t.Errorf("the held lock: %+v, busy %v, %d adopted\n%s", h, s.lockHeldReal("b"), s.children.Count(), logged.String())
 	}
 
 	plantGroup(t, p, runID, group.Process.Pid)

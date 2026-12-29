@@ -321,7 +321,7 @@ const DefaultMaxRuns = 2
 // Daemon is the [daemon] table of the config.
 type Daemon struct {
 	// MaxRuns is the cap on the runs the daemon has going at once; 0 is
-	// the default. One run per Builder at a time is not a setting.
+	// the default. One real run per repository at a time is not a setting.
 	MaxRuns int `toml:"max_runs,omitempty"`
 }
 

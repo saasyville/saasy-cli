@@ -373,22 +373,17 @@ func boundOf(rec *ticket.RunRecord) time.Duration {
 }
 
 // going reports whether the Builder's run runID is going here: a child of the
-// daemon's is that run, or the Builder's run lock is held by it, or held under
-// a line that does not say whose it is: a ticket whose run holds a lock here,
-// confirmed or not, is no dead run. The lock is probed afresh; one that cannot
-// be probed is taken for held, as rule 1 takes it.
+// daemon's is that run, or the run's lock is held (run.RunGoes): a run that
+// holds a lock here, confirmed or not, is no dead run. The lock is probed
+// afresh; one that cannot be probed is taken for held, as rule 1 takes it.
 func (s *server) going(builder, runID string) bool {
 	for _, c := range s.children.all() {
 		if c.RunID() == runID {
 			return true
 		}
 	}
-	held, line, err := run.ProbeLock(s.o.Paths.BuilderLock(s.o.Project, builder))
-	if err != nil || !held {
-		return err != nil
-	}
-	h, err := run.ParseLockLine(line)
-	return err != nil || h.RunID == runID
+	goes, err := run.RunGoes(s.o.Paths, s.o.Project, builder, runID)
+	return goes || err != nil
 }
 
 // stopSession stops what is left of the run's session by the process group

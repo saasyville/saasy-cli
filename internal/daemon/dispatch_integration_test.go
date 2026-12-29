@@ -357,9 +357,9 @@ func (d *dispatcher) await(what string, cond func() bool) {
 	}
 }
 
-// The pick, urgent first, then priority, then the oldest, one per Builder,
-// under the cap, with a paused Builder skipped and a Builder busy by the
-// records skipped; the launch from the remembered program with the daemon's
+// The pick, urgent first, then priority, then the oldest, one turn for each
+// Builder, under the cap, with a paused Builder skipped and a repository busy
+// by the records skipped; the launch from the remembered program with the daemon's
 // root and the secrets; a refused run holds its ticket until its version
 // changes; a wake ticks at once; a stop signals each child's group.
 func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
@@ -470,8 +470,8 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 	}
 	d.await("the wake's tick to start the unpaused Builder's ticket", func() bool { return d.started(tb2.ID) })
 
-	// One run per Builder by the records: a ticket of e claimed on the
-	// other machine keeps e's next ticket from being picked here.
+	// One real run per repository by the records: a ticket of e claimed on
+	// the other machine keeps e's next ticket from being picked here.
 	te2 := d.file("e", "e while busy", false, ticket.PriorityNormal)
 	te3 := d.file("e", "e next", false, ticket.PriorityNormal)
 	d.mode(te3.ID, "claim")
@@ -481,7 +481,7 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 	}
 	d.tick()
 	if d.started(te3.ID) {
-		t.Fatal("a ticket of a Builder busy on another machine was started")
+		t.Fatal("a ticket on a repository busy on another machine was started")
 	}
 	if _, err := otherOwn.Transition(ctx, te2.ID, []string{ticket.StatusClaimed}, ticket.StatusFailed, "x", &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e12", Ticket: te2.ID, BuilderPart: ticket.BuilderPart{Builder: "e"}, RunEntry: claude, Attempt: ticket.AttemptFirst, StartedAt: time.Now(), Status: ticket.StatusClaimed, Failure: &ticket.RunFailure{Stage: "gate", Reason: "x"}}); err != nil {
 		t.Fatal(err)
@@ -968,7 +968,7 @@ func TestAfterALostLeaseATickStillLooksAtTheRunLocks(t *testing.T) {
 	l.end(t)
 	d.await("the hand run to end", l.ended)
 	d.tick()
-	if said(d.logged.String(), "the builder's run lock is free; the builder is free again", "builder=c", "run="+leftRun) != 1 {
+	if said(d.logged.String(), "the run lock is free", "builder=c", "run="+leftRun) != 1 {
 		t.Errorf("the hand run's lock, freed after the lease was lost, was not said free:\n%s", d.logged.String())
 	}
 	d.end(tb.ID)

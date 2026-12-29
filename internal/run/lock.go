@@ -31,44 +31,12 @@ const (
 	CodeAccountLoginChanging cli.ErrorCode = "account-login-changing"
 )
 
-// acquireLock takes the Builder's run lock on this machine, or refuses when
-// another run of that Builder holds it. One run of a Builder goes at a time:
-// a run removes the clones of the runs before it and moves refs in the
-// daemon's checkout, and a second run doing the same under the first would
-// take its clone away mid-session.
-//
-// The lock is held on the open file, not by the file being there: the
-// operating system drops it when the process ends, however it ends, so a run
-// that was killed leaves nothing to clear by hand. What the file holds is the
-// refusal's message, and the line a daemon started after one that was killed
-// reads to find the run going (LockLine, ProbeLock). A daemon's
-// probe holds a free lock for an instant, so a run that finds the lock held
-// tries again after a short wait, lockTries times in all, before it is
-// refused. A line that cannot be written refuses the run: the line left
-// there would have a daemon take the run for another's.
-func acquireLock(p config.Paths, project, builder, runID string) (release func(), err error) {
-	tries := 0
-	f, who, err := takeLock(p.BuilderLock(project, builder), "the run lock of builder "+builder, runID, func(string) bool {
-		if tries++; tries == lockTries {
-			return false
-		}
-		lockWait()
-		return true
-	})
-	switch {
-	case errors.Is(err, syscall.EWOULDBLOCK):
-		return nil, fmt.Errorf("a run of builder %s is going on this machine (%s); one run of a builder goes at a time, since each removes the clones of the runs before it. Nothing was claimed", builder, who)
-	case err != nil:
-		return nil, err
-	}
-	return func() { _ = f.Close() }, nil
-}
-
 // acquireCheckoutLock takes the lock of the daemon's checkout of repository
 // repo on this machine, held while a run moves the checkout:
 // the base fetched and mirrored onto its branch, a round's branch fetched,
 // the prefetch in its work tree, and the branch made and the clone
-// provisioned, or a gate-again's fetch of a commit it verifies again
+// provisioned, or a gate-again's look at clones that another run may remove
+// (roundsHeldMore) and its fetch of a commit it verifies again
 // (verifiedAgain), so that two runs on one repository, of its several Builders,
 // never move it under each other. A run that finds it held waits for it,
 // trying again checkoutPoll apart, up to checkoutWait, and is then refused
@@ -79,6 +47,14 @@ func acquireLock(p config.Paths, project, builder, runID string) (release func()
 // refusal before that lets go of it all the same.
 func acquireCheckoutLock(ctx context.Context, p config.Paths, project, repo, runID string, waiting func(who string)) (release func(), err error) {
 	return checkoutLock(ctx, p, project, repo, runID, runTakes, waiting)
+}
+
+// lockCheckout is acquireCheckoutLock for the driver's run runID, which says
+// whom it waits for.
+func (d *Driver) lockCheckout(ctx context.Context, repoName, runID string) (release func(), err error) {
+	return acquireCheckoutLock(ctx, d.Paths, d.Project, repoName, runID, func(who string) {
+		d.say("run %s: waiting for the daemon's checkout of %s, which another run on this machine is moving (%s)", runID, repoName, who)
+	})
 }
 
 // checkoutTaker is who takes a checkout's lock: a run, or saasy publish
@@ -205,8 +181,8 @@ func (e *RepositoryBusyError) Values() cli.ErrorValues {
 	return cli.ValuesUnder(CodeRepositoryBusy, e.Err)
 }
 
-// BusyExit is the status `saasy run` exits with when it is refused for a
-// RepositoryBusyError, EX_TEMPFAIL's.
+// BusyExit is the status `saasy run` exits with when it is refused for what
+// frees with no change of its ticket (refusal), EX_TEMPFAIL's.
 const BusyExit = 75
 
 // checkoutWait is how long a run waits for its repository's checkout lock,
@@ -241,11 +217,18 @@ func takeLockLine(path, what string, line func() string, unwritten string, again
 	if f, who, err = takeLockFile(path, what, again); err != nil {
 		return nil, who, err
 	}
-	if err := writeLock(f, line()); err != nil {
+	if err := writeLine(f, what, line(), unwritten); err != nil {
 		f.Close()
-		return nil, "", fmt.Errorf("writing %s: %w. %s", what, err, unwritten)
+		return nil, "", err
 	}
 	return f, "", nil
+}
+
+func writeLine(f *os.File, what, line, unwritten string) error {
+	if err := writeLock(f, line); err != nil {
+		return fmt.Errorf("writing %s: %w. %s", what, err, unwritten)
+	}
+	return nil
 }
 
 // takeLockFile is takeLockLine with nothing written: the lock's line stays the
@@ -281,13 +264,18 @@ func takeLockFile(path, what string, again func(who string) bool) (f *os.File, w
 func holder(f *os.File) string {
 	raw := make([]byte, lockLineMax)
 	n, _ := f.ReadAt(raw, 0)
-	if who := strings.TrimSpace(printable(string(raw[:n]))); who != "" {
+	return saidBy(string(raw[:n]))
+}
+
+// saidBy is a held lock's line as a refusal names its holder.
+func saidBy(line string) string {
+	if who := strings.TrimSpace(printable(line)); who != "" {
 		return who
 	}
 	return "it has not said which yet"
 }
 
-// lockTries is how many times a run tries its Builder's lock, lockWait apart.
+// lockTries is how many times a run tries each of its locks, lockWait apart.
 const lockTries = 3
 
 // lockPause is the wait between two tries of a run lock: an instant of a
@@ -309,7 +297,7 @@ var writeLock = func(f *os.File, line string) error {
 // lockLineMax bounds what is read of a run lock's line.
 const lockLineMax = 512
 
-// LockLine is the line a run writes into its Builder's lock once it holds
+// LockLine is the line a run writes into each of its locks once it holds
 // it: the run, its process, and since when by this machine's clock, in whole
 // seconds.
 func LockLine(runID string, pid int, since time.Time) string {
@@ -357,21 +345,17 @@ func ParseLockLine(line string) (LockHolder, error) {
 // closes the file, for a daemon's recovery after a restart. A flock belongs
 // to the open file description, so the close lets go of what the probe took
 // and of nothing else: a
-// free lock is held by the probe for that moment, and a run of the Builder
-// that tries it in that moment tries again after a wait (acquireLock).
+// free lock is held by the probe for that moment, and a run that tries it in
+// that moment tries again after a wait (lockTried).
 func ProbeLock(path string) (held bool, line string, err error) {
-	// No link followed, and no wait on something that is not a file.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openLock(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, "", nil
 	}
 	if err != nil {
-		return false, "", fmt.Errorf("opening the run lock %s: %w", path, err)
+		return false, "", err
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
-		return false, "", fmt.Errorf("the run lock %s is not a plain file", path)
-	}
 	switch err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
 	case err == nil:
 		return false, "", nil
@@ -384,4 +368,18 @@ func ProbeLock(path string) (held bool, line string, err error) {
 		return true, "", fmt.Errorf("reading the run lock %s: %w", path, err)
 	}
 	return true, string(raw[:n]), nil
+}
+
+// openLock opens the lock file at path to look at it, and makes none: no link
+// followed, and no wait on something that is not a file.
+func openLock(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("opening the run lock %s: %w", path, err)
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("the run lock %s is not a plain file", path)
+	}
+	return f, nil
 }

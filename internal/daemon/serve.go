@@ -519,12 +519,17 @@ type server struct {
 	background sync.WaitGroup
 	signIns    *chatgpt.Client
 	apiClient  *http.Client
-	// locks are the Builders' run locks held by runs the daemon has not
-	// adopted, by Builder (reconcile); the tick's goroutine alone reads and
-	// writes them. procs is the kernel's process table the reconcile
-	// confirms a run's process by; kernelProcs when nil.
-	locks map[string]heldLock
-	procs processTable
+	// locks are the run locks held by runs the daemon has not adopted, by
+	// their files' paths (reconcile), leftLocksSaid what was said of the files
+	// of ended runs that could not be removed, and unreadLocks what was said of
+	// each lock that a start waits for and that could not be looked at, by its
+	// path (lockStands); the tick's goroutine alone reads and writes them. procs
+	// is the kernel's process table the reconcile confirms a run's process by;
+	// kernelProcs when nil.
+	locks         map[string]heldLock
+	leftLocksSaid string
+	unreadLocks   map[string]string
+	procs         processTable
 	// check is the daemon's memory of the machine's lock of the fail-to-pass
 	// check (checklock.go), and checkTold of what the check found (checktold.go).
 	check     checkLock
@@ -575,24 +580,21 @@ type server struct {
 	// judged from (shadowsOwed), which their limits are read from too; the
 	// tick's goroutine's alone.
 	shadowRuns map[string][]*ticket.RunRecord
-	// shadowStarts are the shadows this daemon started, by ticket, which a
-	// batch counts (ticket.CountedUnder) until their records are in the
-	// records or their children end with no run (pruneStarts); notOwed are
-	// the marked tickets judged not owed, by the version, the charter commit,
-	// and the continuations they were judged at (notOwedNow), which the keep
-	// of a ticket's folders asks by the ticket alone (judgedOwedNone);
-	// shadowContinued are the continuations the index holds on each ticket's
-	// shadow records at the tick, their count and the newest one's time
-	// (shadowsOwed); waiting are the
-	// Builders the tick's pick held a real ticket of for a busy repository or
-	// Builder, which start no shadow (startShadows); usage reads the accounts'
-	// usage readings on the machine, keeping an ended run's between ticks
-	// (readingsOf), and usageRead, where a test sets it, is told of each read.
-	// The tick's goroutine's alone.
+	// shadowStarts are the shadows this daemon started or found going, by
+	// ticket, which a batch counts (ticket.CountedUnder) until their records
+	// are in the records or their children end with no run (pruneStarts,
+	// countHeld); notOwed are the marked tickets judged not owed, by the
+	// version, the charter commit, and the continuations they were judged at
+	// (notOwedNow), which the keep of a ticket's folders asks by the ticket
+	// alone (judgedOwedNone); shadowContinued are the continuations the index
+	// holds on each ticket's shadow records at the tick, their count and the
+	// newest one's time (shadowsOwed); usage reads the accounts' usage readings
+	// on the machine, keeping an ended run's between ticks (readingsOf), and
+	// usageRead, where a test sets it, is told of each read. The tick's
+	// goroutine's alone.
 	shadowStarts    map[string]shadowStart
 	notOwed         map[string]notOwedAt
 	shadowContinued map[string]string
-	waiting         map[string]bool
 	usage           *run.Usage
 	usageRead       func(account config.AccountKey)
 	// What was said once, until it changes: the stale program, the records
@@ -662,7 +664,9 @@ func (s *server) tick(ctx context.Context) error {
 		s.log.Info("saasy's own program file is again the one this daemon started from", "program", s.program.Path)
 		s.staleSaid = false
 	}
-	s.recheckLocks()
+	// A folder that cannot be listed was said by the start (reconcile), and is
+	// said again where the after-hours work waits for it (heldHere).
+	_ = s.recheckLocks()
 	s.backstop()
 	s.stopStuckCheck()
 	// The request first: what a piece that has ended found is of the one it

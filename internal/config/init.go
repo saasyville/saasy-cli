@@ -88,7 +88,8 @@ const configHeader = `# saasy config (schema_version %d), created by ` + "`saasy
 #
 # [daemon]
 #   max_runs = 2          # optional: how many runs ` + "`saasy serve`" + ` carries at once
-#                         # on this machine (one per builder at a time either way)
+#                         # on this machine (one real run a repository, and one
+#                         # shadow a ticket, at a time either way)
 #
 # [after_hours]           # optional: when ` + "`saasy serve`" + ` does the work a
 #   start = "02:00"       # project's charter lists for after hours, and none

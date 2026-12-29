@@ -69,7 +69,8 @@ var (
 )
 
 // stagedPrefix names the folder a clone, a copy for the reads, or a ticket's
-// history (pulls.go) is built in before it is moved to its path.
+// history (pulls.go) is built in before it is moved to its path. A clone's ends
+// in its run's ID, which the sweep asks about.
 const stagedPrefix = ".new-"
 
 // osRename is os.Rename, a variable so a test can fail the clone swap.
@@ -127,6 +128,11 @@ type BuilderRepo struct {
 	// from the clone's upload-pack (TipsOf), never from git run inside the
 	// clone.
 	Spare func(run string) string
+	// Goes, when set, is asked by the sweep before Spare whether the run that a
+	// clone, or the folder a clone is being made in, is named for still goes.
+	// What is named for a run that goes stays, and so does what is named for one
+	// that cannot be asked about.
+	Goes func(run string) (bool, error)
 	// OwnGroup starts each git call in a process group of its own, as the
 	// gate starts a check: the form the run's salvage takes for its collect,
 	// its search, and its push, within the run's bound, so that a signal to
@@ -852,12 +858,14 @@ func (r BuilderRepo) clearTicketRefs(ctx context.Context, ticket string) error {
 }
 
 // sweep removes what earlier runs left in the builder's folder: their clones,
-// each named for its run's ID, but for one Spare names a reason to keep, said
-// in one line naming the run and why; and a staging folder of a run that was
-// killed while cloning. A clone that cannot be removed whole is left for the
-// next run to try again. Anything else in the folder is refused, but for the
-// one file macOS leaves in a folder it has shown: sweep deletes what saasy
-// put there and nothing a person did.
+// each named for its run's ID, and the staging folder of a run that was killed
+// while cloning. What a run that still goes put there stays, unsaid, and what
+// one put there that cannot be asked about stays and is said (Goes); so does a
+// clone Spare names a reason to keep, said in one line naming the run and why.
+// A clone that cannot be removed whole is left for the next run to try again.
+// Anything else in the folder is refused, but for the one file macOS leaves in
+// a folder it has shown: sweep deletes what saasy put there and nothing a
+// person did.
 func (r BuilderRepo) sweep(parent string) error {
 	entries, err := os.ReadDir(parent)
 	if err != nil {
@@ -866,9 +874,20 @@ func (r BuilderRepo) sweep(parent string) error {
 	// Every name is judged before anything is deleted: a folder that holds
 	// something that is not a run's is left whole.
 	var remove []string
-	spared := map[string]string{}
+	spared, unknown := map[string]string{}, map[string]error{}
 	for _, e := range entries {
 		path := filepath.Join(parent, e.Name())
+		if run := strings.TrimPrefix(e.Name(), stagedPrefix); r.Goes != nil && runIDRe.MatchString(run) {
+			// Before Spare: a run in its gate has pushed already, so its record
+			// alone would have its clone removed under it.
+			goes, err := r.Goes(run)
+			if err != nil {
+				unknown[e.Name()] = err
+			}
+			if goes || err != nil {
+				continue
+			}
+		}
 		switch {
 		case runIDRe.MatchString(e.Name()) && r.Spare != nil:
 			if why := r.Spare(e.Name()); why != "" {
@@ -885,6 +904,9 @@ func (r BuilderRepo) sweep(parent string) error {
 		default:
 			return fmt.Errorf("refusing to start a run of builder %q: %s is neither a run's clone nor saasy's to delete, and the builder's folder holds the clones of its runs and nothing else. Move it away and rerun (an older saasy kept the clone itself at %s)", r.Builder, path, parent)
 		}
+	}
+	for name, err := range unknown {
+		slog.Warn("an earlier run's clone is kept, since whether the run still goes could not be told: leave it where it is, and the builder's next run asks again; "+KeptNotice, "builder", r.Builder, "clone", filepath.Join(parent, name), "error", err)
 	}
 	for run, why := range spared {
 		slog.Warn("an earlier run's clone is kept: remove it by hand once its work is no longer wanted, or a gate-again that pushes its commit removes it; "+KeptNotice, "builder", r.Builder, "run", run, "clone", filepath.Join(parent, run), "why", why)
@@ -1042,8 +1064,8 @@ func (r BuilderRepo) provision(ctx context.Context, branch string) error {
 		return err
 	}
 
-	tmp, err := os.MkdirTemp(parent, stagedPrefix)
-	if err != nil {
+	tmp := filepath.Join(parent, stagedPrefix+filepath.Base(r.Clone))
+	if err := os.Mkdir(tmp, 0o700); err != nil {
 		return fmt.Errorf("creating a staging directory for the builder clone: %w", err)
 	}
 	if _, err := r.checkout(local).run(ctx, "clone", "--quiet", "--no-local", "--template=", "--branch", branch, "--", r.Checkout, tmp); err != nil {

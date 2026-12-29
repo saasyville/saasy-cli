@@ -156,7 +156,7 @@ func TestALookThatFailedIsWrittenWithItsReason(t *testing.T) {
 	}, want: holdCharter}
 	for name, fault := range map[string]string{
 		"a pause that cannot be looked for": "after-hours-paused.json", "a project's pause that cannot be looked for": "pause.json",
-		"run locks that cannot be listed": "locks", "a run lock that cannot be looked at": "b.lock", "a lock that cannot be looked at": "fail-to-pass.lock",
+		"run locks that cannot be listed": "locks", "a run lock that cannot be looked at": "b.0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e64.lock", "a lock that cannot be looked at": "fail-to-pass.lock",
 		"nights that do not read": "nights.json", "a long error with a token": "KEY=",
 	} {
 		w := newNightWorld(t)

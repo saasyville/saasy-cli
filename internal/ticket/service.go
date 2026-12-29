@@ -103,6 +103,12 @@ type Service struct {
 	// claim's pull and on every try after a lost push, before a first claim, a
 	// round's, or a gate judged again is written; its refusal writes nothing.
 	Alone func(t *Ticket) error
+	// Unpaused, where set, refuses while a pause holds the run. It is asked last
+	// before a run's first write, under the records lock and, for an unattended
+	// claim, after its pull and on every try: before a claim, before each of the
+	// writes made in a claim's place, and before a record is first written alone
+	// (WriteRun). Its refusal writes nothing.
+	Unpaused func() error
 
 	// claimPush is the push of a write pushed expecting origin, an
 	// unattended claim's and a machine's comment (SayAtOrigin); tests
@@ -1828,7 +1834,7 @@ func (s *Service) As(actor, run string) *Service {
 	own := &Service{
 		Project: s.Project, Prefix: s.Prefix, Store: s.Store, Index: s.Index, Repo: s.Repo,
 		Actor: actor, Machine: s.Machine, Run: run, Builders: s.Builders, KeptForShadowing: s.KeptForShadowing, Harnesses: s.Harnesses, Thresholds: s.Thresholds, Place: s.Place, TagWords: s.TagWords,
-		Publishes: s.Publishes, Studio: s.Studio, Warn: s.Warn, Say: s.Say, Wake: s.Wake, Now: s.Now, Architect: s.Architect, Unattended: s.Unattended, Alone: s.Alone,
+		Publishes: s.Publishes, Studio: s.Studio, Warn: s.Warn, Say: s.Say, Wake: s.Wake, Now: s.Now, Architect: s.Architect, Unattended: s.Unattended, Alone: s.Alone, Unpaused: s.Unpaused,
 		claimPush: s.claimPush, fetched: s.fetched,
 	}
 	if s.Repo != nil {
@@ -2328,6 +2334,11 @@ func (s *Service) transitionLocked(ctx context.Context, id string, from []string
 	case mv.settled && t.LatestRun() != rec.Continues:
 		return nil, fmt.Errorf("ticket %s is not moved to in_review in place of its round's claim: its latest run is %s, not run %s, which the round continued, so the run starts nothing on it: start it again", t.ID, orNone(t.LatestRun()), rec.Continues)
 	}
+	if s.Unpaused != nil && claims(from, to) {
+		if err := s.Unpaused(); err != nil {
+			return nil, err
+		}
+	}
 	if mv.round {
 		rec.ClaimedFrom = t.Status
 	}
@@ -2753,6 +2764,16 @@ func (s *Service) WriteRun(ctx context.Context, r *RunRecord) error {
 		return err
 	}
 	defer release()
+	if s.Unpaused != nil {
+		switch _, err := os.Lstat(s.Store.RunPath(r.RunID)); {
+		case errors.Is(err, os.ErrNotExist):
+			if err := s.Unpaused(); err != nil {
+				return err
+			}
+		case err != nil:
+			return fmt.Errorf("looking whether run %s has a record: %w", r.RunID, err)
+		}
+	}
 	r.SchemaVersion = SchemaVersion
 	r.Project = s.Project
 	if r.Machine == "" {

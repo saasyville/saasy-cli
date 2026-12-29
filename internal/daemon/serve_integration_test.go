@@ -454,7 +454,7 @@ func TestTheStartSaysItsStepsInOrder(t *testing.T) {
 
 	taken, _ := watch.first(`msg="lease taken"`)
 	host, atHost := watch.first(`msg="host github.com: github, token"`)
-	reconciled, atReconcile := watch.first(`msg="a run started by hand holds the builder's run lock`)
+	reconciled, atReconcile := watch.first(`msg="a run started by hand holds its run lock`)
 	ticked, _ := watch.first(`msg="run started" ticket=` + tb.ID)
 	if taken < 0 || host <= taken || reconciled <= host || ticked <= reconciled {
 		t.Errorf("the start's lines are at %d (lease), %d (host), %d (reconcile), %d (first tick):\n%s", taken, host, reconciled, ticked, d.logged.String())

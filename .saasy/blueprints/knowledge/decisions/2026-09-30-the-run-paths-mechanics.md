@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # How a run's path is held together in the code
 
-*Status: intact.*
+*Status: revised. Point 12's lock is the ticket's, taken first and held by every run of the ticket whichever Builder it is of, and the run takes a lock of its own after it; the lock of a Builder is gone, so that a Builder may have several runs at once.*
 
 **Decision:**
 

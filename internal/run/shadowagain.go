@@ -33,13 +33,13 @@ import (
 // between them held nothing more (nothingNew). It reads no ticket status and
 // no run comment: the shadow moves nothing of its ticket. It makes no claim
 // and no move to verifying, and no one-real-run rule holds it, since a shadow
-// runs beside the real run by design; it takes its Builder's run lock, as any
-// run of the Builder does, its records read under it, and the ticket's
-// limits as they stand (ShadowLimits). Origin is asked for the shadow's
-// branch by name before the push and again before the gate: a branch at the
-// verified commit is not pushed again, one at the commit its run continued is
-// pushed on from there, leased on it, and one absent is pushed new, leased on
-// its absence; a branch deleted or moved since its record says it was there
+// runs beside the real run by design; it takes the lock of the ticket's
+// shadow, its records read under it, and its own, and the ticket's limits as
+// they stand (ShadowLimits). Origin is asked for the shadow's branch by name
+// before the push and again before the gate: a branch at the verified commit is
+// not pushed again, one at the commit its run continued is pushed on from
+// there, leased on it, and one absent is pushed new, leased on its absence; a
+// branch deleted or moved since its record says it was there
 // is a person's act, and nothing is pushed. A gate-again owed that cannot
 // start or take its run up, past the shadow's own refusals (its ticket's
 // preflight, its Builder paused), for any cause but one that frees by itself
@@ -85,12 +85,18 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 	if err := svc.Refresh(ctx); err != nil {
 		return res, err
 	}
-	entry, err := svc.Get(ref)
+	runID, err := newID()
 	if err != nil {
 		return res, err
 	}
+	// The lock of the ticket's shadow first, and its records read under it: a
+	// run of it still going holds it.
+	entry, release, err := d.lockedTicket(ref, runID, true, &res)
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	t := entry.Ticket
-	res.Ticket = t.ID
 	refuseAs := func(code ShadowRefusal, run, why string) (Result, error) {
 		return res, &ShadowRefusedError{Ticket: t.ID, Code: code, GateAgain: true, Builder: name, Mark: t.Shadow, Run: run, Why: why}
 	}
@@ -102,17 +108,6 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 	case t.Shadow != name:
 		return refuseAs(ShadowRefusedMark, "", "")
 	}
-	runID, err := newID()
-	if err != nil {
-		return res, err
-	}
-	// Its Builder's lock first, and the shadow's records read under it: a run
-	// of the Builder still going holds it.
-	release, err := acquireLock(d.Paths, d.Project, name, runID)
-	if err != nil {
-		return res, err
-	}
-	defer release()
 	reals := svc.Store.RunsOf(t.ID)
 	runs := append(slices.Clone(reals), svc.Store.ShadowsOf(t.ID)...)
 	shadows := ticket.MarkedShadows(t, runs)
@@ -167,16 +162,17 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 	if len(problems) > 0 {
 		return res, &PreflightError{Ticket: t.ID, Problems: problems}
 	}
+	unlockRun, err := acquireRunLock(d.Paths, d.Project, name, runID)
+	if err != nil {
+		return res, fmt.Errorf("no shadow of ticket %s was taken up again: %w", t.ID, err)
+	}
+	defer unlockRun()
 	list, err := studio.ScanList(t.ID)
 	if err != nil {
 		return res, err
 	}
-	pause, err := ReadPause(d.Paths, d.Project, name)
-	switch {
-	case err != nil:
-		return res, err
-	case pause != nil:
-		return refuseAs(ShadowRefusedOther, run, fmt.Sprintf("builder %s is paused (%s); `saasy unpause %s` lifts it", name, pause, name))
+	if err := d.unpaused(name); err != nil {
+		return res, fmt.Errorf("no shadow of ticket %s was taken up again: %w", t.ID, err)
 	}
 	ctx, copying, stop, cancel, err := shadowBound(ctx, started, t, limits)
 	if err != nil {
@@ -264,10 +260,13 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 	}
 	var collected vcs.Collected
 	if round != nil {
-		if why := d.nothingNew(ctx, repo, round, secrets); why != "" {
-			return hold(branchAt, "its run %s, which committed nothing on the commit %s run %s left at a cap, is not taken up: %s", round.RunID, shortCommit(prev.VerifiedCommit), prev.RunID, why)
-		}
-		if why := d.passedOver(ctx, repo, earlier, secrets); why != "" {
+		why, err := d.roundsHeldMore(ctx, repo, repoName, runID, round, earlier, secrets)
+		switch {
+		case err != nil && passing(ctx, err):
+			return res, fmt.Errorf("no shadow of ticket %s was taken up again: %w", t.ID, err)
+		case err != nil:
+			return holdErr(err)
+		case why != "":
 			return hold(branchAt, "its run %s, which committed nothing on the commit %s run %s left at a cap, is not taken up: %s", round.RunID, shortCommit(prev.VerifiedCommit), prev.RunID, why)
 		}
 	} else if collected, err = repo.Recollect(ctx, vcs.Branch{Name: prev.Branch, Ticket: t.ID, Base: prev.BaseCommit}, prev.VerifiedCommit); err != nil {
@@ -327,8 +326,10 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 		},
 	}
 	listOnto(rec, list)
-	a := &attempt{ctx: ctx, own: svc.As(config.ActorSaasy, runID), rec: rec, res: &res, now: now, secrets: secrets, dir: runDir, warn: warn, limit: limits.RunTimeout, stop: stop, atPoint: d.atPoint}
-	if err := a.shadowWrite(); err != nil {
+	a := &attempt{ctx: ctx, own: d.shadowService(name, runID), rec: rec, res: &res, now: now, secrets: secrets, dir: runDir, warn: warn, limit: limits.RunTimeout, stop: stop, atPoint: d.atPoint}
+	if err := a.shadowWrite(); freesItself(err) {
+		return res, fmt.Errorf("no shadow of ticket %s was taken up again: %w", t.ID, err)
+	} else if err != nil {
 		return res, &ShadowRefusedError{Ticket: t.ID, Code: ShadowRefusedOther, GateAgain: true, Why: fmt.Sprintf("its record could not be written: %v", err)}
 	}
 	res.RunID, res.Status, res.Branch, res.RunDir = runID, ticket.StatusInProgress, prev.Branch, runDir

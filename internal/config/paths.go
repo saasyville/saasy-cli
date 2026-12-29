@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
@@ -14,6 +15,13 @@ import (
 const EnvHome = "SAASY_HOME"
 
 const defaultDirName = ".saasy"
+
+const (
+	// lockSuffix ends the name of every lock in Locks.
+	lockSuffix = ".lock"
+	// ticketLocksDir is the folder of Locks that holds the tickets' locks.
+	ticketLocksDir = "tickets"
+)
 
 // RootOverride is set by the global --root flag and wins over $SAASY_HOME.
 // It exists so scratch runs need no environment prefix on the command line.
@@ -372,23 +380,52 @@ func (p Paths) RunClone(project, builder, runID string) string {
 	return filepath.Join(p.BuilderClones(project, builder), runID)
 }
 
-// Locks is the parent of the project's run locks, and BuilderLock the lock
-// of one Builder: a run holds it from before its clone is made until it
-// ends, so one run of a Builder is going on this machine at a time.
+// Locks is the parent of the project's locks. A run holds two of them to its
+// end: its ticket's, or its ticket's shadow's, and its own.
 func (p Paths) Locks(project string) string { return filepath.Join(p.Project(project), "locks") }
 
+// TicketLock is held by a real run of the ticket, a gate-again among them,
+// and TicketShadowLock by a run of its shadow, so that one of each goes at a
+// time on this machine, whichever Builder it is of. Neither file is ever
+// removed: a run that had opened it would hold a lock that no other run finds.
+func (p Paths) TicketLock(project, ticket string) string {
+	return filepath.Join(p.Locks(project), ticketLocksDir, ticket+lockSuffix)
+}
+
+func (p Paths) TicketShadowLock(project, ticket string) string {
+	return filepath.Join(p.Locks(project), ticketLocksDir, ticket+".shadow"+lockSuffix)
+}
+
+// RunLock is one run's own lock, by which every other process on this machine
+// tells that the run goes and whose Builder's it is. It is removed once the
+// run has ended.
+func (p Paths) RunLock(project, builder, runID string) string {
+	return filepath.Join(p.Locks(project), builder+"."+runID+lockSuffix)
+}
+
+// BuilderLock is the one lock that a run of an older saasy holds. No run of
+// this saasy takes it.
 func (p Paths) BuilderLock(project, builder string) string {
-	return filepath.Join(p.Locks(project), builder+".lock")
+	return filepath.Join(p.Locks(project), builder+lockSuffix)
+}
+
+// LockOfRun reads the name of a file in Locks as a run's lock: its Builder and
+// its run, runID "" where the name holds a Builder's alone (BuilderLock). ok
+// is false for the name of no run's lock.
+func LockOfRun(name string) (builder, runID string, ok bool) {
+	name, ok = strings.CutSuffix(name, lockSuffix)
+	builder, runID, _ = strings.Cut(name, ".")
+	return builder, runID, ok && builder != ""
 }
 
 // CheckoutLock is the lock of the daemon's checkout of a repository on this
 // machine, repo the checkout's folder name (Checkout): a run holds it while
 // it moves the checkout, from the base's fetch until its clone is made, so
-// that two runs on one repository, of its several Builders, never move it at
-// once. In a folder of its own beside the Builders' locks, so that no
-// repository's name can be a Builder's.
+// that two runs on one repository never move it at once. In a folder of its
+// own beside the runs' own locks, so that no repository's name can be read as
+// a run's.
 func (p Paths) CheckoutLock(project, repo string) string {
-	return filepath.Join(p.Locks(project), "checkouts", repo+".lock")
+	return filepath.Join(p.Locks(project), "checkouts", repo+lockSuffix)
 }
 
 // Holds is the project's daemon's word on its holds in force on this

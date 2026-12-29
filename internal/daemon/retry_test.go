@@ -1087,7 +1087,7 @@ func failAt(t *testing.T, p config.Paths, svc *ticket.Service, tk *ticket.Ticket
 // failed at its launch is returned to ready, retry 1, its comment saying so;
 // one failed at its pull request stays failed, retry 2, its comment saying a
 // gate-again is owed, a debt kept in memory, which the daemon starts as
-// `run --gate-again --unattended` when there is room and the Builder is
+// `run --gate-again --unattended` when there is room and its repository is
 // free; that run failing at its push is no retry, said, and the ticket
 // waits. The work's own failure waits with nothing written, and a run
 // started by hand, which is no child, is never judged.
@@ -1149,13 +1149,13 @@ func TestTheDaemonRetriesAFailedRunOfItsChildTwiceAtMost(t *testing.T) {
 	if owed := s.owedTickets(); len(owed) != 1 || owed[0] != tk.ID {
 		t.Fatalf("owed: %v", owed)
 	}
-	// No room, or the Builder busy: still owed, nothing started.
+	// No room, or the repository busy: still owed, nothing started.
 	s.cap = 0
 	s.startOwed(ch, s.owedTickets(), map[string]bool{})
 	s.cap = 2
 	s.startOwed(ch, s.owedTickets(), map[string]bool{"b": true})
 	if len(s.owedTickets()) != 1 || s.children.Count() != 0 {
-		t.Fatalf("a gate-again was started without room or with its Builder busy: owed %v\n%s", s.owedTickets(), logged.String())
+		t.Fatalf("a gate-again was started without room or with its repository busy: owed %v\n%s", s.owedTickets(), logged.String())
 	}
 
 	got = start(runs[2], run.StagePush, true, true)

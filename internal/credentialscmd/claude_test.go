@@ -341,12 +341,18 @@ func saasyJSON(t *testing.T, v any, args ...string) (string, error) {
 	return stderr.String(), json.Unmarshal(stdout.Bytes(), v)
 }
 
-// heldRun holds builder api's run lock in project town, as run runID does
-// while it goes, with this machine's copy of its record naming account, and
-// account's lock shared, as a run on a subscription account holds it until
-// its launch returns; unshare lets the share go, end both, and so does the
-// test's end.
+// heldRun holds the own lock of builder api's run runID in project town, as
+// that run does while it goes, with this machine's copy of its record naming
+// account, and account's lock shared, as a run on a subscription account holds
+// it until its launch returns; unshare lets the share go, end both, and so does
+// the test's end.
 func heldRun(t *testing.T, p config.Paths, runID, account string) (lock *os.File, unshare, end func()) {
+	t.Helper()
+	return heldRunAt(t, p, p.RunLock("town", "api", runID), runID, account)
+}
+
+// heldRunAt is heldRun holding the lock at path.
+func heldRunAt(t *testing.T, p config.Paths, path, runID, account string) (lock *os.File, unshare, end func()) {
 	t.Helper()
 	shared, err := credentials.ShareAccount(p, account)
 	if err != nil {
@@ -355,7 +361,7 @@ func heldRun(t *testing.T, p config.Paths, runID, account string) (lock *os.File
 	if err := os.MkdirAll(p.Locks("town"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.OpenFile(p.BuilderLock("town", "api"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,8 +391,8 @@ func heldRun(t *testing.T, p config.Paths, runID, account string) (lock *os.File
 
 // `saasy login claude --remove`, and a sign-in, which signs the folder's
 // login out first, are refused while a run on the account holds the
-// account's lock, naming the run its Builder's lock names, or, before the run
-// holds one, the account's lock, and while its Builder's lock alone is held,
+// account's lock, naming the run its own lock names, or, before the run
+// holds one, the account's lock, and while its own lock alone is held,
 // nothing signed out and the sign-in's time kept; a run on another account
 // does not refuse it; once the run is over, the folder is signed out and
 // removed with its time.
@@ -403,7 +409,7 @@ func TestARemovedLoginIsRefusedWhileARunOnTheAccountGoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	const going = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e31"
-	// A run before its Builder's lock, which holds the account's alone.
+	// A run before its own lock, which holds the account's alone.
 	early, err := credentials.ShareAccount(p, "plan")
 	if err != nil {
 		t.Fatal(err)
@@ -452,6 +458,51 @@ func TestARemovedLoginIsRefusedWhileARunOnTheAccountGoes(t *testing.T) {
 	}
 }
 
+// A sign-in and a removal are refused while either of two runs of one Builder
+// is on the account, each named with its Builder and its project, and beside
+// them one that an older saasy started, which holds its Builder's lock; the end
+// of one leaves the others refusing, and the end of the last refuses nothing.
+func TestALoginIsRefusedWhileAnyRunOfOneBuilderIsOnTheAccount(t *testing.T) {
+	p, _ := machine(t, config.Accounts{config.ServerAnthropic: {"plan": {Kind: config.AccountSubscription}}})
+	cfg, _ := config.Read(p)
+	cfg.Projects = map[string]config.Project{"town": {}}
+	if err := config.Save(p, cfg); err != nil {
+		t.Fatal(err)
+	}
+	pinClaude(t, p)
+	_, signedOut := standIn(t)
+	if _, err := saasy(t, "login", "claude", "plan"); err != nil {
+		t.Fatal(err)
+	}
+	runs := []string{"0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e34", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e35", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e36"}
+	var ends []func()
+	for i, runID := range runs {
+		path := p.RunLock("town", "api", runID)
+		if i == 2 {
+			path = p.BuilderLock("town", "api")
+		}
+		_, _, end := heldRunAt(t, p, path, runID, "plan")
+		ends = append(ends, end)
+	}
+	for ended := range runs {
+		for _, args := range [][]string{{"login", "claude", "plan"}, {"login", "claude", "plan", "--remove"}} {
+			_, err := saasy(t, args...)
+			if err == nil || *signedOut != 0 {
+				t.Fatalf("%v with %d of three runs over: %v, signed out %d times", args, ended, err, *signedOut)
+			}
+			for i, runID := range runs {
+				if named := strings.Contains(err.Error(), "run "+runID+" of builder api of project town"); named != (i >= ended) {
+					t.Errorf("%v with %d of three runs over: run %d named %v: %v", args, ended, i+1, named, err)
+				}
+			}
+		}
+		ends[ended]()
+	}
+	if _, err := saasy(t, "login", "claude", "plan", "--remove"); err != nil || *signedOut != 1 {
+		t.Errorf("a removal with every run over: %v, signed out %d times", err, *signedOut)
+	}
+}
+
 // Whether a run on the account goes is not known, so --remove is refused,
 // where a run lock cannot be probed, where a held lock's line does not read,
 // and where the run a held lock names has no record that can be read.
@@ -459,17 +510,21 @@ func TestARemovedLoginIsRefusedWhereARunsLockDoesNotRead(t *testing.T) {
 	p, _ := machine(t, config.Accounts{config.ServerAnthropic: {"plan": {Kind: config.AccountSubscription}}})
 	cfg, _ := config.Read(p)
 	cfg.Projects = map[string]config.Project{"town": {}}
-	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e33"
+	const runID, otherRun = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e33", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e34"
+	unprobed := func(path string) func() {
+		return func() {
+			if err := os.WriteFile(path, nil, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, c := range []struct {
 		name, says string
 		plant      func()
 	}{
-		{"a lock that cannot be probed", "a run of builder desk of project town, whose lock could not be read (opening the run lock", func() {
-			if err := os.WriteFile(p.BuilderLock("town", "desk"), nil, 0); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{"a held lock's line that does not read", "a run of builder api of project town, whose lock's line could not be read (its line", func() {
+		{"a lock that cannot be probed", "run " + runID + " of builder desk of project town, whose lock could not be read (opening the run lock", unprobed(p.RunLock("town", "desk", runID))},
+		{"an older saasy's lock that cannot be probed", "a run of builder desk of project town, whose lock could not be read (opening the run lock", unprobed(p.BuilderLock("town", "desk"))},
+		{"a held lock's line that does not read", "run " + runID + " of builder api of project town, whose lock's line could not be read (its line", func() {
 			f, _, _ := heldRun(t, p, runID, "plan")
 			if err := f.Truncate(0); err != nil {
 				t.Fatal(err)
@@ -477,6 +532,9 @@ func TestARemovedLoginIsRefusedWhereARunsLockDoesNotRead(t *testing.T) {
 			if _, err := f.WriteAt([]byte("not a run's line\n"), 0); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		{"a line that names a run of another account than its file does", "run " + runID + " of builder api of project town, whose lock's line could not be read (its line names run " + otherRun, func() {
+			heldRunAt(t, p, p.RunLock("town", "api", runID), otherRun, "team")
 		}},
 		{"a record that cannot be read", "run " + runID + " of builder api of project town, whose record names no account yet", func() {
 			heldRun(t, p, runID, "plan")

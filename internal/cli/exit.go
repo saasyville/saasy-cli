@@ -10,8 +10,8 @@ import (
 // reads the status and the text of, a Codex hook's refusal, which Codex reads
 // only from exit 2 with a reason that is not empty, `saasy bridge`'s three
 // ends, `saasy scan`'s scan and `saasy publish`'s publication that could not
-// be made, and `saasy run`'s busy exit, a run refused for another run on its
-// repository or for a sign-in or a removal of its account, after which the
+// be made, and `saasy run`'s busy exit, a run refused for what frees with no
+// change of its ticket, another run or a pause among them, after which the
 // daemon picks the ticket again (run.BusyExit).
 type Exit struct {
 	Code int

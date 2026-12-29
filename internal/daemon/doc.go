@@ -20,9 +20,9 @@
 // commit,
 // starts the gate-again runs owed, and picks each Builder's turn (turns), its
 // ticket at changes_requested before any at ready, its dependencies done, for
-// a Builder that is free, registered, not paused, held by no hold on its
-// server or its account, and ready to start here, under the cap, each started
-// as a child `saasy run --unattended` in a process group of its own; then the
+// a Builder whose repository is free, that is registered, not paused, held by
+// no hold on its server or its account, and ready to start here, under the
+// cap, each a child `saasy run --unattended` in its own process group; then the
 // shadows owed (dispatch.go, shadows.go, children.go). A turn, a gate-again,
 // or a shadow passed over because its Builder cannot start here, its account
 // is held, or the charter does not register it or refuses a shadow's mark or
@@ -48,7 +48,7 @@
 // sign-in after it, or a restart, and a refused account until the restart
 // (vendorhold.go). At
 // start, after the lease and before the first tick, the reconcile adopts the
-// runs a killed daemon left going here, found by their run locks and
+// runs a killed daemon left going here, each found by its own lock and
 // confirmed in the kernel's process table (reconcile.go), and fails the dead
 // runs it left (rule 2), once what is left of their sessions is stopped,
 // judging those a daemon started (dead.go); when the start's pull does not

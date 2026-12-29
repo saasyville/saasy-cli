@@ -66,7 +66,8 @@ func TestOneRealRunPerRepository(t *testing.T) {
 
 	// By a lock: b's run lock held by a run this daemon did not start.
 	d = newDispatcherOn(t, []string{"b", "c", "e"}, sharing, 3)
-	writeLockLine(t, holdLock(t, d.p, "b"), run.LockLine("0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e62", os.Getpid(), time.Now()))
+	const heldRun = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e62"
+	writeLockLine(t, holdLock(t, d.p, "b", heldRun), run.LockLine(heldRun, os.Getpid(), time.Now()))
 	tc = d.file("c", "c's", false, ticket.PriorityHigh)
 	te = d.file("e", "e's", false, ticket.PriorityNormal)
 	d.mode(tc.ID, "claim")

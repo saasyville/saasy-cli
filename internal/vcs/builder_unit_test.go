@@ -853,6 +853,53 @@ func TestTheSweepSparesWhatSpareNames(t *testing.T) {
 	}
 }
 
+// The clone of a run that goes is kept with nothing said, and Spare, which
+// would have let it go, is not asked of it; one whose run cannot be asked about
+// is kept and said, and nobody is told to remove it; and the clone of a run
+// that has ended is Spare's to judge. A staging folder is asked about the same
+// way, by the run it is named for, and one that names no run goes.
+func TestTheSweepKeepsTheCloneOfARunThatGoes(t *testing.T) {
+	const going, unknown, ended = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"
+	kept := map[string]bool{stagedPrefix + "1234567890": false}
+	for run, want := range map[string]bool{going: true, unknown: true, ended: false} {
+		kept[run], kept[stagedPrefix+run] = want, want
+	}
+	parent := t.TempDir()
+	for name := range kept {
+		if err := os.MkdirAll(filepath.Join(parent, name, "work"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var logged bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	var asked []string
+	r := BuilderRepo{Builder: "api",
+		Goes: func(run string) (bool, error) {
+			if run == unknown {
+				return false, errors.New("its lock could not be opened")
+			}
+			return run == going, nil
+		},
+		Spare: func(run string) string { asked = append(asked, run); return "" },
+	}
+	if err := r.sweep(parent); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range kept {
+		if _, err := os.Stat(filepath.Join(parent, name)); (err == nil) != want {
+			t.Errorf("clone %s: kept %v, want %v", name, err == nil, want)
+		}
+	}
+	if len(asked) != 1 || asked[0] != ended {
+		t.Errorf("Spare was asked of %v, want the ended run alone", asked)
+	}
+	log := logged.String()
+	if strings.Contains(log, going) || strings.Contains(log, "by hand") || strings.Count(log, "is kept") != 2 || strings.Count(log, "its lock could not be opened") != 2 || !strings.Contains(log, filepath.Join(parent, unknown)) || !strings.Contains(log, stagedPrefix+unknown) {
+		t.Errorf("the clones kept were said as:\n%s", log)
+	}
+}
+
 // A git call of the salvage's form of the repository (OwnGroup), its
 // checkout's and its origin's alike, is started in a process group of its
 // own, as the gate starts a check, and its context's end stops the whole

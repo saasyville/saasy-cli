@@ -206,22 +206,23 @@ from a session.`,
 	return cmd
 }
 
-// runsGoing refuses where a run of the project goes on this machine: a run
-// lock of any of its Builders held, or one that cannot be probed, which is
-// taken for held as the daemon takes it.
+// runsGoing refuses where a run of the project goes on this machine: any run's
+// own lock held, or one that cannot be probed, which is taken for held as the
+// daemon takes it.
 func runsGoing(p config.Paths, project string) error {
-	locks, err := filepath.Glob(filepath.Join(p.Locks(project), "*.lock"))
+	locks, err := RunLocks(p, project)
 	if err != nil {
-		return err
+		return cli.WithHint(CodeRunLocksUnlistable, fmt.Errorf("the run locks of project %s could not be listed, so whether a run of it goes on this machine is not known, and its records are not rewritten: %w", project, err),
+			"; ", "mend what keeps saasy from listing them, then run saasy records migrate again")
 	}
 	var going []string
-	for _, path := range locks {
-		held, line, err := ProbeLock(path)
+	for _, lock := range locks {
+		held, line, err := ProbeLock(lock.Path)
 		switch {
 		case err != nil:
-			going = append(going, fmt.Sprintf("%s (%v)", filepath.Base(path), err))
+			going = append(going, fmt.Sprintf("%s (%v)", filepath.Base(lock.Path), err))
 		case held:
-			going = append(going, fmt.Sprintf("builder %s: %s", strings.TrimSuffix(filepath.Base(path), ".lock"), printable(strings.TrimSpace(line))))
+			going = append(going, fmt.Sprintf("builder %s: %s", lock.Builder, saidBy(line)))
 		}
 	}
 	if len(going) > 0 {

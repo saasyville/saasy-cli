@@ -24,10 +24,12 @@
 // starts (Driver.Unattended): the claim, or a gate-again's move of its ticket
 // to verifying, is a claim once its push has landed; the record says
 // unattended; the run's ID is said in one line on standard output; and the
-// run goes on when the daemon reading its output has gone. The Builder's run
-// lock keeps one run of a Builder going on a machine, and its line names the
-// run (lock.go). The daemon probes the lock and reads its line (ProbeLock,
-// ParseLockLine), reads this machine's copy of a run's record (Kept), and
+// run goes on when the daemon reading its output has gone. A run holds two
+// locks to its end (runlocks.go): its ticket's, which keeps one run of the
+// ticket and one of its shadow going on a machine, and its own, by which the
+// daemon, a sign-in, and its Builder's other runs know that it goes. The
+// daemon lists the runs' own locks (RunLocks), probes each and reads its line
+// (ProbeLock, ParseLockLine), reads this machine's copy of a run's record (Kept), and
 // records the failure of a run whose own process could not (FailDead). The
 // package also owns the pull request's body, `saasy spec check`, and pause,
 // unpause, and paused: a Builder's pause flag on this machine, and with no

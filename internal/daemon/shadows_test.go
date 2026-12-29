@@ -369,9 +369,8 @@ func TestNoShadowIsOwedPastItsEntrysMove(t *testing.T) {
 
 // A shadow owed when its tick began is judged again just before it starts,
 // every shadow this daemon has started counted: with its batch's one place
-// taken by another ticket's shadow started here, its record not landed and
-// its Builder free again, it is not started, said once, the batch full, and
-// kept as not owed.
+// taken by another ticket's shadow started here, its record not landed, it is
+// not started, said once, the batch full, and kept as not owed.
 func TestAShadowsRoomIsJudgedAgainAtItsStart(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	s, clk, logged := daemonOver(t, p, svc)
@@ -733,7 +732,7 @@ func TestARunRefusedForItsRepositoryIsNotHeld(t *testing.T) {
 	for _, gateAgain := range []bool{false, true} {
 		s.launch(tk, s.o.Secrets, time.Hour, gateAgain)
 		await(t, logged, "the refused child's end", func() bool {
-			return s.children.Count() == 0 && strings.Count(logged.String(), "another run being on its repository") == map[bool]int{false: 1, true: 2}[gateAgain]
+			return s.children.Count() == 0 && strings.Count(logged.String(), "run refused before it claimed, for what ends without a change of the ticket") == map[bool]int{false: 1, true: 2}[gateAgain]
 		})
 	}
 	if s.isHeld(tk.ID, tk.Version) || len(s.owedTickets()) != 1 {

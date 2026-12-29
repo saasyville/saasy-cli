@@ -824,15 +824,18 @@ func TestATicketRunsEndToEndToAnOpenPullRequest(t *testing.T) {
 		t.Errorf("the run's copy of the risk levels: %v", err)
 	}
 
-	// The clone is gone once the pull request is open, and the lock is free.
+	// The clone is gone once the pull request is open, and the locks are free.
 	if res.Clone != "" || len(s.clones()) != 0 {
 		t.Errorf("the clone of a run that opened its pull request is removed: %q, %v", res.Clone, s.clones())
 	}
-	release, err := acquireLock(s.p, "proj", "api", "after")
+	release, err := acquireTicketLock(s.p, "proj", tk.ID, "after", false)
 	if err != nil {
-		t.Fatalf("the Builder's lock is held after the run: %v", err)
+		t.Fatalf("the ticket's lock is held after the run: %v", err)
 	}
 	release()
+	if locks, err := RunLocks(s.p, "proj"); err != nil || len(locks) != 0 {
+		t.Errorf("the run's own lock file stands after the run: %+v, %v", locks, err)
+	}
 }
 
 // An override in the charter is what a run uses, and its record says so, for
@@ -1190,13 +1193,13 @@ func TestARefusedRunClaimsNothing(t *testing.T) {
 			}
 		}, "builder api is paused (paused by mayor"},
 		{"a ticket that fails preflight", nil, strings.Replace(goodBody, goodInputs, "", 1), nil, "does not pass preflight, so nothing was claimed (1 problem(s)):\n  ticket"},
-		{"another run of the builder", nil, goodBody, func(t *testing.T, s *scratch) {
-			release, err := acquireLock(s.p, "proj", "api", "the-other-run")
+		{"another run of the ticket", nil, goodBody, func(t *testing.T, s *scratch) {
+			release, err := acquireTicketLock(s.p, "proj", s.last.ID, "the-other-run", false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(release)
-		}, "a run of builder api is going on this machine"},
+		}, "run the-other-run"},
 		{"a testing.md the gate cannot use", map[string]string{gate.FrontMatterFile: "---\ntest: make test\n---\n"}, goodBody, nil, "cannot be used by the gate"},
 		{"a gate_only list", map[string]string{gate.FrontMatterFile: "---\ngate_only: [\"docker compose up\"]\n---\n"}, goodBody, nil, "lists gate_only tests"},
 		{"a gate.toml the gate cannot use", map[string]string{gate.File: "test = \"make test\"\n"}, goodBody, nil, "cannot be used by the gate"},

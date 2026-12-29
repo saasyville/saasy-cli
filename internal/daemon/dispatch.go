@@ -202,37 +202,35 @@ func (s *server) keepOnly(picked []*ticket.Ticket, owed []string, shadows []shad
 }
 
 // pick is the tick's starts under charter ch: the gate-agains owed, the
-// turns picked, and the shadows owed, with the Builders busy by the records;
-// then the tick's comments, after every start. Right before each start the
-// machine's lock of the fail-to-pass check is looked at again (startWaits), and
-// one found held ends the starts: the tick then says what it judged before.
+// turns picked, and the shadows owed, busy the Builders that have a real run
+// going by the records; then the tick's comments, after every start. Right
+// before each start the machine's lock of the fail-to-pass check is looked at
+// again (startWaits), and one found held ends the starts: the tick then says
+// what it judged before.
 func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket.Ticket, owed []string, shadows []shadowOwed, busy map[string]bool) {
 	s.check.found = false
-	// The gate-again runs owed first: they cost no session, and a Builder
-	// that takes one up is busy for the pick below. A Builder whose real
-	// ticket waits on a busy repository or Builder, here or at the pick,
-	// starts no shadow this tick.
-	s.waiting = map[string]bool{}
+	// The gate-again runs owed first: they cost no session, and the
+	// repository of one taken up is busy for the pick below.
 	s.startOwed(ch, owed, busy)
-	// The pick: each Builder's turn (turns), under the cap, for a Builder
-	// that is free, an ordinary wait asked first and unsaid; registered,
-	// before its pause flag, another ordinary wait, is looked at by its name;
-	// and ready to start, its account's holds asked before and after its
-	// readiness (readyToStart). A turn passed over for its registration, its
-	// account, or its readiness is said on its ticket (waits.go). The ticket
-	// holds are judged after the charter, which may have let them go.
+	// The pick: each Builder's turn (turns), under the cap, on a repository
+	// that is free and of a ticket with no run going here, ordinary waits asked
+	// first and unsaid; its Builder registered, before its pause flag, another
+	// ordinary wait, is looked at by its name; and ready to start, its
+	// account's holds asked before and after its readiness (readyToStart). A
+	// turn passed over for its registration, its account, or its readiness is
+	// said on its ticket (waits.go). The ticket holds are judged after the
+	// charter, which may have let them go.
 	for _, t := range picked {
 		if s.running() >= s.cap || s.check.found {
 			break
 		}
-		// One run per Builder, a shadow's among them, and one real run per
-		// repository: by the records, which are the truth across machines, by
-		// the children here, since a child that has not claimed yet is not in
-		// the records, and by the run locks held by runs not adopted
-		// (reconcile), for every Builder on the ticket's Builder's repository,
-		// real runs alone. Another repository's ticket takes the turn.
-		if s.repositoryBusy(ch, t.To, busy) || s.builderBusy(t.To) {
-			s.waiting[t.To] = true
+		// One real run per repository: by the records, which are the truth
+		// across machines, by the children here, since a child that has not
+		// claimed yet is not in the records, and by the run locks held by runs
+		// not adopted (reconcile), for every Builder on the ticket's Builder's
+		// repository, real runs alone. Another repository's ticket takes the
+		// turn.
+		if s.repositoryBusy(ch, t.To, busy) || s.ticketRuns(t.ID, false) {
 			continue
 		}
 		// Registered before its pause flag is looked at: a name read from a
@@ -243,7 +241,7 @@ func (s *server) pick(ctx context.Context, ch *charter.Charter, picked []*ticket
 			s.passedOver(t.ID, t, startTurn, reason{builder: printableBuilder(t.To), kind: waitUnregistered}, false)
 			continue
 		}
-		if s.builderPaused(t.To) {
+		if s.builderPaused(t.To) || s.olderRunHolds(t.To) {
 			continue
 		}
 		secrets, why, ok := s.readyToStart(t.To, builder)
@@ -280,10 +278,10 @@ func (s *server) passOver(key string, t *ticket.Ticket, start string, why *reaso
 // Builder named, one key however each remote spells it
 // (config.Builders.OnRepository): a ticket of any of its Builders claimed, in
 // progress, or verifying on any machine by the records (busy), a real child
-// of this daemon's, or a run lock this daemon has not adopted held here by a
-// run that is no shadow's. Until the daemon updates branches one real run
-// goes on a repository at a time, its Builder's own among them; a shadow
-// holds back none. On the tick's goroutine, which alone writes locks.
+// of this daemon's, or a run lock held here by a run that this daemon has not
+// adopted and does not know for a shadow's. Until the daemon updates branches,
+// one real run goes on a repository at a time, its Builder's own among them; a
+// shadow holds back none. On the tick's goroutine, which alone writes locks.
 func (s *server) repositoryBusy(ch *charter.Charter, builder string, busy map[string]bool) bool {
 	for _, name := range ch.Builders.OnRepository(builder) {
 		if busy[name] || s.children.BusyReal(name) || s.lockHeldReal(name) {
@@ -293,15 +291,49 @@ func (s *server) repositoryBusy(ch *charter.Charter, builder string, busy map[st
 	return false
 }
 
-// builderBusy reports whether any run of the Builder goes here, a shadow's
-// among them, which holds its run lock: one run of a Builder at a time.
-func (s *server) builderBusy(builder string) bool {
-	return s.children.Busy(builder) || s.lockHeld(builder)
+// ticketRuns reports whether a run of the ticket goes here, or with shadow one
+// of its shadow's: a child of this daemon's, or any run that holds the
+// ticket's lock (lockStands), a run by hand that has not claimed yet among
+// them, which the records do not show.
+func (s *server) ticketRuns(id string, shadow bool) bool {
+	path := s.o.Paths.TicketLock(s.o.Project, id)
+	if shadow {
+		path = s.o.Paths.TicketShadowLock(s.o.Project, id)
+	}
+	return s.children.running(keyOf(id, shadow)) || s.lockStands(path)
+}
+
+// olderRunHolds reports whether a run that an older saasy started goes here
+// for the Builder (lockStands), a shadow's among them: it would remove another
+// run's clone, so every other run of the Builder is refused until it ends.
+// Asked of a registered Builder alone, since the lock is a file of its name.
+func (s *server) olderRunHolds(builder string) bool {
+	return s.lockStands(s.o.Paths.BuilderLock(s.o.Project, builder))
+}
+
+// lockStands reports whether the lock at path is held, for a start that waits
+// while it is. One that cannot be looked at is taken for held: a run started
+// all the same would be refused by it, and its ticket then held, or its
+// gate-again lost, with nothing to start it once the lock is mended.
+func (s *server) lockStands(path string) bool {
+	held, _, err := run.ProbeLock(path)
+	if held || err == nil {
+		delete(s.unreadLocks, path)
+		return held
+	}
+	said := s.unreadLocks[path]
+	s.sayOnce(&said, "a lock could not be looked at; the start that asks for it waits until it can be, and nothing is held for it", err.Error(), "lock", path)
+	if s.unreadLocks == nil {
+		s.unreadLocks = map[string]string{}
+	}
+	s.unreadLocks[path] = said
+	return true
 }
 
 // running is how many runs go here, for the cap: the children, the adopted
-// among them, and each run before its claim that holds its Builder's lock
-// (reconcile), which a later tick adopts once its record is there.
+// among them, and each run that holds its own lock and has no record yet
+// (reconcile). Once the record is there, a later tick adopts a daemon's run,
+// and one started by hand counts no more.
 // On the tick's goroutine, which alone writes locks.
 func (s *server) running() int {
 	n := s.children.Count()
@@ -409,11 +441,12 @@ func (s *server) builderPaused(builder string) bool {
 }
 
 // startOwed starts the gate-again runs owed (retry), as the pick starts a run:
-// under the cap, for a Builder that is registered, on a repository with no run
-// going by the records and here (repositoryBusy), not paused, and ready to
-// start, its account's holds asked before and after its readiness
-// (readyToStart), the fail-to-pass check's lock last (startWaits); one that
-// must wait stays owed, and one passed over because
+// under the cap, for a Builder that is registered, on a repository with no real
+// run going by the records and here (repositoryBusy), of a ticket with no run
+// going here (ticketRuns), its Builder not paused, with no older saasy's run
+// going for it (olderRunHolds), and ready to start, its account's holds asked
+// before and after its readiness (readyToStart), the fail-to-pass check's lock
+// last (startWaits); one that must wait stays owed, and one passed over because
 // its Builder cannot start here or its account is held is said on its ticket
 // (waits.go). One whose Builder the charter does not register, asked before
 // anything else but the cap, is dropped at once, and its comment, that it is
@@ -443,13 +476,7 @@ func (s *server) startOwed(ch *charter.Charter, owed []string, busy map[string]b
 			s.log.Warn("the gate-again run owed is not started: its builder is not registered in the charter", "ticket", id, "builder", t.To)
 			continue
 		}
-		if s.repositoryBusy(ch, t.To, busy) || s.builderBusy(t.To) {
-			if s.waiting != nil {
-				s.waiting[t.To] = true
-			}
-			continue
-		}
-		if s.builderPaused(t.To) {
+		if s.repositoryBusy(ch, t.To, busy) || s.ticketRuns(id, false) || s.builderPaused(t.To) || s.olderRunHolds(t.To) {
 			continue
 		}
 		secrets, why, ok := s.readyToStart(t.To, builder)
@@ -503,7 +530,7 @@ func (s *server) stillItsRuns(owed []string) []string {
 // the records are as origin has them, and the refusal is said once, until
 // its words change, and ends with the next take that succeeds or once the
 // clone is gone. A session's ticket is on main and at origin within one tick
-// of its filing, and is picked in this same tick when its Builder is free.
+// of its filing, and is picked in this same tick when its repository is free.
 func (s *server) takeArchitectRecords(ctx context.Context) {
 	clone := s.o.Paths.ArchitectRecords(s.o.Project)
 	if _, err := os.Lstat(filepath.Join(clone, ".git")); err != nil {
@@ -743,7 +770,8 @@ func childEnv(environ []string) []string {
 
 // ended is called when a child has ended, on the child's own goroutine. A
 // child that ended before it said its run ID claimed nothing (refused by
-// run before its claim): its ticket is held until its version changes, the
+// run before its claim): unless it exited run.BusyExit, which holds nothing,
+// its ticket is held until its version changes, the
 // charter moves, the studio is synced to another commit (lookAtRules), or the
 // daemon restarts, and nothing is written to the
 // ticket, since a comment would change its version and start the loop
@@ -777,11 +805,10 @@ func (s *server) ended(c *child) {
 	var rec *ticket.RunRecord
 	switch {
 	case runID == "" && c.exitCode() == strconv.Itoa(run.BusyExit):
-		// Refused for another run on its repository (run.RepositoryBusyError),
-		// or for a sign-in or a removal of its account: nothing is held, and
-		// the ticket is picked again, or its gate-again started, once the
-		// repository or the account frees.
-		s.log.Info("run refused before it claimed, another run being on its repository or its account being signed in; the ticket is picked again once that has ended", "ticket", c.Ticket, "builder", c.Builder, "gate_again", c.GateAgain, "reason", last)
+		// Refused for what ends without a change of the ticket (run.BusyExit):
+		// nothing is held, and the ticket is picked again, or its gate-again
+		// started, once that has ended.
+		s.log.Info("run refused before it claimed, for what ends without a change of the ticket; nothing is held, and the ticket is picked again once that has ended", "ticket", c.Ticket, "builder", c.Builder, "gate_again", c.GateAgain, "reason", last)
 		if c.GateAgain {
 			s.owe(c.Ticket)
 		}

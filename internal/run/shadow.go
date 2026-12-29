@@ -18,7 +18,6 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
-	"github.com/saasyville/saasy-cli/internal/credentials"
 	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/policy"
@@ -52,18 +51,19 @@ const (
 )
 
 // Shadow runs ticket ref's shadow as Builder name, the Builder its shadow
-// mark names: another Builder's quiet copy
-// of the ticket's real run, to score it for the next tier. It runs as its own
-// Builder, under that Builder's run lock, in its clone folder, on its account,
-// and takes nothing of the ticket: no claim, no status move, no comment, no
-// pull request, and no look at the one-real-run rule, since it runs beside the
-// real run by design. The ticket's first real run (ticket.ShadowedRun), which
-// every run of its shadow names, gives it its base, its level, its tags, and
-// its rules, whatever later real runs the ticket has, and its first run its limits,
-// every later run taking the ticket's as they stand (ShadowLimits); the
-// ticket is gated by that run's tier, so its own entry need only take work,
-// and no below_tier is written. It runs as a real run does, counted on the
-// records of the Builder its mark names (ShadowOf), read under its run lock:
+// mark names: another Builder's quiet copy of the ticket's real run, to score
+// it for the next tier. It runs as its own Builder, in that Builder's clone
+// folder, on its account, and takes nothing of the ticket: no claim, no status
+// move, no comment, no pull request, and no look at the one-real-run rule,
+// since it runs beside the real run by design. The ticket's first real run
+// (ticket.ShadowedRun), which every run of its shadow names, gives it its base,
+// its level, its tags, and its rules, whatever later real runs the ticket has,
+// and its first run its limits, every later run taking the ticket's as they
+// stand (ShadowLimits); the ticket is gated by that run's tier, so its own
+// entry need only take work, and no below_tier is written. It runs as a real
+// run does, counted on the records of the Builder its mark names (ShadowOf),
+// read under the lock of the ticket's shadow, which it holds, as its own lock,
+// until its copy is made:
 // its first run, and one after an end that left no branch of it at origin,
 // makes its clone under the repository's checkout lock at that base, held to
 // be in main's history (vcs.BuilderRepo.ShadowAt); one after an end that left
@@ -121,12 +121,19 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 	if err := svc.Refresh(ctx); err != nil {
 		return res, err
 	}
-	entry, err := svc.Get(ref)
+	runID, err := newID()
 	if err != nil {
 		return res, err
 	}
+	// The lock of the ticket's shadow first, and its records read under it: a
+	// run of it still going holds it, whichever Builder that is, and the
+	// ticket's mark may have moved since that one started.
+	entry, release, err := d.lockedTicket(ref, runID, true, &res)
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	t := entry.Ticket
-	res.Ticket = t.ID
 	refuseAs := func(code ShadowRefusal, run, why string) (Result, error) {
 		return res, &ShadowRefusedError{Ticket: t.ID, Code: code, Builder: name, Mark: t.Shadow, Run: run, Why: why}
 	}
@@ -138,18 +145,6 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 	case t.Shadow != name:
 		return refuseAs(ShadowRefusedMark, "", "")
 	}
-	runID, err := newID()
-	if err != nil {
-		return res, err
-	}
-	// The shadow's own Builder's lock first, and its records read under it:
-	// one run of a Builder at a time, a shadow's among them, since each sweeps
-	// its Builder's clones, and a run of it still going holds it.
-	release, err := acquireLock(d.Paths, d.Project, name, runID)
-	if err != nil {
-		return res, err
-	}
-	defer release()
 	reals := svc.Store.RunsOf(t.ID)
 	runs := append(slices.Clone(reals), svc.Store.ShadowsOf(t.ID)...)
 	shadows := ticket.MarkedShadows(t, runs)
@@ -182,16 +177,17 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 	if len(problems) > 0 {
 		return res, &PreflightError{Ticket: t.ID, Problems: problems}
 	}
+	unlockRun, err := acquireRunLock(d.Paths, d.Project, name, runID)
+	if err != nil {
+		return res, fmt.Errorf("no shadow of ticket %s was started: %w", t.ID, err)
+	}
+	defer unlockRun()
 	list, err := studio.ScanList(t.ID)
 	if err != nil {
 		return res, err
 	}
-	pause, err := ReadPause(d.Paths, d.Project, name)
-	switch {
-	case err != nil:
-		return res, err
-	case pause != nil:
-		return refuseAs(ShadowRefusedOther, "", fmt.Sprintf("builder %s is paused (%s); `saasy unpause %s` lifts it", name, pause, name))
+	if err := d.unpaused(name); err != nil {
+		return res, fmt.Errorf("no shadow of ticket %s was started: %w", t.ID, err)
 	}
 	place, err := ch.Place(name, "", "")
 	if err != nil {
@@ -337,6 +333,7 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		Origin:   reach(host, hostRepo, func(c codehost.Credential) { secrets = holding(secrets, c) }),
 		Waiting:  func(line string) { d.say("run %s: %s", runID, redact(line, secrets)) },
 	}
+	repo.Goes = d.goes(name)
 	repo.Spare = unpushed(d.Paths, func(run, branch string) (vcs.Tips, error) {
 		return asked(ctx, func(ctx context.Context) (vcs.Tips, error) { return repo.TipsOf(ctx, run, branch) })
 	})
@@ -370,9 +367,7 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 	// The checkout's lock from the base's fetch until the clone is made, as a
 	// real run's; the base the real run's claim recorded, held
 	// to be in main's history, though main has moved on since.
-	unlock, err := acquireCheckoutLock(ctx, d.Paths, d.Project, repoName, runID, func(who string) {
-		d.say("run %s: waiting for the daemon's checkout of %s, which another run on this machine is moving (%s)", runID, repoName, who)
-	})
+	unlock, err := d.lockCheckout(ctx, repoName, runID)
 	if err != nil {
 		return refused(err)
 	}
@@ -480,7 +475,7 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		rec.ShadowContinues = state.Last.RunID
 	}
 	listOnto(rec, list)
-	a := &attempt{ctx: ctx, own: svc.As(config.ActorSaasy, runID), rec: rec, res: &res, now: now, secrets: secrets, dir: runDir, warn: warn, limit: limits.RunTimeout, stop: stop, atPoint: d.atPoint}
+	a := &attempt{ctx: ctx, own: d.shadowService(name, runID), rec: rec, res: &res, now: now, secrets: secrets, dir: runDir, warn: warn, limit: limits.RunTimeout, stop: stop, atPoint: d.atPoint}
 	a.shadowEnds = func(rec *ticket.RunRecord) {
 		rec.StudioCommitEnd, rec.InputsDigestEnd = inputsAt(context.WithoutCancel(ctx), "at the shadow's end: ")
 	}
@@ -488,7 +483,10 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		if rerr := repo.RemoveClone(); rerr != nil {
 			warn("the clone made for the shadow was not removed (%v): remove it by hand", rerr)
 		}
-		return refused(fmt.Errorf("its record could not be written: %w", err))
+		if !freesItself(err) {
+			err = fmt.Errorf("its record could not be written: %w", err)
+		}
+		return refused(err)
 	}
 	res.RunID, res.Status, res.Branch, res.RunDir, res.Clone = runID, ticket.StatusInProgress, br.Name, runDir, repo.Clone
 	if d.Announce != nil {
@@ -807,13 +805,20 @@ func (e *ShadowRefusedError) said() *cli.CodedError {
 
 // passing reports whether err, a refusal of an owed run of a shadow before
 // its record, frees by itself, so that the run writes nothing in its place:
-// another run on its repository (RepositoryBusyError) or a sign-in or removal
-// of its account, which the command exits BusyExit for (refusal), and an
-// interrupt of ctx, which is no refusal of the run. A time limit of its own
-// that passed is a refusal like any.
+// what the command exits BusyExit for (freesItself), and an interrupt of ctx,
+// which is no refusal of the run. A time limit of its own that passed is a
+// refusal like any.
 func passing(ctx context.Context, err error) bool {
-	var busy *RepositoryBusyError
-	return errors.As(err, &busy) || errors.Is(err, credentials.ErrAccountLocked) || ctx.Err() != nil && stopCause(ctx) == ticket.CauseInterrupt
+	return freesItself(err) || ctx.Err() != nil && stopCause(ctx) == ticket.CauseInterrupt
+}
+
+// shadowService is the service that a run of a shadow by Builder name writes
+// its record through. A shadow makes no claim, so the pauses are asked again
+// at its record's first write (ticket.Service.WriteRun).
+func (d *Driver) shadowService(name, runID string) *ticket.Service {
+	own := d.Service.As(config.ActorSaasy, runID)
+	own.Unpaused = func() error { return d.unpaused(name) }
+	return own
 }
 
 // ShadowLimits are the limits a run of ticket t's shadow takes, the defaults
@@ -1140,7 +1145,9 @@ type shadowHold struct {
 // rather than held at a refusal no one can move. A record of its own, blocked
 // with no session, saying why (held), naming the shadow run it continues where
 // it continues one, and the branch and the commit its next run would continue
-// where one would; the ticket untouched. The shadow waits to be continued.
+// where one would; the ticket untouched. The shadow waits to be continued. A
+// pause that came since the run started refuses this write too, and the shadow
+// is then owed its run as before.
 func (d *Driver) shadowHeld(h shadowHold) (Result, error) {
 	at := h.now()
 	held := h.held
@@ -1156,8 +1163,12 @@ func (d *Driver) shadowHeld(h shadowHold) (Result, error) {
 	if h.from != "" && h.last != nil {
 		rec.Branch, rec.BaseCommit, rec.ContinuedCommit = h.last.Branch, h.shadowed.BaseCommit, h.from
 	}
-	a := &attempt{ctx: context.Background(), own: d.Service.As(config.ActorSaasy, h.runID), rec: rec, res: h.res, now: h.now, secrets: h.secrets, dir: d.Paths.Run(h.runID), warn: h.warn}
+	a := &attempt{ctx: context.Background(), own: d.shadowService(h.name, h.runID), rec: rec, res: h.res, now: h.now, secrets: h.secrets, dir: d.Paths.Run(h.runID), warn: h.warn}
 	err := a.shadowWrite()
+	if freesItself(err) {
+		_ = os.Remove(a.dir) // only if nothing is in it
+		return *h.res, fmt.Errorf("no shadow of ticket %s was started: %w", rec.Ticket, err)
+	}
 	h.res.RunID, h.res.Status, h.res.RunDir, h.res.Held = h.runID, ticket.StatusBlocked, a.dir, rec.Held
 	if err != nil {
 		return *h.res, fmt.Errorf("shadow run %s of ticket %s, written in place of a run that starts nothing (%s), could not be recorded (%v); this machine's copy keeps it", h.runID, rec.Ticket, rec.Held.Said, err)
@@ -1365,12 +1376,16 @@ func (a *attempt) shadowEnded(status string, failure *ticket.RunFailure, said st
 
 // shadowWrite writes a shadow's record alone, scrubbed of the run's secrets,
 // in a records write bounded as any run's (records), and keeps this machine's
-// copy whatever became of the write.
+// copy whatever became of the write, but for a first write that a pause
+// refused, after which the run has written nothing.
 func (a *attempt) shadowWrite() error {
 	ctx, cancel := a.records()
 	defer cancel()
 	a.scrub()
 	err := a.own.WriteRun(ctx, a.rec)
+	if freesItself(err) {
+		return err
+	}
 	a.keep("")
 	return err
 }

@@ -25,7 +25,7 @@ const leftRun = "33333333-4444-4555-8666-777777777777"
 
 // liveRun is a stand-in for a run a daemon before this one started and left
 // going when it was killed: a process in a group of its own, holding its
-// Builder's run lock with the line a run writes. The test takes the lock,
+// own run lock with the line a run writes. The test takes the lock,
 // hands it to the stand-in as its descriptor 3, and lets go of its own, so
 // that the stand-in's end frees it as a run's does; what the stand-in starts
 // does not get it, as a run's close-on-exec keeps it from a run's. It starts
@@ -44,7 +44,13 @@ type liveRun struct {
 
 func startLiveRun(t *testing.T, p config.Paths, builder, runID string, hang bool) *liveRun {
 	t.Helper()
-	lock := holdLock(t, p, builder)
+	return startLiveRunOn(t, p, p.RunLock("p", builder, runID), runID, hang)
+}
+
+// startLiveRunOn is startLiveRun holding the lock at path.
+func startLiveRunOn(t *testing.T, p config.Paths, path, runID string, hang bool) *liveRun {
+	t.Helper()
+	lock := holdLockAt(t, path)
 	runDir := p.Run(runID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -110,11 +116,15 @@ func (l *liveRun) ended() bool {
 	}
 }
 
-// holdLock takes the Builder's run lock as a run does, in the test's own
-// process, and lets go of it when the test ends.
-func holdLock(t *testing.T, p config.Paths, builder string) *os.File {
+// holdLock takes the own lock of the Builder's run runID as the run does, in
+// the test's own process, and lets go of it when the test ends.
+func holdLock(t *testing.T, p config.Paths, builder, runID string) *os.File {
 	t.Helper()
-	path := p.BuilderLock("p", builder)
+	return holdLockAt(t, p.RunLock("p", builder, runID))
+}
+
+func holdLockAt(t *testing.T, path string) *os.File {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +186,7 @@ func said(log string, parts ...string) int {
 // daemon before it left going, whose process it confirms and whose record
 // says a daemon started it, adopts it: a child with its process, its ticket,
 // its Builder, its record's start and bound, and no pipes, counted for the
-// cap and making its Builder busy. A stop sends it the stop signal by its
+// cap and making its repository busy. A stop sends it the stop signal by its
 // group and waits for its end, which its lock freeing tells, before the
 // lease goes.
 func TestADaemonStartedOverALiveRunAdoptsItAndStopsIt(t *testing.T) {
@@ -201,7 +211,7 @@ func TestADaemonStartedOverALiveRunAdoptsItAndStopsIt(t *testing.T) {
 	if said(d.logged.String(), "run adopted", "ticket="+tb.ID, "run="+leftRun, "pid="+strconv.Itoa(l.pid), "bound=10m0s") != 1 {
 		t.Errorf("the adoption was not said once:\n%s", d.logged.String())
 	}
-	// Counted: the cap of one is full, and b is busy.
+	// Counted: the cap of one is full, and b's repository is busy.
 	d.tick()
 	if d.started(next.ID) || d.started(tc.ID) {
 		t.Fatalf("a run was started beside the adopted one: b's next %v, c's %v", d.started(next.ID), d.started(tc.ID))
@@ -220,7 +230,7 @@ func TestADaemonStartedOverALiveRunAdoptsItAndStopsIt(t *testing.T) {
 	if idx := strings.Index(log, "adopted run ended"); idx < 0 || !strings.Contains(log[idx:], "every run has ended") || !strings.Contains(log[idx:], "lease released") {
 		t.Errorf("the lease went before the adopted run's end was handled:\n%s", log)
 	}
-	if held, _, err := run.ProbeLock(d.p.BuilderLock("p", "b")); held || err != nil {
+	if held, _, err := run.ProbeLock(d.p.RunLock("p", "b", leftRun)); held || err != nil {
 		t.Errorf("the run lock after the stop: held %v, %v", held, err)
 	}
 }
@@ -288,7 +298,7 @@ func TestAnAdoptedRunIsHeldToItsBound(t *testing.T) {
 // Rule 1: an adopted run that ends by itself frees its lock, and its end is
 // handled as a child's: judged from this machine's copy of its record, here
 // failed at run with no verified commit, so returned to ready with retry 1;
-// its Builder is free, and the next tick picks the ticket.
+// its repository is free, and the next tick picks the ticket.
 func TestAnAdoptedRunThatEndsByItselfIsJudged(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "ends by itself", false, ticket.PriorityNormal)
@@ -341,7 +351,7 @@ func TestAnAdoptedRunThatEndsByItselfIsJudged(t *testing.T) {
 }
 
 // Rule 1: a held lock whose run has no record yet is a run before its claim:
-// its Builder is busy, one line says so, and the lock is looked at again each
+// its repository is busy, one line says so, and the lock is looked at again each
 // tick; the run is adopted at the first tick that finds its record.
 func TestARunBeforeItsClaimIsAdoptedOnceItsRecordIsThere(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
@@ -354,7 +364,7 @@ func TestARunBeforeItsClaimIsAdoptedOnceItsRecordIsThere(t *testing.T) {
 	if n := d.server.children.Count(); n != 0 || d.started(next.ID) {
 		t.Fatalf("before its claim: %d children, b's next started %v", n, d.started(next.ID))
 	}
-	if n := said(d.logged.String(), "builder=b"); n != 1 || said(d.logged.String(), "a run before its claim holds the builder's run lock", "run="+leftRun) != 1 {
+	if n := said(d.logged.String(), "builder=b"); n != 1 || said(d.logged.String(), "a run before its claim holds its run lock", "run="+leftRun) != 1 {
 		t.Errorf("said %d lines of b, want the one:\n%s", n, d.logged.String())
 	}
 
@@ -402,21 +412,23 @@ func TestARunBeforeItsClaimCountsUnderTheCap(t *testing.T) {
 }
 
 // Rule 1: a probe that finds no lock file while an adopted run's process lives
-// is not the run's end: the run goes on, adopted, and it is said once; its end
-// is then its process's.
+// is not the run's end: the run goes on, adopted, and it is said once its
+// process has lived past the grace a run's own end takes; its end is then its
+// process's.
 func TestAMissingLockFileDoesNotEndAnAdoptedRun(t *testing.T) {
-	was := adoptedPoll
-	adoptedPoll = 50 * time.Millisecond
-	t.Cleanup(func() { adoptedPoll = was })
+	was, grace := adoptedPoll, lockGoneGrace
+	adoptedPoll, lockGoneGrace = 50*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { adoptedPoll, lockGoneGrace = was, grace })
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "its lock file removed", false, ticket.PriorityNormal)
 	plantRecord(t, d.p, tb, leftRun, d.clock.Now(), nil)
 	l := startLiveRun(t, d.p, "b", leftRun, false)
 	d.start()
 	d.await("the adoption", func() bool { return d.server.children.Running(tb.ID) })
-	if err := os.Remove(d.p.BuilderLock("p", "b")); err != nil {
+	if err := os.Remove(d.p.RunLock("p", "b", leftRun)); err != nil {
 		t.Fatal(err)
 	}
+	d.await("the missing file to be said", func() bool { return said(d.logged.String(), "lock file is not there") > 0 })
 	time.Sleep(10 * adoptedPoll)
 	if log := d.logged.String(); !d.server.children.Running(tb.ID) || strings.Contains(log, "adopted run ended") || said(log, "lock file is not there, and its process lives", "run="+leftRun) != 1 {
 		t.Fatalf("the adopted run with its lock file gone:\n%s", log)
@@ -433,8 +445,8 @@ func TestAMissingLockFileDoesNotEndAnAdoptedRun(t *testing.T) {
 
 // Rule 1: a run started by hand in its parent's process group, as a script
 // starts it, fails the leader check alone; its record saying no daemon started
-// it, it is said as a hand run, at Info, and not as an unknown. Its Builder is
-// busy as for either.
+// it, it is said as a hand run, at Info, and not as an unknown. Its Builder's
+// repository is busy as for either.
 func TestAHandRunInItsParentsGroupIsSaidAsAHandRun(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "run by hand from a script", false, ticket.PriorityNormal)
@@ -446,11 +458,11 @@ func TestAHandRunInItsParentsGroupIsSaidAsAHandRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() })
-	writeLockLine(t, holdLock(t, d.p, "b"), run.LockLine(leftRun, sleeper.Process.Pid, time.Now()))
+	writeLockLine(t, holdLock(t, d.p, "b", leftRun), run.LockLine(leftRun, sleeper.Process.Pid, time.Now()))
 	d.start()
 	d.tick()
 	log := d.logged.String()
-	if said(log, "level=INFO", "a run started by hand holds the builder's run lock", "run="+leftRun) != 1 || strings.Contains(log, "not confirmed as its run's") || d.started(next.ID) {
+	if said(log, "level=INFO", "a run started by hand holds its run lock", "run="+leftRun) != 1 || strings.Contains(log, "not confirmed as its run's") || d.started(next.ID) {
 		t.Errorf("the hand run in its parent's group, b's next started %v:\n%s", d.started(next.ID), log)
 	}
 	if err := d.stop(); err != nil {
@@ -474,7 +486,7 @@ func TestAHandRunIsCountedAndLeftAlone(t *testing.T) {
 	if n := d.server.children.Count(); n != 0 || d.started(next.ID) {
 		t.Fatalf("a hand run: %d children, b's next started %v", n, d.started(next.ID))
 	}
-	if said(d.logged.String(), "a run started by hand holds the builder's run lock", "builder=b", "run="+leftRun) != 1 {
+	if said(d.logged.String(), "a run started by hand holds its run lock", "builder=b", "run="+leftRun) != 1 {
 		t.Errorf("the hand run was not said once:\n%s", d.logged.String())
 	}
 	if err := d.stop(); err != nil {
@@ -489,8 +501,8 @@ func TestAHandRunIsCountedAndLeftAlone(t *testing.T) {
 // unknown, though its record says a daemon started the run: a line that names
 // the test's own process (no group leader under go test), a process that is in
 // another's group, one that started after the lock's time, one that is gone,
-// or no line a run writes. Each makes its Builder busy, is said once, and is
-// left alone; its Builder is free again when its lock frees.
+// or no line a run writes. Each makes its repository busy, is said once, and is
+// left alone; the repository is free again when its lock frees.
 func TestALockWhoseProcessIsNotConfirmedIsLeftAlone(t *testing.T) {
 	builders := []string{"c", "e", "f", "g"}
 	if syscall.Getpgrp() != os.Getpid() {
@@ -529,7 +541,7 @@ func TestALockWhoseProcessIsNotConfirmedIsLeftAlone(t *testing.T) {
 		tk := d.file(b, b+"'s", false, ticket.PriorityNormal)
 		d.mode(tk.ID, "claim")
 		tickets[b] = tk
-		locks[b] = holdLock(t, d.p, b)
+		locks[b] = holdLock(t, d.p, b, runOf(b))
 		writeLockLine(t, locks[b], lines[b])
 		plantRecord(t, d.p, tk, runOf(b), d.clock.Now(), nil)
 	}
@@ -556,7 +568,7 @@ func TestALockWhoseProcessIsNotConfirmedIsLeftAlone(t *testing.T) {
 	}
 	d.tick()
 	d.await("c's ticket to be started once its lock freed", func() bool { return d.started(tickets["c"].ID) })
-	if said(d.logged.String(), "the builder's run lock is free", "builder=c ") != 1 {
+	if said(d.logged.String(), "the run lock is free", "builder=c ") != 1 {
 		t.Errorf("c's free lock was not said:\n%s", d.logged.String())
 	}
 	d.finish(tickets["c"].ID)
@@ -578,7 +590,7 @@ func TestARunTheDaemonHasNotAdoptedIsNeverSignalled(t *testing.T) {
 	d := newDispatcher(t, []string{"b", "c"}, 2)
 	before := startLiveRun(t, d.p, "b", leftRun, false)
 	unknown := startLiveRun(t, d.p, "c", unknownRun, false)
-	lock, err := os.OpenFile(d.p.BuilderLock("p", "c"), os.O_RDWR, 0)
+	lock, err := os.OpenFile(d.p.RunLock("p", "c", unknownRun), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,7 +600,7 @@ func TestARunTheDaemonHasNotAdoptedIsNeverSignalled(t *testing.T) {
 	}
 	d.start()
 	log := d.logged.String()
-	if said(log, "a run before its claim holds the builder's run lock", "builder=b ") != 1 || said(log, "not confirmed as its run's", "builder=c ", "after the lock was taken") != 1 {
+	if said(log, "a run before its claim holds its run lock", "builder=b ") != 1 || said(log, "not confirmed as its run's", "builder=c ", "after the lock was taken") != 1 {
 		t.Fatalf("the locks at the start:\n%s", log)
 	}
 	untouched := func(when string) {
@@ -622,7 +634,7 @@ func TestAHandRunsLockThatFreesWritesNothingToItsTicket(t *testing.T) {
 	d.plantDead(tb, leftRun, "host-a", d.clock.Now(), func(r *ticket.RunRecord) { r.Unattended = false })
 	l := startLiveRun(t, d.p, "b", leftRun, false)
 	d.start()
-	if said(d.logged.String(), "a run started by hand holds the builder's run lock", "run="+leftRun) != 1 {
+	if said(d.logged.String(), "a run started by hand holds its run lock", "run="+leftRun) != 1 {
 		t.Fatalf("the hand run at the start:\n%s", d.logged.String())
 	}
 	before, err := d.server.svc.Store.ReadTicket(tb.ID)
@@ -633,7 +645,7 @@ func TestAHandRunsLockThatFreesWritesNothingToItsTicket(t *testing.T) {
 	d.await("the hand run to end", l.ended)
 	d.tick()
 	d.tick()
-	if said(d.logged.String(), "the builder's run lock is free", "builder=b ", `was="`+lockHandRun+`"`) != 1 {
+	if said(d.logged.String(), "the run lock is free", "builder=b ", `was="`+lockHandRun+`"`) != 1 {
 		t.Errorf("the free lock was not said once:\n%s", d.logged.String())
 	}
 	if got, err := d.server.svc.Store.ReadTicket(tb.ID); err != nil || got.Status != ticket.StatusInProgress || got.Version != before.Version {
@@ -645,16 +657,16 @@ func TestAHandRunsLockThatFreesWritesNothingToItsTicket(t *testing.T) {
 }
 
 // A held run lock that cannot be opened, at mode 000, is an unknown, said
-// once, and its Builder is busy: its ticket is not started.
-func TestALockThatCannotBeOpenedIsAnUnknownAndItsBuilderBusy(t *testing.T) {
+// once, and its repository is busy: its ticket is not started.
+func TestALockThatCannotBeOpenedKeepsItsBuildersRepositoryBusy(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens a file whatever its mode")
 	}
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "b's", false, ticket.PriorityNormal)
 	d.mode(tb.ID, "claim")
-	writeLockLine(t, holdLock(t, d.p, "b"), run.LockLine(leftRun, os.Getpid(), time.Now()))
-	path := d.p.BuilderLock("p", "b")
+	writeLockLine(t, holdLock(t, d.p, "b", leftRun), run.LockLine(leftRun, os.Getpid(), time.Now()))
+	path := d.p.RunLock("p", "b", leftRun)
 	if err := os.Chmod(path, 0); err != nil {
 		t.Fatal(err)
 	}

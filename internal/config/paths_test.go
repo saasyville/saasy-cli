@@ -79,6 +79,9 @@ func TestPathsDeriveFromRoot(t *testing.T) {
 		{"BuilderClones", p.BuilderClones("p", "o"), "/r/projects/p/builders/o"},
 		{"RunClone", p.RunClone("p", "o", "run-1"), "/r/projects/p/builders/o/run-1"},
 		{"BuilderLock", p.BuilderLock("p", "o"), "/r/projects/p/locks/o.lock"},
+		{"RunLock", p.RunLock("p", "o", "run-1"), "/r/projects/p/locks/o.run-1.lock"},
+		{"TicketLock", p.TicketLock("p", "ex-0000001"), "/r/projects/p/locks/tickets/ex-0000001.lock"},
+		{"TicketShadowLock", p.TicketShadowLock("p", "ex-0000001"), "/r/projects/p/locks/tickets/ex-0000001.shadow.lock"},
 		{"Checkouts", p.Checkouts("p"), "/r/projects/p/checkouts"},
 		{"Checkout", p.Checkout("p", "repo"), "/r/projects/p/checkouts/repo"},
 		{"Runs", p.Runs(), "/r/runs"},
@@ -109,6 +112,30 @@ func TestPathsDeriveFromRoot(t *testing.T) {
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("SkillDirs = %v, want %v", got, want)
+	}
+}
+
+// A lock file's name is read back as what named it: a run's own lock as its
+// Builder and its run, an older saasy's as its Builder with no run, and no
+// other file, nor the tickets' folder, as a run's lock.
+func TestARunLocksNameIsReadBackAsItsBuilderAndItsRun(t *testing.T) {
+	p := Paths{Root: "/r"}
+	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e12"
+	for name, want := range map[string]struct {
+		builder, run string
+		ok           bool
+	}{
+		filepath.Base(p.RunLock("p", "web-2", runID)):                {"web-2", runID, true},
+		filepath.Base(p.BuilderLock("p", "web-2")):                   {"web-2", "", true},
+		filepath.Base(filepath.Dir(p.TicketLock("p", "ex-0000001"))): {},
+		".lock":     {},
+		".DS_Store": {},
+		"web-2":     {},
+	} {
+		builder, run, ok := LockOfRun(name)
+		if ok != want.ok || ok && (builder != want.builder || run != want.run) {
+			t.Errorf("%q: builder %q, run %q, %v, want %+v", name, builder, run, ok, want)
+		}
 	}
 }
 
@@ -209,7 +236,7 @@ func TestTheRootsLayoutNamesItsToolsSocketsCredentialsAndDaemonFiles(t *testing.
 }
 
 // A project's checkout locks are in a folder of their own under its locks,
-// beside the Builders' own; its holds and its pause flags are under the
+// beside the runs' own; its holds and its pause flags are under the
 // project's folder.
 func TestAProjectsLayoutNamesItsCheckoutLocksHoldsAndPauseFlags(t *testing.T) {
 	p := Paths{Root: "/r"}

@@ -100,9 +100,10 @@ type Gater interface {
 // Two kinds of ending are kept apart. Until the ticket is claimed,
 // anything that stops the run is a refusal: nothing is recorded, the ticket
 // stays ready, and the run can simply be started again. That covers the
-// ticket and its spec (preflight), a paused Builder, limits whose run_timeout
-// is not above timeout and check_timeout together (bound), a second run of
-// the same Builder, another Builder's real run on its repository (realRunOn),
+// ticket and its spec (preflight), a pause that is there at the start or by
+// the claim (unpaused), limits whose run_timeout is not above timeout and
+// check_timeout together (bound), a run of the ticket that goes on this
+// machine (acquireTicketLock), another real run on its repository (realRunOn),
 // the repository's checkout held by another run past the wait
 // (acquireCheckoutLock), a base branch that cannot be fetched, gate settings
 // the gate could not use, a prefetch that fails, and a claim that cannot be
@@ -365,12 +366,16 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	if err := svc.Refresh(ctx); err != nil {
 		return res, err
 	}
-	entry, err := svc.Get(ref)
+	runID, err := newID()
 	if err != nil {
 		return res, err
 	}
+	entry, release, err := d.lockedTicket(ref, runID, false, &res)
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	t := entry.Ticket
-	res.Ticket = t.ID
 	if entry.Conflict {
 		return res, &ticket.ErrConflict{ID: t.ID}
 	}
@@ -387,6 +392,13 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	if len(problems) > 0 {
 		return res, &PreflightError{Ticket: t.ID, Problems: problems}
 	}
+	// The run's own lock once the charter is known to register the Builder,
+	// whose name is in the file's.
+	unlockRun, err := acquireRunLock(d.Paths, d.Project, t.To, runID)
+	if err != nil {
+		return res, fmt.Errorf("ticket %s was not claimed: %w", t.ID, err)
+	}
+	defer unlockRun()
 	tiered, err := tieredAt(ch, t)
 	if err != nil {
 		return res, fmt.Errorf("ticket %s was not claimed: %w", t.ID, err)
@@ -396,12 +408,8 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	}
 	builder := ch.Builders[t.To]
 	res.Builder = t.To
-	pause, err := ReadPause(d.Paths, d.Project, t.To)
-	if err != nil {
-		return res, err
-	}
-	if pause != nil {
-		return res, fmt.Errorf("builder %s is paused (%s), so ticket %s was not claimed; `saasy unpause %s` lifts it", t.To, pause, t.ID, t.To)
+	if err := d.unpaused(t.To); err != nil {
+		return res, fmt.Errorf("ticket %s was not claimed: %w", t.ID, err)
 	}
 	model, effort, err := runner.Resolve(builder.Harness, builder.Model, builder.Effort, t.Model, t.Effort)
 	if err != nil {
@@ -510,10 +518,6 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	if _, err := vcs.BranchName(t.To, t.ID, t.Title); err != nil {
 		return res, err
 	}
-	runID, err := newID()
-	if err != nil {
-		return res, err
-	}
 	token, err := newToken()
 	if err != nil {
 		return res, err
@@ -522,11 +526,6 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	// request's text, or in the records. Every secret it was started with,
 	// whether its Builder's host needs it or not.
 	secrets := append(d.Secrets.held(), held{"the run's bridge token", token})
-	release, err := acquireLock(d.Paths, d.Project, t.To, runID)
-	if err != nil {
-		return res, err
-	}
-	defer release()
 
 	// Setup, in the order of what it costs and what it changes: the checks
 	// that only read come first, the prefetch after them, and the clone last.
@@ -539,6 +538,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		Origin:   reach(host, hostRepo, func(c codehost.Credential) { secrets = holding(secrets, c) }),
 		Waiting:  func(line string) { d.say("run %s: %s", runID, redact(line, secrets)) },
 	}
+	repo.Goes = d.goes(t.To)
 	repo.Spare = unpushed(d.Paths, func(run, branch string) (vcs.Tips, error) {
 		return asked(ctx, func(ctx context.Context) (vcs.Tips, error) { return repo.TipsOf(ctx, run, branch) })
 	})
@@ -575,9 +575,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	// The checkout's lock, from the base's fetch until the clone is made: the
 	// checkout is the repository's, shared by its Builders, and its work tree
 	// and refs move under each of these steps.
-	unlock, err := acquireCheckoutLock(ctx, d.Paths, d.Project, repoName, runID, func(who string) {
-		d.say("run %s: waiting for the daemon's checkout of %s, which another run on this machine is moving (%s)", runID, repoName, who)
-	})
+	unlock, err := d.lockCheckout(ctx, repoName, runID)
 	if err != nil {
 		return refuse(err)
 	}
@@ -608,6 +606,9 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	// The one-real-run rule judged again inside the claim, under the records
 	// lock, after an unattended claim's pull and on every retry.
 	own.Alone = func(t *ticket.Ticket) error { return realRunOn(own, ch, t) }
+	// A person may pause the Builder or the project in the minutes the setup
+	// takes, and the claim is the last moment that still counts.
+	own.Unpaused = func() error { return d.unpaused(t.To) }
 	// The record of a write in place of the claim, before what it keeps of the
 	// round it would have been.
 	inPlace := func() ticket.RunRecord {
@@ -623,7 +624,10 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	// made, before the hold's: such a round has nothing left to answer.
 	if round != nil && round.settled != nil {
 		a := &attempt{ctx: ctx, own: own, rec: settledRecord(inPlace(), round), res: &res, now: now, secrets: secrets, dir: runDir, warn: warn}
-		if err := d.settleAtClaim(a, t, round); err != nil {
+		var notNow *NotNowError
+		if err := d.settleAtClaim(a, t, round); errors.As(err, &notNow) {
+			return refuse(err)
+		} else if err != nil {
 			// Its refusal may name a comment's run and a record's, whole.
 			return refuse(errors.New(redactor(printable(err.Error()))))
 		}
