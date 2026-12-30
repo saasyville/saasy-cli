@@ -83,7 +83,8 @@ that many are held. A run that a person starts takes one too, and is never
 refused for their number. The number is read again each minute, with no restart:
 a higher one lets waiting tasks start, and a lower one stops no run that goes.
 Machine Builder lanes that cannot be looked at or taken stop every start of the
-daemon until they can be, and the log says why.
+daemon until they can be, and the log says why. ` + "`saasy lanes`" + ` shows who holds
+each repo and each machine Builder lane, and each repository's queue.
 
 A run is a child
 ` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started

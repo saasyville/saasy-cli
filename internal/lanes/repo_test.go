@@ -20,16 +20,18 @@ import (
 // world is a project's records and its charter, whose Builders api and web are
 // on one repository.
 type world struct {
-	t   *testing.T
-	p   config.Paths
-	svc *ticket.Service
-	ch  *charter.Charter
+	t     *testing.T
+	p     config.Paths
+	svc   *ticket.Service
+	ch    *charter.Charter
+	index string
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	p := config.Paths{Root: t.TempDir()}
-	ix, err := ticket.OpenIndex(filepath.Join(t.TempDir(), "index.db"))
+	index := filepath.Join(t.TempDir(), "index.db")
+	ix, err := ticket.OpenIndex(index)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +42,7 @@ func newWorld(t *testing.T) *world {
 	if err := svc.Store.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	return &world{t, p, svc, ch}
+	return &world{t, p, svc, ch, index}
 }
 
 func (w *world) file(builder string) *ticket.Ticket {
@@ -130,12 +132,102 @@ func TestALaneIsHeldUntilTheRunOfAClosedTicketLetsGoOfItsLock(t *testing.T) {
 			t.Errorf("%s, its lock %s: %v; want %q", c.status, c.look, err, c.want)
 		}
 		frees := map[string]string{"held": "wait for the run of ticket ", "not known": "mend what keeps saasy from reading the lock of ticket "}[c.look]
-		if err != nil && (!strings.Contains(cli.ValuesOf(err).Hint, frees+web.ID) || strings.Contains(cli.ValuesOf(err).Hint, "ticket close")) {
+		if err != nil && (!strings.Contains(cli.ValuesOf(err).Hint, frees+web.ID) || strings.Contains(cli.ValuesOf(err).Hint, "ticket close") || strings.Contains(cli.ValuesOf(err).Hint, "wait for") != (c.look == "held")) {
 			t.Errorf("%s, its lock %s: the hint is %q", c.status, c.look, cli.ValuesOf(err).Hint)
 		}
 		release()
 		if err := w.asks(tk.ID); err != nil {
 			t.Errorf("%s, its lock let go of: %v", c.status, err)
+		}
+	}
+}
+
+// A run refused for a full repository is told what frees the lane where its
+// holder stands: a parking exactly where a person can park the holder, and at any
+// other status what comes first.
+func TestAFullRepositorysHintNamesAParkingOnlyWhereItIsTaken(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		status string
+		rounds int
+		first  string
+	}{
+		{ticket.StatusReady, 1, "merge the pull request of ticket "},
+		{ticket.StatusClaimed, 1, "wait for the run of ticket "},
+		{ticket.StatusInProgress, 1, "wait for the run of ticket "},
+		{ticket.StatusVerifying, 1, "wait for the run of ticket "},
+		{ticket.StatusInReview, 1, "merge the pull request of ticket "},
+		{ticket.StatusChangesRequested, 1, "merge the pull request of ticket "},
+		{ticket.StatusBlocked, 1, "merge the pull request of ticket "},
+		{ticket.StatusBlocked, config.DefaultRoundsBeforeApproval + 1, "merge the pull request of ticket "},
+		{ticket.StatusFailed, 1, "merge the pull request of ticket "},
+	} {
+		w := newWorld(t)
+		holder := w.webLeftAt(c.status)
+		if _, err := w.svc.Update(t.Context(), holder.ID, "rounds", func(x *ticket.Ticket) error { x.Rounds = c.rounds; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		hint := cli.ValuesOf(w.asks(w.file("api").ID)).Hint
+		if !strings.HasPrefix(hint, "to free one, "+c.first+holder.ID) || !strings.Contains(hint, "`saasy ticket close "+holder.ID+"`") {
+			t.Errorf("%s at round %d: the hint is %q", c.status, c.rounds, hint)
+		}
+		waits := c.rounds > config.DefaultRoundsBeforeApproval
+		if approves := strings.Contains(hint, "`saasy ticket approve "+holder.ID+"`), which starts the round"); approves != waits {
+			t.Errorf("%s at round %d, waiting for an approval %v: the hint is %q", c.status, c.rounds, waits, hint)
+		}
+		_, err := w.svc.SetStatus(t.Context(), holder.ID, ticket.StatusBacklog)
+		if parks := strings.Contains(hint, "--status backlog") || strings.Contains(hint, "park"); parks != (err == nil) {
+			t.Errorf("%s at round %d: the parking gave %v, and the hint is %q", c.status, c.rounds, err, hint)
+		}
+	}
+}
+
+// The end of a run that has not claimed yet frees no lane, since it claims and
+// then holds one until its merge, so the hint goes on to that merge; the end of
+// a run whose ticket is closed frees the lane at once.
+func TestTheHintOverARunFitsWhatItsEndFrees(t *testing.T) {
+	t.Parallel()
+	for status, merges := range map[string]bool{ticket.StatusReady: true, ticket.StatusDone: false} {
+		w := newWorld(t)
+		var going *ticket.Ticket
+		if status == ticket.StatusReady {
+			going = w.file("web")
+		} else {
+			going = w.webLeftAt(status)
+		}
+		l, err := Of(w.p, w.svc, w.ch, "api", locks.Wait, Going{Ticket: going.ID, Builder: "web"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hint := cli.ValuesOf(l.For(w.file("api"))).Hint
+		ends := "to free one, wait for the run of ticket " + going.ID + " to end"
+		if !strings.HasPrefix(hint, ends) || strings.HasPrefix(hint, ends+", then merge the pull request of ticket "+going.ID) != merges || strings.Contains(hint, "`saasy ticket close "+going.ID+"`") != merges {
+			t.Errorf("a run going of a ticket at %s: the hint is %q", status, hint)
+		}
+	}
+}
+
+// One that only looks at a repository's lanes over records that do not read is
+// told what to mend; a run refused for it is told that nothing was claimed, and
+// to start again.
+func TestLanesThatCannotBeReadAreSaidToALookAndToARun(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	tk := w.file("api")
+	if err := w.svc.Index.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, looked := Of(w.p, w.svc, w.ch, "api", locks.Wait)
+	for what, c := range map[string]struct {
+		err error
+		run bool
+	}{"a look": {looked, false}, "a run": {For(w.p, w.svc, w.ch, tk, locks.Wait), true}} {
+		if c.err == nil {
+			t.Fatalf("%s over an index that is closed was answered", what)
+		}
+		v := cli.ValuesOf(c.err)
+		if v.Code != CodeRepoLanesUnread || !strings.Contains(v.Message, "example.com/acme/shop") || !strings.Contains(v.Hint, "mend") || strings.Contains(v.Message, "Nothing was claimed") != c.run || strings.Contains(v.Hint, "start the run again") != c.run {
+			t.Errorf("%s: %+v", what, v)
 		}
 	}
 }

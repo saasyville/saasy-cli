@@ -152,7 +152,8 @@ func OpenService(ctx context.Context, out *cli.Output, project string) (*Service
 
 // OpenProject is OpenService that also hands back the charter it opened, for
 // a command that takes more from it than the Service holds: `doctor-state`
-// its contract problems, `saasy review` the Builder's remote.
+// its contract problems, `saasy review` the Builder's remote, `saasy lanes` each
+// repository with its Builders and its number of lanes.
 func OpenProject(ctx context.Context, out *cli.Output, project string) (*Service, *charter.Charter, error) {
 	root, err := config.Root()
 	if err != nil {
@@ -285,10 +286,10 @@ func withProject(out *cli.Output, project *string, cmd *cobra.Command, fn func(*
 
 var priorityNames = map[int]string{PriorityHigh: "high", PriorityNormal: "normal", PriorityLow: "low"}
 
-// statusStyle colors a status by what it asks of a person: green needs
+// StatusStyle colors a status by what it asks of a person: green needs
 // nobody, yellow waits on the Chief, red needs the Chief now, machine
 // states stay plain.
-func statusStyle(c cli.Palette, s string) string {
+func StatusStyle(c cli.Palette, s string) string {
 	switch s {
 	case StatusReady, StatusDone, StatusAcked, StatusRuled:
 		return c.Green(s)
@@ -308,7 +309,7 @@ func printTicket(w io.Writer, c cli.Palette, t *Ticket, conflict *ErrConflict, c
 	field := func(label, value string) { fmt.Fprintf(w, "  %s %s\n", c.Dim(fmt.Sprintf("%-9s", label)), value) }
 	fmt.Fprintf(w, "%s  %s\n", c.Bold(t.ID), t.Title)
 	field("type", t.Type)
-	status := statusStyle(c, t.Status)
+	status := StatusStyle(c, t.Status)
 	if conflict != nil {
 		status += "  " + c.Red("CONFLICT") + ": " + conflict.Cause() + ", run `saasy ticket resolve " + t.ID + " --keep local|remote`"
 	}
@@ -482,7 +483,7 @@ func printList(w io.Writer, c cli.Palette, entries []*Entry) {
 			flags = c.Red(flags)
 		}
 		fmt.Fprintf(w, "%s  %s  %s  %-3d  %s  %s  %s\n",
-			c.Bold(t.ID), pad(t.Type, wType), statusStyle(c, pad(t.Status, wStatus)), t.Priority, pad(t.To, wTo), flags, t.Title)
+			c.Bold(t.ID), pad(t.Type, wType), StatusStyle(c, pad(t.Status, wStatus)), t.Priority, pad(t.To, wTo), flags, t.Title)
 	}
 }
 
@@ -843,6 +844,7 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 				var said func()
 				var cleared, elsewhere bool
 				t, err := svc.Update(cmd.Context(), args[0], "update", func(t *Ticket) error {
+					was := *t
 					if flags.Changed("title") {
 						t.Title = title
 						what = append(what, "title")
@@ -858,12 +860,11 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 						what = append(what, "status "+status)
 					}
 					if flags.Changed("to") {
-						from := t.To
-						elsewhere = from != to
+						elsewhere = was.To != to
 						if err := svc.readdress(t, to); err != nil {
 							return err
 						}
-						if err := svc.leavesRepository(cmd.Context(), t, from); err != nil {
+						if err := svc.leavesRepository(cmd.Context(), t, &was); err != nil {
 							return err
 						}
 						what = append(what, "to "+to)
@@ -1021,7 +1022,7 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 						if err := svc.checkDependencies(dependsOn); err != nil {
 							return err
 						}
-						if err := svc.waitsForNone(t, dependsOn); err != nil {
+						if err := svc.waitsForNone(t, &was, dependsOn); err != nil {
 							return err
 						}
 						t.DependsOn = append(t.DependsOn, dependsOn...)

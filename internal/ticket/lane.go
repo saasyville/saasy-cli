@@ -22,9 +22,9 @@ const (
 	// another repository while its lane or its open pull request keeps it.
 	CodeKeptOnRepository cli.ErrorCode = "ticket-kept-on-its-repository"
 	CodePullUnreadable   cli.ErrorCode = "ticket-pull-request-unreadable"
-	// CodeHolderWaitsForNone is of a task that holds a repo Builder lane and was
-	// to be given a dependency that is not done.
-	CodeHolderWaitsForNone cli.ErrorCode = "ticket-holding-a-lane-waits-for-none"
+	// CodeHoldersDependencyNotDone is of a task that holds a repo Builder lane and
+	// was to be given a dependency that is not done.
+	CodeHoldersDependencyNotDone cli.ErrorCode = "dependency-of-lane-holder-not-done"
 )
 
 // ends reports whether a task at status keeps no such field.
@@ -89,8 +89,9 @@ func (s *Service) LaneHolders(builders []string) (holders, others []*Ticket, err
 
 // waitsForNone refuses to give t a dependency that is not done while t keeps a
 // lane: the lane would then wait for that ticket too, and for good where that
-// one waits for the lane.
-func (s *Service) waitsForNone(t *Ticket, dependsOn []string) error {
+// one waits for the lane. was is t as the records have it, where the refusal
+// leaves it and its way on starts.
+func (s *Service) waitsForNone(t, was *Ticket, dependsOn []string) error {
 	if !t.HoldsLane || t.KeepsNoLane() {
 		return nil
 	}
@@ -99,12 +100,59 @@ func (s *Service) waitsForNone(t *Ticket, dependsOn []string) error {
 		if err != nil {
 			return err
 		}
-		if e.Ticket.Status != StatusDone {
-			return cli.WithHint(CodeHolderWaitsForNone, fmt.Errorf("ticket %s holds a repo Builder lane, and ticket %s, which it was to depend on, is %s and not done: the next ticket of its repository would wait for both", t.ID, id, e.Ticket.Status), "; ",
-				fmt.Sprintf("park the ticket first (`saasy ticket update %s --status backlog`), add the dependency, then schedule it (`saasy ticket schedule %s`); or close it (`saasy ticket close %s`)", t.ID, t.ID, t.ID))
+		if e.Ticket.Status == StatusDone {
+			continue
 		}
+		why := fmt.Errorf("ticket %s holds a repo Builder lane, and ticket %s, which it was to depend on, is %s and not done: the next ticket of its repository would wait for both", t.ID, id, e.Ticket.Status)
+		parking, pull := was.Parking(s.threshold(was.To)), ""
+		if parking == ParkAfterPull || parking == ParkAfterApproval {
+			if pull, err = s.openPull(was); err != nil {
+				return fmt.Errorf("%w; %w", why, err)
+			}
+		}
+		return cli.WithHint(CodeHoldersDependencyNotDone, why, "; ", was.beforeDependency(parking, pull))
 	}
 	return nil
+}
+
+// beforeDependency is the way on of a task that waitsForNone refuses, by what
+// comes before its parking and by its open pull request, "" for none.
+func (t *Ticket) beforeDependency(parking ParkingWait, pull string) string {
+	const (
+		again  = ", then add the dependency again, which says what comes next"
+		settle = "settle the ticket's pull request first: merged, it ends the ticket, which then needs no dependency; closed, it leaves the ticket failed once the daemon has recorded that" + again
+	)
+	closing := fmt.Sprintf("close it (`saasy ticket close %s`)", t.ID)
+	switch parking {
+	case ParkNow:
+		return fmt.Sprintf("park the ticket first (`saasy ticket update %s --status backlog`), add the dependency, then schedule it (`saasy ticket schedule %s`); or ", t.ID, t.ID) + closing
+	case ParkAfterRun:
+		return "wait for the ticket's run to end" + again + "; or " + closing
+	case ParkAfterPull:
+		if pull == "" {
+			return t.failedByHand() + again + "; or " + closing
+		}
+		return settle + "; or " + closing
+	case ParkAfterApproval:
+		approved := "; or " + t.approvedFirst("the dependency")
+		if pull == "" {
+			return closing + " and file the work anew with the dependency" + approved
+		}
+		return settle + approved + "; or " + closing
+	case ParkedOrClosed:
+	}
+	return "add the dependency again"
+}
+
+func (t *Ticket) failedByHand() string {
+	return fmt.Sprintf("it has no pull request open, so move it to failed (`saasy ticket update %s --status failed`)", t.ID)
+}
+
+// approvedFirst names the approval that the task waits for with what it does: a
+// round may start before the person's next command, and what they asked for is
+// then refused until the round's pull request is settled.
+func (t *Ticket) approvedFirst(asked string) string {
+	return fmt.Sprintf("approve its round (`saasy ticket approve %s`), which starts the round, and %s then waits until the round's pull request is settled", t.ID, asked)
 }
 
 // RepositoryOf gives the repository of a Builder by its key (vcs.RepoKey), ""
@@ -116,48 +164,106 @@ type RepositoryOf func(ctx context.Context, builder string) (string, error)
 // and its pull request are its repository's, and both stay behind. A move
 // inside the repository is none of its business, and neither is one from a
 // Builder that the charter no longer registers, whose repository nothing
-// names: a renamed Builder's tickets go to its new name.
-func (s *Service) keepsRepository(ctx context.Context, t *Ticket, from, to string, repository RepositoryOf) (string, error) {
+// names: a renamed Builder's tickets go to its new name. pull is the task's
+// open pull request where it is kept, "" where only its lane keeps it.
+func (s *Service) keepsRepository(ctx context.Context, t *Ticket, from, to string, repository RepositoryOf) (why, pull string, err error) {
 	if t.Type != TypeTask || from == to || repository == nil {
-		return "", nil
+		return "", "", nil
 	}
-	pull, err := s.openPull(t)
-	if err != nil {
-		return "", err
+	if pull, err = s.openPull(t); err != nil {
+		return "", "", err
 	}
 	if !t.HoldsLane && pull == "" {
-		return "", nil
+		return "", "", nil
 	}
 	was, err := repository(ctx, from)
 	if err != nil || was == "" {
-		return "", err
+		return "", "", err
 	}
 	now, err := repository(ctx, to)
 	if err != nil || now == was {
-		return "", err
+		return "", "", err
 	}
 	if pull != "" {
-		return fmt.Sprintf("its pull request %s is open on %s, the repository of builder %s, and builder %s is not on it", vcs.Printable(pull, 200), vcs.Printable(was, 200), vcs.Printable(from, 80), vcs.Printable(to, 80)), nil
+		return fmt.Sprintf("its pull request %s is open on %s, the repository of builder %s, and builder %s is not on it", vcs.Printable(pull, 200), vcs.Printable(was, 200), vcs.Printable(from, 80), vcs.Printable(to, 80)), pull, nil
 	}
-	return fmt.Sprintf("it holds a repo Builder lane of %s, the repository of builder %s, and builder %s is not on it", vcs.Printable(was, 200), vcs.Printable(from, 80), vcs.Printable(to, 80)), nil
+	return fmt.Sprintf("it holds a repo Builder lane of %s, the repository of builder %s, and builder %s is not on it", vcs.Printable(was, 200), vcs.Printable(from, 80), vcs.Printable(to, 80)), "", nil
 }
 
-// leavesRepository refuses a person's change of t's Builder from from, made
-// already, to one of another repository, where the task is kept
-// (keepsRepository).
-func (s *Service) leavesRepository(ctx context.Context, t *Ticket, from string) error {
-	why, err := s.keepsRepository(ctx, t, from, t.To, s.Repository)
+// leavesRepository refuses a person's change of t's Builder, made already, to
+// one of another repository, where the task is kept (keepsRepository). was is t
+// as the records have it, where the refusal leaves it and its way on starts.
+func (s *Service) leavesRepository(ctx context.Context, t, was *Ticket) error {
+	why, pull, err := s.keepsRepository(ctx, t, was.To, t.To, s.Repository)
 	if err != nil || why == "" {
 		return err
 	}
-	return cli.WithHint(CodeKeptOnRepository, fmt.Errorf("ticket %s is not readdressed to builder %s: %s", t.ID, t.To, why), "; ", letsGo(t.ID)+", then readdress it")
+	return cli.WithHint(CodeKeptOnRepository, fmt.Errorf("ticket %s is not readdressed to builder %s: %s", t.ID, t.To, why), "; ", was.letsGo(was.Parking(s.threshold(was.To)), pull, byCommand))
 }
 
-// letsGo is the way on of a task that keepsRepository keeps. The daemon asks
-// about no parked ticket's pull request, so a close made after the parking
-// would stay unseen.
-func letsGo(id string) string {
-	return fmt.Sprintf("park it first (`saasy ticket update %s --status backlog`) or close it (`saasy ticket close %s`); where one is open, close its pull request before you park it, and let the daemon record that", id, id)
+// afterStep is what follows a step of letsGo: again where something may keep
+// the task still, and last where nothing does.
+type afterStep struct{ again, last string }
+
+var (
+	byCommand = afterStep{", then readdress it again, which says what comes next", ", then readdress it"}
+	// byTake is of a clone's branch, where the task is readdressed already.
+	byTake = afterStep{", and the daemon then judges the branch again by itself and says what comes next", ", and the daemon then judges the branch again by itself"}
+)
+
+// letsGo is the way on of a task that keepsRepository keeps, by what comes
+// before its parking and by its open pull request, "" for none. A close of the
+// pull request counts once the daemon has recorded it, and the daemon asks
+// about none of a parked or closed ticket, about one of a ready, a failed, or a
+// blocked ticket that waits for no approval only while the ticket holds a lane,
+// and never moves a ticket that a person made ready: so the close comes before
+// the parking, and a ticket not asked about is put back in review for it.
+func (t *Ticket) letsGo(parking ParkingWait, pull string, then afterStep) string {
+	next := then.last
+	if t.HoldsLane {
+		next = then.again
+	}
+	closing := fmt.Sprintf("close it (`saasy ticket close %s`)", t.ID)
+	park := fmt.Sprintf("park it (`saasy ticket update %s --status backlog`) or ", t.ID) + closing
+	recorded := "close its pull request and let the daemon record that, which leaves the ticket failed" + next
+	asked := t.HoldsLane && !t.ReadiedByHand()
+	switch parking {
+	case ParkNow:
+		switch {
+		case pull == "":
+			return park + then.last
+		case asked:
+			return "close its pull request, let the daemon record that, then " + park + then.last
+		case t.Status == StatusBlocked:
+			return t.filedAnew()
+		}
+		return fmt.Sprintf("close its pull request, then put the ticket in review (`saasy ticket update %s --status in_review`), so that the daemon records the close and leaves the ticket failed", t.ID) + next
+	case ParkAfterRun:
+		return "wait for its run to end" + then.again
+	case ParkAfterPull:
+		if pull == "" {
+			return t.failedByHand() + then.again
+		}
+		return recorded
+	case ParkAfterApproval:
+		approved := "; or " + t.approvedFirst("the change of builder")
+		if pull == "" {
+			return closing + " and file the work anew for that builder" + approved
+		}
+		return recorded + approved
+	case ParkedOrClosed:
+	}
+	return t.filedAnew()
+}
+
+// filedAnew is the way on of a task whose open pull request keeps it, and whose
+// close nothing would record.
+func (t *Ticket) filedAnew() string {
+	anew := "file the work anew for that builder, since nothing records a close of this ticket's pull request while it is " + t.Status
+	if t.Status == StatusDone {
+		return anew
+	}
+	return anew + fmt.Sprintf(", and close this ticket (`saasy ticket close %s`)", t.ID)
 }
 
 // openPull is the URL of the pull request that task t's latest run names and

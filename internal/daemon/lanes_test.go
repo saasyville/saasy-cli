@@ -226,7 +226,7 @@ func TestTheWaitBeginsAtEachCodeOutOfReachAndAnewAfterAStart(t *testing.T) {
 	if err := refusal.Run(); refusal.ProcessState == nil {
 		t.Fatal(err)
 	}
-	for _, code := range []cli.ErrorCode{run.CodeRunLockUnusable, run.CodeRunLockUnreadable, run.CodeOlderSaasyLockUnreadable, lanes.CodeRunPlaceUnusable, lanes.CodeRunPlaceUnreadable, lanes.CodeRunPlacesBusy, lanes.CodeRunPlaceFlagRefused} {
+	for _, code := range []cli.ErrorCode{run.CodeRunLockUnusable, run.CodeRunLockUnreadable, run.CodeOlderSaasyLockUnreadable, lanes.CodeRunPlaceUnusable, lanes.CodeRunPlaceUnreadable, lanes.CodeMachineLanesNotCounted, lanes.CodeRunPlaceFlagRefused} {
 		w := newWaitWorld(t)
 		refused, claimed := &child{Ticket: "ex-1111111", errCode: code, wait: refusal.ProcessState}, &child{Ticket: "ex-1111111", runID: pollRunA}
 		var got []time.Duration
@@ -334,6 +334,56 @@ func TestAWalkReadsARepositorysHoldersOnceAndSaysEachHolderOnce(t *testing.T) {
 	}
 	if n := starts(first.ID) + starts(second.ID) + starts(waits[0].ID) + starts(waits[1].ID); n != 1 {
 		t.Errorf("%d starts beside one lane, want the first walk's alone", n)
+	}
+}
+
+// While the run that is to take a repository's last lane has not claimed yet, the
+// wait of the others is said once and not at each tick, whichever of them the
+// queue has first, and so it is where each such run is refused and the next tick
+// starts another; it is said again once the run has claimed, by its new reason,
+// and once the lane was free and another ticket took it.
+func TestTheWaitForALaneThatARunHasNotClaimedYetIsSaidOnce(t *testing.T) {
+	const wait = "no repo Builder lane is free on a repository"
+	w := newWaitWorld(t)
+	record := standIn(t, w.s)
+	first := w.file("b", "first", false)
+	w.file("c", "behind it", false)
+	says := func(when string, want int) {
+		t.Helper()
+		for range 3 {
+			w.tick()
+		}
+		if n := countLines(w.logged.String(), wait); n != want {
+			t.Errorf("%s: the wait was said %d times over three ticks more, want %d\n%s", when, n, want, w.logged.String())
+		}
+	}
+	says("a run going that has not claimed", 1)
+	if !w.s.children.Running(first.ID) {
+		t.Fatalf("the first's run does not go, so nothing was shown\n%s", w.logged.String())
+	}
+	w.file("c", "before it", true)
+	says("another ticket put before its own in the queue", 1)
+	_, err := w.svc.Update(t.Context(), first.ID, "claimed", func(x *ticket.Ticket) error { x.Status, x.HoldsLane = ticket.StatusClaimed, true; return nil })
+	must(t, err)
+	says("the run has claimed", 2)
+	must(t, os.WriteFile(filepath.Join(record, "end-"+first.ID), nil, 0o644))
+	w.awaitEnds()
+	_, err = w.svc.Update(t.Context(), first.ID, "closed", func(x *ticket.Ticket) error { x.Status = ticket.StatusDone; return nil })
+	must(t, err)
+	says("the lane was let go of and taken by the next", 3)
+
+	w = newWaitWorld(t)
+	starts := w.refusing("busy")
+	first = w.file("b", "first", false)
+	w.file("c", "behind it", false)
+	for i := range 3 {
+		w.tick()
+		if n := starts(first.ID); n != i+1 {
+			t.Fatalf("the refused run was started %d times at %d ticks\n%s", n, i+1, w.logged.String())
+		}
+	}
+	if n := countLines(w.logged.String(), wait); n != 1 {
+		t.Errorf("each run refused before its claim: the wait was said %d times, want once\n%s", n, w.logged.String())
 	}
 }
 

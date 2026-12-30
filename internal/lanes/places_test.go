@@ -214,7 +214,7 @@ func TestPlacesThatCannotBeLookedAtAreNotKnownAndRefuseARun(t *testing.T) {
 		"a link at a place's path": {code: CodeRunPlaceUnreadable, breaks: func(p config.Paths) (func() error, error) {
 			return func() error { return os.Remove(p.RunPlace(2)) }, os.Symlink(p.RunPlace(1), p.RunPlace(2))
 		}},
-		"their count's lock held on and on": {code: CodeRunPlacesBusy, wait: 50 * time.Millisecond, breaks: func(p config.Paths) (func() error, error) {
+		"their count's lock held on and on": {code: CodeMachineLanesNotCounted, wait: 50 * time.Millisecond, breaks: func(p config.Paths) (func() error, error) {
 			f, _, err := locks.Take(p.RunPlacesLock(), "the lock", func(string) bool { return false })
 			return func() error { return f.Close() }, err
 		}},
@@ -241,7 +241,7 @@ func TestPlacesThatCannotBeLookedAtAreNotKnownAndRefuseARun(t *testing.T) {
 		if err == nil || errors.Is(err, ErrNoPlace) {
 			t.Errorf("%s: a place taken %v, %v", name, place != nil, err)
 		}
-		if hint := faultUnder(t, name, err, row.code); strings.Contains(hint, "mend") != (row.code != CodeRunPlacesBusy) || !strings.Contains(hint, "start the run again") {
+		if hint := faultUnder(t, name, err, row.code); strings.Contains(hint, "mend") != (row.code != CodeMachineLanesNotCounted) || !strings.Contains(hint, "start the run again") {
 			t.Errorf("%s: the hint: %q", name, hint)
 		}
 		if err := mend(); err != nil {

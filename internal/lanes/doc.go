@@ -2,12 +2,12 @@
 // and of this machine, whether one is free, and which tickets wait, in what order.
 package lanes
 
-// What a run and its lanes say alike of a lock.
+// What the errors of both kinds of lane say to do. Each is whole for one that
+// only looks at the lanes; a run refused for it adds thenRun.
 const (
-	// RunLockName is what errors call the file of a lock that a run holds.
-	RunLockName = "the run lock"
-	// MendTheRead is what to do where a lock or a pause could not be looked at, and
-	// MendTheFile where a lock could not be made, taken, or written.
-	MendTheRead = "mend what keeps saasy from reading it, then start the run again"
-	MendTheFile = "mend what keeps saasy from making or writing it, then start the run again"
+	mendRead = "mend what keeps saasy from reading it"
+	mendMake = "mend what keeps saasy from making or writing it"
+	// mendWrite is of a file that can be read and not written (locks.ErrReadOnly).
+	mendWrite = "mend the owner or the mode of its file, which saasy can read and not write, or the disk where that is mounted read-only"
+	thenRun   = ", then start the run again"
 )

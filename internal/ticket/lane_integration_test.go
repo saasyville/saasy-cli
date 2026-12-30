@@ -88,10 +88,13 @@ func TestTheTakeKeepsALanesHolderOnItsRepository(t *testing.T) {
 		if v := cli.ValuesOf(err); v.Code != CodeKeptOnRepository || v.Message+"; "+v.Hint != err.Error() {
 			t.Errorf("the refusal's values: %+v", v)
 		}
-		for _, want := range []string{"ticket " + w.ran.ID + "'s to from b to c", "it holds a repo Builder lane of github.com/org/one", "`saasy ticket update " + w.ran.ID + " --to b` in the Architect's session", "`saasy ticket update " + w.ran.ID + " --status backlog`", "`saasy ticket close " + w.ran.ID + "`"} {
+		for _, want := range []string{"ticket " + w.ran.ID + "'s to from b to c", "it holds a repo Builder lane of github.com/org/one", "`saasy ticket update " + w.ran.ID + " --to b` in the Architect's session", "`saasy ticket update " + w.ran.ID + " --status backlog`", "`saasy ticket close " + w.ran.ID + "`", "the daemon then judges the branch again by itself"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("the refusal lacks %q: %v", want, err)
 			}
+		}
+		if strings.Contains(err.Error(), "readdress it") {
+			t.Errorf("the refusal asks for what the clone holds already: %v", err)
 		}
 		fault = unread
 		if _, err := w.daemon.TakeFrom(t.Context(), w.session.Store.Dir); !errors.Is(err, unread) || errors.As(err, &refused) {
@@ -229,7 +232,7 @@ func TestATicketThatHoldsALaneWaitsForNoOther(t *testing.T) {
 		t.Fatal("a dependency that is not done was taken")
 	}
 	v := cli.ValuesOf(err)
-	if v.Code != CodeHolderWaitsForNone || !strings.Contains(v.Message, "ticket "+open) || !strings.Contains(v.Hint, "`saasy ticket update "+holder+" --status backlog`") || !strings.Contains(v.Hint, "`saasy ticket schedule "+holder+"`") || !strings.Contains(v.Hint, "`saasy ticket close "+holder+"`") {
+	if v.Code != CodeHoldersDependencyNotDone || !strings.Contains(v.Message, "ticket "+open) || !strings.Contains(v.Hint, "`saasy ticket update "+holder+" --status backlog`") || !strings.Contains(v.Hint, "`saasy ticket schedule "+holder+"`") || !strings.Contains(v.Hint, "`saasy ticket close "+holder+"`") {
 		t.Errorf("a dependency that is not done: %+v", v)
 	}
 	if got, err := store.ReadTicket(holder); err != nil || len(got.DependsOn) != 0 {

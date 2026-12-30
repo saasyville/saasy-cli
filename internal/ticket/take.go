@@ -106,8 +106,8 @@ type TakeRefusedError struct {
 	Waits string
 	// Keeps is a ticket whose lane or open pull request keeps it on its
 	// repository (keepsRepository), and whose Builder the branch changes to one
-	// of another.
-	Keeps string
+	// of another; and LetsGo what lets it go, from where the records have it.
+	Keeps, LetsGo string
 	// Request is a ticket whose review_post in the records names its request
 	// for changes (requestTaken), which the branch changes, files again under
 	// that ID, or replaces while it posts; Rewrites says it changes that
@@ -166,9 +166,9 @@ func (e *TakeRefusedError) WayOut() string {
 	case e.Waits != "":
 		return fmt.Sprintf("a waiting ticket is approved first, then moved or readdressed: the Chief's `saasy ticket approve %s`, from a terminal, approves its round, and the records' move has the take judge the branch again", e.Waits)
 	case e.Keeps != "" && e.PutBack != "":
-		return fmt.Sprintf("`%s` in the Architect's session puts its to back as the records' branch has it, and its commit moves the branch on; to move the ticket all the same, %s", e.PutBack, letsGo(e.Keeps))
+		return fmt.Sprintf("`%s` in the Architect's session puts its to back as the records' branch has it, and its commit moves the branch on; to move the ticket all the same, %s", e.PutBack, e.LetsGo)
 	case e.Keeps != "":
-		return letsGo(e.Keeps)
+		return e.LetsGo
 	case e.Request != "" && e.Rewrites:
 		return fmt.Sprintf("once the daemon has posted ticket %s's request or left it to a person, `saasy ticket request-changes %s --body -` in the Architect's session files a new request in place of the change, which the take passes, and its commit moves the branch on", e.Request, e.Request)
 	case e.Request != "":
@@ -1212,7 +1212,7 @@ func (s *Service) keptAtTake(ctx context.Context, j *takeJudge, was, now *Ticket
 	if s.Repository == nil {
 		return nil
 	}
-	why, err := s.keepsRepository(ctx, now, was.To, now.To, func(ctx context.Context, builder string) (string, error) {
+	why, pull, err := s.keepsRepository(ctx, now, was.To, now.To, func(ctx context.Context, builder string) (string, error) {
 		return answerIn(ctx, j.thresholds, func(ctx context.Context) (string, error) { return s.Repository(ctx, builder) })
 	})
 	if err != nil {
@@ -1221,8 +1221,12 @@ func (s *Service) keptAtTake(ctx context.Context, j *takeJudge, was, now *Ticket
 	if why == "" {
 		return nil
 	}
+	_, threshold, err := s.waitsAtTake(ctx, j, was)
+	if err != nil {
+		return err
+	}
 	refused := refuse(fmt.Sprintf("which changes ticket %s's to from %s to %s, and %s", now.ID, vcs.Printable(was.To, 80), vcs.Printable(now.To, 80), why))
-	refused.Keeps = now.ID
+	refused.Keeps, refused.LetsGo = now.ID, was.letsGo(was.Parking(threshold), pull, byTake)
 	if word, ok := shellWord(was.To); ok {
 		refused.PutBack = "saasy ticket update " + now.ID + " --to " + word
 	}

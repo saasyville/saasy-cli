@@ -59,7 +59,6 @@ func (s *server) waitsForLane(ch *charter.Charter, t *ticket.Ticket) bool {
 		wait.unread = err.Error()
 	} else {
 		if err = at.lanes.For(t); err == nil {
-			delete(s.lanesSaid, repo)
 			return false
 		}
 		wait.holders = slices.Clone(at.lanes.Holders)
@@ -83,10 +82,14 @@ func (s *server) laneTaken(ch *charter.Charter, t *ticket.Ticket) {
 }
 
 // keepLanesSaid lets go of what was said of each repository that no ticket of
-// asked, the tick's tickets, waits on: each of its own holds a lane.
+// asked, the tick's tickets, waits on: a lane of it is free once the walk has
+// ended, or each of its own holds one. The walk's end and no ticket that passes
+// decides it: the one whose run has not claimed yet passes at every tick, while
+// the others go on waiting for the lane that its run is to take.
 func (s *server) keepLanesSaid(asked []*ticket.Ticket) {
 	for repo, said := range s.lanesSaid {
-		if !slices.ContainsFunc(asked, func(t *ticket.Ticket) bool { return !t.HoldsLane && slices.Contains(said.builders, t.To) }) {
+		at := s.lanes[repo]
+		if at.lanes != nil && at.lanes.Free() || !slices.ContainsFunc(asked, func(t *ticket.Ticket) bool { return !t.HoldsLane && slices.Contains(said.builders, t.To) }) {
 			delete(s.lanesSaid, repo)
 		}
 	}

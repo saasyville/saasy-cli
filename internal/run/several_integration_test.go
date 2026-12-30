@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,7 +90,9 @@ func TestOneRealRunPerRepository(t *testing.T) {
 		want := "ticket " + web.ID + " of builder web, which is " + web.Status
 		var full *lanes.FullError
 		v := cli.ValuesOf(err)
-		if !errors.As(err, &full) || v.Code != lanes.CodeRepoLanesFull || !strings.Contains(v.Hint, "merge the pull request of ticket "+web.ID) || !strings.Contains(v.Hint, "`saasy ticket update "+web.ID+" --status backlog`") || !strings.Contains(v.Hint, "`saasy ticket close "+web.ID+"`") || !strings.Contains(err.Error(), want) || res.Status != "" || s.read(tk.ID).Status != ticket.StatusReady || s.session.launched != 0 {
+		// A person's parking is refused at every other status.
+		parks := slices.Contains([]string{ticket.StatusReady, ticket.StatusBlocked, ticket.StatusFailed}, web.Status)
+		if !errors.As(err, &full) || v.Code != lanes.CodeRepoLanesFull || !strings.Contains(v.Hint, "merge the pull request of ticket "+web.ID) || strings.Contains(v.Hint, "`saasy ticket update "+web.ID+" --status backlog`") != parks || !strings.Contains(v.Hint, "`saasy ticket close "+web.ID+"`") || !strings.Contains(err.Error(), want) || res.Status != "" || s.read(tk.ID).Status != ticket.StatusReady || s.session.launched != 0 {
 			t.Errorf("%s: %+v, %v", web.Status, res, err)
 		}
 	}

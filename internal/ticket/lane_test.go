@@ -332,14 +332,19 @@ func TestALaneAndAnOpenPullRequestKeepATaskOnItsRepository(t *testing.T) {
 		must(t, svc.WriteRun(t.Context(), rec))
 		tk, err := svc.As(config.ActorSaasy, laneRun).Comment(t.Context(), tk.ID, "the run's word")
 		must(t, err)
-		tk.To = c.to
-		err = svc.leavesRepository(t.Context(), tk, c.from)
+		was := *tk
+		was.To, tk.To = c.from, c.to
+		err = svc.leavesRepository(t.Context(), tk, &was)
 		if (err == nil) != (c.want == "") {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 			continue
 		}
 		if err != nil {
-			for _, want := range []string{c.want, "`saasy ticket update " + tk.ID + " --status backlog`", "`saasy ticket close " + tk.ID + "`", "close its pull request"} {
+			way := []string{"`saasy ticket update " + tk.ID + " --status backlog`", "`saasy ticket close " + tk.ID + "`"}
+			if c.pull != "" {
+				way = []string{"close its pull request", "`saasy ticket update " + tk.ID + " --status in_review`"}
+			}
+			for _, want := range append(way, c.want, "then readdress it") {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("%s: %v lacks %q", c.name, err, want)
 				}
@@ -349,8 +354,9 @@ func TestALaneAndAnOpenPullRequestKeepATaskOnItsRepository(t *testing.T) {
 	tk := mustCreate(t, svc, Ticket{Title: "its latest run left no record", Status: StatusFailed})
 	tk, err := svc.As(config.ActorSaasy, laneRun2).Comment(t.Context(), tk.ID, "the run's word")
 	must(t, err)
+	was := *tk
 	tk.To = "c"
-	if err := svc.leavesRepository(t.Context(), tk, "b"); err == nil || cli.ValuesOf(err).Code != CodePullUnreadable {
+	if err := svc.leavesRepository(t.Context(), tk, &was); err == nil || cli.ValuesOf(err).Code != CodePullUnreadable {
 		t.Errorf("a latest run whose record does not read: %v", err)
 	}
 }

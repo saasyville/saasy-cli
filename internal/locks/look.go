@@ -109,10 +109,14 @@ func printable(s string) string {
 }
 
 // Open opens the lock file at path, which its errors call what: no link
-// followed, and no wait on something that is not a file.
+// followed, and no wait on something that is not a file. One that flag opens for
+// writing and that opens for reading alone is ErrReadOnly.
 func Open(path string, flag int, what string) (*os.File, error) {
 	f, err := os.OpenFile(path, flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
+		if flag&(os.O_WRONLY|os.O_RDWR) != 0 {
+			err = orReadOnly(path, err)
+		}
 		return nil, fmt.Errorf("opening %s %s: %w", what, path, err)
 	}
 	info, err := f.Stat()

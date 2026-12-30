@@ -59,7 +59,7 @@ func TestPlacesThatCannotBeLookedAtAreNotKnownAndRefuseARun(t *testing.T) {
 		"a link at a place's path": {lanes.CodeRunPlaceUnreadable, func(_ *Driver, p config.Paths) (func() error, error) {
 			return func() error { return os.Remove(p.RunPlace(2)) }, os.Symlink(p.RunPlace(1), p.RunPlace(2))
 		}},
-		"their count's lock held on and on": {lanes.CodeRunPlacesBusy, func(_ *Driver, p config.Paths) (func() error, error) {
+		"their count's lock held on and on": {lanes.CodeMachineLanesNotCounted, func(_ *Driver, p config.Paths) (func() error, error) {
 			placesWait = 50 * time.Millisecond
 			f, _, err := locks.Take(p.RunPlacesLock(), "the lock", func(string) bool { return false })
 			return func() error { placesWait = wait; return f.Close() }, err
@@ -87,7 +87,7 @@ func TestPlacesThatCannotBeLookedAtAreNotKnownAndRefuseARun(t *testing.T) {
 		}
 		err = d.holdPlace("ex-2222222")
 		refusedUnder(t, name, err, row.code, true)
-		if hint := cli.ValuesOf(err).Hint; strings.Contains(hint, "mend") != (row.code != lanes.CodeRunPlacesBusy) || !strings.Contains(hint, "start the run again") {
+		if hint := cli.ValuesOf(err).Hint; strings.Contains(hint, "mend") != (row.code != lanes.CodeMachineLanesNotCounted) || !strings.Contains(hint, "start the run again") {
 			t.Errorf("%s: the hint: %q", name, hint)
 		}
 		if err := mend(); err != nil {

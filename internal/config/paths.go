@@ -561,8 +561,9 @@ func (p Paths) FailToPassLock() string { return filepath.Join(p.Root, "fail-to-p
 // RunPlaces is the folder of the machine's places, the same for every project:
 // a lock file for each run that may go at once (RunPlace), and the lock under
 // which they are counted and taken (RunPlacesLock). It is made by the first
-// look at them. No file in it is ever removed, since a new file at a held
-// one's path would be a second lock.
+// run or daemon that takes or counts them, and by no command that only shows
+// them. No file in it is ever removed, since a new file at a held one's path
+// would be a second lock.
 func (p Paths) RunPlaces() string { return filepath.Join(p.Root, runPlacesDir) }
 
 // RunPlace is the lock file of the machine's place number n, from 1. A run

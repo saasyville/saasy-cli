@@ -296,6 +296,29 @@ func TestARunThatCannotUseOneOfItsOwnLocksIsRefusedForWhatFreesItself(t *testing
 	}
 }
 
+// A lock's file that saasy can read and not write is another thing to mend than
+// one it can do neither with, and each is told apart in the refusal's hint.
+func TestALocksFileThatCanBeReadAndNotWrittenHasAHintOfItsOwn(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	for mode, want := range map[os.FileMode]string{0o400: mendTheWrite, 0: mendTheFile} {
+		p := config.Paths{Root: t.TempDir()}
+		path := p.TicketLock("proj", "ex-1234567")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+		_, err := acquireTicketLock(p, "proj", "ex-1234567", lockRunA, false)
+		refusedUnder(t, "a lock's file of mode "+mode.String(), err, CodeRunLockUnusable, true)
+		if err != nil && cli.ValuesOf(err).Hint != want {
+			t.Errorf("a lock's file of mode %s: the hint is %q, want %q", mode, cli.ValuesOf(err).Hint, want)
+		}
+	}
+}
+
 // The line of a run's own lock is believed only where it names the run that
 // its file is named for; an older saasy's lock, whose file names no run, is
 // its line's.

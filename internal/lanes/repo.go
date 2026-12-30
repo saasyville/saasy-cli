@@ -48,6 +48,9 @@ type Holder struct {
 	// Lock is what the ticket's lock says, where Why goes by it: who holds it, or
 	// why it could not be looked at.
 	Lock string
+	// Parking is what comes before a person's parking of the ticket, where the
+	// records say that it holds the lane.
+	Parking ticket.ParkingWait
 }
 
 func (h Holder) String() string {
@@ -58,23 +61,53 @@ func (h Holder) String() string {
 	case HeldByNewRun:
 		return of + ", whose run goes on this machine"
 	case HeldByLeftRun:
-		return fmt.Sprintf("%s, which is %s while its run still goes on this machine (%s)", of, h.Status, h.Lock)
+		return fmt.Sprintf("%s, which is %s while %s", of, h.Status, h.beyondRecords())
 	case HeldByLock:
-		return fmt.Sprintf("%s, which is %s, and whether its run still goes on this machine could not be told (%s)", of, h.Status, h.Lock)
+		return fmt.Sprintf("%s, which is %s, and %s", of, h.Status, h.beyondRecords())
 	}
 	return of
 }
 
-// freed is what frees the lane that h holds.
-func (h Holder) freed() string {
+// beyondRecords is why h counts where its ticket's own record does not say it,
+// "" where it does.
+func (h Holder) beyondRecords() string {
 	switch h.Why {
+	case HeldByRecords:
+	case HeldByNewRun:
+		return "its run goes on this machine and has not claimed it yet"
 	case HeldByLeftRun:
-		return "wait for the run of ticket " + h.Ticket + " to end"
+		return "its run still goes on this machine (" + h.Lock + ")"
+	case HeldByLock:
+		return "whether its run still goes on this machine could not be told (" + h.Lock + ")"
+	}
+	return ""
+}
+
+// freed is what frees the lane that h holds, naming no way that its ticket's
+// status refuses.
+func (h Holder) freed() string {
+	ends := "wait for the run of ticket " + h.Ticket + " to end"
+	merge, closing := "merge the pull request of ticket "+h.Ticket, "(`saasy ticket close "+h.Ticket+"`)"
+	afterRun := ends + ", then " + merge + "; or close the ticket " + closing + ", whose run keeps the lane until it ends"
+	switch h.Why {
+	case HeldByNewRun:
+		return afterRun
+	case HeldByLeftRun:
+		return ends
 	case HeldByLock:
 		return "mend what keeps saasy from reading the lock of ticket " + h.Ticket
-	case HeldByRecords, HeldByNewRun:
+	case HeldByRecords:
 	}
-	return fmt.Sprintf("merge the pull request of ticket %s; or, with none open, any open one closed first, park the ticket (`saasy ticket update %s --status backlog`) or close it (`saasy ticket close %s`)", h.Ticket, h.Ticket, h.Ticket)
+	switch h.Parking {
+	case ticket.ParkNow:
+		return fmt.Sprintf("%s; or, with none open, any open one closed first, park the ticket (`saasy ticket update %s --status backlog`) or close it %s", merge, h.Ticket, closing)
+	case ticket.ParkAfterRun:
+		return afterRun
+	case ticket.ParkAfterApproval:
+		return fmt.Sprintf("%s; or approve its round (`saasy ticket approve %s`), which starts the round, and merge what it leads to; or, with none open, any open one closed first, close the ticket %s", merge, h.Ticket, closing)
+	case ticket.ParkAfterPull, ticket.ParkedOrClosed:
+	}
+	return merge + "; or, with none open, any open one closed first, close the ticket " + closing
 }
 
 // Repo is the repo Builder lanes of one repository as they were read at once.
@@ -106,10 +139,45 @@ type Going struct{ Ticket, Builder string }
 // lock, wait between two looks at one found held (locks.FewTries); and by each
 // of going, though it has not claimed yet.
 func Of(p config.Paths, svc *ticket.Service, ch *charter.Charter, builder string, wait func(), going ...Going) (*Repo, error) {
-	l := &Repo{Repository: ch.Builders.Repository(builder), Builders: ch.Builders.OnRepository(builder), Number: ch.Builders[builder].RepoLanes()}
+	l, err := read(p, svc, ch, builder, wait, going)
+	if err != nil {
+		return nil, lanesUnread(err)
+	}
+	return l, nil
+}
+
+// OfRecords is Of by the records alone, for one to whom the tickets' locks are
+// closed. It misses a ticket closed or parked while its run still goes, so no
+// run may start by it.
+func OfRecords(svc *ticket.Service, ch *charter.Charter, builder string) (*Repo, error) {
+	l, _, err := byRecords(svc, ch, builder)
+	if err != nil {
+		return nil, lanesUnread(err)
+	}
+	l.inOrder()
+	return l, nil
+}
+
+func lanesUnread(err error) error { return cli.WithHint(CodeRepoLanesUnread, err, "; ", mendRead) }
+
+// byRecords gives beside the lanes the repository's other tasks, which hold none
+// by the records.
+func byRecords(svc *ticket.Service, ch *charter.Charter, builder string) (l *Repo, others []*ticket.Ticket, err error) {
+	l = &Repo{Repository: ch.Builders.Repository(builder), Builders: ch.Builders.OnRepository(builder), Number: ch.Builders[builder].RepoLanes()}
 	holders, others, err := svc.LaneHolders(l.Builders)
 	if err != nil {
-		return nil, cli.WithHint(CodeRepoLanesUnread, fmt.Errorf("which tickets hold a repo Builder lane of builder %s's repository could not be read: %w. Nothing was claimed", builder, err), "; ", MendTheRead)
+		return nil, nil, fmt.Errorf("which tickets hold a repo Builder lane of %s could not be read: %w", l.Repository, err)
+	}
+	for _, t := range holders {
+		l.Holders = append(l.Holders, Holder{Ticket: t.ID, Builder: t.To, Status: t.Status, Why: HeldByRecords, Parking: t.Parking(ch.Builders[t.To].Threshold())})
+	}
+	return l, others, nil
+}
+
+func read(p config.Paths, svc *ticket.Service, ch *charter.Charter, builder string, wait func(), going []Going) (*Repo, error) {
+	l, others, err := byRecords(svc, ch, builder)
+	if err != nil {
+		return nil, err
 	}
 	here := map[string]string{}
 	for _, r := range going {
@@ -117,9 +185,8 @@ func Of(p config.Paths, svc *ticket.Service, ch *charter.Charter, builder string
 			here[r.Ticket] = r.Builder
 		}
 	}
-	for _, t := range holders {
-		l.Holders = append(l.Holders, Holder{Ticket: t.ID, Builder: t.To, Status: t.Status, Why: HeldByRecords})
-		delete(here, t.ID)
+	for _, h := range l.Holders {
+		delete(here, h.Ticket)
 	}
 	for _, t := range others {
 		h := Holder{Ticket: t.ID, Builder: t.To, Status: t.Status}
@@ -131,7 +198,7 @@ func Of(p config.Paths, svc *ticket.Service, ch *charter.Charter, builder string
 		case goes:
 			h.Why, h.Lock = HeldByLeftRun, "a run this daemon started"
 		case t.KeepsNoLane():
-			switch look := lookAgain(p.TicketLock(svc.Project, t.ID), wait); look.State {
+			switch look := lookAgain(p.TicketLock(svc.Project, t.ID), t.ID, wait); look.State {
 			case locks.Free:
 			case locks.Held:
 				h.Why, h.Lock = HeldByLeftRun, look.Holder()
@@ -162,6 +229,10 @@ func (l *Repo) Started(t *ticket.Ticket) {
 	}
 }
 
+// Free reports whether fewer tickets count as holding a lane than there are.
+// For asks more of a ticket that counts among them already.
+func (l *Repo) Free() bool { return len(l.Holders) < l.Number }
+
 // For refuses, with a FullError, a run of ticket t, one of the
 // repository's that holds no lane, while others hold as many as there are.
 func (l *Repo) For(t *ticket.Ticket) error {
@@ -187,19 +258,20 @@ func For(p config.Paths, svc *ticket.Service, ch *charter.Charter, t *ticket.Tic
 	if t.HoldsLane {
 		return nil
 	}
-	l, err := Of(p, svc, ch, t.To, wait)
+	l, err := read(p, svc, ch, t.To, wait, nil)
 	if err != nil {
-		return err
+		return cli.WithHint(CodeRepoLanesUnread, fmt.Errorf("%w. Nothing was claimed", err), "; ", mendRead+thenRun)
 	}
 	return l.For(t)
 }
 
-// lookAgain is a look at a run's lock, tried again as a run tries a lock it finds
-// held, since another process's look holds a free lock for an instant.
-func lookAgain(path string, wait func()) locks.Look {
+// lookAgain is a look at the lock of ticket id's runs, tried again as a run tries
+// a lock it finds held, since another process's look holds a free lock for an
+// instant.
+func lookAgain(path, id string, wait func()) locks.Look {
 	again := locks.FewTries(wait)
 	for {
-		look := locks.LookAt(path, RunLockName)
+		look := locks.LookAt(path, "the lock of ticket "+id)
 		if look.State != locks.Held || !again(look.Line) {
 			return look
 		}

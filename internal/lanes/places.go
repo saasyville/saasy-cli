@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -21,9 +22,10 @@ import (
 // What a person reads calls a place a machine Builder lane.
 
 const (
-	// CodeRunPlacesBusy is of a run for which another process held the lock
-	// under which the places are counted for as long as the run waited.
-	CodeRunPlacesBusy cli.ErrorCode = "run-places-busy"
+	// CodeMachineLanesNotCounted is of places that could not be counted, since
+	// another process held the lock of their count for as long as this one waited.
+	// It says nothing of how many are held.
+	CodeMachineLanesNotCounted cli.ErrorCode = "machine-builder-lanes-not-counted"
 	// CodeRunPlaceUnreadable is of places that could not be looked at.
 	CodeRunPlaceUnreadable cli.ErrorCode = "run-place-unreadable"
 	// CodeRunPlaceUnusable is of a place, or of the lock under which they are
@@ -34,27 +36,41 @@ const (
 	CodeRunPlaceFlagRefused cli.ErrorCode = "run-place-flag-refused"
 )
 
-// PlaceFault is why a place could not be had, and what the person whose run is
-// refused for it does. A daemon, which asks again by itself, says the first
-// alone.
+// PlaceFault is why the places could not be looked at, or one not be had. A
+// daemon, which asks again by itself, says the error alone.
 type PlaceFault struct {
 	error
 	Code cli.ErrorCode
+	// Mend is what to mend, "" where nothing is broken.
+	Mend string
+	// Hint is what the person whose run is refused for it does.
 	Hint string
 }
 
 func (f PlaceFault) Unwrap() error { return f.error }
 
-func placeUnreadable(err error) error { return PlaceFault{err, CodeRunPlaceUnreadable, MendTheRead} }
-func placeUnusable(err error) error   { return PlaceFault{err, CodeRunPlaceUnusable, MendTheFile} }
+func placeUnreadable(err error) error {
+	return PlaceFault{err, CodeRunPlaceUnreadable, mendRead, mendRead + thenRun}
+}
+
+func placeUnusable(err error) error {
+	mend := mendMake
+	if errors.Is(err, locks.ErrReadOnly) {
+		mend = mendWrite
+	}
+	return PlaceFault{err, CodeRunPlaceUnusable, mend, mend + thenRun}
+}
 
 // PlaceFlag names, on the command line of a run the daemon starts, the
 // descriptor of the place that the daemon took for it. The daemon alone gives
 // it: a run started with none takes a place of its own.
 const PlaceFlag = "place-fd"
 
-// placeFile is what errors call the file of a place.
-const placeFile = "the machine Builder lane"
+// What errors call the file of a place, and that of the lock of their count.
+const (
+	placeFile = "the machine Builder lane"
+	countLock = "the lock under which the machine Builder lanes are counted"
+)
 
 // PlacesWait is how long a process waits for the lock under which the places
 // are counted, and placesPoll how often it tries it meanwhile: a count opens a
@@ -114,16 +130,39 @@ func (pl *Place) Close() { _ = pl.f.Close() }
 
 // HeldPlaces looks at the machine's places and returns the holders of those
 // held. An error leaves their number not known. wait bounds the wait for the
-// lock of their count (PlacesWait), as it does in TakePlace and Place.Names.
+// lock of their count (PlacesWait), as it does in TakePlace and Place.Names. It
+// is the look of one that takes a place next: it makes the folder and the lock
+// where they are not there, and is an error where a place could not be written.
 func HeldPlaces(p config.Paths, wait time.Duration) (held []PlaceHolder, err error) {
 	err = underPlacesLock(p, wait, func() error {
-		var free *os.File
-		held, free, _, err = lookAtPlaces(p)
-		if free != nil {
-			free.Close()
-		}
+		held, err = placesHeld(p, os.O_RDWR)
 		return err
 	})
+	return held, err
+}
+
+// SeePlaces is HeldPlaces for one that takes none: it makes no folder and no
+// file, and opens none for writing. Where the places' folder or the lock of
+// their count is not there, no process has taken a place yet.
+func SeePlaces(p config.Paths, wait time.Duration) (held []PlaceHolder, err error) {
+	f, _, err := locks.TakeToRead(p.RunPlacesLock(), countLock, waitedOut(wait))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, syscall.EWOULDBLOCK):
+		return nil, notCounted(p, wait)
+	case err != nil:
+		return nil, placeUnreadable(err)
+	}
+	defer f.Close()
+	return placesHeld(p, os.O_RDONLY)
+}
+
+func placesHeld(p config.Paths, flag int) ([]PlaceHolder, error) {
+	held, free, _, err := lookAtPlaces(p, flag)
+	if free != nil {
+		free.Close()
+	}
 	return held, err
 }
 
@@ -133,7 +172,7 @@ func HeldPlaces(p config.Paths, wait time.Duration) (held []PlaceHolder, err err
 // the taking are one step, whichever process takes.
 func TakePlace(p config.Paths, wait time.Duration, says PlaceHolder, room func(held []PlaceHolder) bool) (place *Place, err error) {
 	err = underPlacesLock(p, wait, func() error {
-		held, f, next, err := lookAtPlaces(p)
+		held, f, next, err := lookAtPlaces(p, os.O_RDWR)
 		if err != nil {
 			return err
 		}
@@ -171,7 +210,7 @@ func (pl *Place) Names(p config.Paths, wait time.Duration, says PlaceHolder) err
 func HandedPlace(p config.Paths, fd int) (*Place, error) {
 	refused := func(err error) (*Place, error) {
 		return nil, PlaceFault{fmt.Errorf("descriptor %d was given as the run's machine Builder lane, and is refused: %w", fd, err),
-			CodeRunPlaceFlagRefused, "start the run with no --" + PlaceFlag + ", which only a daemon gives"}
+			CodeRunPlaceFlagRefused, "", "start the run with no --" + PlaceFlag + ", which only a daemon gives"}
 	}
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {
@@ -221,23 +260,31 @@ func placeOf(p config.Paths, st *syscall.Stat_t) (int, error) {
 }
 
 func underPlacesLock(p config.Paths, wait time.Duration, do func() error) error {
-	const what = "the lock under which the machine Builder lanes are counted"
-	start := time.Now()
-	f, _, err := locks.Take(p.RunPlacesLock(), what, func(string) bool {
-		if time.Since(start) >= wait {
-			return false
-		}
-		time.Sleep(placesPoll)
-		return true
-	})
+	f, _, err := locks.Take(p.RunPlacesLock(), countLock, waitedOut(wait))
 	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return PlaceFault{fmt.Errorf("%s, %s, was held by another process for all of %s", what, p.RunPlacesLock(), wait), CodeRunPlacesBusy, "start the run again"}
+		return notCounted(p, wait)
 	}
 	if err != nil {
 		return placeUnusable(err)
 	}
 	defer f.Close()
 	return do()
+}
+
+// waitedOut has the lock of the places' count tried again until wait is over.
+func waitedOut(wait time.Duration) (again func(who string) bool) {
+	start := time.Now()
+	return func(string) bool {
+		if time.Since(start) >= wait {
+			return false
+		}
+		time.Sleep(placesPoll)
+		return true
+	}
+}
+
+func notCounted(p config.Paths, wait time.Duration) error {
+	return PlaceFault{fmt.Errorf("%s, %s, was held by another process for all of %s", countLock, p.RunPlacesLock(), wait), CodeMachineLanesNotCounted, "", "start the run again"}
 }
 
 func placeNumbers(p config.Paths) ([]int, error) {
@@ -257,9 +304,9 @@ func placeNumbers(p config.Paths) ([]int, error) {
 
 // lookAtPlaces looks at every place there is, under the lock of their count:
 // the holders of those held, the first free one, which free holds from then on
-// and is nil where there is none, and the lowest number no place has. One that
-// is not known leaves them all not known.
-func lookAtPlaces(p config.Paths) (held []PlaceHolder, free *os.File, next int, err error) {
+// and is nil where there is none, and the lowest number no place has. Each is
+// opened with flag. One that is not known leaves them all not known.
+func lookAtPlaces(p config.Paths, flag int) (held []PlaceHolder, free *os.File, next int, err error) {
 	numbers, err := placeNumbers(p)
 	if err != nil {
 		return nil, nil, 0, placeUnreadable(err)
@@ -269,7 +316,7 @@ func lookAtPlaces(p config.Paths) (held []PlaceHolder, free *os.File, next int, 
 		if n == next {
 			next++
 		}
-		f, err := locks.Open(p.RunPlace(n), os.O_RDWR, placeFile)
+		f, err := locks.Open(p.RunPlace(n), flag, placeFile)
 		if err == nil {
 			switch look := locks.Try(f); look.State {
 			case locks.Free:
@@ -290,13 +337,15 @@ func lookAtPlaces(p config.Paths) (held []PlaceHolder, free *os.File, next int, 
 			if free != nil {
 				free.Close()
 			}
+			if errors.Is(err, locks.ErrReadOnly) {
+				return nil, nil, 0, placeUnusable(err)
+			}
 			return nil, nil, 0, placeUnreadable(err)
 		}
 	}
 	return held, free, next, nil
 }
 
-// newPlace makes the place whose lock file is path, and holds it.
 func newPlace(path string) (*os.File, error) {
 	f, err := locks.Open(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, placeFile)
 	if err != nil {

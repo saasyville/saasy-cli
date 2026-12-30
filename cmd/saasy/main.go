@@ -22,6 +22,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/daemon"
 	"github.com/saasyville/saasy-cli/internal/gate"
 	"github.com/saasyville/saasy-cli/internal/hook"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/publish"
@@ -143,6 +144,7 @@ func newRoot(out *cli.Output) *cobra.Command {
 	architect.RegisterCommands(root, out)
 	config.RegisterCommands(root, out)
 	ticket.RegisterCommands(root, out)
+	lanes.RegisterCommands(root, out)
 	studio.RegisterCommands(root, out)
 	charter.RegisterCommands(root, out)
 	charter.RegisterRosterCommands(root, out)
