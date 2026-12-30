@@ -13,6 +13,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -225,7 +226,7 @@ func TestTheWaitBeginsAtEachCodeOutOfReachAndAnewAfterAStart(t *testing.T) {
 	if err := refusal.Run(); refusal.ProcessState == nil {
 		t.Fatal(err)
 	}
-	for _, code := range []cli.ErrorCode{run.CodeRunLockUnusable, run.CodeRunLockUnreadable, run.CodeOlderSaasyLockUnreadable, run.CodeRunPlaceUnusable, run.CodeRunPlaceUnreadable, run.CodeRunPlacesBusy, run.CodeRunPlaceFlagRefused} {
+	for _, code := range []cli.ErrorCode{run.CodeRunLockUnusable, run.CodeRunLockUnreadable, run.CodeOlderSaasyLockUnreadable, lanes.CodeRunPlaceUnusable, lanes.CodeRunPlaceUnreadable, lanes.CodeRunPlacesBusy, lanes.CodeRunPlaceFlagRefused} {
 		w := newWaitWorld(t)
 		refused, claimed := &child{Ticket: "ex-1111111", errCode: code, wait: refusal.ProcessState}, &child{Ticket: "ex-1111111", runID: pollRunA}
 		var got []time.Duration
@@ -277,9 +278,9 @@ func TestAWalkReadsARepositorysHoldersOnceAndSaysEachHolderOnce(t *testing.T) {
 	starts := w.refusing("busy")
 	reads, was := 0, lanesAtPick
 	t.Cleanup(func() { lanesAtPick = was })
-	lanesAtPick = func(p config.Paths, svc *ticket.Service, ch *charter.Charter, builder string, going ...run.Going) (*run.Lanes, error) {
+	lanesAtPick = func(p config.Paths, svc *ticket.Service, ch *charter.Charter, builder string, wait func(), going ...lanes.Going) (*lanes.Repo, error) {
 		reads++
-		return was(p, svc, ch, builder, going...)
+		return was(p, svc, ch, builder, wait, going...)
 	}
 	first, second := w.file("b", "first", false), w.file("c", "second", false)
 	waits := []*ticket.Ticket{w.file("b", "third", false), w.file("c", "fourth", false)}
@@ -319,9 +320,9 @@ func TestAWalkReadsARepositorysHoldersOnceAndSaysEachHolderOnce(t *testing.T) {
 	must(t, closed.Close())
 	unread := w.svc.As(config.ActorSaasy, "")
 	unread.Index = closed
-	lanesAtPick = func(p config.Paths, _ *ticket.Service, ch *charter.Charter, builder string, going ...run.Going) (*run.Lanes, error) {
-		l, err := was(p, unread, ch, builder, going...)
-		if err == nil || cli.ValuesOf(err).Code != run.CodeRepoLanesUnread {
+	lanesAtPick = func(p config.Paths, _ *ticket.Service, ch *charter.Charter, builder string, wait func(), going ...lanes.Going) (*lanes.Repo, error) {
+		l, err := was(p, unread, ch, builder, wait, going...)
+		if err == nil || cli.ValuesOf(err).Code != lanes.CodeRepoLanesUnread {
 			t.Errorf("the look over an index that is closed: %v", err)
 		}
 		return l, err

@@ -6,12 +6,14 @@ import (
 	"slices"
 
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 )
 
 // The one limit on the machine's runs, as the daemon goes by it: how many may
 // go, read from the machine's config at each tick, and the machine's places
-// (run.TakePlace), one of which each run it starts is handed.
+// (lanes.TakePlace), one of which each run it starts is handed.
 
 // placeFD is the descriptor a child inherits its place as: the second of
 // exec.Cmd's ExtraFiles, after its secrets' pipe.
@@ -56,7 +58,7 @@ func (s *server) readCap() {
 // placeFree reports whether a start may find a place now. It takes none, so a
 // start asks again (takePlace).
 func (s *server) placeFree() bool {
-	held, err := run.HeldPlaces(s.o.Paths)
+	held, err := lanes.HeldPlaces(s.o.Paths, lanes.PlacesWait)
 	if err != nil {
 		s.sayOnce(&s.placesSaid, "the machine Builder lanes could not be looked at; no run is started until they can be", err.Error())
 		return false
@@ -78,10 +80,10 @@ func (s *server) placeFree() bool {
 // nil where none is free or none could be taken. What is said of that stands
 // until a take has an answer, since a look may work where a take does not. The
 // place is the caller's to close, once the child has its own copy.
-func (s *server) takePlace(c *child) *run.Place {
-	says := run.PlaceHolder{Project: s.o.Project, Ticket: c.Ticket, PID: os.Getpid(), Since: s.now()}
-	place, err := run.TakePlace(s.o.Paths, says, s.room)
-	if err != nil && !errors.Is(err, run.ErrNoPlace) {
+func (s *server) takePlace(c *child) *lanes.Place {
+	says := lanes.PlaceHolder{Project: s.o.Project, Ticket: c.Ticket, PID: os.Getpid(), Since: s.now()}
+	place, err := lanes.TakePlace(s.o.Paths, lanes.PlacesWait, says, s.room)
+	if err != nil && !errors.Is(err, lanes.ErrNoPlace) {
 		s.sayOnce(&s.takeSaid, "no machine Builder lane could be taken; no run is started until one can be", err.Error())
 		return nil
 	}
@@ -91,7 +93,7 @@ func (s *server) takePlace(c *child) *run.Place {
 
 // room reports whether another run may go beside those that hold the places
 // held and those that go here with none (unplaced).
-func (s *server) room(held []run.PlaceHolder) bool {
+func (s *server) room(held []lanes.PlaceHolder) bool {
 	return len(held)+s.unplaced(held) < s.cap
 }
 
@@ -104,9 +106,9 @@ func (s *server) room(held []run.PlaceHolder) bool {
 // (adopt). A lock found empty for the first time, and empty still, is not
 // counted: a run takes its place before its own lock, and an older saasy's is
 // told by the next look.
-func (s *server) unplaced(held []run.PlaceHolder) (n int) {
+func (s *server) unplaced(held []lanes.PlaceHolder) (n int) {
 	placed := func(pid int) bool {
-		return slices.ContainsFunc(held, func(h run.PlaceHolder) bool { return h.PID == pid })
+		return slices.ContainsFunc(held, func(h lanes.PlaceHolder) bool { return h.PID == pid })
 	}
 	for _, c := range s.children.all() {
 		if c.adopted == nil || placed(c.PID) {
@@ -118,7 +120,7 @@ func (s *server) unplaced(held []run.PlaceHolder) (n int) {
 	}
 	for _, h := range s.locks {
 		look := run.LookAtLock(h.lock.Path)
-		if look.State != run.LookHeld || h.kind == lockUnwritten && look.Line == "" && look.Err == nil {
+		if look.State != locks.Held || h.kind == lockUnwritten && look.Line == "" && look.Err == nil {
 			continue
 		}
 		if holder, err := h.lock.Holder(look.Line); err != nil || !placed(holder.PID) {

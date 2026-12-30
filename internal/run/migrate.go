@@ -13,6 +13,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -209,19 +210,19 @@ from a session.`,
 // runsGoing refuses where a run of the project goes on this machine, any run's
 // own lock held, or may go, a lock not known.
 func runsGoing(p config.Paths, project string) error {
-	locks, err := RunLocks(p, project)
+	listed, err := RunLocks(p, project)
 	if err != nil {
 		return cli.WithHint(CodeRunLocksUnlistable, fmt.Errorf("the run locks of project %s could not be listed, so whether a run of it goes on this machine is not known, and its records are not rewritten: %w", project, err),
 			"; ", "mend what keeps saasy from listing them, then run saasy records migrate again")
 	}
 	var going []string
-	for _, lock := range locks {
+	for _, lock := range listed {
 		switch look := LookAtLock(lock.Path); look.State {
-		case LookFree:
-		case LookNotKnown:
+		case locks.Free:
+		case locks.NotKnown:
 			going = append(going, fmt.Sprintf("%s could not be looked at, and a run may hold it (%v)", filepath.Base(lock.Path), look.Err))
-		case LookHeld:
-			going = append(going, fmt.Sprintf("builder %s: %s", lock.Builder, look.holder()))
+		case locks.Held:
+			going = append(going, fmt.Sprintf("builder %s: %s", lock.Builder, look.Holder()))
 		}
 	}
 	if len(going) > 0 {

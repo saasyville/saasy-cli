@@ -16,6 +16,8 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/lanes"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -294,12 +296,12 @@ func (s *server) passOver(key string, t *ticket.Ticket, start string, why *reaso
 // claimed yet among them, which the records do not show.
 func (s *server) waitsForTicketsRun(id string, shadow bool) bool {
 	ours, look := s.ticketsRun(id, shadow)
-	return ours || s.sayLook(s.ticketLock(id, shadow), look) != run.LookFree
+	return ours || s.sayLook(s.ticketLock(id, shadow), look) != locks.Free
 }
 
 // ticketsRun looks for a run of the ticket here, or with shadow one of its
 // shadow's: whether this daemon has it going, and else what its lock says.
-func (s *server) ticketsRun(id string, shadow bool) (ours bool, look run.LockLook) {
+func (s *server) ticketsRun(id string, shadow bool) (ours bool, look locks.Look) {
 	if s.children.running(keyOf(id, shadow)) {
 		return true, look
 	}
@@ -326,14 +328,14 @@ func (s *server) waitsForOlderRun(builder string) bool {
 
 // waitsForLock reports whether a start waits for the lock at path: while it is
 // held, and while it is not known, since the run would be refused by it.
-func (s *server) waitsForLock(path string) bool { return s.lookAt(path) != run.LookFree }
+func (s *server) waitsForLock(path string) bool { return s.lookAt(path) != locks.Free }
 
-func (s *server) lookAt(path string) run.LookState { return s.sayLook(path, run.LookAtLock(path)) }
+func (s *server) lookAt(path string) locks.State { return s.sayLook(path, run.LookAtLock(path)) }
 
 // sayLook says once of a look at the lock at path, for a start that asks for
 // it, where the lock is not known.
-func (s *server) sayLook(path string, look run.LockLook) run.LookState {
-	if look.State == run.LookNotKnown {
+func (s *server) sayLook(path string, look locks.Look) locks.State {
+	if look.State == locks.NotKnown {
 		s.sayUnread(path, "a lock could not be looked at; the start that asks for it waits until it can be, and nothing is held for it", look.Err.Error(), "lock", path)
 	} else {
 		delete(s.unreadLocks, path)
@@ -614,11 +616,9 @@ var (
 	pullAtTick = (*ticket.Service).PullWithWarning
 )
 
-// candidates are the project's tasks at ready or at changes_requested whose
-// dependencies are done and that are not in conflict, the queue: those that hold
-// a repo Builder lane first, then the urgent, then by priority, then the oldest;
-// and the failed ones this daemon owes a gate-again (owedHere). Held tickets are
-// among them: whether a hold still stands is judged at the pick.
+// candidates are the project's queue (lanes.Queue), and the failed tasks this
+// daemon owes a gate-again (owedHere). Held tickets are among them: whether a
+// hold still stands is judged at the pick.
 func (s *server) candidates() (tasks, owed []*ticket.Ticket, err error) {
 	entries, err := listAtPick(s.svc.Index, ticket.Filter{Project: s.o.Project, Type: ticket.TypeTask})
 	if err != nil {
@@ -626,52 +626,13 @@ func (s *server) candidates() (tasks, owed []*ticket.Ticket, err error) {
 	}
 	unread := map[string]string{}
 	for _, e := range entries {
-		t := e.Ticket
-		if e.Conflict {
-			continue
-		}
-		switch t.Status {
-		case ticket.StatusFailed:
-			if s.owedHere(t, unread) {
-				owed = append(owed, t)
-			}
-		case ticket.StatusReady, ticket.StatusChangesRequested:
-			if s.dependenciesDone(t) {
-				tasks = append(tasks, t)
-			}
+		if t := e.Ticket; !e.Conflict && t.Status == ticket.StatusFailed && s.owedHere(t, unread) {
+			owed = append(owed, t)
 		}
 	}
 	s.owedUnread = unread
 	slices.SortFunc(owed, func(a, b *ticket.Ticket) int { return strings.Compare(a.ID, b.ID) })
-	sort.SliceStable(tasks, func(i, j int) bool {
-		a, b := tasks[i], tasks[j]
-		if a.HoldsLane != b.HoldsLane {
-			return a.HoldsLane
-		}
-		if a.Urgent != b.Urgent {
-			return a.Urgent
-		}
-		if a.Priority != b.Priority {
-			return a.Priority < b.Priority
-		}
-		if !a.CreatedAt.Equal(b.CreatedAt) {
-			return a.CreatedAt.Before(b.CreatedAt)
-		}
-		return a.ID < b.ID
-	})
-	return tasks, owed, nil
-}
-
-// dependenciesDone reports whether every ticket t depends on is done, as
-// the child's own claim will check again.
-func (s *server) dependenciesDone(t *ticket.Ticket) bool {
-	for _, dep := range t.DependsOn {
-		d, err := s.svc.Index.Get(s.o.Project, dep)
-		if err != nil || d.Ticket.Status != ticket.StatusDone {
-			return false
-		}
-	}
-	return true
+	return lanes.Queue(s.svc, entries), owed, nil
 }
 
 // launch starts the child for one ticket: `saasy run <ticket> --unattended`
@@ -716,7 +677,7 @@ func (s *server) start(c *child, given run.Secrets) startOutcome {
 	if !c.Shadow {
 		args = append(args, "--"+run.PickedForFlag, c.Builder)
 	}
-	args = append(args, "--"+run.PlaceFlag, strconv.Itoa(placeFD), "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
+	args = append(args, "--"+lanes.PlaceFlag, strconv.Itoa(placeFD), "--json", "--"+run.SecretsFlag, strconv.Itoa(secretsFD))
 	env := childEnv(os.Environ())
 	secrets, err := given.Pipe(s.o.Credentials.Key)
 	if err == nil {

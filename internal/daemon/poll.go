@@ -12,6 +12,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
@@ -624,9 +625,9 @@ func (s *server) runGoes(id string) (goes bool, why string) {
 	switch ours, look := s.ticketsRun(id, false); {
 	case ours:
 		return true, "a run this daemon started"
-	case look.State == run.LookHeld:
+	case look.State == locks.Held:
 		return true, "its lock is held"
-	case look.State == run.LookNotKnown:
+	case look.State == locks.NotKnown:
 		return true, "its lock could not be looked at: " + look.Err.Error()
 	}
 	return false, ""

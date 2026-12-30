@@ -19,6 +19,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
@@ -230,8 +231,8 @@ func TestAShadowHoldsItsLocksUntilItsCopyIsMade(t *testing.T) {
 		}
 		copying++
 		look := LookAtLock(s.p.TicketShadowLock("proj", tk.ID))
-		locks, err := RunLocks(s.p, "proj")
-		if look.State != LookHeld || look.Err != nil || err != nil || len(locks) != 1 || RunGoes(s.p, "proj", "web", locks[0].RunID).State != LookHeld {
+		listed, err := RunLocks(s.p, "proj")
+		if look.State != locks.Held || look.Err != nil || err != nil || len(listed) != 1 || RunGoes(s.p, "proj", "web", listed[0].RunID).State != locks.Held {
 			free++
 		}
 	}

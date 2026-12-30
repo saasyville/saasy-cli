@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -150,20 +151,20 @@ func (s *server) lookAtLock(lock run.RunLock) error {
 	builder := lock.Builder
 	look := run.LookAtLock(lock.Path)
 	line := look.Line
-	if look.State != run.LookNotKnown {
+	if look.State != locks.NotKnown {
 		delete(s.unreadLocks, lock.Path)
 	}
 	// A child's own lock holds nothing back beside the child, however little of
 	// it could be looked at.
-	if look.State != run.LookFree && s.ofChild(lock, line) {
+	if look.State != locks.Free && s.ofChild(lock, line) {
 		delete(s.locks, lock.Path)
 		return nil
 	}
 	switch look.State {
-	case run.LookNotKnown:
+	case locks.NotKnown:
 		s.keepLock(heldLock{lock: lock, kind: lockUnread, why: look.Err.Error()})
 		return nil
-	case run.LookFree:
+	case locks.Free:
 		if was, ok := s.locks[lock.Path]; ok {
 			delete(s.locks, lock.Path)
 			s.log.Info("the run lock is free; it holds nothing back any more", "builder", builder, "run", cmp.Or(was.runID, lock.RunID), "was", was.kind)
@@ -172,7 +173,7 @@ func (s *server) lookAtLock(lock run.RunLock) error {
 			return nil
 		}
 		return run.ClearRunLock(lock.Path)
-	case run.LookHeld:
+	case locks.Held:
 	}
 	if look.Err != nil {
 		s.keepLock(heldLock{lock: lock, kind: lockUnknown, why: look.Err.Error()})
@@ -337,8 +338,8 @@ func (s *server) adopt(lock run.RunLock, h run.LockHolder, started time.Time, re
 	freed := func() bool {
 		look := run.LookAtLock(lock.Path)
 		switch look.State {
-		case run.LookNotKnown:
-		case run.LookFree:
+		case locks.NotKnown:
+		case locks.Free:
 			if !look.NoFile || ended() {
 				return true
 			}
@@ -350,7 +351,7 @@ func (s *server) adopt(lock run.RunLock, h run.LockHolder, started time.Time, re
 				s.log.Warn("the adopted run's lock file is not there, and its process lives; the run goes on, and its end is its process's", "ticket", rec.Ticket, "builder", builder, "run", rec.RunID, "pid", h.PID)
 			}
 			return false
-		case run.LookHeld:
+		case locks.Held:
 			if now, err := run.ParseLockLine(look.Line); err == nil && now.RunID == h.RunID {
 				return false
 			}

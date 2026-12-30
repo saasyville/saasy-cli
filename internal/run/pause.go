@@ -13,6 +13,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/safefs"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -51,7 +52,7 @@ type Pause struct {
 func (d *Driver) unpaused(builder string) error {
 	pause, err := ReadPause(d.Paths, d.Project, builder)
 	if err != nil {
-		return &NotNowError{cli.WithHint(CodePauseUnreadable, fmt.Errorf("builder %s is taken for paused, since its pause could not be looked for: %w", builder, err), "; ", mendTheRead)}
+		return &NotNowError{cli.WithHint(CodePauseUnreadable, fmt.Errorf("builder %s is taken for paused, since its pause could not be looked for: %w", builder, err), "; ", lanes.MendTheRead)}
 	}
 	if pause != nil {
 		return &NotNowError{cli.WithHint(CodeBuilderPaused, fmt.Errorf("builder %s is paused (%s)", builder, pause), "; ", fmt.Sprintf("`saasy unpause %s` lifts it", builder))}
@@ -61,7 +62,7 @@ func (d *Driver) unpaused(builder string) error {
 	}
 	project, err := d.Service.Store.ReadPause()
 	if err != nil {
-		return &NotNowError{cli.WithHint(CodePauseUnreadable, fmt.Errorf("project %s is taken for paused, since its pause could not be looked for: %w", d.Project, err), "; ", mendTheRead)}
+		return &NotNowError{cli.WithHint(CodePauseUnreadable, fmt.Errorf("project %s is taken for paused, since its pause could not be looked for: %w", d.Project, err), "; ", lanes.MendTheRead)}
 	}
 	if project != nil {
 		return &NotNowError{cli.WithHint(CodeProjectPaused, fmt.Errorf("project %s is paused (%s), and a run that its daemon started does not go on under the pause", d.Project, project), "; ", "`"+ticket.UnpauseCommand(d.Project)+"` lifts it")}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 )
 
 // The run lock's line, as a run writes it and a daemon reads it after a
@@ -26,7 +27,7 @@ import (
 func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 	p := config.Paths{Root: t.TempDir()}
 	path := p.TicketLock("proj", "ex-1234567")
-	if look := LookAtLock(path); look.State != LookFree || !look.NoFile {
+	if look := LookAtLock(path); look.State != locks.Free || !look.NoFile {
 		t.Fatalf("a lock that is not there: %+v", look)
 	}
 	const runID = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e12"
@@ -37,7 +38,7 @@ func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	look := LookAtLock(path)
-	if look.State != LookHeld || look.Err != nil {
+	if look.State != locks.Held || look.Err != nil {
 		t.Fatalf("a lock a run holds: %+v", look)
 	}
 	h, err := ParseLockLine(look.Line)
@@ -48,7 +49,7 @@ func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 	_, err = take()
 	refusedUnder(t, "a second run after the probe", err, CodeTicketRunGoing, true, runID, "on this machine")
 	release()
-	if look := LookAtLock(path); look.State != LookFree || look.NoFile {
+	if look := LookAtLock(path); look.State != locks.Free || look.NoFile {
 		t.Errorf("a lock its run let go of, its file left: %+v", look)
 	}
 	// Nor does a probe of a free lock keep it.
@@ -63,14 +64,14 @@ func TestARunLocksLineIsReadByTheProbe(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if look := LookAtLock(link); look.State != LookNotKnown || look.Err == nil {
+	if look := LookAtLock(link); look.State != locks.NotKnown || look.Err == nil {
 		t.Errorf("a link at a run lock was looked through: %+v", look)
 	}
 	folder := p.RunLock("proj", "d", runID)
 	if err := os.Mkdir(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if look := LookAtLock(folder); look.State != LookNotKnown || look.Err == nil {
+	if look := LookAtLock(folder); look.State != locks.NotKnown || look.Err == nil {
 		t.Errorf("a folder at a run lock was looked at as a lock: %+v", look)
 	}
 }
@@ -141,7 +142,7 @@ func triesItsLock(t *testing.T, path, what string, held func(what string, err er
 	defer other.Close()
 	waits, lockWait = 0, func() { waits++ }
 	_, err = take()
-	if held(what+", held through the tries", err); waits != lockTries-1 {
+	if held(what+", held through the tries", err); waits != locks.Tries-1 {
 		t.Errorf("%s, held through the tries: %v, after %d waits", what, err, waits)
 	}
 	other.Close()
@@ -150,7 +151,7 @@ func triesItsLock(t *testing.T, path, what string, held func(what string, err er
 	if _, err := take(); err == nil || !strings.Contains(err.Error(), "writing "+what) || !strings.Contains(err.Error(), "Nothing was claimed") {
 		t.Errorf("%s, its line one that cannot be written: %v", what, err)
 	}
-	if look := LookAtLock(path); look.State != LookFree {
+	if look := LookAtLock(path); look.State != locks.Free {
 		t.Errorf("%s, after a line that could not be written: %+v", what, look)
 	}
 }
@@ -249,30 +250,6 @@ func TestACheckoutsLockNamesSaasyPublishAsItsHolderOrItsWaiter(t *testing.T) {
 	stop()
 	if _, err := CheckoutLock(stopped, p, "proj", "api", publishID, nil); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "saasy publish stopped") {
 		t.Errorf("saasy publish stopped in its wait: %v", err)
-	}
-}
-
-// A held lock whose line cannot be read is held all the same, and a refusal
-// says why the line names nobody, as it says of an empty one that nothing was
-// said yet.
-func TestAHeldLockWhoseLineCannotBeReadSaysWhy(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "held.lock")
-	holds, _, err := takeLock(path, "the lock", lockRunA, func(string) bool { return false })
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holds.Close()
-	unread, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unread.Close()
-	look := tryLock(unread)
-	if look.State != LookHeld || look.Err == nil || !strings.Contains(look.holder(), look.Err.Error()) {
-		t.Errorf("a held lock's line that cannot be read: %+v, its holder %q", look, look.holder())
-	}
-	if who := (LockLook{State: LookHeld}).holder(); who == "" || strings.Contains(who, "read") {
-		t.Errorf("a held lock's empty line: its holder %q", who)
 	}
 }
 

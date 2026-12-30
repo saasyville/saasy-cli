@@ -26,6 +26,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/passphrase"
 	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/policy"
@@ -389,11 +390,11 @@ func busyOn(p config.Paths, cfg *config.Config, key config.AccountKey) error {
 	account := key.Name
 	var going []string
 	for _, project := range cfg.ProjectNames() {
-		locks, err := run.RunLocks(p, project)
+		listed, err := run.RunLocks(p, project)
 		if err != nil {
 			return fmt.Errorf("the run locks of project %s could not be listed (%v), so whether a run on account %s is going is not known; nothing was signed out", project, err, account)
 		}
-		for _, lock := range locks {
+		for _, lock := range listed {
 			of := fmt.Sprintf("of builder %s of project %s", lock.Builder, project)
 			who := "a run " + of
 			if lock.RunID != "" {
@@ -401,12 +402,12 @@ func busyOn(p config.Paths, cfg *config.Config, key config.AccountKey) error {
 			}
 			look := run.LookAtLock(lock.Path)
 			switch look.State {
-			case run.LookFree:
+			case locks.Free:
 				continue
-			case run.LookNotKnown:
+			case locks.NotKnown:
 				going = append(going, fmt.Sprintf("%s, whose lock could not be read (%v)", who, look.Err))
 				continue
-			case run.LookHeld:
+			case locks.Held:
 			}
 			holder, err := lock.Holder(look.Line)
 			if err = cmp.Or(look.Err, err); err != nil {

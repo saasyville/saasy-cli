@@ -1,7 +1,8 @@
-package run
+package lanes
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"io"
 	"os"
@@ -14,10 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spf13/cobra"
-
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 )
 
 // The machine's places for runs: how one is taken, held, handed over, and let
@@ -26,6 +26,15 @@ import (
 // placeRole, set in its environment, has the test binary stand in for a run
 // that a daemon handed a place as descriptor 3 (asPlacedRun).
 const placeRole = "SAASY_TEST_RUN_PLACE"
+
+// TestMain lets the test binary be a run handed a place when placeRole is set,
+// before the testing package writes anything.
+func TestMain(m *testing.M) {
+	if os.Getenv(placeRole) != "" {
+		os.Exit(asPlacedRun())
+	}
+	os.Exit(m.Run())
+}
 
 // asPlacedRun takes the place it was handed and writes itself in it, as a run
 // does, starts a program that outlives it, says that program's process, and
@@ -37,7 +46,7 @@ func asPlacedRun() int {
 		place, err = HandedPlace(config.Paths{Root: root}, 3)
 	}
 	if err == nil {
-		err = place.Names(config.Paths{Root: root}, holderOf("ex-1234567", os.Getpid()))
+		err = place.Names(config.Paths{Root: root}, PlacesWait, holderOf("ex-1234567", os.Getpid()))
 	}
 	left := exec.Command("/bin/sleep", "60")
 	if err == nil {
@@ -63,11 +72,31 @@ func roomFor(limit int) func([]PlaceHolder) bool {
 
 func heldPlaces(t *testing.T, p config.Paths) []PlaceHolder {
 	t.Helper()
-	held, err := HeldPlaces(p)
+	held, err := HeldPlaces(p, PlacesWait)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return held
+}
+
+func isFile(t *testing.T, path string) bool {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return err == nil && info.Mode().IsRegular()
+}
+
+// faultUnder checks that err says why a place could not be had, under code, and
+// returns what it says to do.
+func faultUnder(t *testing.T, what string, err error, code cli.ErrorCode) (hint string) {
+	t.Helper()
+	var fault PlaceFault
+	if !errors.As(err, &fault) || fault.Code != code || fault.Hint == "" {
+		t.Errorf("%s: %v, want one under %s with a hint", what, err, code)
+	}
+	return fault.Hint
 }
 
 // Two that ask for the last place at the same moment, each slow to judge
@@ -86,7 +115,7 @@ func TestOfTwoThatAskForTheLastPlaceOneTakesIt(t *testing.T) {
 	answers := make(chan answer, 2)
 	for _, id := range []string{"ex-1111111", "ex-2222222"} {
 		go func() {
-			place, err := TakePlace(p, holderOf(id, os.Getpid()), slowly)
+			place, err := TakePlace(p, PlacesWait, holderOf(id, os.Getpid()), slowly)
 			answers <- answer{place, err}
 		}()
 	}
@@ -114,11 +143,11 @@ func TestAPlaceSaysWhoseItIsAndItsFileIsReused(t *testing.T) {
 	if held := heldPlaces(t, p); len(held) != 0 {
 		t.Errorf("before any was taken, held: %+v", held)
 	}
-	first, err := TakePlace(p, holderOf("ex-1111111", 4242), roomFor(2))
+	first, err := TakePlace(p, PlacesWait, holderOf("ex-1111111", 4242), roomFor(2))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := TakePlace(p, holderOf("ex-2222222", 4343), roomFor(2))
+	second, err := TakePlace(p, PlacesWait, holderOf("ex-2222222", 4343), roomFor(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,10 +165,10 @@ func TestAPlaceSaysWhoseItIsAndItsFileIsReused(t *testing.T) {
 			t.Errorf("the first place's text does not say %q: %q", fact, raw)
 		}
 	}
-	if _, err := TakePlace(p, holderOf("ex-3333333", 4444), roomFor(2)); !errors.Is(err, ErrNoPlace) {
+	if _, err := TakePlace(p, PlacesWait, holderOf("ex-3333333", 4444), roomFor(2)); !errors.Is(err, ErrNoPlace) {
 		t.Errorf("a third, of two: %v", err)
 	}
-	third, err := TakePlace(p, holderOf("ex-3333333", 4444), nil)
+	third, err := TakePlace(p, PlacesWait, holderOf("ex-3333333", 4444), nil)
 	if err != nil || len(heldPlaces(t, p)) != 3 {
 		t.Fatalf("a third taken with no limit: %v; held %+v", err, heldPlaces(t, p))
 	}
@@ -149,7 +178,7 @@ func TestAPlaceSaysWhoseItIsAndItsFileIsReused(t *testing.T) {
 	if held := heldPlaces(t, p); len(held) != 2 || !isFile(t, p.RunPlace(1)) {
 		t.Errorf("once the first is let go of: %+v held, its file there %v", held, isFile(t, p.RunPlace(1)))
 	}
-	again, err := TakePlace(p, holderOf("ex-4444444", 4545), roomFor(3))
+	again, err := TakePlace(p, PlacesWait, holderOf("ex-4444444", 4545), roomFor(3))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,17 +189,19 @@ func TestAPlaceSaysWhoseItIsAndItsFileIsReused(t *testing.T) {
 }
 
 // Places that cannot be looked at, or whose folder cannot be read or made, are
-// not counted and none is taken; a run by hand is refused for them, exit 75,
-// under a code for the cause whose hint says to mend something only where
-// something is broken; and what was free before is free once they are mended.
+// not counted and none is taken, under a code for the cause whose hint says to
+// mend something only where something is broken; and what was free before is free
+// once they are mended. That a run by hand is refused for them is run's test of
+// this name.
 func TestPlacesThatCannotBeLookedAtAreNotKnownAndRefuseARun(t *testing.T) {
-	wait, write := placesWait, writeLock
-	t.Cleanup(func() { placesWait, writeLock = wait, write })
+	write := writeLock
+	t.Cleanup(func() { writeLock = write })
 	unwritten := errors.New("the line cannot be written")
 	for name, row := range map[string]struct {
 		code      cli.ErrorCode
 		breaks    func(p config.Paths) (mend func() error, err error)
 		countable bool
+		wait      time.Duration
 	}{
 		"a file at the folder's path": {code: CodeRunPlaceUnusable, breaks: func(p config.Paths) (func() error, error) {
 			away := p.RunPlaces() + ".away"
@@ -183,10 +214,9 @@ func TestPlacesThatCannotBeLookedAtAreNotKnownAndRefuseARun(t *testing.T) {
 		"a link at a place's path": {code: CodeRunPlaceUnreadable, breaks: func(p config.Paths) (func() error, error) {
 			return func() error { return os.Remove(p.RunPlace(2)) }, os.Symlink(p.RunPlace(1), p.RunPlace(2))
 		}},
-		"their count's lock held on and on": {code: CodeRunPlacesBusy, breaks: func(p config.Paths) (func() error, error) {
-			placesWait = 50 * time.Millisecond
-			f, _, err := takeLockFile(p.RunPlacesLock(), "the lock", func(string) bool { return false })
-			return func() error { placesWait = wait; return f.Close() }, err
+		"their count's lock held on and on": {code: CodeRunPlacesBusy, wait: 50 * time.Millisecond, breaks: func(p config.Paths) (func() error, error) {
+			f, _, err := locks.Take(p.RunPlacesLock(), "the lock", func(string) bool { return false })
+			return func() error { return f.Close() }, err
 		}},
 		"a line that cannot be written": {code: CodeRunPlaceUnusable, countable: true, breaks: func(config.Paths) (func() error, error) {
 			writeLock = func(*os.File, string) error { return unwritten }
@@ -194,7 +224,7 @@ func TestPlacesThatCannotBeLookedAtAreNotKnownAndRefuseARun(t *testing.T) {
 		}},
 	} {
 		p := config.Paths{Root: t.TempDir()}
-		first, err := TakePlace(p, holderOf("ex-1111111", os.Getpid()), nil)
+		first, err := TakePlace(p, PlacesWait, holderOf("ex-1111111", os.Getpid()), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,27 +233,27 @@ func TestPlacesThatCannotBeLookedAtAreNotKnownAndRefuseARun(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if held, err := HeldPlaces(p); (err == nil) != row.countable {
+		wait := cmp.Or(row.wait, PlacesWait)
+		if held, err := HeldPlaces(p, wait); (err == nil) != row.countable {
 			t.Errorf("%s: %+v held, %v", name, held, err)
 		}
-		if place, err := TakePlace(p, holderOf("ex-2222222", os.Getpid()), roomFor(5)); err == nil || errors.Is(err, ErrNoPlace) {
+		place, err := TakePlace(p, wait, holderOf("ex-2222222", os.Getpid()), roomFor(5))
+		if err == nil || errors.Is(err, ErrNoPlace) {
 			t.Errorf("%s: a place taken %v, %v", name, place != nil, err)
 		}
-		d := &Driver{Paths: p, Project: "proj"}
-		err = d.holdPlace("ex-2222222")
-		refusedUnder(t, name, err, row.code, true)
-		if hint := cli.ValuesOf(err).Hint; strings.Contains(hint, "mend") != (row.code != CodeRunPlacesBusy) || !strings.Contains(hint, "start the run again") {
+		if hint := faultUnder(t, name, err, row.code); strings.Contains(hint, "mend") != (row.code != CodeRunPlacesBusy) || !strings.Contains(hint, "start the run again") {
 			t.Errorf("%s: the hint: %q", name, hint)
 		}
 		if err := mend(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if held := heldPlaces(t, p); len(held) != 0 || d.holdPlace("ex-2222222") != nil {
+		if held := heldPlaces(t, p); len(held) != 0 {
 			t.Errorf("%s, mended: %+v held", name, held)
 		}
-		if d.Place != nil {
-			d.Place.Close()
+		if place, err = TakePlace(p, PlacesWait, holderOf("ex-2222222", os.Getpid()), nil); err != nil {
+			t.Fatalf("%s, mended: %v", name, err)
 		}
+		place.Close()
 	}
 }
 
@@ -236,7 +266,7 @@ func TestAHandedPlaceIsTheRunsAloneAndEndsWithIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := config.Paths{Root: t.TempDir()}
-	place, err := TakePlace(p, holderOf("ex-1234567", os.Getpid()), roomFor(1))
+	place, err := TakePlace(p, PlacesWait, holderOf("ex-1234567", os.Getpid()), roomFor(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,13 +309,12 @@ func TestAHandedPlaceIsTheRunsAloneAndEndsWithIt(t *testing.T) {
 }
 
 // A descriptor that is no place of this config root's, or is one that another
-// holds, is refused, its file as it was and, where it is no place's, left open;
-// and the command refuses the run for it, exit 75, before it reads or writes
-// anything of the machine's.
+// holds, is refused, its file as it was and, where it is no place's, left open.
+// That the command refuses the run for it is run's test of this name.
 func TestADescriptorThatIsNoPlaceRefusesTheRun(t *testing.T) {
 	p, other := config.Paths{Root: t.TempDir()}, config.Paths{Root: t.TempDir()}
 	for _, root := range []config.Paths{p, other} {
-		place, err := TakePlace(root, holderOf("ex-1234567", os.Getpid()), nil)
+		place, err := TakePlace(root, PlacesWait, holderOf("ex-1234567", os.Getpid()), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +342,7 @@ func TestADescriptorThatIsNoPlaceRefusesTheRun(t *testing.T) {
 		if err == nil || got != nil {
 			t.Fatalf("%s was taken for the run's place", name)
 		}
-		refusedUnder(t, name, placeRefused(err), CodeRunPlaceFlagRefused, true)
+		faultUnder(t, name, err, CodeRunPlaceFlagRefused)
 		if now, err := os.ReadFile(path); err != nil || string(now) != string(was) {
 			t.Errorf("%s, refused, holds %q, %v; it held %q", name, now, err, was)
 		}
@@ -339,57 +368,5 @@ func TestADescriptorThatIsNoPlaceRefusesTheRun(t *testing.T) {
 	}
 	if err := syscall.Fstat(pipe, &st); err != nil {
 		t.Errorf("the refusal closed a pipe that may be the process's own: %v", err)
-	}
-
-	root := filepath.Join(t.TempDir(), "no-root")
-	t.Setenv(config.EnvHome, root)
-	err = runCommand("run", "ex-1234567", "--"+PlaceFlag, strconv.Itoa(missing))
-	var exit *cli.Exit
-	if !errors.As(err, &exit) || exit.Code != BusyExit || exit.Values == nil || exit.Values.Code != CodeRunPlaceFlagRefused || !strings.Contains(exit.Values.Hint, "--"+PlaceFlag) {
-		t.Errorf("the command, its place none: %#v", err)
-	}
-	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the refused run made its config root: %v", err)
-	}
-}
-
-// runCommand runs saasy with args in this process and returns its error.
-func runCommand(args ...string) error {
-	root := &cobra.Command{Use: "saasy", SilenceUsage: true, SilenceErrors: true}
-	RegisterCommands(root, &cli.Output{Stdout: io.Discard, Stderr: io.Discard}, "t")
-	root.SetArgs(args)
-	return root.Execute()
-}
-
-// The command holds the place it was handed until its process ends, and not
-// only until the run returns: a file that the program no longer reaches is
-// closed by the collector, and its lock goes with it.
-func TestTheCommandHoldsItsPlacePastTheRunsReturn(t *testing.T) {
-	p := config.Paths{Root: t.TempDir()}
-	t.Setenv(config.EnvHome, p.Root)
-	place, err := TakePlace(p, holderOf("ex-1234567", os.Getpid()), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fd, err := syscall.Dup(int(place.File().Fd()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	place.Close()
-	t.Cleanup(func() {
-		if kept := placeToTheEnd.Swap(nil); kept != nil {
-			kept.Close()
-		}
-	})
-	// Its secrets' pipe is one that is refused, so the run returns at once.
-	if err := runCommand("run", "ex-1234567", "--"+PlaceFlag, strconv.Itoa(fd), "--"+SecretsFlag, "-1"); err == nil {
-		t.Fatal("a run with no secrets' pipe went on")
-	}
-	for range 3 {
-		runtime.GC()
-		time.Sleep(10 * time.Millisecond)
-	}
-	if held := heldPlaces(t, p); len(held) != 1 {
-		t.Errorf("once the run has returned, held: %+v", held)
 	}
 }

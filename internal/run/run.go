@@ -22,6 +22,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/scan"
@@ -103,7 +104,7 @@ type Gater interface {
 // ticket and its spec (preflight), a pause that is there at the start or by
 // the claim (unpaused), limits whose run_timeout is not above timeout and
 // check_timeout together (bound), a run of the ticket that goes on this
-// machine (acquireTicketLock), no repo Builder lane free (LaneFor),
+// machine (acquireTicketLock), no repo Builder lane free (lanes.For),
 // the repository's checkout held by another run past the wait
 // (acquireCheckoutLock), a base branch that cannot be fetched, gate settings
 // the gate could not use, a prefetch that fails, and a claim that cannot be
@@ -191,9 +192,9 @@ type Driver struct {
 	// from; the moment Run or GateAgain is called when zero.
 	Started time.Time
 	// Place is the run's place on the machine, which it holds to its process's
-	// end and never lets go of: the one the daemon handed over (PlaceFlag), or
-	// nil for a run that takes one of its own as it starts (holdPlace).
-	Place *Place
+	// end and never lets go of: the one the daemon handed over (lanes.PlaceFlag),
+	// or nil for a run that takes one of its own as it starts (holdPlace).
+	Place *lanes.Place
 
 	// now and newID are replaced by tests, and so is continueAt, the second
 	// of a round's two calls (vcs.BuilderRepo.ContinueAt when nil), so that a

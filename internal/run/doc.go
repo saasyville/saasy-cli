@@ -28,8 +28,8 @@
 // locks to its end (runlocks.go): its ticket's, which keeps one run of the
 // ticket and one of its shadow going on a machine, and its own, by which the
 // daemon, a sign-in, and its Builder's other runs know that it goes. Beside
-// them it holds one of the machine's places until its process ends (places.go),
-// which the daemons of every project count. The
+// them it holds one of the machine's places until its process ends
+// (runlanes.go), which the daemons of every project count (package lanes). The
 // daemon lists the runs' own locks (RunLocks), looks at each and reads its line
 // (LookAtLock, ParseLockLine), reads this machine's copy of a run's record (Kept), and
 // records the failure of a run whose own process could not (FailDead). The

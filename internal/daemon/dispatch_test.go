@@ -17,52 +17,6 @@ import (
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
-// The queue's order, over records with no git: the candidates take a task at
-// changes_requested as they take one at ready, its dependencies done; one that
-// holds a repo Builder lane comes before an older, urgent one at ready,
-// whichever Builder each is for, and one that holds none after them, by its own
-// urgency, priority, and age.
-func TestALanesHolderComesBeforeEveryTicketThatHoldsNone(t *testing.T) {
-	p, svc := recordsWithoutGit(t)
-	svc.Builders = []string{"b", "c"}
-	s, _, _ := daemonOver(t, p, svc)
-	create := func(builder, title string, urgent bool, status string, deps ...string) *ticket.Ticket {
-		t.Helper()
-		tk, err := svc.Create(t.Context(), ticket.Ticket{To: builder, Title: title, Urgent: urgent, DependsOn: deps})
-		if err == nil && status != ticket.StatusReady {
-			tk, err = svc.SetStatus(t.Context(), tk.ID, status)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tk
-	}
-	older := create("b", "an older, urgent ready task", true, ticket.StatusReady)
-	other := create("c", "another builder's urgent ready task", true, ticket.StatusReady)
-	undone := create("c", "not done", false, ticket.StatusBacklog)
-	create("b", "a round whose dependency is not done", true, ticket.StatusChangesRequested, undone.ID)
-	round := create("b", "a round", false, ticket.StatusChangesRequested)
-	order := func() []string {
-		t.Helper()
-		tasks, _, err := s.candidates()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		for _, t := range tasks {
-			out = append(out, t.ID)
-		}
-		return out
-	}
-	if got, want := order(), []string{older.ID, other.ID, round.ID}; !slices.Equal(got, want) {
-		t.Errorf("the candidates, none holding a lane: %v, want %v", got, want)
-	}
-	holdsLane(t, svc, round.ID)
-	if got, want := order(), []string{round.ID, older.ID, other.ID}; !slices.Equal(got, want) {
-		t.Errorf("the candidates, the round holding a lane: %v, want %v", got, want)
-	}
-}
-
 // holdsLane has ticket id hold a repo Builder lane, as its claim does.
 func holdsLane(t *testing.T, svc *ticket.Service, id string) {
 	t.Helper()

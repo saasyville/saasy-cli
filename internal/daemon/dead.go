@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -76,7 +77,7 @@ func (s *server) stopLeftSessions(ctx context.Context) {
 			s.log.Warn("a run directory holds a session's process group, and this machine's record of its run could not be read; it is left", "run", e.Name(), "error", err.Error())
 			continue
 		}
-		if rec.Project == s.o.Project && s.going(rec.Builder, rec.RunID).State == run.LookFree {
+		if rec.Project == s.o.Project && s.going(rec.Builder, rec.RunID).State == locks.Free {
 			s.stopSession(rec.RunID)
 		}
 	}
@@ -121,7 +122,7 @@ func (s *server) failDeadPulled(ctx context.Context) {
 			return
 		}
 		rec := s.latestRun(t)
-		if rec == nil || rec.Machine != s.svc.Machine || s.children.Running(t.ID) || s.going(rec.Builder, rec.RunID).State != run.LookFree {
+		if rec == nil || rec.Machine != s.svc.Machine || s.children.Running(t.ID) || s.going(rec.Builder, rec.RunID).State != locks.Free {
 			continue
 		}
 		// Its record's Builder, not the ticket's: the ticket may have been
@@ -234,11 +235,11 @@ func (s *server) failOverdue() {
 		reason := fmt.Sprintf("the run had not ended %s after its time limit of %s (limits.run_timeout) from its start at %s, and a run ends itself at its bound, so its process is gone; no process was looked for", deadPast, bound, rec.StartedAt.Format(time.RFC3339))
 		if rec.Machine == s.svc.Machine {
 			switch look := s.going(rec.Builder, rec.RunID); look.State {
-			case run.LookFree:
-			case run.LookHeld:
+			case locks.Free:
+			case locks.Held:
 				s.sayDead(t.ID, "a run past its bound still holds its run lock here; it is left alone", "run", rec.RunID, "bound", bound.String())
 				continue
-			case run.LookNotKnown:
+			case locks.NotKnown:
 				s.sayDead(t.ID, "the run lock of a run past its bound could not be looked at; the run is left alone until it can be", "run", rec.RunID, "bound", bound.String(), "error", look.Err.Error())
 				continue
 			}
@@ -382,10 +383,10 @@ func boundOf(rec *ticket.RunRecord) time.Duration {
 // run is dead only where the lock is free: a run that holds a lock here,
 // confirmed or not, is none, and one whose lock is not known is not taken for
 // one.
-func (s *server) going(builder, runID string) run.LockLook {
+func (s *server) going(builder, runID string) locks.Look {
 	for _, c := range s.children.all() {
 		if c.RunID() == runID {
-			return run.LockLook{State: run.LookHeld}
+			return locks.Look{State: locks.Held}
 		}
 	}
 	return run.RunGoes(s.o.Paths, s.o.Project, builder, runID)

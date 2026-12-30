@@ -12,6 +12,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -138,7 +139,7 @@ func TestARunNeverHoldsALockFileThatWasTakenAway(t *testing.T) {
 	if err != nil || taken != 2 {
 		t.Fatalf("a file taken away once: %v, taken %d times", err, taken)
 	}
-	if look := LookAtLock(path); look.State != LookHeld || !strings.Contains(look.Line, lockRunA) {
+	if look := LookAtLock(path); look.State != locks.Held || !strings.Contains(look.Line, lockRunA) {
 		t.Errorf("the lock the run holds: %+v", look)
 	}
 	release()
@@ -146,8 +147,8 @@ func TestARunNeverHoldsALockFileThatWasTakenAway(t *testing.T) {
 	writeLock = func(f *os.File, line string) error { taken++; takeAway(); return write(f, line) }
 	_, err = acquireRunLock(p, "proj", "b", lockRunA)
 	refusedUnder(t, "a file taken away each time", err, CodeRunLockTakenAway, false)
-	if taken != lockTries {
-		t.Errorf("a file taken away each time was taken %d times, want %d", taken, lockTries)
+	if taken != locks.Tries {
+		t.Errorf("a file taken away each time was taken %d times, want %d", taken, locks.Tries)
 	}
 }
 
@@ -283,7 +284,7 @@ func TestARunThatCannotUseOneOfItsOwnLocksIsRefusedForWhatFreesItself(t *testing
 			if err := row.mends(form.path(p)); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-			if look := LookAtLock(form.path(p)); look.State != LookFree {
+			if look := LookAtLock(form.path(p)); look.State != locks.Free {
 				t.Errorf("%s: the refused run left the lock %+v", name, look)
 			}
 			if release, err = form.take(p); err != nil {
@@ -378,7 +379,7 @@ func TestWhetherARunGoesIsToldByItsOwnLock(t *testing.T) {
 	p := config.Paths{Root: t.TempDir()}
 	goes := func(what string, want bool) {
 		t.Helper()
-		if look := RunGoes(p, "proj", "b", lockRunA); look.State != LookHeld && look.State != LookFree || (look.State == LookHeld) != want || look.Err != nil {
+		if look := RunGoes(p, "proj", "b", lockRunA); look.State != locks.Held && look.State != locks.Free || (look.State == locks.Held) != want || look.Err != nil {
 			t.Errorf("%s: %+v; want it to go: %v", what, look, want)
 		}
 	}
@@ -406,7 +407,7 @@ func TestWhetherARunGoesIsToldByItsOwnLock(t *testing.T) {
 	older()
 	notKnown := func(what string) {
 		t.Helper()
-		if look := RunGoes(p, "proj", "b", lockRunA); look.State != LookNotKnown || look.Err == nil {
+		if look := RunGoes(p, "proj", "b", lockRunA); look.State != locks.NotKnown || look.Err == nil {
 			t.Errorf("%s: %+v", what, look)
 		}
 		// The sweep keeps the clone of a run that it is given an error for.

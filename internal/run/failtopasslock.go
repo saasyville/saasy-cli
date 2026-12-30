@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -133,7 +134,7 @@ func probeWorkLock(f *os.File) FailToPassLock {
 			return lockUnknown(f.Name(), err)
 		}
 	}
-	raw := make([]byte, lockLineMax)
+	raw := make([]byte, locks.LineMax)
 	n, err := f.ReadAt(raw, 0)
 	if err != nil && !errors.Is(err, io.EOF) {
 		// Only the holder is unknown. A run must still wait for a held lock.
@@ -166,13 +167,13 @@ type workLock struct {
 // takeWorkLock takes the machine's lock for a call that begins now. Where
 // another holds it the error is syscall.EWOULDBLOCK, and holder is who, nil
 // where it has not said. A look at a free lock holds it for an instant, so one
-// found held is tried again after a short wait, lockTries times in all.
+// found held is tried again after a short wait, locks.Tries times in all.
 func (f *FailToPass) takeWorkLock() (l *workLock, holder *FailToPassHolder, err error) {
 	since := f.clock().UTC()
 	l = &workLock{says: FailToPassHolder{Project: f.Charter.Project, Work: WorkLook, Process: os.Getpid(), Since: since, Until: since.Add(besideWork)}}
 	var who string
 	l.f, who, err = takeLockLine(f.Paths.FailToPassLock(), workLockWhat, l.says.line,
-		"The file would name another's work, so none is done", fewTries())
+		"The file would name another's work, so none is done", locks.FewTries(lockWait))
 	if err != nil {
 		return nil, heldBy(who), err
 	}
@@ -181,18 +182,6 @@ func (f *FailToPass) takeWorkLock() (l *workLock, holder *FailToPassHolder, err 
 
 // workLockWhat is the machine's lock in an error's words.
 const workLockWhat = "the machine's lock of the fail-to-pass check"
-
-// fewTries has a lock tried lockTries times in all, lockWait apart.
-func fewTries() func(who string) bool {
-	tries := 0
-	return func(string) bool {
-		if tries++; tries == lockTries {
-			return false
-		}
-		lockWait()
-		return true
-	}
-}
 
 // works writes into the lock's file the piece of work its call is about to do,
 // which ends inside bound: in place, since the lock is on the open file.

@@ -6,7 +6,8 @@ import (
 	"slices"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
-	"github.com/saasyville/saasy-cli/internal/run"
+	"github.com/saasyville/saasy-cli/internal/lanes"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -14,12 +15,12 @@ import (
 // each repository a ticket asks one of, and what is said of those that wait.
 
 // lanesAtPick reads a repository's lanes; a test stands in for it.
-var lanesAtPick = run.LanesOf
+var lanesAtPick = lanes.Of
 
 // walkedLanes is one repository's lanes as this tick's walk read them, or why
 // they could not be read.
 type walkedLanes struct {
-	lanes *run.Lanes
+	lanes *lanes.Repo
 	err   error
 }
 
@@ -27,7 +28,7 @@ type walkedLanes struct {
 // its values, so that it is said again once a holder or a reason changes.
 type lanesWait struct {
 	builders []string
-	holders  []run.LaneHolder
+	holders  []lanes.Holder
 	unread   string
 }
 
@@ -46,7 +47,7 @@ func (s *server) waitsForLane(ch *charter.Charter, t *ticket.Ticket) bool {
 	}
 	at, read := s.lanes[repo]
 	if !read {
-		at.lanes, at.err = lanesAtPick(s.o.Paths, s.svc, ch, t.To, s.children.goingReal()...)
+		at.lanes, at.err = lanesAtPick(s.o.Paths, s.svc, ch, t.To, locks.Wait, s.children.goingReal()...)
 		if s.lanes == nil {
 			s.lanes = map[string]walkedLanes{}
 		}

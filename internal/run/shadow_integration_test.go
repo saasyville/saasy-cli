@@ -13,6 +13,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/bridge"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -136,7 +137,7 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	locked := false
 	s.driver.Say = func(format string, args ...any) {
 		if strings.Contains(format, "making the shadow's clone") {
-			locked = LookAtLock(s.p.CheckoutLock("proj", repo)).State == LookHeld
+			locked = LookAtLock(s.p.CheckoutLock("proj", repo)).State == locks.Held
 		}
 	}
 	var at string

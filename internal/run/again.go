@@ -806,7 +806,7 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	}
 	// Its ticket holds a repo Builder lane from the run it judges again, but for
 	// one that a person let go of it, which asks for one as a claim does
-	// (LaneFor). It takes no lock of the repository's checkout but after a
+	// (lanes.For). It takes no lock of the repository's checkout but after a
 	// round that committed nothing, to ask the rounds' clones and to verify
 	// again the commit of the capped run the round continued: else it moves
 	// nothing of the checkout, its commit read there

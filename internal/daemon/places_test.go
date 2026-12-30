@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -20,17 +21,17 @@ import (
 
 // takePlaceOf holds a place of the machine's, as a run whose process is pid
 // does, until it is closed or the test ends.
-func takePlaceOf(t *testing.T, p config.Paths, pid int) *run.Place {
+func takePlaceOf(t *testing.T, p config.Paths, pid int) *lanes.Place {
 	t.Helper()
-	place, err := run.TakePlace(p, run.PlaceHolder{Project: "q", Ticket: "ex-7777777", PID: pid, Since: time.Now()}, nil)
+	place, err := lanes.TakePlace(p, lanes.PlacesWait, lanes.PlaceHolder{Project: "q", Ticket: "ex-7777777", PID: pid, Since: time.Now()}, nil)
 	must(t, err)
 	t.Cleanup(place.Close)
 	return place
 }
 
-func placesHeld(t *testing.T, p config.Paths) []run.PlaceHolder {
+func placesHeld(t *testing.T, p config.Paths) []lanes.PlaceHolder {
 	t.Helper()
-	held, err := run.HeldPlaces(p)
+	held, err := lanes.HeldPlaces(p, lanes.PlacesWait)
 	must(t, err)
 	return held
 }

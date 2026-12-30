@@ -10,6 +10,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -233,7 +234,7 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 	key := keyOf(r.Ticket, true)
 	why, from := "", r
 	switch {
-	case r.Machine == s.svc.Machine && s.going(r.Builder, r.RunID).State == run.LookFree:
+	case r.Machine == s.svc.Machine && s.going(r.Builder, r.RunID).State == locks.Free:
 		kept, err := run.Kept(s.o.Paths, r.RunID)
 		if err != nil || !kept.IsShadow() || kept.Ticket != r.Ticket {
 			s.sayDeadAs(key, r.Ticket, "a dead shadow is left in_progress: this machine's record of it could not be read, or is another run's", "run", r.RunID, "error", fmt.Sprint(err))
@@ -477,7 +478,7 @@ func (s *server) pruneStarts() {
 func (s *server) countHeld(marked []*ticket.Ticket) map[string]bool {
 	held := map[string]bool{}
 	for _, t := range marked {
-		if run.LookAtLock(s.ticketLock(t.ID, true)).State != run.LookHeld {
+		if run.LookAtLock(s.ticketLock(t.ID, true)).State != locks.Held {
 			continue
 		}
 		held[t.ID] = true

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/runner"
 )
@@ -227,10 +228,10 @@ func (cs *Children) Count() int {
 
 // goingReal are the real runs going here, one that has not claimed yet among
 // them, which no record shows.
-func (cs *Children) goingReal() (runs []run.Going) {
+func (cs *Children) goingReal() (runs []lanes.Going) {
 	for _, c := range cs.all() {
 		if !c.Shadow {
-			runs = append(runs, run.Going{Ticket: c.Ticket, Builder: c.Builder})
+			runs = append(runs, lanes.Going{Ticket: c.Ticket, Builder: c.Builder})
 		}
 	}
 	return runs

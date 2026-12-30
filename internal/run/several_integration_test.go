@@ -15,6 +15,8 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -85,9 +87,9 @@ func TestOneRealRunPerRepository(t *testing.T) {
 		tk := s.ticket(goodBody)
 		res, err := s.driver.Run(t.Context(), tk.ID)
 		want := "ticket " + web.ID + " of builder web, which is " + web.Status
-		var full *LanesFullError
+		var full *lanes.FullError
 		v := cli.ValuesOf(err)
-		if !errors.As(err, &full) || v.Code != CodeRepoLanesFull || !strings.Contains(v.Hint, "merge the pull request of ticket "+web.ID) || !strings.Contains(v.Hint, "`saasy ticket update "+web.ID+" --status backlog`") || !strings.Contains(v.Hint, "`saasy ticket close "+web.ID+"`") || !strings.Contains(err.Error(), want) || res.Status != "" || s.read(tk.ID).Status != ticket.StatusReady || s.session.launched != 0 {
+		if !errors.As(err, &full) || v.Code != lanes.CodeRepoLanesFull || !strings.Contains(v.Hint, "merge the pull request of ticket "+web.ID) || !strings.Contains(v.Hint, "`saasy ticket update "+web.ID+" --status backlog`") || !strings.Contains(v.Hint, "`saasy ticket close "+web.ID+"`") || !strings.Contains(err.Error(), want) || res.Status != "" || s.read(tk.ID).Status != ticket.StatusReady || s.session.launched != 0 {
 			t.Errorf("%s: %+v, %v", web.Status, res, err)
 		}
 	}
@@ -161,7 +163,7 @@ func TestOneRealRunPerRepository(t *testing.T) {
 	s.onOneRepository()
 	s.atTheWrite(func() { web = s.webAt(ticket.StatusClaimed) })
 	api = s.ticket(goodBody)
-	var full *LanesFullError
+	var full *lanes.FullError
 	if res, err := s.driver.Run(t.Context(), api.ID); !errors.As(err, &full) || !strings.Contains(err.Error(), "ticket "+web.ID+" of builder web, which is claimed") || res.Status != "" || s.read(api.ID).Status != ticket.StatusReady || s.session.launched != 0 {
 		t.Errorf("a run on the repository claimed right before the claim: %+v, %v", res, err)
 	}
@@ -191,107 +193,6 @@ func TestOneRealRunPerRepository(t *testing.T) {
 	}
 }
 
-// A ticket closed or parked while its run goes on this machine keeps the lane
-// until the run lets go of the ticket's lock, by a lock that is held and by one
-// that cannot be looked at; and the lock of a ticket that has claimed nothing,
-// held or out of reach, keeps none.
-func TestALaneIsHeldUntilTheRunOfAClosedTicketLetsGoOfItsLock(t *testing.T) {
-	t.Parallel()
-	const other = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e55"
-	for _, c := range []struct {
-		status, look, want string
-	}{
-		{ticket.StatusDone, "held", "while its run still goes on this machine (run " + other},
-		{ticket.StatusBacklog, "held", "while its run still goes on this machine (run " + other},
-		{ticket.StatusDone, "not known", "whether its run still goes on this machine could not be told"},
-		{ticket.StatusBacklog, "not known", "whether its run still goes on this machine could not be told"},
-		{ticket.StatusReady, "held", ""},
-		{ticket.StatusReady, "not known", ""},
-	} {
-		s := newScratch(t, nil)
-		s.onOneRepository()
-		var web *ticket.Ticket
-		if c.status == ticket.StatusReady {
-			var err error
-			if web, err = s.svc.Create(t.Context(), ticket.Ticket{To: "web", Title: "web's work", Body: goodBody, Level: 2}); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			web = s.webLeftAt(c.status)
-		}
-		path := s.p.TicketLock("proj", web.ID)
-		release, err := acquireTicketLock(s.p, "proj", web.ID, other, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if c.look == "not known" {
-			release()
-			if err := os.Chmod(path, 0); err != nil {
-				t.Fatal(err)
-			}
-			release = func() { _ = os.Chmod(path, 0o600) }
-		}
-		tk := s.ticket(goodBody)
-		err = s.driver.laneFor(s.svc, tk)
-		if (err == nil) != (c.want == "") || err != nil && (!strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "ticket "+web.ID+" of builder web, which is "+c.status)) {
-			t.Errorf("%s, its lock %s: %v; want %q", c.status, c.look, err, c.want)
-		}
-		frees := map[string]string{"held": "wait for the run of ticket ", "not known": "mend what keeps saasy from reading the lock of ticket "}[c.look]
-		if err != nil && (!strings.Contains(cli.ValuesOf(err).Hint, frees+web.ID) || strings.Contains(cli.ValuesOf(err).Hint, "ticket close")) {
-			t.Errorf("%s, its lock %s: the hint is %q", c.status, c.look, cli.ValuesOf(err).Hint)
-		}
-		release()
-		if err := s.driver.laneFor(s.svc, tk); err != nil {
-			t.Errorf("%s, its lock let go of: %v", c.status, err)
-		}
-	}
-}
-
-// Where the number of lanes is lowered below those held, no ticket that holds
-// none is given one until fewer are held than there are, and each that holds
-// one passes meanwhile.
-func TestALoweredNumberOfLanesStopsNoHolder(t *testing.T) {
-	t.Parallel()
-	s := newScratch(t, nil)
-	s.onOneRepository()
-	first, second, third := s.webLeftAt(ticket.StatusFailed), s.webLeftAt(ticket.StatusInReview), s.ticket(goodBody)
-	lanes := func(n int) {
-		for _, name := range []string{"api", "web"} {
-			b := s.driver.Charter.Builders[name]
-			b.MaxBuilderLanesPerRepo = n
-			s.driver.Charter.Builders[name] = b
-		}
-	}
-	given := func(tk *ticket.Ticket) bool {
-		t.Helper()
-		err := s.driver.laneFor(s.svc, s.read(tk.ID))
-		var full *LanesFullError
-		if err != nil && !errors.As(err, &full) {
-			t.Fatal(err)
-		}
-		return err == nil
-	}
-	lanes(3)
-	if !given(third) {
-		t.Error("the third of three lanes was not given")
-	}
-	lanes(1)
-	for _, held := range []*ticket.Ticket{first, second} {
-		if !given(held) {
-			t.Errorf("a holder's later run was refused, its ticket %s", held.Status)
-		}
-		if given(third) {
-			t.Errorf("a lane was given with %s and its like holding one of 1", held.Status)
-		}
-		if _, err := s.svc.SetStatus(t.Context(), held.ID, ticket.StatusDone); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !given(third) {
-		t.Error("the one lane was not given once no ticket held it")
-	}
-}
-
 // A run holds its
 // repository's checkout lock through its whole setup, from Base to its clone,
 // each step said with it held (the base's fetch, a round's FetchRound, the
@@ -305,7 +206,7 @@ func TestTheCheckoutsLockIsHeldThroughTheWholeSetup(t *testing.T) {
 	s.ready(tk.ID)
 	s.onOneRepository()
 	// Whichever claims first commits a file of its own; the other is refused
-	// at its claim, the first's being in the records (LaneFor): the ticket of
+	// at its claim, the first's being in the records (lanes.For): the ticket of
 	// api's is parked first, since one that holds the lane keeps web's out
 	// before its setup.
 	for _, status := range []string{ticket.StatusBacklog, ticket.StatusReady} {
@@ -326,7 +227,7 @@ func TestTheCheckoutsLockIsHeldThroughTheWholeSetup(t *testing.T) {
 			if strings.HasPrefix(step, name) {
 				look := LookAtLock(s.p.CheckoutLock("proj", repo))
 				mu.Lock()
-				steps = append(steps, fmt.Sprintf("%s|%s|%v", run, name, look.State == LookHeld && look.Err == nil))
+				steps = append(steps, fmt.Sprintf("%s|%s|%v", run, name, look.State == locks.Held && look.Err == nil))
 				mu.Unlock()
 			}
 		}
@@ -362,7 +263,7 @@ func TestTheCheckoutsLockIsHeldThroughTheWholeSetup(t *testing.T) {
 
 // The count of the lanes held passes over the run's own ticket alone, not its
 // Builder's other tickets: a ticket of api's claimed in the records refuses a
-// run of api's other ticket, naming it; the run's refusal is a LanesFullError,
+// run of api's other ticket, naming it; the run's refusal is a lanes.FullError,
 // which the command exits BusyExit for.
 func TestTheOneRealRunRulePassesOverTheRunsOwnTicketAlone(t *testing.T) {
 	t.Parallel()
@@ -375,7 +276,7 @@ func TestTheOneRealRunRulePassesOverTheRunsOwnTicketAlone(t *testing.T) {
 	}
 	tk := s.ticket(goodBody)
 	res, err := s.driver.Run(t.Context(), tk.ID)
-	var full *LanesFullError
+	var full *lanes.FullError
 	var exit *cli.Exit
 	if !errors.As(err, &full) || !strings.Contains(err.Error(), "ticket "+claimed.ID+" of builder api, which is claimed") || res.Status != "" || s.session.launched != 0 {
 		t.Errorf("a run beside its Builder's other ticket claimed: %+v, %v", res, err)
@@ -467,7 +368,7 @@ func TestARunHoldsItsRepositorysCheckoutUntilItsClone(t *testing.T) {
 	held.Store(true)
 	s.session.work = func(spec runner.RunSpec) {
 		// The clone is made and the session started: the checkout is free.
-		if look := LookAtLock(s.p.CheckoutLock("proj", repo)); look.State != LookFree {
+		if look := LookAtLock(s.p.CheckoutLock("proj", repo)); look.State != locks.Free {
 			t.Errorf("the checkout's lock is held during the session: %+v", look)
 		}
 		goodWork(t)(spec)

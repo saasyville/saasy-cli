@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -241,7 +242,7 @@ func TestADaemonStartedOverALiveRunAdoptsItAndStopsIt(t *testing.T) {
 	if idx := strings.Index(log, "adopted run ended"); idx < 0 || !strings.Contains(log[idx:], "every run has ended") || !strings.Contains(log[idx:], "lease released") {
 		t.Errorf("the lease went before the adopted run's end was handled:\n%s", log)
 	}
-	if look := run.LookAtLock(d.p.RunLock("p", "b", leftRun)); look.State != run.LookFree {
+	if look := run.LookAtLock(d.p.RunLock("p", "b", leftRun)); look.State != locks.Free {
 		t.Errorf("the run lock after the stop: %+v", look)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/passphrase"
 	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/runner/claudecode"
@@ -279,9 +280,9 @@ Builder lanes cannot be looked at, or its own cannot be made or written.`,
 			p := config.Paths{Root: root}
 			// Before anything is started, which would hold the place on after
 			// the run.
-			var place *Place
-			if cmd.Flags().Changed(PlaceFlag) {
-				if place, err = HandedPlace(p, placeFD); err != nil {
+			var place *lanes.Place
+			if cmd.Flags().Changed(lanes.PlaceFlag) {
+				if place, err = lanes.HandedPlace(p, placeFD); err != nil {
 					return refusal(placeRefused(err))
 				}
 				placeToTheEnd.Store(place)
@@ -378,7 +379,7 @@ Builder lanes cannot be looked at, or its own cannot be made or written.`,
 	cmd.Flags().BoolVar(&unattended, "unattended", false, "the daemon's form: the claim is a claim once pushed, the output is --quiet's plus the run ID line")
 	cmd.Flags().StringVar(&shadow, "shadow", "", "run the ticket's shadow as this Builder, the one its shadow mark names: its first run from its real run's base under that run's limits, a later one continuing its own branch where its last run left it at origin, else anew from that base, under the ticket's limits, through the same gate, its branch pushed as shadow/<builder>/<ticket>, no pull request opened and nothing of the ticket moved")
 	cmd.Flags().IntVar(&secretsFD, SecretsFlag, -1, "the daemon's form: the descriptor of the pipe the run's secrets come on, read once at start")
-	cmd.Flags().IntVar(&placeFD, PlaceFlag, -1, "the daemon's form: the descriptor of the machine Builder lane it took for the run, held until the run's process ends")
+	cmd.Flags().IntVar(&placeFD, lanes.PlaceFlag, -1, "the daemon's form: the descriptor of the machine Builder lane it took for the run, held until the run's process ends")
 	cmd.Flags().StringVar(&pickedFor, PickedForFlag, "", "the daemon's form: the builder it picked the ticket for; the run is refused before its claim, nothing written, where the ticket is addressed to another by then")
 	return cmd
 }

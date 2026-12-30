@@ -13,6 +13,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -211,7 +212,7 @@ const (
 // that holds what was told: another failure that took its place is still to be
 // told.
 func MarkFailToPassTold(p config.Paths, project string, told FailToPassTold) (FailToPassMarked, error) {
-	lock, _, err := takeLockFile(p.FailToPassLock(), workLockWhat, fewTries())
+	lock, _, err := locks.Take(p.FailToPassLock(), workLockWhat, locks.FewTries(lockWait))
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return ToldLockHeld, nil
 	}

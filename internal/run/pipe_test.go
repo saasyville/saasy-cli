@@ -26,9 +26,8 @@ const pipeRole = "SAASY_TEST_RUN_PIPE"
 const envRole = "SAASY_TEST_RUN_ENV"
 
 // TestMain lets the test binary be `saasy` with run's commands, started with
-// the arguments after its name, when pipeRole is set, a program that
-// names its environment when envRole is, and a run handed a place on the
-// machine when placeRole is: the branch is here, before the
+// the arguments after its name, when pipeRole is set, and a program that
+// names its environment when envRole is: the branch is here, before the
 // testing package writes anything. Either way the index's views and the
 // export read the retry table, its word on a run's result and its mark of a
 // gate return, as main plants them.
@@ -56,9 +55,6 @@ func TestMain(m *testing.M) {
 			os.Stdout.WriteString(name + "\n")
 		}
 		os.Exit(0)
-	}
-	if os.Getenv(placeRole) != "" {
-		os.Exit(asPlacedRun())
 	}
 	if err := os.Unsetenv(config.EnvSession); err != nil {
 		os.Stderr.WriteString(err.Error() + "\n")

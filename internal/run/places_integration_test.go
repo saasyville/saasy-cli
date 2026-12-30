@@ -14,6 +14,8 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -28,10 +30,14 @@ func (s *scratch) anew() {
 	}
 }
 
+func roomFor(limit int) func([]lanes.PlaceHolder) bool {
+	return func(held []lanes.PlaceHolder) bool { return len(held) < limit }
+}
+
 // comeTo waits until want places are held, and returns whose they are at the
 // end of the wait. A place let go of here may be held on for a moment, by a
 // program that another test is just starting.
-func (s *scratch) comeTo(want int) (held []PlaceHolder) {
+func (s *scratch) comeTo(want int) (held []lanes.PlaceHolder) {
 	s.t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if held = heldPlaces(s.t, s.p); len(held) == want || time.Now().After(deadline) {
@@ -44,8 +50,8 @@ func (s *scratch) comeTo(want int) (held []PlaceHolder) {
 // causes, is refused with exit 75 before its claim: nothing of it is left, and
 // the ticket is as it was. Mended, it goes.
 func TestARunThatCannotUseItsLocksExitsSeventyFive(t *testing.T) {
-	write := writeLock
-	t.Cleanup(func() { writeLock = write })
+	write, wait := writeLock, lockWait
+	t.Cleanup(func() { writeLock, lockWait = write, wait })
 	s := newScratch(t, nil)
 	tk := s.ticket(goodBody)
 	s.driver.newID = func() (string, error) { return lockRunA, nil }
@@ -63,19 +69,24 @@ func TestARunThatCannotUseItsLocksExitsSeventyFive(t *testing.T) {
 			if path == ticketLock {
 				breaks()
 			} else {
-				// The run's own lock is asked for next after its place is written.
-				writeLock = func(f *os.File, line string) error {
-					err := write(f, line)
-					if filepath.Dir(f.Name()) == s.p.RunPlaces() {
-						writeLock = write
-						breaks()
+				// The run's own lock is asked for next after an older saasy's, which
+				// it waits for here with its place written.
+				release := holdBuilderLock(t, s.p, "api", lockRunB)
+				lockWait = func() {
+					lockWait = wait
+					release()
+					if err := os.Remove(s.p.BuilderLock("proj", "api")); err != nil {
+						t.Fatal(err)
 					}
-					return err
+					if held := heldPlaces(t, s.p); len(held) != 1 || held[0].Ticket != tk.ID {
+						t.Errorf("%s: before the run asks for its own lock, held: %+v", name, held)
+					}
+					breaks()
 				}
 			}
 			unchanged := s.asItWas(tk.ID)
 			res, err := s.driver.Start(t.Context(), tk.ID, false, "")
-			writeLock = write
+			writeLock, lockWait = write, wait
 			refusedNotNow(t, name, err, row.code)
 			unchanged(name, res)
 			if !broken {
@@ -84,7 +95,7 @@ func TestARunThatCannotUseItsLocksExitsSeventyFive(t *testing.T) {
 			if err := row.mends(path); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-			if look := LookAtLock(ticketLock); look.State != LookFree {
+			if look := LookAtLock(ticketLock); look.State != locks.Free {
 				t.Errorf("%s: the refused run left its ticket's lock %+v", name, look)
 			}
 			s.anew()
@@ -110,7 +121,7 @@ func TestARunByHandIsRefusedWhileThePlacesCannotBeLookedAt(t *testing.T) {
 			}
 			unchanged := s.asItWas(tk.ID)
 			res, err := row.start(t, s.driver, tk.ID)
-			refusedNotNow(t, "the run", err, CodeRunPlaceUnusable)
+			refusedNotNow(t, "the run", err, lanes.CodeRunPlaceUnusable)
 			unchanged("the run", res)
 			if err := os.Remove(places); err != nil {
 				t.Fatal(err)
@@ -134,9 +145,9 @@ func TestARunByHandTakesAPlacePastTheLimit(t *testing.T) {
 			s.anew()
 			s.comeTo(0)
 			const limit = config.DefaultMaxBuilderLanesPerMachine
-			var others []*Place
+			var others []*lanes.Place
 			for range limit {
-				place, err := TakePlace(s.p, holderOf("ex-7777777", 4242), roomFor(limit))
+				place, err := lanes.TakePlace(s.p, placesWait, holderOf("ex-7777777", 4242), roomFor(limit))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -147,14 +158,14 @@ func TestARunByHandTakesAPlacePastTheLimit(t *testing.T) {
 				if len(held) != 1 || held[0].Ticket != tk.ID || held[0].Project != "proj" || held[0].PID != os.Getpid() {
 					t.Errorf("%s: the places held: %+v", when, held)
 				}
-				if _, err := TakePlace(s.p, holderOf("ex-8888888", 4343), roomFor(1)); !errors.Is(err, ErrNoPlace) {
+				if _, err := lanes.TakePlace(s.p, placesWait, holderOf("ex-8888888", 4343), roomFor(1)); !errors.Is(err, lanes.ErrNoPlace) {
 					t.Errorf("%s: a start under a limit of one beside it: %v", when, err)
 				}
 			}
 			judged := false
 			s.driver.Gate = meanwhileGate{func() {
 				judged = true
-				if held := heldPlaces(t, s.p); len(held) != limit+1 || !slices.ContainsFunc(held, func(h PlaceHolder) bool { return h.Ticket == tk.ID }) {
+				if held := heldPlaces(t, s.p); len(held) != limit+1 || !slices.ContainsFunc(held, func(h lanes.PlaceHolder) bool { return h.Ticket == tk.ID }) {
 					t.Errorf("the run past the limit of %d: %+v held", limit, held)
 				}
 				for _, place := range others {

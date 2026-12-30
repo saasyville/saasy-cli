@@ -14,6 +14,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -239,8 +240,8 @@ func TestARunLockIsTriedThreeTimesAndNeverThroughALink(t *testing.T) {
 			t.Fatal(err)
 		}
 		waits = 0
-		if _, err := lock.take(); err == nil || waits != 2 || lockTries != 3 || lockPause != 100*time.Millisecond {
-			t.Errorf("%s: %d waits between the tries, %d tries %s apart: %v", name, waits, lockTries, lockPause, err)
+		if _, err := lock.take(); err == nil || waits != 2 || locks.Tries != 3 || locks.Pause != 100*time.Millisecond {
+			t.Errorf("%s: %d waits between the tries, %d tries %s apart: %v", name, waits, locks.Tries, locks.Pause, err)
 		}
 		held.Close()
 		target := filepath.Join(t.TempDir(), "target")

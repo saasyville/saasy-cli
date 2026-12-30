@@ -660,7 +660,10 @@ func TestEachWaitLeftOutWritesNoComment(t *testing.T) {
 				w.t.Fatal(err)
 			}
 			return tk
-		}, func(w *waitWorld, tk *ticket.Ticket) bool { return !w.s.dependenciesDone(tk) }},
+		}, func(w *waitWorld, tk *ticket.Ticket) bool {
+			queue, _, err := w.s.candidates()
+			return err == nil && !slices.ContainsFunc(queue, func(x *ticket.Ticket) bool { return x.ID == tk.ID })
+		}},
 		{"a run refused before its claim", true, func(w *waitWorld) *ticket.Ticket {
 			tk := w.file("b", "refused before its claim", false)
 			w.s.hold(tk.ID, tk.Version)

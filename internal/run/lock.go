@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/locks"
 )
 
 // The codes of a run refused for what frees by itself (BusyExit).
@@ -156,16 +156,18 @@ var (
 // with.
 const runUnwritten = "The line in it would not be this run's, and a daemon would take the run for another's, so the run is refused. Nothing was claimed"
 
-// takeLockLine takes the lock at path, what for a refusal's words, made with
-// its folder where it is not there and never through a link, since its file is
-// written to; tried at once and then again for as long as again, handed what
-// the holder's line says, says so, again doing whatever waiting it does.
-// Taken, the lock's line is the one line makes, and f holds it until closed;
-// held by another past again, the error is syscall.EWOULDBLOCK and who what
-// the holder's line says. A line that cannot be written refuses the taker with
-// unwritten, since the one left there would name another.
+// lockWait is the wait between two tries of a run's lock (locks.FewTries), and
+// writeLock writes a lock's line. Tests replace each.
+var (
+	lockWait  = locks.Wait
+	writeLock = locks.Write
+)
+
+// takeLockLine is locks.Take, with the lock's line the one that line makes. A
+// line that cannot be written refuses the taker with unwritten, since the one
+// left there would name another.
 func takeLockLine(path, what string, line func() string, unwritten string, again func(who string) bool) (f *os.File, who string, err error) {
-	if f, who, err = takeLockFile(path, what, again); err != nil {
+	if f, who, err = locks.Take(path, what, again); err != nil {
 		return nil, who, err
 	}
 	if err := writeLine(f, what, line(), unwritten); err != nil {
@@ -181,64 +183,6 @@ func writeLine(f *os.File, what, line, unwritten string) error {
 	}
 	return nil
 }
-
-// takeLockFile is takeLockLine with nothing written: the lock's line stays the
-// last holder's.
-func takeLockFile(path, what string, again func(who string) bool) (f *os.File, who string, err error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, "", fmt.Errorf("making the folder of %s: %w", what, err)
-	}
-	if f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600); err != nil {
-		return nil, "", fmt.Errorf("opening %s: %w", what, err)
-	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			break
-		}
-		if who = heldLook(f).holder(); !again(who) {
-			break
-		}
-	}
-	if err != nil {
-		defer f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, who, err
-		}
-		return nil, "", fmt.Errorf("taking %s: %w", what, err)
-	}
-	return f, "", nil
-}
-
-// saidBy is a held lock's line as a refusal names its holder.
-func saidBy(line string) string {
-	if who := strings.TrimSpace(printable(line)); who != "" {
-		return who
-	}
-	return "it has not said which yet"
-}
-
-// lockTries is how many times a run tries each of its locks, lockWait apart.
-const lockTries = 3
-
-// lockPause is the wait between two tries of a run lock: an instant of a
-// probe's, many times over. lockWait waits it; tests replace lockWait.
-const lockPause = 100 * time.Millisecond
-
-var lockWait = func() { time.Sleep(lockPause) }
-
-// writeLock writes line into the run lock f, in the place of what was there.
-// Tests replace it.
-var writeLock = func(f *os.File, line string) error {
-	if err := f.Truncate(0); err != nil {
-		return err
-	}
-	_, err := f.WriteAt([]byte(line), 0)
-	return err
-}
-
-// lockLineMax bounds what is read of a run lock's line.
-const lockLineMax = 512
 
 // LockLine is the line a run writes into each of its locks once it holds
 // it: the run, its process, and since when by this machine's clock, in whole

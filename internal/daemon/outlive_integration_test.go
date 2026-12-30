@@ -19,6 +19,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/testutil"
@@ -86,8 +87,8 @@ func serveAlone() int {
 
 // placeHanded is the place that the daemon handed this process, taken as the
 // run command takes it, nil where the arguments name none.
-func placeHanded(p config.Paths) (*run.Place, error) {
-	i := slices.Index(os.Args, "--"+run.PlaceFlag)
+func placeHanded(p config.Paths) (*lanes.Place, error) {
+	i := slices.Index(os.Args, "--"+lanes.PlaceFlag)
 	if i < 0 || i+1 == len(os.Args) {
 		return nil, nil
 	}
@@ -95,7 +96,7 @@ func placeHanded(p config.Paths) (*run.Place, error) {
 	if err != nil {
 		return nil, err
 	}
-	return run.HandedPlace(p, fd)
+	return lanes.HandedPlace(p, fd)
 }
 
 // outliving stands in for `saasy run --unattended` once its daemon has
@@ -129,7 +130,7 @@ func outliving() int {
 		err = errors.New("the daemon handed it no place")
 	}
 	if err == nil {
-		err = place.Names(config.Paths{Root: root}, run.PlaceHolder{Project: "p", Ticket: os.Args[2], PID: os.Getpid(), Since: time.Now()})
+		err = place.Names(config.Paths{Root: root}, lanes.PlacesWait, lanes.PlaceHolder{Project: "p", Ticket: os.Args[2], PID: os.Getpid(), Since: time.Now()})
 	}
 	if err != nil {
 		return refused(err)
