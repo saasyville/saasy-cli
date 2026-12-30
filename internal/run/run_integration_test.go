@@ -1661,6 +1661,7 @@ func TestARunTheDaemonStartedSaysSoInItsRecordFromItsClaim(t *testing.T) {
 		t.Errorf("an unattended gate-again's record: at its claim %v, at its end %v, %v", atClaim, unattended(again.RunID), err)
 	}
 	atClaim = [2]any{}
+	s.landed(byHand.ID)
 	tk := s.ticket(goodBody)
 	res, err := s.driver.Run(t.Context(), tk.ID)
 	if err != nil || atClaim != both || unattended(res.RunID) != both {

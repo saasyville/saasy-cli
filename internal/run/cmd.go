@@ -78,7 +78,7 @@ At the limit the ticket is written blocked in place of the claim and no
 session starts, another of the writes a run records before any claim, its
 comment naming the limit, the runs counted, and the branch's commit where
 there is one; ` + "`saasy ticket update <id> --status ready`" + ` goes on, continuing the
-branch where there is one, or a close ends the ticket.
+branch where there is one, --status backlog parks the ticket, or a close ends it.
 
 At ready, a round whose ticket the machine returned there (the daemon's retry,
 again from the branch, or a round sent back with nothing committed, each of
@@ -113,8 +113,10 @@ its round, and on a settled pull request, whose writes are the three a run
 records before any claim. That
 covers the ticket's own problems, a paused builder, asked again last before
 the claim, another run of the ticket going on this machine, whichever builder
-it is of, another real run on the ticket's repository (its
-ticket claimed, in progress, or verifying), the repository's checkout moved
+it is of, no repo Builder lane free for a ticket that holds none (a ticket
+holds one from its claim until it is merged, closed, or parked, and a
+repository has max_builder_lanes_per_repo of them, 1 when left out of the
+charter), the repository's checkout moved
 by another run on this machine past the wait for it, a base branch that
 cannot be fetched, dependencies that cannot be prefetched, and instructions
 of the session's past the size they may be. It covers the project's own rules

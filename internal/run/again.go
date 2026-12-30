@@ -140,13 +140,13 @@ func CapEnded(rec *ticket.RunRecord) bool {
 // session that reached its structured output's retries or was stopped; and
 // any other, its commit not verified and pushed among them.
 func blockedRefused(prev *ticket.RunRecord, id string) string {
-	ready := fmt.Sprintf("`saasy ticket update %s --status ready` continues the branch with a new session", id)
+	ready := fmt.Sprintf("`saasy ticket update %s --status backlog` parks it, `saasy ticket close %s` ends it, and `saasy ticket update %s --status ready` continues the branch with a new session", id, id, id)
 	took := "a gate-again takes up a blocked run only where it ended " + CapEnds() + ", with its commit verified and pushed"
 	switch {
 	case waited(prev):
 		return fmt.Sprintf("its last run, %s, wrote the ticket blocked in place of its claim, its round waiting for the Chief's approval, and started no session: `saasy ticket approve %s` lets the round go on, or `saasy ticket close %s` ends it", prev.RunID, id, id)
 	case limited(prev):
-		return fmt.Sprintf("its last run, %s, wrote the ticket blocked in place of its claim, the runs of its round at their limit (runs_per_round), and started no session: `saasy ticket update %s --status ready` starts the count again and continues the branch", prev.RunID, id)
+		return fmt.Sprintf("its last run, %s, wrote the ticket blocked in place of its claim, the runs of its round at their limit (runs_per_round), and started no session: `saasy ticket update %s --status ready` starts the count again and continues the branch, `saasy ticket update %s --status backlog` parks it, or `saasy ticket close %s` ends it", prev.RunID, id, id, id)
 	case prev.SessionEnd == ticket.SessionDeclared:
 		return fmt.Sprintf("its last run, %s, ended blocked on the outcome its Builder declared (%s), which waits for a person's word, and %s: %s", prev.RunID, printable(prev.Declared), took, ready)
 	case prev.SessionEnd == ticket.SessionCap && !atCap(prev.SessionEnd, prev.Outcome):
@@ -600,10 +600,10 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 			return refuse("%s", why)
 		}
 		if latest := t.LatestRun(); latest != prev.RunID {
-			return refuse("its last run on this machine, %s, ended blocked at a cap whose commit a gate-again takes up, and the ticket's latest run comment names %s, not that run: what came after it is not passed over. Read the ticket's comments; `saasy ticket update %s --status ready` continues the branch with a new session", prev.RunID, runNamed(latest), t.ID)
+			return refuse("its last run on this machine, %s, ended blocked at a cap whose commit a gate-again takes up, and the ticket's latest run comment names %s, not that run: what came after it is not passed over. Read the ticket's comments; `saasy ticket update %s --status ready` continues the branch with a new session, `saasy ticket update %s --status backlog` parks it, or `saasy ticket close %s` ends it", prev.RunID, runNamed(latest), t.ID, t.ID, t.ID)
 		}
 	case t.Status == ticket.StatusBlocked:
-		return refuse("it is blocked, and its last run on this machine, %s, stands at %s: a gate-again takes up a blocked ticket only where its last run ended blocked %s. `saasy ticket update %s --status ready` continues the branch with a new session, or `saasy ticket close %s` ends it", prev.RunID, printable(prev.Status), CapEnds(), t.ID, t.ID)
+		return refuse("it is blocked, and its last run on this machine, %s, stands at %s: a gate-again takes up a blocked ticket only where its last run ended blocked %s. `saasy ticket update %s --status ready` continues the branch with a new session, `saasy ticket update %s --status backlog` parks it, or `saasy ticket close %s` ends it", prev.RunID, printable(prev.Status), CapEnds(), t.ID, t.ID, t.ID)
 	case prev.Status == ticket.StatusVerifying && prev.Failure == nil:
 		// Killed, or cut off, after its commit was verified and before it
 		// ended: the gate, the search for secrets, and the push are all made
@@ -804,8 +804,9 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return refuse("%s before it changed anything: %v", stopped(ctx), err)
 	}
-	// One real run on the repository at a time, a gate judged again among them
-	// (realRunOn). It takes no lock of the repository's checkout but after a
+	// Its ticket holds a repo Builder lane from the run it judges again, but for
+	// one that a person let go of it, which asks for one as a claim does
+	// (LaneFor). It takes no lock of the repository's checkout but after a
 	// round that committed nothing, to ask the rounds' clones and to verify
 	// again the commit of the capped run the round continued: else it moves
 	// nothing of the checkout, its commit read there
@@ -817,7 +818,7 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 			return refuse("%v", err)
 		}
 	}
-	if err := realRunOn(svc, ch, t); err != nil {
+	if err := d.laneFor(svc, t); err != nil {
 		return res, fmt.Errorf("ticket %s was not taken up again: %w", t.ID, err)
 	}
 	if round != nil {
@@ -833,9 +834,8 @@ func (d *Driver) GateAgain(ctx context.Context, ref string) (Result, error) {
 	// The daemon's form: the move below is pushed as a claim is, and a push
 	// that does not land undoes it and refuses the run.
 	own.Unattended = d.Unattended
-	// The one-real-run rule and the pauses judged again inside the move, as a
-	// claim's are.
-	own.Alone = func(t *ticket.Ticket) error { return realRunOn(own, ch, t) }
+	// The lane and the pauses judged again inside the move, as a claim's are.
+	own.Lane = func(t *ticket.Ticket) error { return d.laneFor(own, t) }
 	own.Unpaused = func() error { return d.unpaused(t.To) }
 	// A gate judged again has no session and adds no row of its own: its
 	// entry and attempt are its session run's, which it continues, and it

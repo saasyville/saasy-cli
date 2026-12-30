@@ -254,7 +254,7 @@ func TestTheHoldIsPerServerAndAccount(t *testing.T) {
 	}
 	failAt(t, p, svc, tk, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f03", run.StagePR, true)
 	s.owe(tk.ID)
-	s.startOwed(&charter.Charter{Project: "p", Builders: config.Builders{"b": builder}}, s.owedTickets(), map[string]bool{})
+	s.startOwed(t.Context(), &charter.Charter{Project: "p", Builders: config.Builders{"b": builder}}, s.owedNow())
 	if len(s.owedTickets()) != 0 {
 		t.Errorf("a Claude Builder's gate-again was held by OpenAI's hold:\n%s", logged.String())
 	}

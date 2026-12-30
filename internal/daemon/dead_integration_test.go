@@ -207,6 +207,7 @@ func TestADeadRunWithAVerifiedCommitIsOwedAGateAgain(t *testing.T) {
 	t.Cleanup(func() { sessionGrace = was })
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "dead after its commit", false, ticket.PriorityNormal)
+	d.mode(tb.ID, "claim") // or the gate-again is refused, which the ticket says last
 	d.plantDead(tb, leftRun, "host-a", d.clock.Now(), func(r *ticket.RunRecord) { r.VerifiedCommit = strings.Repeat("a", 40) })
 	sess := startSession(t, d.p, leftRun, true, "--session-id", leftRun)
 	began := time.Now()

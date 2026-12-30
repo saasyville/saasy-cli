@@ -16,15 +16,17 @@ import (
 )
 
 // The waits a ticket is told of. Where the pick does not start a Builder's
-// turn, an owed gate-again, or an owed shadow because the Builder cannot
+// first ticket in the queue, an owed gate-again, or an owed shadow because the
+// Builder cannot
 // start on this machine, its account is held, or the charter does not
 // register it or refuses a shadow's mark or its Builder's entry (the wait
 // kinds below), its ticket gets one comment as the machine, carrying no run,
 // that says what stops it and how it is mended or when it lifts (comment).
 // Every other wait is said on no ticket: a sign-in or a removal going, a
 // server's hold, a renewal not answered or still going, the ordinary waits
-// (a pause, a fail-to-pass check going on the machine, a busy repository, a
-// run of the ticket going here already, a run of an older saasy going for the
+// (a pause, a fail-to-pass check going on the machine, no repo Builder lane
+// free, a run of the ticket going here already, the wait after a refused start,
+// a run of an older saasy going for the
 // Builder, either's lock not known, no place on the machine free, a dependency
 // not done, a batch full or not begun, a second shadow of the tick on one
 // account, a shadow's share of the usage), a run or a shadow
@@ -36,9 +38,11 @@ import (
 // its words or its times: the daemon keeps, by ticket and what it starts
 // (keyOf), the reason the pick last judged, since when, and whether it was
 // said (standing). A ticket's reason is said once while it stands; it is said
-// again only once the ticket was started, left the turns, the gate-agains
-// owed, and the shadows owed, or was judged without it. A pass for a pause, a
-// busy repository, a run of the ticket or of an older saasy, a lock not known,
+// again only once the ticket was started, left the queue, the gate-agains
+// owed, and the shadows owed, had an earlier ticket of its Builder judged in its
+// place, or was judged without it, all as the pick ended and not as it began
+// (keepAsked). A pass for a pause, a full lane, a run of the ticket or of an
+// older saasy, a lock not known, the wait after a refused start,
 // another shadow of the tick on the account, or no place free judges
 // nothing and keeps it, and no
 // move of the ticket's version says it again. The memory is the daemon's
@@ -47,16 +51,16 @@ import (
 //
 // The comments are the tick's own, written after every start of it (sayWaits):
 // one a tick at most, on a reason judged in the tick and not said, one whose
-// write failed after the others, and beside it each gate-again dropped in the
-// tick, for a Builder the charter does not register or a ticket addressed to
-// another Builder than the run's, which nothing remembers after; on the
+// write failed after the others; on the
 // ticket as the pick judged it, pushed to origin, its commit undone where it
 // did not land, where its bound came before its push, or where whether it
 // landed cannot be found out, which last counts as said
 // (ticket.Service.SayAtOrigin); a write that fails leaving the reason unsaid
 // for a later tick; a shadow's not while its real run is another machine's
 // and goes (heldBack). A stop begins no write and waits for the one in hand
-// within a retry's bound.
+// within a retry's bound. A gate-again dropped or refused is none of these: it
+// is settled on its ticket at once, in the write that ends the debt
+// (settleGate).
 
 // The kinds of a reason. The Builder cannot start on this machine: the
 // machine's config not read; the charter names no account; the account not
@@ -100,8 +104,8 @@ const (
 	waitShadowEntry  = "shadow_entry"
 )
 
-// What a passed-over ticket's start would have been: its Builder's turn, the
-// gate-again it is owed, or its shadow.
+// What a passed-over ticket's start would have been: a run of its own, at its
+// turn in the queue, the gate-again it is owed, or its shadow.
 const (
 	startTurn      = "turn"
 	startGateAgain = "gate_again"
@@ -249,7 +253,6 @@ func (s *server) beginJudging() {
 		w.judged = false
 	}
 	s.judgedOrder = s.judgedOrder[:0]
-	s.dropped = s.dropped[:0]
 }
 
 // passedOver keeps that the pick passed over the start of ticket t, by key,
@@ -273,9 +276,8 @@ func (s *server) passedOver(key string, t *ticket.Ticket, start string, r reason
 // start with none, or started it.
 func (s *server) judgedWithout(key string) { delete(s.standing, key) }
 
-// keepPresent lets go of every reason whose key is not among present, the
-// turns, the gate-agains owed, and the shadows owed as the tick reads them:
-// its ticket left them.
+// keepPresent lets go of every reason whose key is not among present, those
+// that a start is asked for as the tick has them (keepAsked).
 func (s *server) keepPresent(present map[string]bool) {
 	for key := range s.standing {
 		if !present[key] {
@@ -369,22 +371,15 @@ func (s *server) heldBack(t *ticket.Ticket) bool {
 // (ticket.Service.SayAtOrigin); a test stands in for it.
 var sayOnTicket = (*ticket.Service).SayAtOrigin
 
-// sayWaits is the tick's comments, after every start of it: each gate-again
-// the tick dropped, then one reason the tick judged that is not said and
+// sayWaits is the tick's comment, after every start of it:
+// one reason the tick judged that is not said and
 // whose comment no other machine's run holds back, one a tick at most: the
 // first in the tick's order whose write never failed, else the one whose
 // write failed longest ago, so that a reason whose write keeps failing holds
 // back no other. One that fails stays unsaid, for a later tick to judge
 // afresh. Once ctx is done, the daemon stopping, no write begins: the one in
-// hand finishes within its bound (say), and a dropped gate-again not said is
-// said in the log.
+// hand finishes within its bound (say).
 func (s *server) sayWaits(ctx context.Context) {
-	for _, d := range s.dropped {
-		if ctx.Err() != nil || !s.say(ctx, d.t.ID, d.t.Version, d.said, "ticket", d.t.ID, "builder", d.t.To, "dropped", true) {
-			s.log.Warn("the ticket does not say that its gate-again was dropped; it waits for the Chief, who runs it by hand", "ticket", d.t.ID, "builder", d.t.To)
-		}
-	}
-	s.dropped = s.dropped[:0]
 	var next *standing
 	for _, key := range s.judgedOrder {
 		w := s.standing[key]
@@ -442,15 +437,15 @@ func (s *server) sayAtOrigin(ctx context.Context, id string, version int, text s
 
 // comment is the words of w's comment: the machine, what it does not start,
 // the Builder and its account, the reason's words with its mend or how it
-// lifts, for a gate-again that a restart drops it and how to run it by hand,
-// and where to look for the rest.
+// lifts, for a gate-again that it stays owed and how to run it by hand, and
+// where to look for the rest.
 func (s *server) comment(w *standing) string {
 	machine := s.svc.Machine
 	on := ""
 	if w.account != (config.AccountKey{}) {
 		on = ", on account " + w.account.String()
 	}
-	what := "passes this ticket over at its Builder's turn"
+	what := "passes this ticket over at its turn"
 	switch w.start {
 	case startGateAgain:
 		what = "does not start the gate-again this ticket is owed"
@@ -459,24 +454,9 @@ func (s *server) comment(w *standing) string {
 	}
 	text := fmt.Sprintf("%s %s: Builder %s%s: %s.", machine, what, w.builder, on, w.words(w.ticket, w.start))
 	if w.start == startGateAgain {
-		text += fmt.Sprintf(" The gate-again is owed in the daemon's memory alone: a restart of the daemon drops it, and `saasy run %s --gate-again` on %s then runs it by hand.", w.ticket, machine)
+		text += fmt.Sprintf(" The gate-again stays owed and starts once that is mended, or `saasy run %s --gate-again` on %s runs it by hand.", w.ticket, machine)
 	}
 	return text + fmt.Sprintf(" `saasy serve status` on %s and the daemon's log there say more.", machine)
-}
-
-// droppedGate is a gate-again this tick dropped: its ticket, as the tick read
-// it, and the words of its comment there.
-type droppedGate struct {
-	t    *ticket.Ticket
-	said string
-}
-
-// unregisteredComment is the words of the comment on ticket t, whose
-// gate-again this tick dropped since the charter does not register its
-// Builder.
-func (s *server) unregisteredComment(t *ticket.Ticket) string {
-	machine := s.svc.Machine
-	return fmt.Sprintf("%s drops the gate-again this ticket was owed: its Builder %s is not registered in the charter, and the gate-again was owed in the daemon's memory alone. Run it by hand now, `saasy run %s --gate-again` on %s, once its Builder is registered. `saasy serve status` on %s and the daemon's log there say more.", machine, printableBuilder(t.To), t.ID, machine, machine)
 }
 
 // PassedOver is a Builder the daemon passes over, as it last judged it: the

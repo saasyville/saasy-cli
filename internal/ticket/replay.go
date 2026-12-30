@@ -24,7 +24,7 @@ import (
 
 // daemonsOwn are the fields only the daemon's side writes: never replayed,
 // and held by the take as a ticket's run is (sessionsWords).
-var daemonsOwn = []string{"run", "retries", "rounds", "returned_by", "round_runs", "last_review", "review_post", "request", "author"}
+var daemonsOwn = []string{"run", "retries", "rounds", "returned_by", "round_runs", fieldLane, fieldOwed, "last_review", "review_post", "request", "author"}
 
 // personsOwn are the fields a person alone sets: that the ticket's tests are
 // for code that exists, which nothing before the merge goes by; which
@@ -106,7 +106,10 @@ func fieldsOf(t *Ticket) (map[string]json.RawMessage, error) {
 // ready, each of clearedOnReady is cleared in it; and wherever the session's
 // move of the status stands in the merge, the merge's status other than the
 // daemon's, the run that sent the ticket back (clearedOnMove) is cleared, so
-// that no mark outlives a move it does not describe. When anything of the
+// that no mark outlives a move it does not describe, and what the merge's
+// status ends (endHolds) with it; and where the merge is at the session's
+// status, a lane and a gate-again owed that the session let go of are let go of
+// in it. When anything of the
 // session's was applied, the version is the daemon's plus one and updated_at
 // now; else the merge is the daemon's version as it was.
 func replay(at *vcs.Bases, daemon, session *Ticket, now time.Time, fields bool) (*Ticket, []string, error) {
@@ -165,6 +168,22 @@ func replay(at *vcs.Bases, daemon, session *Ticket, now time.Time, fields bool) 
 		delete(merged, clearedOnMove)
 		applied = true
 	}
+	// A lane and a debt that every base held and the session let go of, as the
+	// moves between left the ticket: at another status the daemon's side has
+	// moved it since, and holds what it holds by its own word.
+	for _, f := range []string{fieldLane, fieldOwed} {
+		if !fields || s[f] != nil || d[f] == nil || !bytes.Equal(merged["status"], s["status"]) {
+			continue
+		}
+		held, err := heldByAll(bases, f, d[f])
+		if err != nil {
+			return nil, nil, err
+		}
+		if held {
+			delete(merged, f)
+			applied = true
+		}
+	}
 	raw, err := json.Marshal(merged)
 	if err != nil {
 		return nil, nil, err
@@ -215,6 +234,20 @@ func encodeValid(t *Ticket) ([]byte, error) {
 // its counts.
 func clearedByHand(t *Ticket) bool {
 	return t != nil && t.ReadiedByHand()
+}
+
+// heldByAll reports whether there is a base and each holds v for the field.
+func heldByAll(bases []*Ticket, field string, v json.RawMessage) (bool, error) {
+	for _, b := range bases {
+		if b == nil {
+			return false, nil
+		}
+		held, err := fieldsOf(b)
+		if err != nil || !bytes.Equal(held[field], v) {
+			return false, err
+		}
+	}
+	return len(bases) > 0, nil
 }
 
 // ticketOf is the ID a path names under tickets/, "" for any other path.

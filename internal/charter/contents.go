@@ -13,12 +13,17 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/scan"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
+
+// CodeRepoLanesDiffer is of two tables of one repository that name two numbers
+// of repo Builder lanes.
+const CodeRepoLanesDiffer cli.ErrorCode = "repo-builder-lanes-differ"
 
 // The files of a charter this saasy reads.
 const (
@@ -575,6 +580,9 @@ func Parse(raw []byte) (*Contents, error) {
 		if b.RoundsBeforeApproval == 0 && md.IsDefined("builders", name, "rounds_before_approval") {
 			return nil, fmt.Errorf("%s: builder %q: rounds_before_approval is zero; it is a whole number of 1 or more, the rounds of a ticket that start on their own. Remove the line to get the default, %d", File, name, config.DefaultRoundsBeforeApproval)
 		}
+		if b.MaxBuilderLanesPerRepo == 0 && md.IsDefined("builders", name, "max_builder_lanes_per_repo") {
+			return nil, fmt.Errorf("%s: builder %q: %w", File, name, config.RepoLanesRefused(0))
+		}
 		// A Builder kept for shadowing runs no task of its own, and each of its
 		// shadows runs on its real run's limits, so a limits or a caps table on
 		// it, an empty one among them, would bound nothing: only the file tells
@@ -690,7 +698,9 @@ func (c *Contents) checkTags() error {
 // them from the table of the Builder whose run it judges, so a repository
 // whose tables differed would guard its outside, and run its commands, by
 // whichever Builder ran. A list is read as a set, and a path's trailing slash,
-// which means nothing more, is left out.
+// which means nothing more, is left out. The two tables name one
+// max_builder_lanes_per_repo too, a key left out read as its default: the
+// lanes are the repository's, whichever Builder's ticket asks for one.
 func (c *Contents) checkOutsideKeys() error {
 	set := func(items []string, trim string) []string {
 		out := make([]string, 0, len(items))
@@ -715,6 +725,9 @@ func (c *Contents) checkOutsideKeys() error {
 		if !ok {
 			byRepo[repo] = name
 			continue
+		}
+		if was, now := c.Builders[other].RepoLanes(), c.Builders[name].RepoLanes(); was != now {
+			return cli.WithHint(CodeRepoLanesDiffer, fmt.Errorf("builders %q and %q are on one repository, %s, and differ in max_builder_lanes_per_repo (%d and %d, %d when left out): the lanes are the repository's, whichever Builder each ticket is for", other, name, repo, was, now, config.DefaultRepoLanes), "; ", "write the same number in every table of that repository")
 		}
 		was, now := keysOf(c.Builders[other]), keysOf(c.Builders[name])
 		for i, key := range names {
@@ -875,6 +888,13 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #                                # own, 2 when left out; a later round waits
 #                                # for the Chief's saasy ticket approve, and no
 #                                # ticket carries its own
+#   max_builder_lanes_per_repo = 1   # the tickets of the repository that may
+#                                # be unmerged at once, whichever Builder each
+#                                # is for: one holds a repo Builder lane from
+#                                # its claim until it is merged, closed, or
+#                                # parked. 1 when left out, the same in every
+#                                # table on one repository; more than 1 is
+#                                # refused, since this saasy has no merge queue
 #   account = "plan"             # required: each machine's
 #                                # [accounts.<server>.<name>] says which login
 #                                # it is, on the harness's server (anthropic

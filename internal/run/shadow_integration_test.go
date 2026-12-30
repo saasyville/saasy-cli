@@ -84,7 +84,7 @@ const beforeReal, afterReal = "a comment from before the real run", "a comment f
 // main moved on since, has its shadow run as web: under the lock of the
 // ticket's shadow and not that of its real runs, whatever other runs of web's
 // and api's go, its clone at the real run's recorded base and not main's, no
-// one-real-run rule asked though a ticket of web's is claimed on the
+// repo Builder lane asked for though a ticket of web's holds the one of the
 // repository, the real run's limits, level, and tags on its record with no
 // below_tier, its bridge's filing, comment, and acknowledgement answered and
 // kept in its record and none on the board, its read of its own ticket through

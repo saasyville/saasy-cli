@@ -295,7 +295,7 @@ func TestAMarkOutsideItsBatchIsNotOwed(t *testing.T) {
 // at a later tick; the shadow's refusal before it started holds its own key
 // and not the ticket's; a daemon started again owes it still, from the
 // records, and starts it as `run <ticket> --shadow c`, beside which f's real
-// ticket on the same repository starts, a shadow holding back no real run,
+// ticket on the same repository starts once b's holds no lane, a shadow none,
 // while the cap, which counts both, holds e's back; a vendor's failure is
 // tried again, and once a try ends otherwise none starts again. The run's half
 // is run's test of this name.
@@ -351,6 +351,13 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	d.await("the shadow, after a restart", func() bool { return d.started(key) })
 	if args, _ := os.ReadFile(filepath.Join(d.record, "args-"+key)); !strings.HasPrefix(string(args), "run\n"+tk.ID+"\n--shadow\nc\n--unattended\n") {
 		t.Errorf("the shadow's arguments: %q", args)
+	}
+	if err := d.mayor.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Its lane alone, since a ticket that is done ends its shadow's tries.
+	if _, err := d.mayor.Update(ctx, tk.ID, "lane", func(x *ticket.Ticket) error { x.HoldsLane = false; return nil }); err != nil {
+		t.Fatal(err)
 	}
 	tf := d.file("f", "f's", false, ticket.PriorityNormal)
 	te := d.file("e", "e's", false, ticket.PriorityLow)
@@ -439,11 +446,12 @@ func TestAShadowRefusedForItsRepositoryOrAccountIsNotHeld(t *testing.T) {
 }
 
 // A shadow is held back by no other run of its Builder's. A ticket of b's
-// marked to be shadowed by c has its real run's claim in the records; while
-// c's own ready ticket waits on f's real run on their repository, c's shadow
-// starts; and once the repository frees, c's real ticket starts beside it.
+// marked to be shadowed by c has its real run's claim in the records, so holds
+// the lane of their repository; while c's own ready ticket waits for that lane,
+// c's shadow starts; and once b's ticket is done, c's real ticket starts beside
+// it.
 func TestAShadowStartsBesideItsBuildersOwnWork(t *testing.T) {
-	d := newDispatcherOn(t, []string{"b", "c", "f"}, onApi, 3)
+	d := newDispatcherOn(t, []string{"b", "c"}, onApi, 3)
 	ctx := context.Background()
 	tk := d.file("b", "b's", false, ticket.PriorityHigh)
 	if _, err := d.mayor.Update(ctx, tk.ID, "the Architect's mark", func(x *ticket.Ticket) error { x.Shadow = "c"; return nil }); err != nil {
@@ -456,19 +464,20 @@ func TestAShadowStartsBesideItsBuildersOwnWork(t *testing.T) {
 	d.await("b's real run", func() bool { return d.started(tk.ID) })
 	d.ends(tk, realRun, "", claimedIn)
 	d.await("b's real run to end", func() bool { return d.server.children.Count() == 0 })
-	tf := d.file("f", "f's", false, ticket.PriorityHigh)
 	tc := d.file("c", "c's", false, ticket.PriorityNormal)
-	d.mode(tf.ID, "claim")
 	d.mode(tc.ID, "claim")
 	d.tick()
-	d.await("f's real run", func() bool { return d.started(tf.ID) })
-	d.await("c's shadow, while c's own ticket waits for f's run", func() bool { return d.started(key) })
+	d.await("c's shadow, while c's own ticket waits for the lane", func() bool { return d.started(key) })
 	d.tick()
 	if d.started(tc.ID) {
-		t.Fatal("c's real ticket started while f's run holds their repository")
+		t.Fatal("c's real ticket started while b's holds the lane of their repository")
 	}
-	d.finish(tf.ID)
-	d.await("f's real run to end", func() bool { return !d.server.children.Running(tf.ID) })
+	if err := d.mayor.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.mayor.SetStatus(ctx, tk.ID, ticket.StatusDone); err != nil {
+		t.Fatal(err)
+	}
 	d.tick()
 	d.await("c's real ticket, beside c's shadow", func() bool { return d.started(tc.ID) })
 	if !d.server.children.RunningShadow(tk.ID) || !d.server.children.Running(tc.ID) {
@@ -543,13 +552,12 @@ func TestAShadowAndItsRealRunAreAdoptedApart(t *testing.T) {
 	}
 }
 
-// A run lock taken after the daemon's start, a run by hand's, is seen by the
-// pick, its repository's tickets skipped while it is held, and another
-// repository's started; a shadow's lock holds back no real run of its
-// repository. And a run refused for another run on its repository
-// (run.BusyExit) holds nothing: its ticket is picked again at the next tick.
-// The run's half, its refusal for another run on its repository, is run's
-// TestOneRealRunPerRepository.
+// A run lock taken after the daemon's start, a run by hand's that has not
+// claimed, is seen by the next tick and kept, as a shadow's once this machine's
+// record says so, and holds no lane either way: another Builder's ticket on its
+// repository starts beside it. And a run refused for a full lane (run.BusyExit)
+// holds nothing: its ticket is picked again at the next tick. The run's half, its
+// refusal for the full lane, is run's TestOneRealRunPerRepository.
 func TestARunLockTakenAfterTheStartIsSeen(t *testing.T) {
 	const byHand = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e90"
 	d := newDispatcherOn(t, []string{"b", "c", "e", "f"}, onApi, 3)
@@ -561,22 +569,20 @@ func TestARunLockTakenAfterTheStartIsSeen(t *testing.T) {
 	d.mode(tc.ID, "claim")
 	d.mode(te.ID, "claim")
 	d.tick()
-	d.await("e's start", func() bool { return d.started(te.ID) })
-	d.tick()
-	if d.started(tc.ID) {
-		t.Fatal("c's ticket was started while a run lock taken after the start is held on its repository")
+	d.await("e's start, and c's beside the lock on its repository", func() bool { return d.started(te.ID) && d.started(tc.ID) })
+	if h, kept := d.server.locks[d.p.RunLock("p", "b", byHand)]; !kept || h.shadow {
+		t.Fatalf("a run lock taken after the start: %+v, kept %v", h, kept)
 	}
 	// The same lock, a shadow's by this machine's record of its run.
 	plantRecord(t, d.p, tc, byHand, time.Now(), func(r *ticket.RunRecord) {
 		r.Builder, r.Attempt, r.ShadowOf, r.Unattended = "b", ticket.AttemptShadow, realRun, false
 	})
 	d.tick()
-	d.await("c's start beside a shadow's lock on its repository", func() bool { return d.started(tc.ID) })
-	if !d.server.locks[d.p.RunLock("p", "b", byHand)].shadow || d.server.lockHeldReal("b") {
+	if !d.server.locks[d.p.RunLock("p", "b", byHand)].shadow {
 		t.Error("the shadow's lock is not held as a shadow's")
 	}
 
-	// Refused for another run on its repository: not held.
+	// Refused for its repository's full lane: not held.
 	tf := d.file("f", "f's", false, ticket.PriorityNormal)
 	d.mode(tf.ID, "busy")
 	d.finish(tc.ID)
@@ -587,7 +593,7 @@ func TestARunLockTakenAfterTheStartIsSeen(t *testing.T) {
 		return said(d.logged.String(), "run refused before it claimed, for what ends without a change of the ticket", tf.ID) == 1
 	})
 	if d.server.isHeld(tf.ID, tf.Version) {
-		t.Error("a run refused for another run on its repository holds its ticket")
+		t.Error("a run refused for its repository's full lane holds its ticket")
 	}
 	d.mode(tf.ID, "claim")
 	if err := os.Remove(filepath.Join(d.record, "args-"+tf.ID)); err != nil {

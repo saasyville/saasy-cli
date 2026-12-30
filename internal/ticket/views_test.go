@@ -351,7 +351,7 @@ func TestAPullRequestsGateReturnsAreItsMarkedRunsAndThoseBeforeItsFirstPass(t *t
 // a person merged, which the poll merged after, leave no try at all.
 func TestAWriteInPlaceOfAClaimIsNoTryOfItsPullRequest(t *testing.T) {
 	noResultOf(t, "00000003w001", "00000006w001")
-	gateReturnOf(t, "00000001w001", "00000001w002", "00000001w003", "00000002w001", "00000002w002", "00000002w003", "00000004w001", "00000005w001")
+	gateReturnOf(t, "00000001w001", "00000001w002", "00000001w003", "00000002w001", "00000002w002", "00000002w003", "00000004w001", "00000005w001", "00000007w001")
 	returned := func(check string) func(r *RunRecord) {
 		return func(r *RunRecord) {
 			r.Status, r.Failure, r.VerifiedCommit, r.Pushed, r.Unattended = StatusFailed, &RunFailure{Stage: "gate", Reason: "r"}, headA, true, true
@@ -385,6 +385,10 @@ func TestAWriteInPlaceOfAClaimIsNoTryOfItsPullRequest(t *testing.T) {
 		}, held}},
 		{4, []func(r *RunRecord){returned("test-tier-2"), settled("00000004w001", 44, true)}},
 		{5, []func(r *RunRecord){returned("test-tier-2"), settled("00000005w001", 45, false)}},
+		{7, []func(r *RunRecord){returned("test-tier-2"), func(r *RunRecord) {
+			settled("00000007w001", 47, true)(r)
+			r.Continues = "" // the write at the runs of the round, closed since
+		}}},
 	} {
 		tk := "ex-" + strings.Repeat(fmt.Sprint(c.n), 7)
 		for i, change := range c.before {
@@ -408,6 +412,7 @@ func TestAWriteInPlaceOfAClaimIsNoTryOfItsPullRequest(t *testing.T) {
 		`44 0 1 [["test-tier-2"]]`,
 		`45 0 1 [["test-tier-2"]]`,
 		`46 none 0 none`,
+		`47 0 1 [["test-tier-2"]]`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the pull requests' tries around a write in place of a claim:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

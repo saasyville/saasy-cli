@@ -102,8 +102,12 @@ type TakeRefusedError struct {
 	// Waits, the session's command that puts the ticket's to back.
 	Person, PutBack string
 	// Waits is a ticket the records hold waiting for the Chief's approval,
-	// whose Builder the branch changes.
+	// which the branch readdresses or moves.
 	Waits string
+	// Keeps is a ticket whose lane or open pull request keeps it on its
+	// repository (keepsRepository), and whose Builder the branch changes to one
+	// of another.
+	Keeps string
 	// Request is a ticket whose review_post in the records names its request
 	// for changes (requestTaken), which the branch changes, files again under
 	// that ID, or replaces while it posts; Rewrites says it changes that
@@ -116,28 +120,42 @@ type TakeRefusedError struct {
 	Continuation ContinueRefusal
 }
 
-func (e *TakeRefusedError) Error() string {
+func (e *TakeRefusedError) Error() string { return e.message() + "; " + e.WayOut() }
+
+func (e *TakeRefusedError) message() string {
 	from := "from nothing"
 	if e.Base != "" {
 		from = "from " + short(e.Base)
 	}
-	return fmt.Sprintf("the Architect's records at %s are refused: its branch at %s, %s, %s. Nothing of the clone is merged until %s; %s", e.Clone, short(e.Tip), from, e.Why, e.until(), e.WayOut())
+	return fmt.Sprintf("the Architect's records at %s are refused: its branch at %s, %s, %s. Nothing of the clone is merged until %s", e.Clone, short(e.Tip), from, e.Why, e.until())
 }
 
 // until says what the refusal stands until: its branch or the records moving,
 // when the take judges the branch again; for a waiting ticket's change of
-// Builder, which is judged at every take, a threshold of the charter's that
-// lets the round start on its own too; and for the request review_post
+// Builder or status, which is judged at every take, a threshold of the charter's that
+// lets the round start on its own too; for a change to a Builder of another
+// repository, the charter's word on where the two are; and for the request review_post
 // names, judged at every take as well, the daemon's post of it or its
 // leaving it.
 func (e *TakeRefusedError) until() string {
 	switch {
 	case e.Waits != "":
 		return "its branch or the records move, or the charter lets the ticket's round start on its own"
+	case e.Keeps != "":
+		return "its branch or the records move, or the charter has the two Builders on one repository"
 	case e.Request != "":
 		return "its branch or the records move, or the daemon posts the ticket's request or leaves it to a person"
 	}
 	return "its branch or the records move"
+}
+
+// Values are none but for the refusal of a change of repository, which has the
+// code of the command's own refusal of it (leavesRepository).
+func (e *TakeRefusedError) Values() cli.ErrorValues {
+	if e.Keeps == "" {
+		return cli.ErrorValues{}
+	}
+	return cli.ErrorValues{Code: CodeKeptOnRepository, Message: e.message(), Hint: e.WayOut()}
 }
 
 // WayOut says what moves the branch off the refusal, by its kind.
@@ -146,7 +164,11 @@ func (e *TakeRefusedError) WayOut() string {
 	case e.Waits != "" && e.PutBack != "":
 		return fmt.Sprintf("`%s` in the Architect's session puts its to back as the records' branch has it, and its commit moves the branch on: the clone's copy does not wait, since the Builder it names lets the round start on its own", e.PutBack)
 	case e.Waits != "":
-		return fmt.Sprintf("a waiting ticket is approved first, then readdressed: the Chief's `saasy ticket approve %s`, from a terminal, approves its round, and the records' move has the take judge the branch again", e.Waits)
+		return fmt.Sprintf("a waiting ticket is approved first, then moved or readdressed: the Chief's `saasy ticket approve %s`, from a terminal, approves its round, and the records' move has the take judge the branch again", e.Waits)
+	case e.Keeps != "" && e.PutBack != "":
+		return fmt.Sprintf("`%s` in the Architect's session puts its to back as the records' branch has it, and its commit moves the branch on; to move the ticket all the same, %s", e.PutBack, letsGo(e.Keeps))
+	case e.Keeps != "":
+		return letsGo(e.Keeps)
 	case e.Request != "" && e.Rewrites:
 		return fmt.Sprintf("once the daemon has posted ticket %s's request or left it to a person, `saasy ticket request-changes %s --body -` in the Architect's session files a new request in place of the change, which the take passes, and its commit moves the branch on", e.Request, e.Request)
 	case e.Request != "":
@@ -189,8 +211,9 @@ type TakeResult struct {
 // it, so a take with nothing new, or one refused, still pushes what an
 // earlier one could not. A branch refused once is not judged again until it
 // or the records' branch moves, but for a refusal of a waiting ticket's
-// change of Builder, judged again at every take, since a change to the
-// charter can lift the wait with neither moving, and one of the request for
+// change of Builder, or of one to another repository (keepsRepository), judged
+// again at every take, since a change to the
+// charter can lift either with neither moving, and one of the request for
 // changes the records' review_post names, judged again at every take as
 // well (requestTaken). A merge whose commit could
 // not be read after it was made is held: the take pushes nothing while the
@@ -479,12 +502,12 @@ func (s *Service) Untaken(ctx context.Context, clone string) (int, error) {
 // refuseTake says a refusal of the clone's branch at tip, judged against the
 // records at head, and keeps it, so that the branch is not judged again while
 // neither moves (refusedTip), but for a refusal of a waiting ticket's change
-// of Builder or of the request review_post names, the two that turn on a
-// ticket's state; what an earlier take could not push is pushed all the same.
+// of Builder, of one to another repository, or of the request review_post names,
+// which turn on more; what an earlier take could not push is pushed all the same.
 func (s *Service) refuseTake(ctx context.Context, err *TakeRefusedError, clone, tip, head string) error {
 	err.Clone, err.Tip = clone, tip
 	s.refusedTip, s.refusedHead, s.refusedErr = "", "", nil
-	if err.Waits == "" && err.Request == "" {
+	if err.Waits == "" && err.Keeps == "" && err.Request == "" {
 		s.refusedTip, s.refusedHead, s.refusedErr = tip, head, err
 	}
 	return errors.Join(err, s.pushTaken(ctx))
@@ -767,32 +790,41 @@ func (s *Service) thresholdAt(ctx context.Context, th *takeThresholds, builder s
 		th.got[builder] = s.threshold(builder)
 		return th.got[builder], nil
 	}
+	n, err := answerIn(ctx, th, func(ctx context.Context) (int, error) { return th.read(ctx, builder) })
+	if err == nil {
+		th.got[builder] = n
+	}
+	return n, err
+}
+
+// answerIn is one read of the charter's for the take, by its one deadline.
+func answerIn[T any](ctx context.Context, th *takeThresholds, read func(context.Context) (T, error)) (T, error) {
 	if th.deadline.IsZero() {
 		th.deadline = time.Now().Add(thresholdWait)
 	}
 	ctx, cancel := context.WithDeadline(ctx, th.deadline)
 	defer cancel()
 	type answer struct {
-		n   int
-		err error
+		value T
+		err   error
 	}
 	answered := make(chan answer, 1)
 	go func() {
-		n, err := th.read(ctx, builder)
-		answered <- answer{n, err}
+		value, err := read(ctx)
+		answered <- answer{value, err}
 	}()
+	var none T
 	select {
 	case a := <-answered:
 		if a.err != nil {
-			return 0, a.err
+			return none, a.err
 		}
-		th.got[builder] = a.n
-		return a.n, nil
+		return a.value, nil
 	case <-ctx.Done():
 		if !time.Now().Before(th.deadline) {
-			return 0, fmt.Errorf("no answer within the take's %s", thresholdWait)
+			return none, fmt.Errorf("no answer within the take's %s", thresholdWait)
 		}
-		return 0, context.Cause(ctx)
+		return none, context.Cause(ctx)
 	}
 }
 
@@ -1132,9 +1164,14 @@ func (s *Service) checkTakenEntry(ctx context.Context, j *takeJudge, e vcs.Chang
 		err.Request, err.Rewrites = id, rewrites
 		return err
 	}
-	if was != nil && t.To != was.To {
+	if movesPastWait(was, t) {
 		waits, threshold, err := s.waitsAtTake(ctx, j, was)
 		if err != nil {
+			return err
+		}
+		if waits && t.To == was.To {
+			err := refuse(fmt.Sprintf("which moves ticket %s from %s to %s, and the records hold it blocked at round %d, past its Builder %s's rounds_before_approval of %d, waiting for the Chief's approval, and an approval or a close alone moves a waiting ticket", id, was.Status, t.Status, was.Round(), vcs.Printable(was.To, 80), threshold))
+			err.Waits = id
 			return err
 		}
 		if waits {
@@ -1142,18 +1179,54 @@ func (s *Service) checkTakenEntry(ctx context.Context, j *takeJudge, e vcs.Chang
 			err.Waits = id
 			// The session's own update puts the to back where the clone's
 			// copy, as the session's next pull leaves it, does not wait under
-			// the Builder it names; else the Chief's approval is the way on.
+			// the Builder it names; else, and where its status moved too, which no
+			// session's command puts back, the Chief's approval is the way on.
 			own, rerr := s.thresholdOf(ctx, j, t)
 			if rerr != nil {
 				return rerr
 			}
-			if word, ok := shellWord(was.To); ok && !t.WaitsForApproval(own) {
+			if word, ok := shellWord(was.To); ok && t.Status == was.Status && !t.WaitsForApproval(own) {
 				err.PutBack = "saasy ticket update " + id + " --to " + word
 			}
 			return err
 		}
 	}
+	if was != nil && t.To != was.To {
+		return s.keptAtTake(ctx, j, was, t, refuse)
+	}
 	return nil
+}
+
+// movesPastWait reports whether the change from was, nil for a new ticket, to
+// now is one that a ticket waiting for the Chief's approval is refused: another
+// Builder, or any status but done, a close.
+func movesPastWait(was, now *Ticket) bool {
+	return was != nil && (now.To != was.To || now.Status != was.Status && now.Status != StatusDone)
+}
+
+// keptAtTake refuses the branch's change of a ticket from was, main's version
+// of it, to now, a Builder of another repository, while the ticket's lane or
+// its open pull request keeps it (keepsRepository): by now's own lane, since a
+// close or a parking in the same change lets go of it.
+func (s *Service) keptAtTake(ctx context.Context, j *takeJudge, was, now *Ticket, refuse func(string) *TakeRefusedError) error {
+	if s.Repository == nil {
+		return nil
+	}
+	why, err := s.keepsRepository(ctx, now, was.To, now.To, func(ctx context.Context, builder string) (string, error) {
+		return answerIn(ctx, j.thresholds, func(ctx context.Context) (string, error) { return s.Repository(ctx, builder) })
+	})
+	if err != nil {
+		return fmt.Errorf("whether ticket %s may go to builder %s could not be judged: %w", now.ID, vcs.Printable(now.To, 80), err)
+	}
+	if why == "" {
+		return nil
+	}
+	refused := refuse(fmt.Sprintf("which changes ticket %s's to from %s to %s, and %s", now.ID, vcs.Printable(was.To, 80), vcs.Printable(now.To, 80), why))
+	refused.Keeps = now.ID
+	if word, ok := shellWord(was.To); ok {
+		refused.PutBack = "saasy ticket update " + now.ID + " --to " + word
+	}
+	return refused
 }
 
 // requestTaken holds a ticket's request for changes from was, main's version
@@ -1228,6 +1301,8 @@ var whyOwn = map[string]string{
 	"rounds":      "a ticket's rounds are its round, 1 from its first run's claim and raised by the daemon's poll alone at each request for changes, never lowered: a person's move to ready, which clears its retries, returned_by, and round_runs, leaves them",
 	"returned_by": "a ticket's returned_by is the run whose return sent it back, written by the daemon's side alone and cleared by a person's move of its status alone, to whatever status",
 	"round_runs":  "a ticket's round_runs are the daemon's count of the claims of its round, started again by the poll's move to changes_requested on a request for changes and cleared by a person's move to ready alone, which clears its retries, returned_by, and round_runs and leaves its rounds",
+	fieldLane:     "a ticket's holds_lane is the repo Builder lane its run took at its claim, written by the daemon's side alone and let go of by a close or a parking alone",
+	fieldOwed:     "a ticket's gate_again_owed is the run whose commit the daemon is to have judged again, written and settled by the daemon's side alone, and ended by any move out of failed",
 	"last_review": "a ticket's last_review is the daemon's poll's mark, which belongs to the pull request and is cleared by the run that opens one alone",
 	"review_post": "a ticket's review_post is the daemon's post of its request for changes, written by the daemon alone before and after it posts, so that no request is posted twice",
 	"request":     "a ticket's access request is a Builder's run's, filed through the bridge alone",
@@ -1239,9 +1314,9 @@ var whyOwn = map[string]string{
 // beyond that, or "": every field only the daemon's side writes (daemonsOwn)
 // as main has it, empty on a ticket main lacks, except the clears a person's
 // moves make (SetStatusByHand): a field of clearedOnReady cleared together
-// with a status of ready that names no run that sent the ticket back, the run
-// that sent it back (clearedOnMove) cleared together with any move of the
-// status from main's, and a new ticket's author the session's, the
+// with a status of ready that names no run that sent the ticket back, and what
+// the moves between two takes, however many, may have ended (endedByMoves);
+// and a new ticket's author the session's, the
 // Architect's or any person's, while rounds, the ticket's round, and
 // last_review, the pull request's, are held with no exception;
 // main's comments first, each as it was, compared whole; and every
@@ -1268,7 +1343,7 @@ func sessionsWords(was, now *Ticket) string {
 		switch {
 		case bytes.Equal(w[f], n[f]):
 		case slices.Contains(clearedOnReady, f) && cleared && n[f] == nil:
-		case f == clearedOnMove && n[f] == nil && !bytes.Equal(w["status"], n["status"]):
+		case n[f] == nil && endedByMoves(f, before.Status, now.Status):
 		case f == "author" && was == nil:
 			if DaemonsName(now.Author) {
 				return fmt.Sprintf("which files the ticket as %s, and what saasy or a Builder files is filed by the daemon's side alone: a session files as the Architect or as the person it runs for", vcs.Printable(now.Author, 80))
@@ -1295,6 +1370,21 @@ func sessionsWords(was, now *Ticket) string {
 		}
 	}
 	return ""
+}
+
+// endedByMoves reports whether a person's moves from one status to another,
+// several where the two takes stand far apart, may have ended field f. The
+// status alone does not show each move between: a parking and then a schedule
+// leave a ticket ready with no lane, and a move out of failed and back leaves
+// it failed with no debt.
+func endedByMoves(f, from, to string) bool {
+	switch f {
+	case clearedOnMove:
+		return from != to
+	case fieldLane:
+		return ends(f, to) || to == StatusReady && contains(parkedFrom, from)
+	}
+	return f == fieldOwed
 }
 
 // whyPersons says, for each of a person's fields, what it decides or states.

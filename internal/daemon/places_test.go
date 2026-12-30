@@ -81,8 +81,8 @@ func TestNothingIsStartedOrSaidWhileNoPlaceIsFree(t *testing.T) {
 		last := takePlaceOf(t, w.s.o.Paths, 101)
 		w.tick()
 		w.tick()
-		if n := starts(tk.ID); n != 0 || len(w.s.Held()) != 0 || len(w.said(tk.ID)) != 0 || len(w.s.owedTickets()) != owed || strings.Contains(w.logged.String(), tk.ID) {
-			t.Errorf("%s with no place free: started %d times, held %v, said %q, owed %v\n%s", name, n, w.s.Held(), w.said(tk.ID), w.s.owedTickets(), w.logged.String())
+		if n := starts(tk.ID); n != 0 || len(w.s.Held()) != 0 || len(w.told(tk.ID)) != 0 || len(w.s.owedTickets()) != owed || strings.Contains(w.logged.String(), tk.ID) {
+			t.Errorf("%s with no place free: started %d times, held %v, said %q, owed %v\n%s", name, n, w.s.Held(), w.told(tk.ID), w.s.owedTickets(), w.logged.String())
 		}
 		last.Close()
 		w.tick()
@@ -101,8 +101,8 @@ func TestAStartThatLosesTheLastPlaceLeavesEverythingAsItWas(t *testing.T) {
 	tk := startForms()["a gate-again"].ready(w)
 	w.hold(HoldRefused, time.Time{})
 	w.tick()
-	if len(w.said(tk.ID)) != 1 || w.s.standing[tk.ID] == nil {
-		t.Fatalf("the reason before the start: said %q, kept %v", w.said(tk.ID), w.s.standing[tk.ID])
+	if len(w.told(tk.ID)) != 1 || w.s.standing[tk.ID] == nil {
+		t.Fatalf("the reason before the start: said %q, kept %v", w.told(tk.ID), w.s.standing[tk.ID])
 	}
 	w.s.cap = 1
 	place := takePlaceOf(t, w.s.o.Paths, 100)
@@ -199,10 +199,10 @@ func TestAGateAgainNotStartedHoldsNoPlaceWhileItsTicketIsTold(t *testing.T) {
 	await(t, w.logged, "the start that fails", func() bool {
 		return countLines(w.logged.String(), "the run could not be started", tk.ID) == 1
 	})
-	held, told := placesHeld(t, w.s.o.Paths), len(w.said(tk.ID))
+	held, told := placesHeld(t, w.s.o.Paths), len(w.told(tk.ID))
 	must(t, records.Close())
-	if got := <-outcome; got != runNotStarted || told != 0 || len(held) != 0 || len(w.said(tk.ID)) != 1 {
-		t.Errorf("the start: %s; while its ticket was told, %d comments and %+v held; %d comments after\n%s", got, told, held, len(w.said(tk.ID)), w.logged.String())
+	if got := <-outcome; got != runNotStarted || told != 0 || len(held) != 0 || len(w.told(tk.ID)) != 1 {
+		t.Errorf("the start: %s; while its ticket was told, %d comments and %+v held; %d comments after\n%s", got, told, held, len(w.told(tk.ID)), w.logged.String())
 	}
 }
 

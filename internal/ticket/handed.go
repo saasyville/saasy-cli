@@ -19,7 +19,7 @@ import (
 // schedule the work. Every other field counts as its text: the title and the
 // body, and what is set beside them, the model, the limits, and the
 // allowances among them, and those no prompt holds too, such as its track.
-var unhanded = []string{"schema_version", "status", "comments", "version", "updated_at", "machine", "author", "run", "retries", "rounds", "returned_by", "round_runs", "last_review", "to", "shadow", "approved", "review_request", "review_post", "request", "priority", "urgent"}
+var unhanded = []string{"schema_version", "status", "comments", "version", "updated_at", "machine", "author", "run", "retries", "rounds", "returned_by", "round_runs", fieldLane, fieldOwed, "last_review", "to", "shadow", "approved", "review_request", "review_post", "request", "priority", "urgent"}
 
 // Revised reports whether ticket b holds otherwise than ticket a anything a
 // run is handed of it: a person's revision between the two, as a run's own

@@ -82,7 +82,7 @@ refuse)
   exit 1
   ;;
 busy)
-  echo "error: ticket $ticket was not claimed: another run is on its repository" >&2
+  echo "error: ticket $ticket was not claimed: no repo Builder lane is free" >&2
   exit 75
   ;;
 says)
@@ -359,9 +359,9 @@ func (d *dispatcher) await(what string, cond func() bool) {
 	}
 }
 
-// The pick, urgent first, then priority, then the oldest, one turn for each
-// Builder, under the cap, with a paused Builder skipped and a repository busy
-// by the records skipped; the launch from the remembered program with the daemon's
+// The pick, urgent first, then priority, then the oldest, under the cap, with a
+// paused Builder skipped and a repository whose lane the records say is held
+// skipped; the launch from the remembered program with the daemon's
 // root and the secrets; a refused run holds its ticket until its version
 // changes; a wake ticks at once; a stop signals each child's group.
 func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
@@ -472,8 +472,8 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 	}
 	d.await("the wake's tick to start the unpaused Builder's ticket", func() bool { return d.started(tb2.ID) })
 
-	// One real run per repository by the records: a ticket of e claimed on
-	// the other machine keeps e's next ticket from being picked here.
+	// One lane a repository by the records: a ticket of e claimed on the other
+	// machine keeps e's next ticket from being picked here, until it is closed.
 	te2 := d.file("e", "e while busy", false, ticket.PriorityNormal)
 	te3 := d.file("e", "e next", false, ticket.PriorityNormal)
 	d.mode(te3.ID, "claim")
@@ -483,13 +483,16 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 	}
 	d.tick()
 	if d.started(te3.ID) {
-		t.Fatal("a ticket on a repository busy on another machine was started")
+		t.Fatal("a ticket was started on a repository whose lane a ticket claimed on another machine holds")
 	}
 	if _, err := otherOwn.Transition(ctx, te2.ID, []string{ticket.StatusClaimed}, ticket.StatusFailed, "x", &ticket.RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e12", Ticket: te2.ID, BuilderPart: ticket.BuilderPart{Builder: "e"}, RunEntry: claude, Attempt: ticket.AttemptFirst, StartedAt: time.Now(), Status: ticket.StatusClaimed, Failure: &ticket.RunFailure{Stage: "gate", Reason: "x"}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.mayor.SetStatus(ctx, te2.ID, ticket.StatusDone); err != nil {
+		t.Fatal(err)
+	}
 	d.tick()
-	d.await("e's next ticket to start once e was free", func() bool { return d.started(te3.ID) })
+	d.await("e's next ticket to start once the lane was free", func() bool { return d.started(te3.ID) })
 	d.await("both runs to say their run ID", func() bool {
 		for _, c := range d.server.children.all() {
 			if c.RunID() == "" {
@@ -543,12 +546,12 @@ func TestServeTakesASecretOverTwoLinesOutOfAChildsError(t *testing.T) {
 	}
 }
 
-// Over a bare remote, a task at changes_requested is picked before an older,
-// urgent ready one of the same Builder, launched as any run is, as
-// `saasy run <ticket> --unattended`, which continues its branch; one whose
-// dependency is not done is not picked; and a ready task of another Builder is
-// picked in the same tick, not held back by it. Once the round ends, the
-// Builder's ready task is its next.
+// Over a bare remote, a task at changes_requested, which holds its lane, is
+// picked before an older, urgent ready one of the same repository, launched as
+// any run is, as `saasy run <ticket> --unattended`, which continues its branch;
+// one whose dependency is not done is not picked; and a ready task of another
+// repository is picked in the same tick, not held back by it. The ready task of
+// the round's repository is the next once the round's is done.
 func TestTheDaemonPicksAChangesRequestedTaskFirst(t *testing.T) {
 	d := newDispatcher(t, []string{"b", "c", "e"}, 3)
 	ctx := context.Background()
@@ -558,7 +561,10 @@ func TestTheDaemonPicksAChangesRequestedTaskFirst(t *testing.T) {
 		t.Helper()
 		tk, err := d.mayor.Create(ctx, ticket.Ticket{To: builder, Title: title, DependsOn: depends})
 		if err == nil {
-			tk, err = d.mayor.SetStatus(ctx, tk.ID, ticket.StatusChangesRequested)
+			tk, err = d.mayor.Update(ctx, tk.ID, "its round", func(x *ticket.Ticket) error {
+				x.Status, x.HoldsLane = ticket.StatusChangesRequested, true
+				return nil
+			})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -585,7 +591,14 @@ func TestTheDaemonPicksAChangesRequestedTaskFirst(t *testing.T) {
 	}
 	d.finish(round.ID)
 	d.tick()
-	d.await("the builder's ready task once its round ended", func() bool { return d.started(older.ID) })
+	if d.started(older.ID) {
+		t.Error("the ready task was started while the round's ticket holds the lane, in review")
+	}
+	if _, err := d.mayor.SetStatus(ctx, round.ID, ticket.StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	d.tick()
+	d.await("the ready task once the round's was done", func() bool { return d.started(older.ID) })
 	if d.started(waiting.ID) {
 		t.Error("a round whose dependency is not done was started")
 	}
@@ -866,9 +879,9 @@ func TestALostLeaseLetsTheRunsFinish(t *testing.T) {
 	}
 }
 
-// failedRun writes, from the Chief's clone, a run of tk on the other machine
-// that claimed it and failed at its pull request with its commit verified,
-// saying comment as it failed: a gate-again's ticket.
+// failedRun writes, from the Chief's clone, a run of tk on this machine that
+// claimed it and failed at its pull request with its commit verified, saying
+// comment as it failed, and that its gate-again is owed.
 func (d *dispatcher) failedRun(tk *ticket.Ticket, runID, comment string) {
 	d.t.Helper()
 	ctx := context.Background()
@@ -876,13 +889,16 @@ func (d *dispatcher) failedRun(tk *ticket.Ticket, runID, comment string) {
 		d.t.Fatal(err)
 	}
 	rec := &ticket.RunRecord{RunID: runID, Ticket: tk.ID, BuilderPart: ticket.BuilderPart{Builder: tk.To, Gate: []ticket.GateResult{}, VerifiedCommit: strings.Repeat("c", 40)},
-		RunEntry: claude, Attempt: ticket.AttemptFirst, StartedAt: d.clock.Now(), Machine: "host-b"}
+		RunEntry: claude, Attempt: ticket.AttemptFirst, StartedAt: d.clock.Now(), Machine: "host-a"}
 	own := d.mayor.As(config.ActorSaasy, runID)
 	if _, err := own.Transition(ctx, tk.ID, []string{ticket.StatusReady}, ticket.StatusClaimed, "", rec); err != nil {
 		d.t.Fatal(err)
 	}
 	rec.Failure = &ticket.RunFailure{Stage: run.StagePR, Reason: "it did not go through"}
 	if _, err := own.Transition(ctx, tk.ID, []string{ticket.StatusClaimed}, ticket.StatusFailed, comment, rec); err != nil {
+		d.t.Fatal(err)
+	}
+	if _, err := own.Update(ctx, tk.ID, "a gate-again owed", func(x *ticket.Ticket) error { x.GateAgainOwed = runID; return nil }); err != nil {
 		d.t.Fatal(err)
 	}
 }
@@ -1019,17 +1035,15 @@ func TestATicketInThisMachinesCopyStartsWhileOriginIsAway(t *testing.T) {
 	}
 }
 
-// An owed gate-again and a ready ticket of one Builder: the gate-again starts,
-// and the ready ticket waits for it.
-func TestAnOwedGateAgainGoesBeforeItsBuildersReadyTicket(t *testing.T) {
-	d := newDispatcher(t, []string{"b"}, 2)
+// An owed gate-again and an urgent ready ticket on another repository, with one
+// place free: the gate-again starts, and the ready ticket waits for the place.
+func TestAnOwedGateAgainGoesBeforeAReadyTicket(t *testing.T) {
+	d := newDispatcher(t, []string{"b", "c"}, 1)
 	owed := d.file("b", "owed a gate-again", false, ticket.PriorityNormal)
 	d.failedRun(owed, "33333333-4444-4555-8666-000000000018", "Run failed at pull-request.")
-	ready := d.file("b", "ready, and urgent", true, ticket.PriorityHigh)
+	ready := d.file("c", "ready, and urgent", true, ticket.PriorityHigh)
 	d.mode(owed.ID, "claim")
 	d.mode(ready.ID, "claim")
-	set := d.opts.serverSet
-	d.opts.serverSet = func(s *server) { set(s); s.owe(owed.ID) }
 	d.start()
 	d.await("the gate-again's start", func() bool { return d.started(owed.ID) })
 	if args, _ := os.ReadFile(filepath.Join(d.record, "args-"+owed.ID)); !strings.Contains(string(args), "--gate-again\n--unattended\n") {
@@ -1037,31 +1051,45 @@ func TestAnOwedGateAgainGoesBeforeItsBuildersReadyTicket(t *testing.T) {
 	}
 	d.tick()
 	if d.started(ready.ID) || d.server.children.Running(ready.ID) {
-		t.Fatalf("the ready ticket started beside its Builder's gate-again\n%s", d.logged.String())
+		t.Fatalf("the ready ticket started before the gate-again owed\n%s", d.logged.String())
 	}
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)
 	}
 }
 
-// A daemon started over a failed ticket whose comment says a gate-again is
-// owed starts nothing for it: the debt was the memory of the daemon that owed
-// it. The control: owed by this daemon, it starts.
+// A gate-again is owed by what its ticket's field says, whichever daemon owed it,
+// and never by the daemon's memory or a comment's words: a daemon started over a
+// failed ticket whose comment alone says one is owed starts nothing for it, and
+// started again once the field names the run, it starts it.
 func TestARestartedDaemonOwesNoGateAgainItsOwnMemoryDoesNot(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
 	const runID = "33333333-4444-4555-8666-000000000021"
 	tk := d.file("b", "owed by the daemon before", false, ticket.PriorityNormal)
 	d.failedRun(tk, runID, "retry 2 of 2 after run "+runID+" failed at pull-request: it did not go through (a gate-again is owed)")
+	owes := func(run string) {
+		t.Helper()
+		if err := d.mayor.Refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.mayor.As(config.ActorSaasy, "").Update(context.Background(), tk.ID, "the debt", func(x *ticket.Ticket) error { x.GateAgainOwed = run; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owes("")
 	d.mode(tk.ID, "claim")
 	d.start()
 	d.tick()
 	d.tick()
 	if d.started(tk.ID) || len(d.server.owedTickets()) != 0 {
-		t.Fatalf("a daemon started over a gate-again its comment says is owed: started %v, owed %v\n%s", d.started(tk.ID), d.server.owedTickets(), d.logged.String())
+		t.Fatalf("a daemon started over a gate-again its comment alone says is owed: started %v, owed %v\n%s", d.started(tk.ID), d.server.owedTickets(), d.logged.String())
 	}
-	d.server.owe(tk.ID)
-	d.tick()
-	d.await("the gate-again this daemon owes", func() bool { return d.started(tk.ID) })
+	if err := d.stop(); err != nil {
+		t.Fatal(err)
+	}
+	owes(runID)
+	d.start()
+	d.await("the gate-again that the ticket says is owed", func() bool { return d.started(tk.ID) })
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)
 	}

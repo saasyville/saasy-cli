@@ -29,14 +29,8 @@ type startForm struct {
 
 func startForms() map[string]startForm {
 	return map[string]startForm{
-		"a turn": {"e", func(w *waitWorld) *ticket.Ticket { return w.file("e", "ready", false) }, config.Paths.TicketLock},
-		"a gate-again": {"e", func(w *waitWorld) *ticket.Ticket {
-			tk := w.file("e", "failed", false)
-			tk, err := w.svc.Update(w.t.Context(), tk.ID, "failed", func(x *ticket.Ticket) error { x.Status = ticket.StatusFailed; return nil })
-			must(w.t, err)
-			w.s.owe(tk.ID)
-			return tk
-		}, config.Paths.TicketLock},
+		"a turn":       {"e", func(w *waitWorld) *ticket.Ticket { return w.file("e", "ready", false) }, config.Paths.TicketLock},
+		"a gate-again": {"e", func(w *waitWorld) *ticket.Ticket { return w.owing("e", "failed") }, config.Paths.TicketLock},
 		"a shadow": {"c", func(w *waitWorld) *ticket.Ticket {
 			tk, real := w.markedFor("shadowed", "host-a", "77777777-8888-4999-8aaa-bbbbbbbbbc01")
 			w.step(tk.ID, real, ticket.StatusClaimed, ticket.StatusInReview)
@@ -87,8 +81,8 @@ func TestATicketWhoseRunGoesHereIsPassedOverUnsaid(t *testing.T) {
 		lock := takeLockAt(t, form.lock(w.s.o.Paths, "p", tk.ID), "")
 		w.tick()
 		w.tick()
-		if n := starts(tk.ID); n != 0 || strings.Contains(w.logged.String(), tk.ID) || len(w.said(tk.ID)) != 0 {
-			t.Errorf("%s of a ticket whose run goes here: started %d times, said %q\n%s", name, n, w.said(tk.ID), w.logged.String())
+		if n := starts(tk.ID); n != 0 || strings.Contains(w.logged.String(), tk.ID) || len(w.told(tk.ID)) != 0 {
+			t.Errorf("%s of a ticket whose run goes here: started %d times, said %q\n%s", name, n, w.told(tk.ID), w.logged.String())
 		}
 		must(t, lock.Close())
 		w.tick()
@@ -131,8 +125,8 @@ func TestAStartWaitsWhileALockCannotBeLookedAt(t *testing.T) {
 
 // A child that holds its lock and has not said its run is told by its process,
 // and counts once, by its place. A lock whose line is still empty is nobody's,
-// though the Builder has such a child: its repository is busy, and it is a
-// warning only where the next look finds it empty still.
+// though the Builder has such a child: it is kept apart, and it is a warning only
+// where the next look finds it empty still.
 func TestALockIsAChildsByItsRunOrItsProcessAlone(t *testing.T) {
 	const childs, others = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e74", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e75"
 	p, svc := recordsWithoutGit(t)
@@ -148,13 +142,17 @@ func TestALockIsAChildsByItsRunOrItsProcessAlone(t *testing.T) {
 	}
 	takeLockAt(t, p.RunLock("p", "b", others), "")
 	must(t, s.recheckLocks())
-	if n := s.counted(t); !s.lockHeldReal("b") || n != 1 || strings.Contains(logged.String(), "level=WARN") {
-		t.Errorf("an empty line at its first look: busy %v, %d runs counted\n%s", s.lockHeldReal("b"), n, logged.String())
+	kept := func() bool {
+		h, ok := s.locks[p.RunLock("p", "b", others)]
+		return ok && len(s.locks) == 1 && !h.shadow
+	}
+	if n := s.counted(t); !kept() || n != 1 || strings.Contains(logged.String(), "level=WARN") {
+		t.Errorf("an empty line at its first look: locks kept %v, %d runs counted\n%s", s.locks, n, logged.String())
 	}
 	must(t, s.recheckLocks())
 	must(t, s.recheckLocks())
-	if !s.lockHeldReal("b") || countLines(logged.String(), "level=WARN", "not confirmed as its run's", others) != 1 {
-		t.Errorf("a line that stays empty: busy %v\n%s", s.lockHeldReal("b"), logged.String())
+	if !kept() || countLines(logged.String(), "level=WARN", "not confirmed as its run's", others) != 1 {
+		t.Errorf("a line that stays empty: locks kept %v\n%s", s.locks, logged.String())
 	}
 }
 
@@ -182,8 +180,8 @@ func TestARunOfAnOlderSaasyHoldsBackItsBuildersRunsAlone(t *testing.T) {
 		tk, other := form.ready(w), w.file("f", "another Builder's", false)
 		lock := takeLockAt(t, w.s.o.Paths.BuilderLock("p", form.builder), "")
 		w.tick()
-		if n := starts(tk.ID); n != 0 || starts(other.ID) != 1 || len(w.said(tk.ID)) != 0 {
-			t.Errorf("%s beside an older saasy's run of its Builder: started %d times, another Builder's %d, said %q\n%s", name, n, starts(other.ID), w.said(tk.ID), w.logged.String())
+		if n := starts(tk.ID); n != 0 || starts(other.ID) != 1 || len(w.told(tk.ID)) != 0 {
+			t.Errorf("%s beside an older saasy's run of its Builder: started %d times, another Builder's %d, said %q\n%s", name, n, starts(other.ID), w.told(tk.ID), w.logged.String())
 		}
 		must(t, lock.Close())
 		w.tick()
@@ -271,7 +269,7 @@ func TestTheDaemonRemovesTheLockFileOfAKilledRunAlone(t *testing.T) {
 			look(s)
 			s.recheckLocks()
 			if _, err := os.Lstat(killed); err != nil || countLines(logged.String(), "the lock file of a run that has ended could not be removed", killed) != 1 || len(s.locks) != 1 {
-				t.Errorf("%s, a file that cannot be removed (%v), %d locks holding a repository back:\n%s", name, err, len(s.locks), logged.String())
+				t.Errorf("%s, a file that cannot be removed (%v), %d locks kept:\n%s", name, err, len(s.locks), logged.String())
 			}
 			must(t, os.Chmod(p.Locks("p"), 0o755))
 		}

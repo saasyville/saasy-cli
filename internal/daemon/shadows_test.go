@@ -710,15 +710,14 @@ func TestTheShadowsBooksLetGo(t *testing.T) {
 	}
 }
 
-// A child refused before any run ID for another run on its repository, exiting
+// A child refused before any run ID for its repository's full lane, exiting
 // run.BusyExit, holds no ticket, and a gate-again refused so stays owed, each
-// picked again once the repository frees. The pick's half is this package's
-// TestARunLockTakenAfterTheStartIsSeen.
+// picked again once what it was refused for has ended.
 func TestARunRefusedForItsRepositoryIsNotHeld(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	s, _, logged := daemonOver(t, p, svc)
 	program := filepath.Join(t.TempDir(), "saasy")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\necho \"error: another run is on its repository\" >&2\nexit "+strconv.Itoa(run.BusyExit)+"\n"), 0o755); err != nil {
+	if err := os.WriteFile(program, []byte("#!/bin/sh\necho \"error: no repo Builder lane is free\" >&2\nexit "+strconv.Itoa(run.BusyExit)+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var err error
@@ -729,13 +728,15 @@ func TestARunRefusedForItsRepositoryIsNotHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	owed := failedAt(t, p, svc, "b", "owed a gate-again", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e41")
+	s.owe(owed.ID)
 	for _, gateAgain := range []bool{false, true} {
-		s.launch(tk, s.o.Secrets, time.Hour, gateAgain)
+		s.launch(map[bool]*ticket.Ticket{false: tk, true: s.owedNow()[0]}[gateAgain], s.o.Secrets, time.Hour, gateAgain)
 		await(t, logged, "the refused child's end", func() bool {
 			return s.children.Count() == 0 && strings.Count(logged.String(), "run refused before it claimed, for what ends without a change of the ticket") == map[bool]int{false: 1, true: 2}[gateAgain]
 		})
 	}
-	if s.isHeld(tk.ID, tk.Version) || len(s.owedTickets()) != 1 {
+	if len(s.Held()) != 0 || len(s.owedTickets()) != 1 {
 		t.Errorf("held %v, owed %v\n%s", s.isHeld(tk.ID, tk.Version), s.owedTickets(), logged.String())
 	}
 }

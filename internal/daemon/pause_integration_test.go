@@ -156,8 +156,6 @@ func TestThePauseHoldsAnOwedGateAgainAndAnOwedShadow(t *testing.T) {
 	if _, err := d.mayor.Pause(ctx, "the vendor is down"); err != nil {
 		t.Fatal(err)
 	}
-	set := d.opts.serverSet
-	d.opts.serverSet = func(s *server) { set(s); s.owe(owed.ID) }
 	d.start()
 	for range 2 {
 		d.clock.Advance(RenewEvery)

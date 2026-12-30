@@ -26,10 +26,17 @@ const (
 	// runNotStarted is a child that could not be started: its key is held.
 	runNotStarted startOutcome = "could not be started"
 	// noPlace is a start that found no place: nothing was started, held, or
-	// let go of. A later kind of start in the same tick asks again, and may find
-	// one that came free.
+	// let go of, and nothing more is started in the tick (roomLeft).
 	noPlace startOutcome = "no place"
 )
+
+// roomLeft reports whether the tick may go on starting runs. Once a start or a
+// look found no place, none after it in the tick is made, though one comes free
+// a moment later: it would go to a run that comes after the one that waits.
+func (s *server) roomLeft() bool {
+	s.full = s.full || !s.placeFree()
+	return !s.full
+}
 
 // readCap reads how many runs may go at once on the machine, for the whole
 // tick. A config that does not read leaves the number read last.

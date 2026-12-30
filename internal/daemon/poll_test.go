@@ -1779,7 +1779,8 @@ func TestATicketsLatestRunIsItsCommentsAndItsNewestRecord(t *testing.T) {
 		tk := w.inReview("leaves and comes back", pollRunA, pollPR)
 		w.edit(pollRunA, func(r *ticket.RunRecord) { r.Builder = "c" })
 		w.s.poll(t.Context())
-		for _, status := range []string{ticket.StatusReady, ticket.StatusInReview} {
+		// Parked, since a ticket at ready that holds its lane is watched still.
+		for _, status := range []string{ticket.StatusReady, ticket.StatusBacklog, ticket.StatusReady, ticket.StatusInReview} {
 			if _, err := w.svc.SetStatus(t.Context(), tk.ID, status); err != nil {
 				t.Fatal(err)
 			}
@@ -1792,8 +1793,8 @@ func TestATicketsLatestRunIsItsCommentsAndItsNewestRecord(t *testing.T) {
 }
 
 // What is said of a ticket's write is forgotten as its latest run's is: a
-// write of the poll's that is refused, here since a person moved the ticket
-// to ready while its pull request was read, is said once by the ticket; it is
+// write of the poll's that is refused, here since a person parked the ticket
+// while its pull request was read, is said once by the ticket; it is
 // forgotten once the ticket leaves the watched statuses, as what is said of
 // its latest run is, so that the same refusal when it comes back is said
 // again.
@@ -1805,22 +1806,25 @@ func TestWhatIsSaidOfATicketIsForgottenOnceItLeaves(t *testing.T) {
 	w.gh.onAsk(func(key string) {
 		if key == pulls7 {
 			w.svc.SetStatus(t.Context(), tk.ID, ticket.StatusReady)
+			w.svc.SetStatus(t.Context(), tk.ID, ticket.StatusBacklog)
 		}
 	})
 	w.s.poll(t.Context())
 	w.later(Tick)
-	if _, err := w.svc.SetStatus(t.Context(), tk.ID, ticket.StatusInReview); err != nil {
-		t.Fatal(err)
+	for _, status := range []string{ticket.StatusReady, ticket.StatusInReview} {
+		if _, err := w.svc.SetStatus(t.Context(), tk.ID, status); err != nil {
+			t.Fatal(err)
+		}
 	}
 	w.later(Tick)
 	log := w.logged.String()
 	if asked := w.gh.paths(0); !slices.Equal(asked, []string{pulls7, pulls7}) {
 		t.Errorf("asked %q; want the pull request once each time the ticket was at in_review", asked)
 	}
-	if n := strings.Count(log, movedOn); n != 2 || logLine(log, movedOn, "ticket="+tk.ID, "it is ready, not in_review") == "" {
+	if n := strings.Count(log, movedOn); n != 2 || logLine(log, movedOn, "ticket="+tk.ID, "it is backlog, not in_review") == "" {
 		t.Errorf("the refused write is said %d times; want once each time the ticket was at in_review:\n%s", n, log)
 	}
-	if got := w.ticket(tk.ID); got.Status != ticket.StatusReady {
+	if got := w.ticket(tk.ID); got.Status != ticket.StatusBacklog {
 		t.Errorf("the ticket is %s; the person's move stands", got.Status)
 	}
 }

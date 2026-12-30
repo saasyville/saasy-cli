@@ -161,6 +161,10 @@ func TestTheVendorHoldHoldsThePickAndNothingElse(t *testing.T) {
 	if _, err := d.mayor.Store.ReadTicket(mine.ID); err != nil {
 		t.Errorf("the session's ticket was not taken while held: %v", err)
 	}
+	// A lane each, or the lane of b's first would keep them from starting, and
+	// not the hold.
+	holdsLane(t, d.mayor, tb2.ID)
+	holdsLane(t, d.mayor, mine.ID)
 	if st, err := ReadLeaseStatus(ctx, d.mayor.Repo, d.clock.Now()); err != nil || !st.Held || st.Holder.Machine != "host-a" || !st.Holder.ExpiresAt.Equal(d.clock.Now().Add(LeaseFor)) {
 		t.Errorf("the lease while held: %+v, %v", st, err)
 	}

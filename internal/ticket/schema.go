@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -14,7 +15,7 @@ import (
 
 // The JSON Schema is the contract between this code and every records repo.
 // It is embedded so the binary always validates against the versions it
-// reads: each kind's schema for versions 1 to 7, a file checked against its
+// reads: each kind's schema for versions 1 to 8, a file checked against its
 // own version's. A publication's kind starts at version 6, and has its schemas
 // from there alone.
 //
@@ -31,10 +32,10 @@ const (
 )
 
 var schemaFiles = map[string]map[int]string{
-	kindTicket:      {1: "ticket.schema.json", 2: "ticket.v2.schema.json", 3: "ticket.v3.schema.json", 4: "ticket.v4.schema.json", 5: "ticket.v5.schema.json", 6: "ticket.v6.schema.json", 7: "ticket.v7.schema.json"},
-	kindRun:         {1: "run.schema.json", 2: "run.v2.schema.json", 3: "run.v3.schema.json", 4: "run.v4.schema.json", 5: "run.v5.schema.json", 6: "run.v6.schema.json", 7: "run.v7.schema.json"},
-	kindPause:       {1: "pause.schema.json", 2: "pause.v2.schema.json", 3: "pause.v3.schema.json", 4: "pause.v4.schema.json", 5: "pause.v5.schema.json", 6: "pause.v6.schema.json", 7: "pause.v7.schema.json"},
-	kindPublication: {6: "publication.v6.schema.json", 7: "publication.v7.schema.json"},
+	kindTicket:      {1: "ticket.schema.json", 2: "ticket.v2.schema.json", 3: "ticket.v3.schema.json", 4: "ticket.v4.schema.json", 5: "ticket.v5.schema.json", 6: "ticket.v6.schema.json", 7: "ticket.v7.schema.json", 8: "ticket.v8.schema.json"},
+	kindRun:         {1: "run.schema.json", 2: "run.v2.schema.json", 3: "run.v3.schema.json", 4: "run.v4.schema.json", 5: "run.v5.schema.json", 6: "run.v6.schema.json", 7: "run.v7.schema.json", 8: "run.v8.schema.json"},
+	kindPause:       {1: "pause.schema.json", 2: "pause.v2.schema.json", 3: "pause.v3.schema.json", 4: "pause.v4.schema.json", 5: "pause.v5.schema.json", 6: "pause.v6.schema.json", 7: "pause.v7.schema.json", 8: "pause.v8.schema.json"},
+	kindPublication: {6: "publication.v6.schema.json", 7: "publication.v7.schema.json", 8: "publication.v8.schema.json"},
 }
 
 var (
@@ -93,16 +94,17 @@ func VersionOf(raw []byte) (int, error) {
 
 // readAt checks a record's bytes against the schema of the version they name
 // and returns them as SchemaVersion's, a version at a time, each step checked
-// against its version's schema: a version 1 record rewritten by up as version
+// against its version's schema: a version 1 record rewritten by its step as version
 // 2, a version 2 one taken as version 3 with nothing changed but its number,
 // the levels' and the roster's fields absent, a version 3 one as version 4 the
 // same way, the shadow's absent, a version 4 one as version 5, the tally's
 // absent, a version 5 one as version 6, its counts kept as written though version 6
-// gives rounds and round another meaning (RoundsVersion), and a version 6 one
-// as version 7, a shadow's continuation absent. A version this
+// gives rounds and round another meaning (RoundsVersion), a version 6 one
+// as version 7, a shadow's continuation absent, and a version 7 one as version 8,
+// a ticket's lane read out of its status (laneUp). A version this
 // binary does not know is refused, naming it. A key repeated within an object
 // is refused before anything (repeatedKey).
-func readAt(kind string, raw []byte, up func(map[string]json.RawMessage) error) ([]byte, error) {
+func readAt(kind string, raw []byte, steps map[int]step) ([]byte, error) {
 	schemaOnce.Do(compileSchemas)
 	if schemaErr != nil {
 		return nil, schemaErr
@@ -132,7 +134,7 @@ func readAt(kind string, raw []byte, up func(map[string]json.RawMessage) error) 
 		if err := json.Unmarshal(raw, &fields); err != nil {
 			return nil, err
 		}
-		if v == 1 && up != nil {
+		if up := steps[v]; up != nil {
 			if err := up(fields); err != nil {
 				return nil, fmt.Errorf("reading version %d as %d: %w", v, v+1, err)
 			}
@@ -145,10 +147,38 @@ func readAt(kind string, raw []byte, up func(map[string]json.RawMessage) error) 
 	}
 }
 
+// step rewrites a record's fields from one version to the next.
+type step func(fields map[string]json.RawMessage) error
+
+var ticketSteps = map[int]step{1: ticketUp, 7: laneUp}
+
 // ticketUp reads a version 1 ticket as version 2: its builder is its to.
 func ticketUp(fields map[string]json.RawMessage) error {
 	fields["to"] = fields["builder"]
 	delete(fields, "builder")
+	return nil
+}
+
+// laneUp reads a version 7 ticket as version 8: a task that a run took, and
+// that is neither done nor parked since, holds a repo Builder lane. At ready
+// only one that a run sent back does: a person's ready says nothing of a run,
+// so it holds none.
+func laneUp(fields map[string]json.RawMessage) error {
+	var typ, status string
+	if err := errors.Join(json.Unmarshal(fields["type"], &typ), json.Unmarshal(fields["status"], &status)); err != nil {
+		return err
+	}
+	if typ != TypeTask {
+		return nil
+	}
+	switch status {
+	case StatusClaimed, StatusInProgress, StatusVerifying, StatusInReview, StatusChangesRequested, StatusBlocked, StatusFailed:
+		return setJSON(fields, fieldLane, true)
+	case StatusReady:
+		if fields["returned_by"] != nil {
+			return setJSON(fields, fieldLane, true)
+		}
+	}
 	return nil
 }
 
@@ -168,7 +198,7 @@ var builderKeys = []string{
 // role builder, and the kind the charter gives the Builder in kinds, code
 // where it gives none; attempt round on a record with a round and first on
 // any other.
-func runUp(kinds map[string]string) func(map[string]json.RawMessage) error {
+func runUp(kinds map[string]string) step {
 	return func(fields map[string]json.RawMessage) error {
 		part := map[string]json.RawMessage{"name": fields["builder"]}
 		for _, key := range builderKeys {
@@ -285,7 +315,7 @@ func repeatedKey(raw []byte) error {
 // name (readOld), checks the Go-level invariants, and returns the decoded
 // ticket in canonical form.
 func ValidateTicketJSON(raw []byte) (*Ticket, error) {
-	raw, err := readAt(kindTicket, raw, ticketUp)
+	raw, err := readAt(kindTicket, raw, ticketSteps)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +340,7 @@ func ValidateRunJSON(raw []byte) (*RunRecord, error) { return validateRunJSON(ra
 // the version its bytes were written at (RunRecord.Written).
 func validateRunJSON(raw []byte, kinds map[string]string) (*RunRecord, error) {
 	written, _ := VersionOf(raw)
-	raw, err := readAt(kindRun, raw, runUp(kinds))
+	raw, err := readAt(kindRun, raw, map[int]step{1: runUp(kinds)})
 	if err != nil {
 		return nil, err
 	}

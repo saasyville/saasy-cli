@@ -54,7 +54,7 @@ const (
 // mark names: another Builder's quiet copy of the ticket's real run, to score
 // it for the next tier. It runs as its own Builder, in that Builder's clone
 // folder, on its account, and takes nothing of the ticket: no claim, no status
-// move, no comment, no pull request, and no look at the one-real-run rule,
+// move, no comment, no pull request, and no repo Builder lane,
 // since it runs beside the real run by design. The ticket's first real run
 // (ticket.ShadowedRun), which every run of its shadow names, gives it its base,
 // its level, its tags, and its rules, whatever later real runs the ticket has,

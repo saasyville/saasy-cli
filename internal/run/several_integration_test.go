@@ -53,35 +53,68 @@ func (s *scratch) webAt(status string) *ticket.Ticket {
 	return tk
 }
 
-// One real run on a repository, the run's half: a run by hand,
-// and a gate judged again, of one Builder's ticket is refused before its
-// claim while another Builder's ticket on its repository is claimed, in
-// progress, or verifying in the records, naming that ticket and its Builder,
-// nothing claimed and no session started; and goes once that one has moved
-// on. The pick's half is daemon's test of this name.
+// webLeftAt is webAt's ticket once its run has ended, moved to status with
+// what its claim gave it.
+func (s *scratch) webLeftAt(status string) *ticket.Ticket {
+	s.t.Helper()
+	tk, err := s.svc.Update(s.t.Context(), s.webAt(ticket.StatusVerifying).ID, "a hand write", func(x *ticket.Ticket) error { x.Status = status; return nil })
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return tk
+}
+
+// landed is ticket id's merge, which frees its lane for the test's next ticket.
+func (s *scratch) landed(id string) {
+	s.t.Helper()
+	s.set(id, func(x *ticket.Ticket) { x.Status = ticket.StatusDone })
+}
+
+// One repo Builder lane, the run's half: a run by hand of one Builder's ticket
+// is refused before its claim while another Builder's ticket on its repository
+// holds the lane, its run going or ended, naming that ticket, its Builder, and
+// its status, nothing claimed and no session started; and goes once that one
+// is merged or closed, or parked. A gate judged again goes on beside it, its
+// ticket holding a lane of its own from its first run, and is refused where a
+// person's parking let go of that. The pick's half is daemon's test of this
+// name.
 func TestOneRealRunPerRepository(t *testing.T) {
 	t.Parallel()
+	refused := func(s *scratch, web *ticket.Ticket) {
+		t.Helper()
+		tk := s.ticket(goodBody)
+		res, err := s.driver.Run(t.Context(), tk.ID)
+		want := "ticket " + web.ID + " of builder web, which is " + web.Status
+		var full *LanesFullError
+		v := cli.ValuesOf(err)
+		if !errors.As(err, &full) || v.Code != CodeRepoLanesFull || !strings.Contains(v.Hint, "merge the pull request of ticket "+web.ID) || !strings.Contains(v.Hint, "`saasy ticket update "+web.ID+" --status backlog`") || !strings.Contains(v.Hint, "`saasy ticket close "+web.ID+"`") || !strings.Contains(err.Error(), want) || res.Status != "" || s.read(tk.ID).Status != ticket.StatusReady || s.session.launched != 0 {
+			t.Errorf("%s: %+v, %v", web.Status, res, err)
+		}
+	}
 	for _, status := range []string{ticket.StatusClaimed, ticket.StatusInProgress, ticket.StatusVerifying} {
 		s := newScratch(t, nil)
 		s.onOneRepository()
-		web := s.webAt(status)
-		tk := s.ticket(goodBody)
-		res, err := s.driver.Run(t.Context(), tk.ID)
-		want := "ticket " + web.ID + " of builder web is " + status + ", a real run on the repository builder api shares with it"
-		if err == nil || !strings.Contains(err.Error(), want) || res.Status != "" || s.read(tk.ID).Status != ticket.StatusReady || s.session.launched != 0 {
-			t.Errorf("%s: %+v, %v", status, res, err)
-		}
+		refused(s, s.webAt(status))
 	}
-
-	// Once web's run has ended, api's goes.
 	s := newScratch(t, nil)
 	s.onOneRepository()
-	web := s.webAt(ticket.StatusClaimed)
-	if _, err := s.svc.SetStatus(t.Context(), web.ID, ticket.StatusInReview); err != nil {
-		t.Fatal(err)
+	web := s.webLeftAt(ticket.StatusFailed)
+	refused(s, web)
+	for _, status := range []string{ticket.StatusBlocked, ticket.StatusInReview, ticket.StatusChangesRequested, ticket.StatusReady} {
+		if _, err := s.svc.Update(t.Context(), web.ID, "a hand write", func(x *ticket.Ticket) error { x.Status = status; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		refused(s, s.read(web.ID))
 	}
-	if res, err := s.driver.Run(t.Context(), s.ticket(goodBody).ID); err != nil || res.Status != ticket.StatusInReview {
-		t.Errorf("api's run once web's has ended: %+v, %v", res, err)
+
+	// Once web's is merged or closed, or parked, api's goes.
+	for _, status := range []string{ticket.StatusDone, ticket.StatusBacklog} {
+		s := newScratch(t, nil)
+		s.onOneRepository()
+		s.webLeftAt(status)
+		if res, err := s.driver.Run(t.Context(), s.ticket(goodBody).ID); err != nil || res.Status != ticket.StatusInReview {
+			t.Errorf("api's run once web's is %s: %+v, %v", status, res, err)
+		}
 	}
 
 	// Web's run claimed while api's waits for the checkout, after api's first
@@ -118,17 +151,144 @@ func TestOneRealRunPerRepository(t *testing.T) {
 	web = s.webAt(ticket.StatusClaimed)
 	release()
 	got := <-done
-	if got.err == nil || !strings.Contains(got.err.Error(), "ticket "+web.ID+" of builder web is claimed") || got.res.Status != "" || s.read(api.ID).Status != ticket.StatusReady || s.session.launched != 0 {
+	if got.err == nil || !strings.Contains(got.err.Error(), "ticket "+web.ID+" of builder web, which is claimed") || got.res.Status != "" || s.read(api.ID).Status != ticket.StatusReady || s.session.launched != 0 {
 		t.Errorf("a run on the repository claimed during the setup: %+v, %v", got.res, got.err)
 	}
 
-	// A gate judged again, held the same.
-	s, tk, _ := failedAtTheGate(t)
-	s.setLimit(tk.ID, 10)
+	// Web's claimed after api's last look before its claim: the look inside the
+	// claim, under the records lock, refuses it alone.
+	s = newScratch(t, nil)
 	s.onOneRepository()
-	web = s.webAt(ticket.StatusInProgress)
-	if res, err := s.driver.GateAgain(t.Context(), tk.ID); err == nil || !strings.Contains(err.Error(), "ticket "+web.ID+" of builder web is in_progress") || res.Status != "" || s.read(tk.ID).Status != ticket.StatusFailed {
-		t.Errorf("a gate judged again: %+v, %v", res, err)
+	s.atTheWrite(func() { web = s.webAt(ticket.StatusClaimed) })
+	api = s.ticket(goodBody)
+	var full *LanesFullError
+	if res, err := s.driver.Run(t.Context(), api.ID); !errors.As(err, &full) || !strings.Contains(err.Error(), "ticket "+web.ID+" of builder web, which is claimed") || res.Status != "" || s.read(api.ID).Status != ticket.StatusReady || s.session.launched != 0 {
+		t.Errorf("a run on the repository claimed right before the claim: %+v, %v", res, err)
+	}
+
+	// A gate judged again: of a ticket that let go of its lane when a person
+	// parked it, held the same; and of one that holds its own, two lanes held
+	// where there is one, not held.
+	for _, parked := range []bool{true, false} {
+		s, tk, _ := failedAtTheGate(t)
+		s.setLimit(tk.ID, 10)
+		s.onOneRepository()
+		if parked {
+			for _, status := range []string{ticket.StatusBacklog, ticket.StatusReady, ticket.StatusFailed} {
+				if _, err := s.svc.SetStatus(t.Context(), tk.ID, status); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		web = s.webAt(ticket.StatusInProgress)
+		res, err := s.driver.GateAgain(t.Context(), tk.ID)
+		if parked && (err == nil || !strings.Contains(err.Error(), "ticket "+web.ID+" of builder web, which is in_progress") || res.Status != "" || s.read(tk.ID).Status != ticket.StatusFailed) {
+			t.Errorf("a gate judged again of a ticket with no lane: %+v, %v", res, err)
+		}
+		if !parked && (err != nil || res.Status != ticket.StatusInReview) {
+			t.Errorf("a gate judged again of a lane's holder: %+v, %v", res, err)
+		}
+	}
+}
+
+// A ticket closed or parked while its run goes on this machine keeps the lane
+// until the run lets go of the ticket's lock, by a lock that is held and by one
+// that cannot be looked at; and the lock of a ticket that has claimed nothing,
+// held or out of reach, keeps none.
+func TestALaneIsHeldUntilTheRunOfAClosedTicketLetsGoOfItsLock(t *testing.T) {
+	t.Parallel()
+	const other = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e55"
+	for _, c := range []struct {
+		status, look, want string
+	}{
+		{ticket.StatusDone, "held", "while its run still goes on this machine (run " + other},
+		{ticket.StatusBacklog, "held", "while its run still goes on this machine (run " + other},
+		{ticket.StatusDone, "not known", "whether its run still goes on this machine could not be told"},
+		{ticket.StatusBacklog, "not known", "whether its run still goes on this machine could not be told"},
+		{ticket.StatusReady, "held", ""},
+		{ticket.StatusReady, "not known", ""},
+	} {
+		s := newScratch(t, nil)
+		s.onOneRepository()
+		var web *ticket.Ticket
+		if c.status == ticket.StatusReady {
+			var err error
+			if web, err = s.svc.Create(t.Context(), ticket.Ticket{To: "web", Title: "web's work", Body: goodBody, Level: 2}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			web = s.webLeftAt(c.status)
+		}
+		path := s.p.TicketLock("proj", web.ID)
+		release, err := acquireTicketLock(s.p, "proj", web.ID, other, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.look == "not known" {
+			release()
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			release = func() { _ = os.Chmod(path, 0o600) }
+		}
+		tk := s.ticket(goodBody)
+		err = s.driver.laneFor(s.svc, tk)
+		if (err == nil) != (c.want == "") || err != nil && (!strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "ticket "+web.ID+" of builder web, which is "+c.status)) {
+			t.Errorf("%s, its lock %s: %v; want %q", c.status, c.look, err, c.want)
+		}
+		frees := map[string]string{"held": "wait for the run of ticket ", "not known": "mend what keeps saasy from reading the lock of ticket "}[c.look]
+		if err != nil && (!strings.Contains(cli.ValuesOf(err).Hint, frees+web.ID) || strings.Contains(cli.ValuesOf(err).Hint, "ticket close")) {
+			t.Errorf("%s, its lock %s: the hint is %q", c.status, c.look, cli.ValuesOf(err).Hint)
+		}
+		release()
+		if err := s.driver.laneFor(s.svc, tk); err != nil {
+			t.Errorf("%s, its lock let go of: %v", c.status, err)
+		}
+	}
+}
+
+// Where the number of lanes is lowered below those held, no ticket that holds
+// none is given one until fewer are held than there are, and each that holds
+// one passes meanwhile.
+func TestALoweredNumberOfLanesStopsNoHolder(t *testing.T) {
+	t.Parallel()
+	s := newScratch(t, nil)
+	s.onOneRepository()
+	first, second, third := s.webLeftAt(ticket.StatusFailed), s.webLeftAt(ticket.StatusInReview), s.ticket(goodBody)
+	lanes := func(n int) {
+		for _, name := range []string{"api", "web"} {
+			b := s.driver.Charter.Builders[name]
+			b.MaxBuilderLanesPerRepo = n
+			s.driver.Charter.Builders[name] = b
+		}
+	}
+	given := func(tk *ticket.Ticket) bool {
+		t.Helper()
+		err := s.driver.laneFor(s.svc, s.read(tk.ID))
+		var full *LanesFullError
+		if err != nil && !errors.As(err, &full) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	lanes(3)
+	if !given(third) {
+		t.Error("the third of three lanes was not given")
+	}
+	lanes(1)
+	for _, held := range []*ticket.Ticket{first, second} {
+		if !given(held) {
+			t.Errorf("a holder's later run was refused, its ticket %s", held.Status)
+		}
+		if given(third) {
+			t.Errorf("a lane was given with %s and its like holding one of 1", held.Status)
+		}
+		if _, err := s.svc.SetStatus(t.Context(), held.ID, ticket.StatusDone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !given(third) {
+		t.Error("the one lane was not given once no ticket held it")
 	}
 }
 
@@ -145,7 +305,14 @@ func TestTheCheckoutsLockIsHeldThroughTheWholeSetup(t *testing.T) {
 	s.ready(tk.ID)
 	s.onOneRepository()
 	// Whichever claims first commits a file of its own; the other is refused
-	// at its claim, the first's being in the records (realRunOn).
+	// at its claim, the first's being in the records (LaneFor): the ticket of
+	// api's is parked first, since one that holds the lane keeps web's out
+	// before its setup.
+	for _, status := range []string{ticket.StatusBacklog, ticket.StatusReady} {
+		if _, err := s.svc.SetStatus(t.Context(), tk.ID, status); err != nil {
+			t.Fatal(err)
+		}
+	}
 	s.session.work = func(spec runner.RunSpec) { builderCommit(t, spec, "setup.txt", "setup\n") }
 	repo, err := vcs.RepoName(s.remote)
 	if err != nil {
@@ -193,11 +360,10 @@ func TestTheCheckoutsLockIsHeldThroughTheWholeSetup(t *testing.T) {
 	}
 }
 
-// The one-real-run
-// rule passes over the run's own ticket alone, not its Builder's other
-// tickets: a ticket of api's claimed in the records refuses a run of api's
-// other ticket, naming it; the run's refusal is a RepositoryBusyError, which
-// the command exits BusyExit for.
+// The count of the lanes held passes over the run's own ticket alone, not its
+// Builder's other tickets: a ticket of api's claimed in the records refuses a
+// run of api's other ticket, naming it; the run's refusal is a LanesFullError,
+// which the command exits BusyExit for.
 func TestTheOneRealRunRulePassesOverTheRunsOwnTicketAlone(t *testing.T) {
 	t.Parallel()
 	s := newScratch(t, nil)
@@ -209,9 +375,16 @@ func TestTheOneRealRunRulePassesOverTheRunsOwnTicketAlone(t *testing.T) {
 	}
 	tk := s.ticket(goodBody)
 	res, err := s.driver.Run(t.Context(), tk.ID)
-	var busy *RepositoryBusyError
-	if !errors.As(err, &busy) || !strings.Contains(err.Error(), "ticket "+claimed.ID+" of builder api is claimed, a real run on its own repository") || res.Status != "" || s.session.launched != 0 {
+	var full *LanesFullError
+	var exit *cli.Exit
+	if !errors.As(err, &full) || !strings.Contains(err.Error(), "ticket "+claimed.ID+" of builder api, which is claimed") || res.Status != "" || s.session.launched != 0 {
 		t.Errorf("a run beside its Builder's other ticket claimed: %+v, %v", res, err)
+	}
+	if !errors.As(refusal(err), &exit) || exit.Code != BusyExit {
+		t.Errorf("the command's error: %v", refusal(err))
+	}
+	if err := s.driver.laneFor(s.svc, s.read(claimed.ID)); err != nil {
+		t.Errorf("the ticket that is claimed is refused for itself: %v", err)
 	}
 }
 
@@ -226,7 +399,7 @@ func TestARunRefusedForItsRepositorysOtherRunSaysToStartItAgain(t *testing.T) {
 		t.Fatal("the run is not refused")
 	}
 	v := cli.ValuesOf(err)
-	if v.Code != "repository-busy" || !strings.Contains(v.Message, "ticket "+going.ID+" of builder web is claimed") || !strings.HasSuffix(v.Message, "Nothing was claimed") || !strings.Contains(v.Hint, "start ticket "+tk.ID+" again") {
+	if v.Code != "repo-builder-lanes-full" || !strings.Contains(v.Message, "ticket "+going.ID+" of builder web, which is claimed") || !strings.HasSuffix(v.Message, "Nothing was claimed") || !strings.Contains(v.Hint, "start ticket "+tk.ID+" again") {
 		t.Errorf("the refusal's values: %+v", v)
 	}
 	if whole := v.Message + "; " + v.Hint; whole != err.Error() {

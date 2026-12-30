@@ -446,6 +446,7 @@ func TestTheStartSaysItsStepsInOrder(t *testing.T) {
 	watch := &holdsWatch{p: d.p, next: d.logged}
 	d.opts.Log = slog.New(slog.NewTextHandler(watch, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	hand := d.file("c", "run by hand", false, ticket.PriorityNormal)
+	d.claimed(hand, leftRun)
 	plantRecord(t, d.p, hand, leftRun, d.clock.Now(), func(r *ticket.RunRecord) { r.Unattended = false })
 	startLiveRun(t, d.p, "c", leftRun, false)
 	tb := d.file("b", "the first tick's", false, ticket.PriorityNormal)

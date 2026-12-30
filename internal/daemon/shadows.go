@@ -258,7 +258,8 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 // startShadows starts the shadows owed, as the pick starts a run: while a
 // place is free, as the shadow's Builder, whatever other runs of it go;
 // registered, before any file is looked at by its name; not paused, no shadow
-// of its ticket going here (waitsForTicketsRun), no run of it going
+// of its ticket going here (waitsForTicketsRun), its wait after a refused start
+// over (backedOff), no run of it going
 // that an older saasy started (waitsForOlderRun), and owed under this charter
 // with room in its batch, every shadow going here counted, the ones started
 // this tick among them (notOwedUnder), these ordinary waits asked before the
@@ -282,7 +283,7 @@ func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 	usage := map[config.AccountKey][]run.Reading{}
 	began := map[config.AccountKey]bool{}
 	for _, o := range owed {
-		if s.check.found || !s.placeFree() {
+		if s.check.found || !s.roomLeft() {
 			return
 		}
 		t, name, key := o.t, o.t.Shadow, keyOf(o.t.ID, true)
@@ -292,7 +293,7 @@ func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
 			s.passedOver(key, t, startShadow, reason{builder: printableBuilder(name), kind: waitUnregistered}, heldBack)
 			continue
 		}
-		if s.builderPaused(name) || s.waitsForTicketsRun(t.ID, true) || s.waitsForOlderRun(name) || s.notOwedUnder(ch, t, o.shadowed) {
+		if s.builderPaused(name) || s.waitsForTicketsRun(t.ID, true) || s.backedOff(key) || s.waitsForOlderRun(name) || s.notOwedUnder(ch, t, o.shadowed) {
 			continue
 		}
 		// The real ticket's own entry is its own, said in the log alone; the

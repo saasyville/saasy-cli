@@ -77,14 +77,14 @@ func (w *waitWorld) tick() {
 // tickWith is tick under the daemon's context ctx.
 func (w *waitWorld) tickWith(ctx context.Context) {
 	w.t.Helper()
-	candidates, busy, err := w.s.candidates()
+	candidates, owed, err := w.s.candidates()
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	owed, shadows := w.s.owedTickets(), w.s.shadowsOwed()
-	picked := w.s.beginTurns(candidates, owed, shadows)
+	owed = w.s.stillItsRuns(ctx, owed)
+	shadows := w.s.shadowsOwed()
 	w.s.lastCharter, w.s.charterCommit = w.ch, w.ch.Commit
-	w.s.pick(ctx, w.ch, picked, owed, shadows, busy)
+	w.s.pick(ctx, w.ch, candidates, owed, shadows)
 	w.s.sayView()
 }
 
@@ -144,6 +144,19 @@ func (w *waitWorld) said(id string) []string {
 	return said
 }
 
+// told are those of the machine's comments on ticket id that carry no run, as
+// one that says why it is passed over does.
+func (w *waitWorld) told(id string) []string {
+	w.t.Helper()
+	var told []string
+	for _, c := range w.read(id).Comments {
+		if c.Author == config.ActorSaasy && c.Run == "" {
+			told = append(told, c.Text)
+		}
+	}
+	return told
+}
+
 // hold holds the account plan on anthropic by a hold of kind until then.
 func (w *waitWorld) hold(kind string, until time.Time) {
 	w.s.holds.put(&Hold{Server: config.ServerAnthropic, Account: "plan", Kind: kind, Reason: "held", Until: until}, nil, w.s.log)
@@ -152,7 +165,7 @@ func (w *waitWorld) hold(kind string, until time.Time) {
 // A Builder's turn passed over for its account's hold is said once on its
 // ticket, as the machine with no run, naming the machine, the Builder, its
 // account, the hold in plain words with how it lifts, and where to look for
-// the rest. A pass over a busy repository or a paused Builder judges nothing and
+// the rest. A pass over a full lane or a paused Builder judges nothing and
 // keeps the reason, unsaid again; so does a hold that lifts and comes back
 // as the same kind while the ticket is not judged, which the build decides
 // is the same reason still. A pass judged without it, the account free and
@@ -165,7 +178,7 @@ func TestAHeldBuildersTurnIsSaidOnceWhileItsReasonStands(t *testing.T) {
 	w.hold(HoldWindow, until)
 	w.tick()
 	said := w.said(tk.ID)
-	if len(said) != 1 || !strings.HasPrefix(said[0], "host-a passes this ticket over at its Builder's turn: Builder b, on account anthropic.plan: the server rejected a usage window of its account: the hold lifts at the window's reset and a minute, "+until.UTC().Format(time.RFC3339)+" at the earliest") || !strings.HasSuffix(said[0], "`saasy serve status` on host-a and the daemon's log there say more.") {
+	if len(said) != 1 || !strings.HasPrefix(said[0], "host-a passes this ticket over at its turn: Builder b, on account anthropic.plan: the server rejected a usage window of its account: the hold lifts at the window's reset and a minute, "+until.UTC().Format(time.RFC3339)+" at the earliest") || !strings.HasSuffix(said[0], "`saasy serve status` on host-a and the daemon's log there say more.") {
 		t.Fatalf("the comment on a held Builder's turn: %q", said)
 	}
 	if got, _ := w.svc.Store.ReadTicket(tk.ID); got.Comments[len(got.Comments)-1].Run != "" {
@@ -174,7 +187,8 @@ func TestAHeldBuildersTurnIsSaidOnceWhileItsReasonStands(t *testing.T) {
 	w.tick()
 	w.tick()
 
-	// Busy, and the hold lifts and comes back as the same kind meanwhile.
+	// Its lane taken by a run that starts, and the hold lifts and comes back as
+	// the same kind meanwhile.
 	busy := &child{Ticket: "ex-1111111", Builder: "b"}
 	w.s.children.add(busy)
 	w.clk.Advance(2 * time.Hour)
@@ -193,7 +207,7 @@ func TestAHeldBuildersTurnIsSaidOnceWhileItsReasonStands(t *testing.T) {
 	}
 	w.tick()
 	if said := w.said(tk.ID); len(said) != 1 {
-		t.Fatalf("a reason kept over a busy repository, a hold back as the same kind, and a pause was said %d times: %q", len(said), said)
+		t.Fatalf("a reason kept over a full lane, a hold back as the same kind, and a pause was said %d times: %q", len(said), said)
 	}
 
 	// Judged without it: the account's hold lifts, the server's trouble in
@@ -288,12 +302,14 @@ func (w *waitWorld) step(id string, rec *ticket.RunRecord, from, to string) {
 
 // A ticket owed a gate-again and a shadow, both Builders held, gets two
 // comments, one for each Builder's reason, one a tick, and never a third:
-// the two never take turns. The gate-again's says that a restart drops it,
-// and how to run it by hand.
+// the two never take turns. The gate-again's says that it stays owed, and how
+// to run it by hand.
 func TestAGateAgainAndAShadowOfOneTicketBothHeldAreSaidTwiceNeverAlternating(t *testing.T) {
 	w := newWaitWorld(t)
-	tk, _ := w.markedFor("owed both", "host-b", "77777777-8888-4999-8aaa-bbbbbbbbbbb1")
-	if _, err := w.svc.Update(context.Background(), tk.ID, "failed", func(x *ticket.Ticket) error { x.Status = ticket.StatusFailed; return nil }); err != nil {
+	const runID = "77777777-8888-4999-8aaa-bbbbbbbbbbb1"
+	tk, rec := w.markedFor("owed both", "host-a", runID)
+	rec.Failure = &ticket.RunFailure{Stage: run.StagePR, Reason: "it did not go through"}
+	if _, err := w.svc.As(config.ActorSaasy, runID).Transition(t.Context(), tk.ID, []string{ticket.StatusClaimed}, ticket.StatusFailed, "failed", rec); err != nil {
 		t.Fatal(err)
 	}
 	w.s.owe(tk.ID)
@@ -301,8 +317,8 @@ func TestAGateAgainAndAShadowOfOneTicketBothHeldAreSaidTwiceNeverAlternating(t *
 	for range 5 {
 		w.tick()
 	}
-	said := w.said(tk.ID)
-	if len(said) != 2 || !strings.HasPrefix(said[0], "host-a does not start the gate-again this ticket is owed: Builder b") || !strings.Contains(said[0], "a restart of the daemon drops it, and `saasy run "+tk.ID+" --gate-again` on host-a then runs it by hand") || !strings.HasPrefix(said[1], "host-a does not start this ticket's shadow: Builder c") {
+	said := w.told(tk.ID)
+	if len(said) != 2 || !strings.HasPrefix(said[0], "host-a does not start the gate-again this ticket is owed: Builder b") || !strings.Contains(said[0], "stays owed and starts once that is mended, or `saasy run "+tk.ID+" --gate-again` on host-a runs it by hand") || !strings.HasPrefix(said[1], "host-a does not start this ticket's shadow: Builder c") {
 		t.Errorf("a ticket owed a gate-again and a shadow, both held: %q", said)
 	}
 }
@@ -352,10 +368,10 @@ func TestAShadowOnAHeldAccountIsSaidByItsHoldBeforeItsUsageShare(t *testing.T) {
 	}
 }
 
-// A shadow does not wait with its Builder's own ready ticket on the repository
-// its real run makes busy: held by its account, it is said at once, and once;
-// that ticket's turn is an ordinary wait, unsaid until the run ends.
-func TestAShadowIsSaidWhileItsBuildersOwnTicketWaitsUnsaidOnTheBusyRepository(t *testing.T) {
+// A shadow does not wait with its Builder's own ready ticket for the lane that
+// its real ticket holds: held by its account, it is said at once, and once;
+// that ticket's turn is an ordinary wait, unsaid until the lane is free.
+func TestAShadowIsSaidWhileItsBuildersOwnTicketWaitsUnsaidForTheLane(t *testing.T) {
 	w := newWaitWorld(t)
 	tk, rec := w.markedFor("shadowed", "host-a", "77777777-8888-4999-8aaa-bbbbbbbbbbb5")
 	own := w.file("c", "c's own", false)
@@ -363,14 +379,15 @@ func TestAShadowIsSaidWhileItsBuildersOwnTicketWaitsUnsaidOnTheBusyRepository(t 
 	w.tick()
 	w.tick()
 	if len(w.said(tk.ID)) != 1 || len(w.said(own.ID)) != 0 {
-		t.Fatalf("said while the real run keeps the repository busy, want the shadow's alone, once: %q, %q", w.said(tk.ID), w.said(own.ID))
+		t.Fatalf("said while the real ticket holds the lane, want the shadow's alone, once: %q, %q", w.said(tk.ID), w.said(own.ID))
 	}
 	w.step(tk.ID, rec, ticket.StatusClaimed, ticket.StatusInReview)
+	w.step(tk.ID, rec, ticket.StatusInReview, ticket.StatusDone)
 	w.tick()
 	w.tick()
 	w.tick()
 	if len(w.said(tk.ID)) != 1 || len(w.said(own.ID)) != 1 {
-		t.Errorf("once the real run ended: %q, %q", w.said(tk.ID), w.said(own.ID))
+		t.Errorf("once the real ticket is done: %q, %q", w.said(tk.ID), w.said(own.ID))
 	}
 }
 
@@ -422,38 +439,35 @@ func TestASignInAfterAPlansTriesEndedLiftsItsHold(t *testing.T) {
 }
 
 // A gate-again whose Builder the charter does not register is dropped at
-// once and said in its tick, beside the tick's one comment; one whose
-// comment is not written is said in the log.
+// once and said in its tick, beside the tick's one comment, in the one write
+// that ends the debt; one that cannot be written is said in the log and stays
+// owed.
 func TestADroppedGateAgainIsSaidInItsTickBesideTheTicksOne(t *testing.T) {
 	w := newWaitWorld(t)
-	dropped := w.file("g", "owed, its Builder unregistered", false)
-	if _, err := w.svc.Update(context.Background(), dropped.ID, "failed", func(x *ticket.Ticket) error { x.Status = ticket.StatusFailed; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	w.s.owe(dropped.ID)
+	dropped := w.owing("g", "owed, its Builder unregistered")
 	turn := w.file("b", "b's turn", false)
 	w.hold(HoldRefused, time.Time{})
 	w.tick()
-	if said := w.said(dropped.ID); len(said) != 1 || !strings.HasPrefix(said[0], "host-a drops the gate-again this ticket was owed: its Builder g is not registered in the charter") || !strings.Contains(said[0], "Run it by hand now, `saasy run "+dropped.ID+" --gate-again` on host-a") {
+	if said := w.told(dropped.ID); len(said) != 1 || !strings.HasPrefix(said[0], "host-a drops the gate-again this ticket was owed: its Builder g is not registered in the charter") || !strings.Contains(said[0], "Run it by hand, `saasy run "+dropped.ID+" --gate-again` on host-a") || strings.Contains(said[0], "memory") {
 		t.Errorf("the dropped gate-again: %q", said)
 	}
-	if len(w.said(turn.ID)) != 1 || len(w.s.owedTickets()) != 0 {
-		t.Errorf("the tick's one comment beside the dropped gate-again: %q; still owed %v", w.said(turn.ID), w.s.owedTickets())
+	if got := w.read(dropped.ID); len(w.said(turn.ID)) != 1 || len(w.s.owedTickets()) != 0 || got.GateAgainOwed != "" || got.Version != dropped.Version+1 {
+		t.Errorf("the tick's one comment beside the dropped gate-again: %q; the ticket %+v", w.said(turn.ID), got)
 	}
 
-	was := sayOnTicket
-	t.Cleanup(func() { sayOnTicket = was })
-	sayOnTicket = func(*ticket.Service, context.Context, string, int, string) (*ticket.Ticket, error) {
-		return nil, errors.New("origin did not answer")
-	}
-	again := w.file("g", "owed again", false)
-	if _, err := w.svc.Update(context.Background(), again.ID, "failed", func(x *ticket.Ticket) error { x.Status = ticket.StatusFailed; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	w.s.owe(again.ID)
+	again := w.owing("g", "owed again")
+	// A folder in the records lock's place, which no write gets past.
+	lock := w.s.o.Paths.RecordsLock("p")
+	must(t, os.Remove(lock))
+	must(t, os.Mkdir(lock, 0o755))
 	w.tick()
-	if !strings.Contains(w.logged.String(), "the ticket does not say that its gate-again was dropped") || len(w.s.owedTickets()) != 0 {
-		t.Errorf("a dropped gate-again not said is not said in the log:\n%s", w.logged.String())
+	if countLines(w.logged.String(), "the ticket does not say why its gate-again is not made", again.ID) != 1 || !slices.Equal(w.s.owedTickets(), []string{again.ID}) || len(w.told(again.ID)) != 0 {
+		t.Errorf("a dropped gate-again not written: owed %v\n%s", w.s.owedTickets(), w.logged.String())
+	}
+	must(t, os.Remove(lock))
+	w.tick()
+	if len(w.s.owedTickets()) != 0 || len(w.told(again.ID)) != 1 {
+		t.Errorf("once it can be written: owed %v, said %q", w.s.owedTickets(), w.told(again.ID))
 	}
 }
 
@@ -573,12 +587,11 @@ func TestAFirstChatGPTSignInHoldingTheLockIsNotSaidAsMissing(t *testing.T) {
 	}
 	pick := func() []ticket.Comment {
 		t.Helper()
-		candidates, busy, err := s.candidates()
+		candidates, _, err := s.candidates()
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.keepOnly(candidates, nil, nil)
-		s.pick(t.Context(), s.lastCharter, candidates, nil, nil, busy)
+		s.pick(t.Context(), s.lastCharter, candidates, nil, nil)
 		got, _ := s.svc.Store.ReadTicket(tk.ID)
 		return got.Comments
 	}
@@ -711,9 +724,9 @@ func TestEachWaitLeftOutWritesNoComment(t *testing.T) {
 	}
 }
 
-// A Builder held while a neighbour's run keeps its repository busy has one
-// comment: the busy repository's passes judge nothing.
-func TestABuilderHeldWhileANeighboursRunKeepsItsRepositoryBusyIsSaidOnce(t *testing.T) {
+// A Builder held while a neighbour's ticket holds its repository's lane has one
+// comment: the passes for the full lane judge nothing.
+func TestABuilderHeldWhileANeighboursTicketHoldsTheLaneIsSaidOnce(t *testing.T) {
 	w := newWaitWorld(t)
 	tk := w.file("c", "c's turn", false)
 	w.hold(HoldRefused, time.Time{})
@@ -722,8 +735,10 @@ func TestABuilderHeldWhileANeighboursRunKeepsItsRepositoryBusyIsSaidOnce(t *test
 	w.tick()
 	w.step(neighbour.ID, rec, ticket.StatusClaimed, ticket.StatusInReview)
 	w.tick()
+	w.step(neighbour.ID, rec, ticket.StatusInReview, ticket.StatusDone)
+	w.tick()
 	if said := w.said(tk.ID); len(said) != 1 {
-		t.Errorf("a Builder held while a neighbour's run kept its repository busy: %q", said)
+		t.Errorf("a Builder held while a neighbour's ticket held the lane: %q", said)
 	}
 }
 
@@ -904,12 +919,11 @@ func TestASealedSecretAnAccountsKindAndARenewalGoingAreSaidAsThePickMeetsThem(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidates, busy, err := s.candidates()
+	candidates, _, err := s.candidates()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.keepOnly(candidates, nil, nil)
-	s.pick(t.Context(), s.lastCharter, candidates, nil, nil, busy)
+	s.pick(t.Context(), s.lastCharter, candidates, nil, nil)
 	s.renewals.mu.Lock()
 	still := s.renewals.going["plan"] != nil
 	s.renewals.mu.Unlock()
@@ -1001,12 +1015,11 @@ func TestASignInWithChatGPTIsSaidByItsKindAndARefusedRenewalByItsHold(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidates, busy, err := s.candidates()
+	candidates, _, err := s.candidates()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.keepOnly(candidates, nil, nil)
-	s.pick(t.Context(), s.lastCharter, candidates, nil, nil, busy)
+	s.pick(t.Context(), s.lastCharter, candidates, nil, nil)
 	got, _ := s.svc.Store.ReadTicket(tk.ID)
 	if n := len(got.Comments); n == 0 || got.Comments[n-1].Author != config.ActorSaasy || !strings.Contains(got.Comments[n-1].Text, "Builder api, on account openai.plan: the server refused its account's sign-in: `saasy login chatgpt plan` signs it in again") || strings.Contains(got.Comments[n-1].Text, "renewed") {
 		t.Errorf("a refused login met by the pick's renewal: %+v\n%s", got.Comments, logged.String())
@@ -1183,11 +1196,8 @@ func TestServeStatusSaysEachTicketsOwnMend(t *testing.T) {
 	marked, _ := w.markedFor("shadowed by g", "host-a", "77777777-8888-4999-8aaa-bbbbbbbbbbc4")
 	w.mark(marked.ID, "g")
 	own := w.file("e", "e's turn", false)
-	owed := w.file("e", "e's, owed a gate-again", false)
-	if _, err := w.svc.Update(context.Background(), owed.ID, "failed", func(x *ticket.Ticket) error { x.Status = ticket.StatusFailed; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	w.s.owe(owed.ID)
+	holdsLane(t, w.svc, own.ID) // as the ticket owed does, or it would wait for its lane
+	owed := w.owing("e", "e's, owed a gate-again")
 	w.hold(HoldRefused, time.Time{})
 	w.tick()
 	st := serveStatus(LeaseStatus{}, w.s.o.Paths, "p", "host-a", w.clk.Now())
@@ -1247,29 +1257,18 @@ func TestACommentsWriteIsCountedByWhatBecameOfIt(t *testing.T) {
 }
 
 // A stop during a tick's first write, a dropped gate-again's, lets that one
-// finish and begins no other: the tick's reason is left unsaid for the next
-// start, and the log says so of no dropped gate-again but the one written.
+// finish and begins no other: the tick's next dropped gate-again is owed still,
+// and its reason is left unsaid, both for the next daemon.
 func TestAStopDuringAWriteBeginsNoOther(t *testing.T) {
 	w := newWaitWorld(t)
-	dropped := w.file("g", "owed, its Builder unregistered", false)
-	if _, err := w.svc.Update(context.Background(), dropped.ID, "failed", func(x *ticket.Ticket) error { x.Status = ticket.StatusFailed; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	w.s.owe(dropped.ID)
+	first, second := w.owing("g", "owed, its Builder unregistered"), w.owing("g", "owed too")
 	turn := w.file("b", "b's turn", false)
 	w.hold(HoldRefused, time.Time{})
 	ctx, stop := context.WithCancel(context.Background())
-	was := sayOnTicket
-	t.Cleanup(func() { sayOnTicket = was })
-	var written []string
-	sayOnTicket = func(svc *ticket.Service, wctx context.Context, id string, version int, text string) (*ticket.Ticket, error) {
-		stop()
-		written = append(written, id)
-		return was(svc, wctx, id, version, text)
-	}
+	w.svc.Now = func() time.Time { stop(); return time.Now() } // a write alone asks the time
 	w.tickWith(ctx)
-	if len(written) != 1 || written[0] != dropped.ID || len(w.said(dropped.ID)) != 1 || len(w.said(turn.ID)) != 0 {
-		t.Errorf("a stop during the first write: written %v; the dropped gate-again said %q, the turn %q", written, w.said(dropped.ID), w.said(turn.ID))
+	if owed := w.s.owedTickets(); len(owed) != 1 || len(w.told(first.ID))+len(w.told(second.ID)) != 1 || len(w.told(owed[0])) != 0 || len(w.said(turn.ID)) != 0 {
+		t.Errorf("a stop during the first write: the gate-agains owed %v, said %q and %q, the turn %q", owed, w.told(first.ID), w.told(second.ID), w.said(turn.ID))
 	}
 }
 
@@ -1356,7 +1355,7 @@ func TestEachMendIsItsCausesForWhatIsNotStarted(t *testing.T) {
 		}))
 		tk := w.file("b", "b's turn", false)
 		w.tick()
-		if said := w.said(tk.ID); len(said) != 1 || said[0] != "host-a passes this ticket over at its Builder's turn: Builder b, on account anthropic.plan: "+row.says+more {
+		if said := w.said(tk.ID); len(said) != 1 || said[0] != "host-a passes this ticket over at its turn: Builder b, on account anthropic.plan: "+row.says+more {
 			t.Errorf("%s: %q", row.apiError, said)
 		}
 	}
@@ -1372,14 +1371,13 @@ func TestEachMendIsItsCausesForWhatIsNotStarted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidates, busy, err := s.candidates()
+	candidates, _, err := s.candidates()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.keepOnly(candidates, nil, nil)
-	s.pick(t.Context(), s.lastCharter, candidates, nil, nil, busy)
+	s.pick(t.Context(), s.lastCharter, candidates, nil, nil)
 	got, _ := s.svc.Store.ReadTicket(unread.ID)
-	if len(got.Comments) != 1 || got.Comments[0].Text != "host-a passes this ticket over at its Builder's turn: Builder api, on account openai.plan: its account's Sign in with ChatGPT could not be read on this machine: the daemon's log there names the file and why; mend it, or move the account's sign-in files out of the credentials folder, since `saasy login chatgpt plan` refuses to sign in over a sign-in it cannot read, then `saasy login chatgpt plan` signs it in again."+more {
+	if len(got.Comments) != 1 || got.Comments[0].Text != "host-a passes this ticket over at its turn: Builder api, on account openai.plan: its account's Sign in with ChatGPT could not be read on this machine: the daemon's log there names the file and why; mend it, or move the account's sign-in files out of the credentials folder, since `saasy login chatgpt plan` refuses to sign in over a sign-in it cannot read, then `saasy login chatgpt plan` signs it in again."+more {
 		t.Errorf("a Sign in with ChatGPT that cannot be read: %+v", got.Comments)
 	}
 }

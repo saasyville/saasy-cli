@@ -66,7 +66,7 @@ func TestAHeldTurnIsSaidAtOriginOnceAndOnceMoreByEachDaemon(t *testing.T) {
 	tb := d.file("b", "b's", false, ticket.PriorityNormal)
 	d.start()
 	said := d.saidAtOrigin(tb.ID)
-	if len(said) != 1 || said[0].Run != "" || !strings.HasPrefix(said[0].Text, "host-a passes this ticket over at its Builder's turn: Builder b, on account anthropic."+testutil.ClaudeAccountName+": its account's secret was not found when the daemon started") || strings.Contains(said[0].Text, testutil.ClaudeSecret) {
+	if len(said) != 1 || said[0].Run != "" || !strings.HasPrefix(said[0].Text, "host-a passes this ticket over at its turn: Builder b, on account anthropic."+testutil.ClaudeAccountName+": its account's secret was not found when the daemon started") || strings.Contains(said[0].Text, testutil.ClaudeSecret) {
 		t.Fatalf("the comment at origin: %+v\n%s", said, d.logged.String())
 	}
 	d.tick()
@@ -368,7 +368,7 @@ func TestAShadowHeldAtItsVersionIsTriedOnceMoreAfterAComment(t *testing.T) {
 	if _, err := d.mayor.Update(ctx, tk.ID, "the Architect's mark", func(x *ticket.Ticket) error { x.Shadow = "c"; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	rec := &ticket.RunRecord{RunID: realRun, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptFirst, Level: batchLevel, StartedAt: inBatch, Machine: "host-b",
+	rec := &ticket.RunRecord{RunID: realRun, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptFirst, Level: batchLevel, StartedAt: inBatch, Machine: "host-a",
 		BuilderPart: ticket.BuilderPart{Builder: "b", BaseCommit: strings.Repeat("a", 40), Gate: []ticket.GateResult{}}}
 	own := d.mayor.As(config.ActorSaasy, realRun)
 	for _, step := range [][2]string{{ticket.StatusReady, ticket.StatusClaimed}, {ticket.StatusClaimed, ticket.StatusInProgress}} {
@@ -380,13 +380,17 @@ func TestAShadowHeldAtItsVersionIsTriedOnceMoreAfterAComment(t *testing.T) {
 	if _, err := own.Transition(ctx, tk.ID, []string{ticket.StatusInProgress}, ticket.StatusFailed, "failed at its gate", rec); err != nil {
 		t.Fatal(err)
 	}
+	// Its gate-again owed, whose comment is written after the shadow's first
+	// start.
+	if _, err := own.Update(ctx, tk.ID, "a gate-again owed", func(x *ticket.Ticket) error { x.GateAgainOwed = realRun; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	key := tk.ID + "-shadow"
 	starts := func() int {
 		return strings.Count(d.logged.String(), `msg="shadow started" ticket=`+tk.ID)
 	}
 	d.start()
 	d.await("the shadow's first refusal", func() bool { return strings.Contains(d.logged.String(), "shadow refused before it started") })
-	d.server.owe(tk.ID)
 	for range 5 {
 		d.clock.Advance(RenewEvery)
 		d.tick()

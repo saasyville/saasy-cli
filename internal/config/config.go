@@ -326,8 +326,8 @@ const CodeDaemonMaxRunsRetired cli.ErrorCode = "daemon-max-runs-retired"
 // Daemon is the [daemon] table of the config.
 type Daemon struct {
 	// MaxBuilderLanesPerMachine is how many runs, of all the machine's projects
-	// together, may go before a daemon starts no other; 0 is the default. One
-	// real run per repository at a time is not a setting.
+	// together, may go before a daemon starts no other; 0 is the default. A
+	// repository's own lanes are the charter's (Builder.MaxBuilderLanesPerRepo).
 	MaxBuilderLanesPerMachine int `toml:"max_builder_lanes_per_machine,omitempty"`
 }
 

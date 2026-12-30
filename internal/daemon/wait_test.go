@@ -74,8 +74,9 @@ func TestARoundPastTheThresholdWaitsAndIsWatchedForAMergeOrAClose(t *testing.T) 
 		t.Errorf("the close while it waits: %s\n%s", got.Status, w.logged.String())
 	}
 
-	// A blocked ticket within its Builder's threshold is not watched, and the
-	// threshold at 3 starts round 3 on its own.
+	// A blocked ticket within its Builder's threshold waits for no approval: it is
+	// watched for its merge, no review of it read, and the threshold at 3 starts
+	// round 3 on its own.
 	w = newPollWorld(t)
 	w.charter.Builders["b"] = config.Builder{Remote: pollRemote, RoundsBeforeApproval: 3}
 	own := w.inReview("round 3 on its own", pollRunA, pollPR)
@@ -94,7 +95,7 @@ func TestARoundPastTheThresholdWaitsAndIsWatchedForAMergeOrAClose(t *testing.T) 
 	if got := w.ticket(own.ID); got.Status != ticket.StatusChangesRequested || got.Rounds != 3 {
 		t.Errorf("round 3 at threshold 3: %+v", got)
 	}
-	if got := w.ticket(blocked.ID); got.Status != ticket.StatusBlocked || strings.Contains(strings.Join(w.gh.paths(0), " "), pulls8) {
-		t.Errorf("a blocked ticket within its threshold was watched: %s, asked %q", got.Status, w.gh.paths(0))
+	if got := w.ticket(blocked.ID); got.Status != ticket.StatusDone || strings.Contains(strings.Join(w.gh.paths(0), " "), pulls8+"/reviews") {
+		t.Errorf("a blocked ticket within its threshold, merged: %s, asked %q", got.Status, w.gh.paths(0))
 	}
 }

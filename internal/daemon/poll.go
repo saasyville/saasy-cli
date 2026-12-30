@@ -26,7 +26,8 @@ import (
 // pull request on its Builder's repository, by the rule `saasy review` holds
 // a ticket's pull request to as well (ticket.LatestPull), is asked of its
 // host, at most once in pollEvery a pull request however many tickets name
-// it, and its answer judged for each of them on its own; and once the host
+// it, or at each tick once it has settled while a run of its ticket goes
+// here, and its answer judged for each of them on its own; and once the host
 // answers its head as the ticket's own branch, the record's, in the pull
 // request's own repository, a merge moves the ticket to done, a close without merging to failed, and the first review after the
 // ticket's mark that requests changes, from an author the host confirms holds
@@ -42,7 +43,11 @@ import (
 // (judgeReviews); a mark that names no review of the pull request is cleared
 // (clearMark), at either status. A ticket blocked waiting for the Chief's
 // approval is watched for a merge or a close, no review read on it for a
-// round. On the answer of an open pull request, once the reviews read on it
+// round. A failed, a ready, or any other blocked ticket that holds its
+// repository's lane is watched for them too, since the lane waits on them, and
+// for nothing else (watch.rests), but a close leaves a ticket that a person made
+// ready. A merge or a close moves no ticket while a run of it goes here. On
+// the answer of an open pull request, once the reviews read on it
 // have gone to judgeReviews, or on a blocked ticket's with none read, the
 // Architect's request for changes the ticket holds is posted under saasy's
 // reviewer App where the charter allows, or said to wait (post.go); a
@@ -68,10 +73,6 @@ const pollEvery = 5 * time.Minute
 // time; the pull requests left when it runs out are asked at the next tick.
 // A variable for the tests, as sessionGrace is.
 var pollBound = 2 * time.Minute
-
-// watchedStatuses are where a ticket whose pull request is open stands: a
-// blocked one only while it waits for the Chief's approval (waits).
-var watchedStatuses = []string{ticket.StatusInReview, ticket.StatusChangesRequested, ticket.StatusBlocked}
 
 // poller is the poll's memory, this daemon's alone, which the tick's
 // goroutine alone reads and writes.
@@ -125,20 +126,25 @@ type keptHost struct {
 // (ticket.LatestPull.OtherBuilder), "" where it is one; and unjudged is true
 // until the charter has read, so that nothing is known of it yet: the record
 // is kept its five minutes all the same, and the charter alone asked again at
-// the next tick.
+// the next tick. unread is why the record of the run that a lane's holder names
+// as its latest cannot be read, "" for one that reads and for any other ticket.
 type latestKept struct {
 	version  int
 	rec      *ticket.RunRecord
 	read     time.Time
 	other    string
 	unjudged bool
+	unread   string
 }
 
 // watch is a ticket the poll asks about, as the index has it, and the
-// record of its latest run, which names the pull request.
+// record of its latest run, which names the pull request. rests is set where
+// the ticket waits for no answer on its pull request, so that its merge or its
+// close alone is looked for: no review is read on it, and no request posted.
 type watch struct {
-	t   *ticket.Ticket
-	rec *ticket.RunRecord
+	t     *ticket.Ticket
+	rec   *ticket.RunRecord
+	rests bool
 }
 
 // pollTick is what one tick's poll asks once and goes by for every pull
@@ -178,8 +184,8 @@ func (s *server) poll(ctx context.Context) {
 	}
 	// What is remembered of a pull request no ticket waits on any more goes;
 	// what is remembered of one whose ticket is not asked for in this tick
-	// alone stays, so that it is asked once in five minutes whatever kept its
-	// ticket back.
+	// alone stays, so that it is not asked sooner whatever kept its ticket
+	// back.
 	for url := range p.polled {
 		if !live[url] {
 			delete(p.polled, url)
@@ -291,9 +297,13 @@ func (s *server) readHosts() map[string]config.Host {
 // once it leaves the watched statuses, so that it is said again if it comes
 // back as it was. A waiting
 // ticket whose latest record names no pull request, a hold's write in a
-// claim's place, is left alone with nothing said, as the poll leaves every
-// other blocked ticket. Beside them it returns live, the pull requests that
-// the watched statuses' tickets name, by URL, those left alone in this tick
+// claim's place, is left alone with nothing said. Beside these it lists the
+// tasks at failed, ready, or blocked for any other reason that hold a repo
+// Builder lane (watch.rests), by the same rule, but with nothing said of one
+// whose latest record names no pull request, or one that it says has settled:
+// most have none. A lane's holder whose latest record is missing or does not
+// read is said, with the cause, whatever its status. Beside them it returns
+// live, the pull requests that the watched statuses' tickets name, by URL, those left alone in this tick
 // among them, whose memory the poll keeps; and whether the records could be
 // read at all, without which nothing is known and nothing forgotten.
 func (s *server) watched(ctx context.Context, tick *pollTick) (out []watch, live map[string]bool, ok bool) {
@@ -305,21 +315,28 @@ func (s *server) watched(ctx context.Context, tick *pollTick) (out []watch, live
 	}
 	delete(p.said, "records")
 	now := s.now()
-	kept := map[string]bool{}
+	kept, rests := map[string]bool{}, map[string]bool{}
 	var open, due []*ticket.Ticket
 	for _, e := range entries {
 		t := e.Ticket
-		if e.Conflict || !slices.Contains(watchedStatuses, t.Status) {
+		if e.Conflict || !slices.Contains(ticket.NoRunStatuses, t.Status) {
 			continue
 		}
-		if t.Status == ticket.StatusBlocked {
+		switch t.Status {
+		case ticket.StatusBlocked:
 			waits, known := s.waits(ctx, tick, t)
 			// One the charter does not say it of is asked nothing in this tick,
 			// and what is remembered of it stays for the next.
 			kept[t.ID] = !known
-			if !waits {
+			if !known {
 				continue
 			}
+			rests[t.ID] = !waits
+		case ticket.StatusFailed, ticket.StatusReady:
+			rests[t.ID] = true
+		}
+		if rests[t.ID] && !t.HoldsLane {
+			continue
 		}
 		open = append(open, t)
 		if k, ok := p.latest[t.ID]; !ok || k.version != t.Version || !now.Before(k.read.Add(pollEvery)) {
@@ -334,18 +351,29 @@ func (s *server) watched(ctx context.Context, tick *pollTick) (out []watch, live
 		newest := s.latestRuns(ids)
 		for _, t := range due {
 			rec := newest[t.ID]
-			p.latest[t.ID] = latestKept{version: t.Version, rec: rec, read: now, unjudged: rec != nil && rec.Builder != t.To}
+			k := latestKept{version: t.Version, rec: rec, read: now, unjudged: rec != nil && rec.Builder != t.To}
+			// The walk of the run files passes over a record that does not read.
+			if latest := t.LatestRun(); t.HoldsLane && latest != "" && (rec == nil || rec.RunID != latest) {
+				if _, err := s.svc.Store.ReadRun(latest); err != nil {
+					k.unread = err.Error()
+				}
+			}
+			p.latest[t.ID] = k
 		}
 	}
 	for _, t := range open {
 		kept[t.ID] = true
 		latest, subject := p.latest[t.ID], "latest run of ticket "+t.ID
 		rec := latest.rec
-		if t.Status == ticket.StatusBlocked && (rec == nil || rec.PRURL == "") {
+		if latest.unread == "" && (t.Status == ticket.StatusBlocked || rests[t.ID]) && (rec == nil || rec.PRURL == "" || rests[t.ID] && rec.PullSettled()) {
+			delete(p.said, subject)
 			continue
 		}
 		held := ticket.LatestPull{Ticket: t, Record: rec, Project: s.o.Project}
 		why := held.Unheld()
+		if latest.unread != "" {
+			why += "; it holds its repository's lane, and that run's record cannot be read: " + latest.unread
+		}
 		if why == "" && latest.unjudged {
 			if ch := s.tickCharter(ctx, tick); ch != nil {
 				held.On = ch.Builders.OnRepository(t.To)
@@ -365,7 +393,7 @@ func (s *server) watched(ctx context.Context, tick *pollTick) (out []watch, live
 		}
 		delete(p.said, subject)
 		if rec != nil {
-			out = append(out, watch{t: t, rec: rec})
+			out = append(out, watch{t: t, rec: rec, rests: rests[t.ID]})
 		}
 	}
 	live = map[string]bool{}
@@ -533,14 +561,26 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 		return
 	}
 	w, b, attrs := own.watch, own.b, own.attrs
-	switch pr.State {
-	case codehost.PullMerged:
+	if pr.State == codehost.PullMerged || pr.State == codehost.PullClosed {
 		delete(p.said, subject)
-		s.pollMerged(ctx, w, pr, attrs)
+		switch goes, why := s.runGoes(w.t.ID); {
+		case goes:
+			delete(p.polled, url)
+			s.pollSay("ticket "+w.t.ID, "the ticket's pull request merged or was closed, and a run of the ticket goes here; it is moved once that run has ended", why, attrs...)
+		case pr.State == codehost.PullMerged:
+			s.pollMerged(ctx, w, pr, attrs)
+		case w.t.GateAgainOwed != "":
+			// The debt is settled first: a close ends no gate-again owed, whose
+			// own run finds its pull request closed.
+		case w.t.Status == ticket.StatusReady && w.t.ReturnedBy == "":
+			// A person made it ready, whatever became of its pull request.
+		default:
+			s.pollClosed(ctx, w, pr, attrs)
+		}
 		return
-	case codehost.PullClosed:
+	}
+	if w.rests {
 		delete(p.said, subject)
-		s.pollClosed(ctx, w, pr, attrs)
 		return
 	}
 	// A ticket that waits for the Chief's approval is watched for its merge or
@@ -575,6 +615,21 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 	// comes all the same, as on an answer whose new review is under a minute
 	// old and unseen.
 	s.postRequest(ctx, w, pr, repo, number, tick, attrs)
+}
+
+// runGoes reports whether a run of ticket id goes here, one that has not claimed
+// yet among them, and by what: this daemon's child, or the ticket's lock, held
+// or not known.
+func (s *server) runGoes(id string) (goes bool, why string) {
+	switch ours, look := s.ticketsRun(id, false); {
+	case ours:
+		return true, "a run this daemon started"
+	case look.State == run.LookHeld:
+		return true, "its lock is held"
+	case look.State == run.LookNotKnown:
+		return true, "its lock could not be looked at: " + look.Err.Error()
+	}
+	return false, ""
 }
 
 // adapter is the poll's adapter for host name, whose entry in the table is
@@ -997,8 +1052,8 @@ func (s *server) tickCharter(ctx context.Context, tick *pollTick) *charter.Chart
 // waits reports whether t, a blocked task, waits for the Chief's approval by
 // its Builder's threshold in the tick's charter (ticket.WaitsForApproval),
 // and whether that is known: neither where the charter does not read. A
-// ticket whose Builder it does not register does not wait, and the poll
-// leaves it alone as it leaves every other blocked ticket.
+// ticket whose Builder it does not register does not wait, and the poll goes by
+// it as by every other blocked ticket (watch.rests).
 func (s *server) waits(ctx context.Context, tick *pollTick, t *ticket.Ticket) (waits, known bool) {
 	ch := s.tickCharter(ctx, tick)
 	if ch == nil {

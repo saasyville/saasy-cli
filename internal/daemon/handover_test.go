@@ -152,8 +152,8 @@ func TestARequestOnATicketAddressedElsewhereIsPostedOnceAndStartsItsRound(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			if next := turns(tasks, func(*ticket.Ticket) bool { return false }); len(next) != 1 || next[0].ID != w.id || next[0].To != "c" {
-				t.Errorf("the turns: %+v; want the round, for c", next)
+			if len(tasks) != 1 || tasks[0].ID != w.id || tasks[0].To != "c" {
+				t.Errorf("the queue: %+v; want the round, for c", tasks)
 			}
 			w.later(pollEvery)
 			w.later(pollEvery)

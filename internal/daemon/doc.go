@@ -18,12 +18,14 @@
 // right before each start, and only when
 // there is something to start and room for it, reads the charter at origin's
 // commit,
-// starts the gate-again runs owed, and picks each Builder's turn (turns), its
-// ticket at changes_requested before any at ready, its dependencies done, for
-// a Builder whose repository is free, that is registered, not paused, held by
-// no hold on its server or its account, and ready to start here, under the
+// starts the gate-again runs owed, and walks the queue of the tickets at ready
+// or changes_requested, their dependencies done, whichever Builder each is for,
+// those that hold a repo Builder lane first (startQueue): each that holds one,
+// or whose repository has one free, is started for a Builder that is
+// registered, not paused, held by no hold on its server or its account, and
+// ready to start here, under the
 // cap, each a child `saasy run --unattended` in its own process group; then the
-// shadows owed (dispatch.go, shadows.go, children.go). A turn, a gate-again,
+// shadows owed (dispatch.go, shadows.go, children.go). A ticket, a gate-again,
 // or a shadow passed over because its Builder cannot start here, its account
 // is held, or the charter does not register it or refuses a shadow's mark or
 // entry, has its ticket told why in one comment as the machine, written at

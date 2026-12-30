@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # How a shadow run is kept apart from its real run, judged, fingerprinted, and held to the account's usage
 
-*Status: intact.*
+*Status: revised. Point 5's rule is gone: a repository's tickets take its repo Builder lanes, and a shadow takes none and waits for none.*
 
 **Decision:**
 

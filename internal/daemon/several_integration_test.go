@@ -17,13 +17,13 @@ import (
 // ways, and e on another.
 var sharing = map[string]string{"b": "git@example.invalid:o/api.git", "c": "https://example.invalid/O/api", "e": "git@example.invalid:o/e.git"}
 
-// The pick starts one real run per repository at a time, another repository's
-// ticket taking the turn. With a child of b's going, c's ticket, on b's
+// The pick starts no second ticket on a repository whose one lane is held, and
+// another repository's meanwhile. With a child of b's going, c's ticket, on b's
 // repository, is skipped and e's started; with a ticket of b's claimed on
-// another machine by the records, c's waits, and starts once that one has
-// moved on; and with b's run lock held by a run the daemon has not adopted,
-// c's is skipped and e's started. The run's own refusal is run's test of this
-// name.
+// another machine by the records, c's waits, once its run has failed there too,
+// and starts at the first tick after it is closed. A run lock of b's held by a
+// run that has claimed nothing the records show holds no lane: c's starts beside
+// it. The run's own refusal is run's test of this name.
 func TestOneRealRunPerRepository(t *testing.T) {
 	d := newDispatcherOn(t, []string{"b", "c", "e"}, sharing, 3)
 	ctx := context.Background()
@@ -58,7 +58,14 @@ func TestOneRealRunPerRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.tick()
-	d.await("c's ticket once b's run on the other machine ended", func() bool { return d.started(tc.ID) })
+	if d.started(tc.ID) {
+		t.Fatal("c's ticket was started while a failed ticket of b's holds their repository's lane")
+	}
+	if _, err := d.mayor.SetStatus(ctx, tb2.ID, ticket.StatusDone); err != nil {
+		t.Fatal(err)
+	}
+	d.tick()
+	d.await("c's ticket once b's was closed", func() bool { return d.started(tc.ID) })
 	d.finish(tc.ID)
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)
@@ -73,11 +80,8 @@ func TestOneRealRunPerRepository(t *testing.T) {
 	d.mode(tc.ID, "claim")
 	d.mode(te.ID, "claim")
 	d.start()
-	d.await("e's start", func() bool { return d.started(te.ID) })
-	d.tick()
-	if d.started(tc.ID) {
-		t.Fatal("c's ticket was started while b's run lock is held on their repository")
-	}
+	d.await("e's and c's starts", func() bool { return d.started(te.ID) && d.started(tc.ID) })
+	d.finish(tc.ID)
 	d.finish(te.ID)
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)

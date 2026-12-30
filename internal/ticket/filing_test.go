@@ -71,7 +71,7 @@ func schemaTakes(t *testing.T, text string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = readAt(kindTicket, raw, ticketUp)
+	_, err = readAt(kindTicket, raw, ticketSteps)
 	return err == nil
 }
 
@@ -303,7 +303,7 @@ func TestTheSchemaTakesThePublicLineAndTheTrackInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	back, err := ValidateTicketJSON(raw)
-	if err != nil || back.PublicLine != x.PublicLine || back.Track != "build-out" || back.SchemaVersion != SchemaVersion || SchemaVersion != 7 {
+	if err != nil || back.PublicLine != x.PublicLine || back.Track != "build-out" || back.SchemaVersion != SchemaVersion || SchemaVersion != 8 {
 		t.Fatalf("a ticket with both: %+v, %v\n%s", back, err, raw)
 	}
 	// The line as its record writes it, put back in other shapes.

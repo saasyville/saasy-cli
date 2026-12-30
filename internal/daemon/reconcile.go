@@ -17,9 +17,9 @@ import (
 // its predecessor left going on this machine by the lock each run holds,
 // which the kernel drops when the run's process ends, and takes up as its own
 // each run whose process it confirms and that a daemon started. A run of a
-// person's, and a lock held by a process it cannot confirm, are left alone,
-// their Builders' repositories busy until the locks free, unless the run is
-// known to be a shadow's.
+// person's, and a lock held by a process it cannot confirm, are left alone:
+// each counts among the machine's runs (unplaced), and its own ticket waits for
+// it by the ticket's lock (waitsForTicketsRun).
 
 // startSlack is how far after its run lock's time a process may have
 // started and still be the run's: both are wall-clock times, and the lock's
@@ -44,8 +44,8 @@ const (
 	// lockUnknown: a holder not confirmed as a run of the daemon's or a
 	// person's.
 	lockUnknown = "unknown"
-	// lockUnread: a lock that could not be looked at. Its Builder's repository
-	// waits for it as for one held, but it is no run that goes.
+	// lockUnread: a lock that could not be looked at, which counts as no run
+	// that goes.
 	lockUnread = "a lock that could not be looked at"
 )
 
@@ -54,11 +54,9 @@ const (
 var listRunLocks = run.RunLocks
 
 // heldLock is a run lock held by a run the daemon has not adopted, or one that
-// could not be looked at (the kinds above), as the last look found it: its
-// Builder's repository is busy until it frees, but for a shadow's. why says
+// could not be looked at (the kinds above), as the last look found it. why says
 // what was not confirmed, for an unknown, or what stopped the look; shadow is
-// set where this machine's record says the run is a shadow's, which holds back
-// no real run of its repository.
+// set where this machine's record says the run is a shadow's.
 type heldLock struct {
 	lock             run.RunLock
 	kind, runID, why string
@@ -90,8 +88,8 @@ func (s *server) reconcile(ctx context.Context) {
 // recheckLocks looks again, at each tick, at every run's own lock under the
 // project's locks folder, one taken after the daemon's start among them, a
 // run by hand's say, which may start at any time, and at those a run the
-// daemon has not adopted held at the last look: one that has freed lets its
-// Builder's repository go, and a run before its claim whose record is now
+// daemon has not adopted held at the last look: one that has freed is let go
+// of, and a run before its claim whose record is now
 // there is adopted. The error is of a folder that could not be listed, in which
 // case a run may go that this look did not find. Called on the tick's
 // goroutine, as reconcile is: the two alone write locks.
@@ -120,18 +118,6 @@ func (s *server) lookAtLocks(locks []run.RunLock) {
 		return
 	}
 	s.sayOnce(&s.leftLocksSaid, "the lock file of a run that has ended could not be removed; it holds nothing back, and each tick tries again", errors.Join(left...).Error())
-}
-
-// lockHeldReal reports whether a run of the Builder's that the daemon has not
-// adopted, and that is not known to be a shadow's, holds its lock: the
-// Builder's repository is busy for the pick.
-func (s *server) lockHeldReal(builder string) bool {
-	for _, h := range s.locks {
-		if h.lock.Builder == builder && !h.shadow {
-			return true
-		}
-	}
-	return false
 }
 
 // ofChild reports whether a held lock is that of a child of this daemon's,
@@ -246,15 +232,15 @@ func (s *server) keepLock(h heldLock) {
 	attrs := []any{"builder", h.lock.Builder, "run", cmp.Or(h.runID, h.lock.RunID), "pid", h.pid, "shadow", h.shadow}
 	switch h.kind {
 	case lockUnread:
-		s.sayUnread(h.lock.Path, "a run lock could not be looked at, so its holder is not confirmed as its run's; its builder's repository is busy until it can be", h.why, "builder", h.lock.Builder, "run", h.lock.RunID)
+		s.sayUnread(h.lock.Path, "a run lock could not be looked at, so its holder is not confirmed as its run's; it is looked at again each tick", h.why, "builder", h.lock.Builder, "run", h.lock.RunID)
 	case lockBeforeClaim:
-		s.log.Info("a run before its claim holds its run lock; its builder's repository is busy, and the lock is looked at again each tick", attrs...)
+		s.log.Info("a run before its claim holds its run lock; it is looked at again each tick", attrs...)
 	case lockHandRun:
-		s.log.Info("a run started by hand holds its run lock; it is left alone, neither stopped nor judged, and its builder's repository is busy until it ends, unless it is a shadow's", attrs...)
+		s.log.Info("a run started by hand holds its run lock; it is left alone, neither stopped nor judged", attrs...)
 	case lockUnwritten:
-		s.log.Info("a run lock is held whose line is still empty; its builder's repository is busy, and the lock is looked at again", attrs...)
+		s.log.Info("a run lock is held whose line is still empty; it is looked at again", attrs...)
 	default:
-		s.log.Warn("a run lock is held by a process not confirmed as its run's; it is left alone, and its builder's repository is busy until the lock frees, unless it is a shadow's", append(attrs, "why", h.why)...)
+		s.log.Warn("a run lock is held by a process not confirmed as its run's; it is left alone until the lock frees", append(attrs, "why", h.why)...)
 	}
 }
 

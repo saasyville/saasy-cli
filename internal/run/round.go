@@ -229,9 +229,11 @@ func limited(rec *ticket.RunRecord) bool {
 // request named, no verified_commit, no session_end, no session, and no
 // failure but the poll's close of it (at review). A round's record failed
 // before its session names its pull request too, beside a failure of its
-// own; the hold's names none.
+// own, and the hold's stands blocked; a hold whose pull request the poll saw
+// closed since reads as one too, and its pull request was settled by a person
+// all the same.
 func settledAt(rec *ticket.RunRecord) bool {
-	return rec.Continues != "" && rec.PRURL != "" && rec.VerifiedCommit == "" && rec.SessionEnd == "" && rec.SessionID == "" &&
+	return rec.Status != ticket.StatusBlocked && rec.Continues != "" && rec.PRURL != "" && rec.VerifiedCommit == "" && rec.SessionEnd == "" && rec.SessionID == "" &&
 		(rec.Failure == nil || rec.Failure.Stage == StageReview)
 }
 
@@ -530,7 +532,8 @@ func (s RoundSources) report(w *roundWriter, p config.Paths) {
 // started nothing (held), the words its record says that with.
 // After a settled record (settledAt), which
 // started no session either, it says that a person settled the pull request
-// it names during the session of the run it continued, and the comments given
+// it names during the session of the run it continued or after it, and the
+// comments given
 // are those since that run started (Earlier), so that what a person wrote at
 // their merge or close is among them.
 func (s RoundSources) End() (*Round, error) {
@@ -557,7 +560,7 @@ func (s RoundSources) End() (*Round, error) {
 		s.since(w)
 		return w.round(RoundWork, on), nil
 	case settledAt(rec):
-		w.line(fmt.Sprintf("Run %s, which this round continues, started no session: a person settled the pull request %s on the code host during the session of run %s, which it continued, and the run left the ticket in_review for the poll, which moves it as the host says. What the Chief or the Architect has written on the ticket since run %s started is their word on the way on.", run, w.span(rec.PRURL), w.span(rec.Continues), w.span(rec.Continues)))
+		w.line(fmt.Sprintf("Run %s, which this round continues, started no session: a person settled the pull request %s on the code host during the session of run %s, which it continued, or after it, and the ticket moved as the host said. What the Chief or the Architect has written on the ticket since run %s started is their word on the way on.", run, w.span(rec.PRURL), w.span(rec.Continues), w.span(rec.Continues)))
 		s.since(w)
 		return w.round(RoundWork, on), nil
 	}

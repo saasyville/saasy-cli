@@ -31,7 +31,7 @@ func notKnown(t *testing.T, path string) (mend func()) {
 const askedUnseen = "a lock could not be looked at"
 
 // The first of a Builder's two ready tickets has a lock that is not known: the
-// second takes the turn, and the first starts once its lock can be looked at.
+// second starts in its place, and the first once its lock can be looked at.
 func TestATicketWhoseLockIsNotKnownLeavesTheTurnToItsBuildersNext(t *testing.T) {
 	w := newWaitWorld(t)
 	starts := w.refusing("busy")
@@ -57,7 +57,7 @@ func TestAReasonSaidOnATicketOutlivesALockNotKnown(t *testing.T) {
 		tk := form.ready(w)
 		w.hold(HoldRefused, time.Time{})
 		w.tick()
-		if said := w.said(tk.ID); len(said) != 1 {
+		if said := w.told(tk.ID); len(said) != 1 {
 			t.Fatalf("%s of a Builder held: said %q", name, said)
 		}
 		mend := notKnown(t, form.lock(w.s.o.Paths, "p", tk.ID))
@@ -66,7 +66,7 @@ func TestAReasonSaidOnATicketOutlivesALockNotKnown(t *testing.T) {
 		mend()
 		w.tick()
 		w.tick()
-		if said := w.said(tk.ID); len(said) != 1 {
+		if said := w.told(tk.ID); len(said) != 1 {
 			t.Errorf("%s, its lock not known for two ticks: said %d times, want once: %q", name, len(said), said)
 		}
 	}
@@ -161,17 +161,29 @@ func TestAnOlderSaasysLockNotKnownIsSaidOnceByItsTwoReaders(t *testing.T) {
 	}
 }
 
-// What was said of a lock is kept where the ticket whose gate-again may ask for
-// it cannot be looked up.
-func TestWhatWasSaidOfALockIsKeptWhereItsTicketCannotBeLookedUp(t *testing.T) {
+// A gate-again whose run cannot be looked up for a moment is owed still, said once
+// in the log and never on the ticket; what was said of the ticket and of its lock
+// is kept meanwhile, and is not said again after.
+func TestWhatWasSaidIsKeptWhereAnOwedGateAgainsRunCannotBeLookedUp(t *testing.T) {
 	w := newWaitWorld(t)
 	tk := startForms()["a gate-again"].ready(w)
+	w.hold(HoldRefused, time.Time{})
+	w.tick()
 	notKnown(t, w.s.o.Paths.TicketLock("p", tk.ID))
 	w.tick()
-	must(t, w.svc.Index.Close())
-	w.s.keepUnread(nil, []string{tk.ID}, nil)
-	if len(w.s.unreadLocks) != 1 || countLines(w.logged.String(), "level=WARN", tk.ID, "database is closed") != 1 {
-		t.Errorf("kept: %v\n%s", w.s.unreadLocks, w.logged.String())
+	record := filepath.Join(w.svc.Store.Dir, "runs", tk.GateAgainOwed+".json")
+	must(t, os.Rename(record, record+".away"))
+	must(t, os.Mkdir(record, 0o755))
+	w.tick()
+	w.tick()
+	if got := w.read(tk.ID); len(w.s.unreadLocks) != 1 || countLines(w.logged.String(), "level=WARN", tk.ID, "could not be read; it is owed still") != 1 || got.GateAgainOwed != tk.GateAgainOwed || len(w.told(tk.ID)) != 1 {
+		t.Errorf("kept: %v, the ticket %+v\n%s", w.s.unreadLocks, got, w.logged.String())
+	}
+	must(t, os.Remove(record))
+	must(t, os.Rename(record+".away", record))
+	w.tick()
+	if len(w.told(tk.ID)) != 1 || countLines(w.logged.String(), askedUnseen) != 1 || len(w.s.owedNow()) != 1 {
+		t.Errorf("once it can be read: said %q, owed %v\n%s", w.told(tk.ID), w.s.owedTickets(), w.logged.String())
 	}
 }
 
@@ -287,8 +299,7 @@ func TestALockThatTurnsNotKnownDuringALookIsNoEndOfAnAdoptedRun(t *testing.T) {
 }
 
 // An adopted run whose own lock is not known goes on while its process lives,
-// counted once and, a shadow's, holding back no real run of its Builder; and it
-// ends with its process.
+// counted once and its lock kept as no other run's; and it ends with its process.
 func TestAnAdoptedRunGoesOnWhileItsLockIsNotKnown(t *testing.T) {
 	const runID = adoptedShadowRun
 	w, tk, path, procs := adoptedShadow(t, 5*time.Millisecond)
@@ -298,8 +309,8 @@ func TestAnAdoptedRunGoesOnWhileItsLockIsNotKnown(t *testing.T) {
 	notKnown(t, path)
 	time.Sleep(20 * adoptedPoll)
 	w.s.lookAtLocks(locks)
-	if !w.s.children.RunningShadow(tk.ID) || strings.Contains(w.logged.String(), "shadow ended") || w.s.counted(t) != 1 || w.s.lockHeldReal("c") {
-		t.Errorf("its lock not known: going %v, counted %d times, its Builder's repository busy %v\n%s", w.s.children.RunningShadow(tk.ID), w.s.counted(t), w.s.lockHeldReal("c"), w.logged.String())
+	if !w.s.children.RunningShadow(tk.ID) || strings.Contains(w.logged.String(), "shadow ended") || w.s.counted(t) != 1 || len(w.s.locks) != 0 {
+		t.Errorf("its lock not known: going %v, counted %d times, locks kept %v\n%s", w.s.children.RunningShadow(tk.ID), w.s.counted(t), w.s.locks, w.logged.String())
 	}
 	procs.gone.Store(true)
 	w.awaitEnds()

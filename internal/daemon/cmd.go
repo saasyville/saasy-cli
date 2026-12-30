@@ -61,17 +61,18 @@ before it reads a secret or moves anything.
 Every minute, and at once when a saasy ticket command or saasy pause or
 unpause on this machine has written, it pulls the records, reads the charter
 at its origin's commit, and starts a run for each task at ready or at
-changes_requested whose dependencies are done and whose builder is
-registered and not paused here, and whose repository is free (no ticket of a
-builder on it claimed, in progress, or verifying on any machine, and no real
-run of one going here): one real run per repository at a time, another
-repository's task taking the turn meanwhile, one turn for each builder each
-time, while a machine Builder lane is free: a builder's turn goes to its
-first task at changes_requested where it has one, a branch a person has read,
-before any of its at ready, and else to its first at ready, first meaning
-urgent first, then by priority, then the oldest, a task whose lock cannot be
-looked at passed over; the turns are taken in the order of the tasks they go
-to.
+changes_requested whose dependencies are done, that holds a repo Builder lane
+or for which one is free, and whose builder is registered and not paused here, while a machine Builder
+lane is free. A repository's tasks wait in one queue, whichever builder each
+is for: those that hold a repo Builder lane first, then the urgent, then by
+priority, then the oldest. A task that cannot start holds up none behind it.
+
+max_builder_lanes_per_repo, in each builder's table of the charter, is how many
+repo Builder lanes a repository has, 1 where it is left out, and the most this
+saasy takes. A task takes one at its claim and holds it, whatever its status
+and however many runs it has, until its pull request is merged or the task is
+closed or parked, and until a run of it that still goes then has ended. So with
+one lane the next task starts once the last has landed.
 
 max_builder_lanes_per_machine, in the [daemon] table of the config, is how many
 runs may go at once on this machine, 2 by default: the runs of all its projects
@@ -91,10 +92,15 @@ starts until the daemon is restarted. A run that is refused before it claims
 holds its ticket until the ticket changes, the charter moves, a saasy studio
 sync changes the commit this machine reads the project's rules at, or the
 daemon restarts; the reason is in the log. One that is refused for another
-run, a pause, or a sign-in or a removal of its account, or because it cannot
+run, a full repo Builder lane, a pause, or a sign-in or a removal of its
+account, or because it cannot
 make, write, or look at one of its own locks or a machine Builder lane, or
 cannot look for a shadow's record, holds nothing, and its ticket is picked again
-once that has ended. A charter with uncommitted changes,
+once that has ended. A run of a ticket that holds a repo Builder lane holds
+nothing either, whatever refuses it. After such a refusal, and after one, a
+gate-again's and a shadow's too, for a lock or a machine Builder lane that it
+could not use, the next start waits a minute first, and twice as long at each
+such refusal in a row, up to 15 minutes. A charter with uncommitted changes,
 or one that has diverged from or is ahead of its origin, holds every run. A run
 whose code host does not hold the rule that keeps the run's identity from
 merging into the base branch, the weaker mode, is refused so unless the
@@ -154,9 +160,9 @@ for a session it ended, and a session that reached a result is an answer,
 whatever Codex retried past on the way.
 
 A Builder may have several runs going at once here, each on a ticket of its
-own. A Builder's turn asks, in this order: whether its repository is busy, one
-real run going on a repository at a time; whether a run of the ticket goes here
-already; whether the charter registers the Builder; the
+own. A task's turn asks, in this order: whether it holds a repo Builder lane or
+one is free; whether a run of the ticket goes here already; whether it waits
+after a refused start; whether the charter registers the Builder; the
 Builder's pause flag; whether a run that an older saasy started goes for it;
 the account's holds; the Builder's readiness; the holds again; and the
 server's passing trouble with the holds, right before the launch. So
@@ -164,20 +170,25 @@ a held account is said by its hold, and its token is not renewed by the
 pick; the first pick after the hold lifts renews it, waiting up to a minute.
 A pause that cannot be looked at counts as there, and a start waits for a run
 that cannot be looked for as it does for one that goes; the log says why.
-A gate-again asks first whether its ticket is still addressed to the Builder
-whose run it judges; then whether the ticket is still failed, and whether the
-charter registers the Builder; then the rest in the same order. A shadow
-neither waits for its repository nor keeps it busy. It asks first whether the
+A gate-again owed is written on its ticket, and is the daemon's of the machine
+that holds the run it judges, a daemon started again among them, while that run
+is the ticket's latest and the ticket is failed. It starts before any task of
+the queue. It asks first whether its ticket is still addressed to the Builder
+whose run it judges, whatever holds the starts back, and whether the charter
+registers the Builder; then the rest in the same order. A shadow
+neither waits for a repo Builder lane nor holds one. It asks first whether the
 charter registers its Builder, the pause flag, a run of it that goes here
-already, and a run of an older saasy; then its batch, its ticket's own entry
+already, the wait after a refused start, and a run of an older saasy; then its
+batch, its ticket's own entry
 and its Builder's, and the shadow rule; then whether another shadow began on
 its account in the same minute's look, since both would go by one reading of
 its usage; then the holds, the readiness, and the holds again; and its share of
 the usage and the holds once more, right before its start. Each takes a machine
 Builder lane last, after every other wait, and asks nothing while none is
-free.
+free. Once one finds none, nothing more is started that minute.
 
-A Builder's turn, an owed gate-again, or an owed shadow passed over because
+A Builder's first ticket in the queue, an owed gate-again, or an owed shadow
+passed over because
 the Builder cannot start on this machine, its account is held, or the
 charter does not register it or refuses a shadow's mark or entry, has its
 ticket told why, in one comment by saasy carrying no run: the machine, the
@@ -185,7 +196,7 @@ Builder and its account, what stops it in plain words, and the command that
 mends it or how the hold lifts, never a path, a secret's name, or a
 vendor's message, which this command's log and saasy serve status say. It is
 said once while the reason stands, and again only once the ticket was
-started, left the turns, the gate-agains owed, and the shadows owed, or was
+started, left the queue, the gate-agains owed, and the shadows owed, or was
 judged without it, and once more by a daemon started again; a shadow's
 waits while its real run goes on another machine. One such comment is
 written a tick, after every start, on the ticket as the pick judged it, at
@@ -197,12 +208,15 @@ said then only where its reason still stands; one whose landing cannot be
 found out is undone and counted as said; and one that cannot undo itself
 stays in the records here, counted as said, and the log says so.
 A gate-again dropped for an unregistered Builder, or since its ticket is
-addressed to another Builder than the one whose run it judges, is said in
-its tick beside it, the latter with both ways on. A run is told the Builder
+addressed to another Builder than the one whose run it judges, and one refused
+before it took its ticket up or that could not be started, is owed no more,
+and the same write says on the ticket why, and what to run. A run is told the
+Builder
 it was picked for, and one whose ticket is another's by the time it reads it
 is refused before its claim, for the next pick to take it for that one.
-A wait for a pause, a fail-to-pass check going on this machine, a busy
-repository, a run of the ticket going here already, a run of an older saasy,
+A wait for a pause, a fail-to-pass check going on this machine, a full repo
+Builder lane, the wait after a refused start, a run of the ticket going here
+already, a run of an older saasy,
 a lock that cannot be looked at, no machine Builder lane free, a dependency
 not done, a batch full or not begun, another shadow that began on the account,
 a shadow's share of the usage, a sign-in or a removal going or its lock held,
@@ -251,9 +265,11 @@ after those not tried yet.
 
 Every tick, before the pick, and while the project is paused or a hold
 stands too, it reads the hosts table from the config again and asks the host
-about each pull request a run on this machine opened whose ticket is in
-review or has changes requested, each at most once in five minutes: a merge
-moves the ticket to done, a close without merging to failed, and a review
+about each pull request a run opened whose ticket is in
+review or has changes requested, or holds a repo Builder lane at failed,
+ready, or blocked, each at most once in five minutes: a merge
+moves the ticket to done, a close without merging to failed, but not one that a
+person made ready, both once no run of the ticket goes here, and a review
 that requests changes moves a ticket in review to changes_requested when the
 host confirms its author holds write or more on the repository, the author is
 not the run's own login, and the Builder's entry in the charter names the
@@ -361,8 +377,8 @@ Started after a daemon of the project was killed on this machine, it takes up
 the runs that one left going, each found by its own lock: a run a
 daemon started is adopted once its process is confirmed, and is held to its
 bound, stopped with the others, and judged at its end; a run started by hand,
-or one whose process is not confirmed, is left alone, and its builder's
-repository is busy until its lock frees, unless it is a shadow's. The lock
+or one whose process is not confirmed, is left alone, and its ticket waits
+until its lock frees. The lock
 file that a killed run left is removed. A ticket a run of this machine left
 claimed, in progress, or verifying with no process going is failed, once what
 is left of the run's session is stopped (its process group, after the group's

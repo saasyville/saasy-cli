@@ -92,6 +92,9 @@ func asDriver() int {
 		Secrets:  run.Secrets{Accounts: map[string]runner.Secret{testutil.ClaudeSecret: claudeLogin}, GitHub: "github-token-of-twenty-chars"},
 		Launcher: harnessStandIn{record: record, wait: shadow == ""}, Gate: &gate.Gate{},
 		Host: func(remote string, _ map[string]config.Host, _ run.Secrets) (codehost.Host, codehost.Repo, error) {
+			if at, err := os.ReadFile(filepath.Join(record, "origin")); err == nil {
+				remote = string(at) // the charter's names the host, for the poll
+			}
 			return recordedHost{record: record, remote: remote, who: who}, codehost.Repo{Host: codehost.GitHubHost, Owner: "o", Name: "api"}, nil
 		},
 		Versions:   func(context.Context) map[string]string { return map[string]string{"saasy": "t"} },
@@ -158,7 +161,7 @@ func (h harnessStandIn) Launch(ctx context.Context, spec runner.RunSpec) (runner
 // remote, a folder; the rule is held; no pull request is open before a run
 // opens one, and the one opened is answered open from then on, by its head
 // and base and by its number, at its branch's commit at origin (opened,
-// record/pull); and each call that writes (OpenPR, Comment, RequestReview) is
+// record/pull), until record/merged is there; and each call that writes (OpenPR, Comment, RequestReview) is
 // a line of record/calls (hostCalls): who made it, the real run or the
 // shadow, the call, and what it names.
 type recordedHost struct{ record, remote, who string }
@@ -181,7 +184,11 @@ func (h recordedHost) opened() (pr codehost.PullState, ok bool, err error) {
 	if err != nil {
 		return pr, false, fmt.Errorf("the stand-in host has no branch %s: %v", head, err)
 	}
-	return codehost.PullState{Number: pullNumber, URL: fmt.Sprintf("https://example.invalid/o/api/pull/%d", pullNumber), State: codehost.PullOpen, Head: strings.TrimSpace(string(tip)),
+	state := codehost.PullOpen
+	if _, err := os.Stat(filepath.Join(h.record, "merged")); err == nil {
+		state = codehost.PullMerged
+	}
+	return codehost.PullState{Number: pullNumber, URL: fmt.Sprintf("https://example.invalid/o/api/pull/%d", pullNumber), State: state, Head: strings.TrimSpace(string(tip)),
 		HeadBranch: head, BaseBranch: base, HeadRepo: "o/api", HeadRepoID: 1, BaseRepoID: 1}, true, nil
 }
 
@@ -434,7 +441,7 @@ func TestARealRunAndItsShadowThroughTheDaemon(t *testing.T) {
 		t.Errorf("the shadow's start is not said as a shadow's\n%s", log)
 	}
 
-	// A run of c's by hand, refused for the real run on its repository by
+	// A run of c's by hand, refused for the lane that the real ticket holds by
 	// the command's refusal, its exit the one the daemon picks again on.
 	if err := d.mayor.Refresh(ctx); err != nil {
 		t.Fatal(err)
@@ -447,7 +454,7 @@ func TestARealRunAndItsShadowThroughTheDaemon(t *testing.T) {
 	hand := exec.Command(program, "run", tc.ID, "--project", "p", "--root", d.p.Root)
 	hand.Stderr = &stderr
 	var exit *exec.ExitError
-	if err := hand.Run(); !errors.As(err, &exit) || exit.ExitCode() != run.BusyExit || !strings.Contains(stderr.String(), "error: ticket "+tc.ID+" was not claimed") || !strings.Contains(stderr.String(), "one real run goes on a repository at a time") {
+	if err := hand.Run(); !errors.As(err, &exit) || exit.ExitCode() != run.BusyExit || !strings.Contains(stderr.String(), "error: ticket "+tc.ID+" was not claimed") || !strings.Contains(stderr.String(), "no repo Builder lane is free on ") || !strings.Contains(stderr.String(), "ticket "+tk.ID+" of builder b, which is in_progress") {
 		t.Errorf("a run by hand beside the real run on its repository: %v\n%s", err, stderr.String())
 	}
 	if err := d.mayor.Refresh(ctx); err != nil {

@@ -22,6 +22,10 @@ import (
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
+// NoRunStatuses are where a claimed ticket stands with no run of it going: a
+// merge moves it to done from each, and the poll looks for one at each.
+var NoRunStatuses = []string{StatusInReview, StatusChangesRequested, StatusBlocked, StatusFailed, StatusReady}
+
 // Service is one project's ticket store as the commands use it: files,
 // index, and git sync in a fixed order: pull before read; file, then index,
 // then commit and push after write. A run's transition is the one write that
@@ -58,6 +62,11 @@ type Service struct {
 	// from the charter (config.Builder.Threshold), which a person's move, a
 	// change of a ticket's Builder, and an approval are held to (threshold).
 	Thresholds map[string]int
+	// Repository gives a Builder's repository from the charter, by which a
+	// person's change of a ticket's Builder and the take's are held to the
+	// repository its lane and its open pull request are on (keepsRepository);
+	// nil holds neither.
+	Repository RepositoryOf
 	// Place is the one lookup of a ticket's entry and its tier: its Builder's
 	// table with its --model or --effort laid over it, held to the charter's
 	// roster (charter.Charter.Place). Nil judges no tier.
@@ -98,11 +107,11 @@ type Service struct {
 	// undoes the commit and refuses the run (ClaimLostError). Every other
 	// write is as a plain run's.
 	Unattended bool
-	// Alone, where set, is the one-real-run rule a run's claim is judged by
-	// again: asked of the ticket under the records lock, after an unattended
+	// Lane, where set, says whether a repo Builder lane is there for a run's
+	// claim: asked of the ticket under the records lock, after an unattended
 	// claim's pull and on every try after a lost push, before a first claim, a
 	// round's, or a gate judged again is written; its refusal writes nothing.
-	Alone func(t *Ticket) error
+	Lane func(t *Ticket) error
 	// Unpaused, where set, refuses while a pause holds the run. It is asked last
 	// before a run's first write, under the records lock and, for an unattended
 	// claim, after its pull and on every try: before a claim, before each of the
@@ -1349,7 +1358,8 @@ func (s *Service) moveByHand(t *Ticket, status string) error {
 // status never to a Builder kept for shadowing. A task that waits for the
 // Chief's approval (WaitsForApproval) is refused: the wait is judged by the
 // threshold of the Builder the task names, so another Builder's could lift
-// it. It is approved first, then readdressed.
+// it. It is approved first, then readdressed. Whether the task may leave its
+// repository is asked beside it (leavesRepository).
 func (s *Service) readdress(t *Ticket, to string) error {
 	if t.WaitsForApproval(s.threshold(t.To)) {
 		return fmt.Errorf("ticket %s is blocked at round %d, which waits for the Chief's approval, and it keeps its Builder %s while it waits, since another Builder's rounds_before_approval could lift the wait: `saasy ticket approve %s` approves that round, after which --to readdresses it, or `saasy ticket close %s` ends it", t.ID, t.Round(), vcs.Printable(t.To, 80), t.ID, t.ID)
@@ -1391,7 +1401,7 @@ func (s *Service) goesOn(t *Ticket, builders config.Builders) string {
 	}
 	with := "its branch " + vcs.Printable(rec.Branch, 120) + ", where origin still holds it,"
 	pull := LatestPull{Ticket: t, Record: rec, Project: s.Project, On: on}
-	if !rec.pullSettled() && pull.Unheld() == "" && pull.Elsewhere(builders[t.To].Remote) == "" {
+	if !rec.PullSettled() && pull.Unheld() == "" && pull.Elsewhere(builders[t.To].Remote) == "" {
 		with += " and its pull request " + vcs.Printable(rec.PRURL, 200) + ","
 	}
 	var own []string
@@ -1476,9 +1486,9 @@ func (s *Service) Approve(ctx context.Context, ref string) (*Ticket, error) {
 		case t.Status != StatusBlocked:
 			return fmt.Errorf("ticket %s is %s, and an approval is given to a task blocked at a round that waits for it; there is nothing to approve", t.ID, t.Status)
 		case t.Round() <= threshold:
-			return fmt.Errorf("ticket %s is blocked at round %d, which starts on its own (rounds_before_approval is %d for builder %s), so it waits for no approval: `saasy ticket update %s --status ready` continues it, or `saasy ticket close %s` ends it", t.ID, t.Round(), threshold, vcs.Printable(t.To, 80), t.ID, t.ID)
+			return fmt.Errorf("ticket %s is blocked at round %d, which starts on its own (rounds_before_approval is %d for builder %s), so it waits for no approval: `saasy ticket update %s --status ready` continues it, `saasy ticket update %s --status backlog` parks it, or `saasy ticket close %s` ends it", t.ID, t.Round(), threshold, vcs.Printable(t.To, 80), t.ID, t.ID, t.ID)
 		case t.Approved >= t.Round():
-			return fmt.Errorf("ticket %s is blocked at round %d, which the Chief approved already, so it waits for no approval: `saasy ticket update %s --status ready` continues it, or `saasy ticket close %s` ends it", t.ID, t.Round(), t.ID, t.ID)
+			return fmt.Errorf("ticket %s is blocked at round %d, which the Chief approved already, so it waits for no approval: `saasy ticket update %s --status ready` continues it, `saasy ticket update %s --status backlog` parks it, or `saasy ticket close %s` ends it", t.ID, t.Round(), t.ID, t.ID, t.ID)
 		}
 		t.Approved, t.Status = t.Round(), StatusChangesRequested
 		said := fmt.Sprintf("round `%d` approved by the Chief: the ticket is at changes_requested for it", t.Round())
@@ -1519,7 +1529,8 @@ func (e *RetryRefusedError) Error() string {
 // or for a round's record the status its claim took the ticket from
 // (claimed_from), changes_requested for a round that answered a review, so
 // that it answers its review again; "" leaves the ticket failed, for a
-// gate-again. retried reports which. The service writes as the
+// gate-again, which it is owed from that write on (GateAgainOwed). retried
+// reports which. The service writes as the
 // run (As). A ticket that is no longer failed, or whose latest run is not the
 // run judged (latestRun), since somebody moved it or a hand run took it up
 // after the run failed, is refused with a RetryRefusedError and left as it is.
@@ -1566,11 +1577,32 @@ func (s *Service) retry(ctx context.Context, id, stage, reason, to string, none 
 		judged := "a gate-again is owed"
 		if to != "" {
 			t.Status, t.ReturnedBy, judged = to, s.Run, "returned to "+to
+		} else {
+			t.GateAgainOwed = s.Run
 		}
 		t.Comments = append(t.Comments, s.newComment(fmt.Sprintf("retry %d of %d after run %s failed at %s: %s (%s)", t.Retries, MaxRetries, s.Run, stage, reason, judged)))
 		return nil
 	})
 	return t, retried, err
+}
+
+// SettleGateAgain ends the gate-again of run that task id is owed, with none
+// made: the debt cleared and text said, in one commit, so that a machine that
+// stops leaves both or neither. A ticket no longer at version, as its caller
+// judged it, or owed none for that run, is refused with a RetryRefusedError and
+// left as it is.
+func (s *Service) SettleGateAgain(ctx context.Context, id, run string, version int, text string) (*Ticket, error) {
+	return s.Update(ctx, id, "gate-again of run "+run+" not made", func(t *Ticket) error {
+		switch {
+		case run == "" || t.GateAgainOwed != run:
+			return &RetryRefusedError{ID: t.ID, Why: fmt.Sprintf("it is owed no gate-again of run %s any more", run)}
+		case t.Version != version:
+			return &RetryRefusedError{ID: t.ID, Why: fmt.Sprintf("it is at version %d, not at %d as it was judged", t.Version, version)}
+		}
+		t.GateAgainOwed = ""
+		t.Comments = append(t.Comments, s.newComment(text))
+		return nil
+	})
 }
 
 // AgainFromBranch is the daemon's write after it judged a failed run's gate
@@ -1833,8 +1865,8 @@ func (s *Service) Claim(ctx context.Context, ref string) (*Ticket, error) {
 func (s *Service) As(actor, run string) *Service {
 	own := &Service{
 		Project: s.Project, Prefix: s.Prefix, Store: s.Store, Index: s.Index, Repo: s.Repo,
-		Actor: actor, Machine: s.Machine, Run: run, Builders: s.Builders, KeptForShadowing: s.KeptForShadowing, Harnesses: s.Harnesses, Thresholds: s.Thresholds, Place: s.Place, TagWords: s.TagWords,
-		Publishes: s.Publishes, Studio: s.Studio, Warn: s.Warn, Say: s.Say, Wake: s.Wake, Now: s.Now, Architect: s.Architect, Unattended: s.Unattended, Alone: s.Alone, Unpaused: s.Unpaused,
+		Actor: actor, Machine: s.Machine, Run: run, Builders: s.Builders, KeptForShadowing: s.KeptForShadowing, Harnesses: s.Harnesses, Thresholds: s.Thresholds, Repository: s.Repository, Place: s.Place, TagWords: s.TagWords,
+		Publishes: s.Publishes, Studio: s.Studio, Warn: s.Warn, Say: s.Say, Wake: s.Wake, Now: s.Now, Architect: s.Architect, Unattended: s.Unattended, Lane: s.Lane, Unpaused: s.Unpaused,
 		claimPush: s.claimPush, fetched: s.fetched,
 	}
 	if s.Repo != nil {
@@ -2289,8 +2321,8 @@ func (s *Service) transitionLocked(ctx context.Context, id string, from []string
 	if !contains(from, t.Status) {
 		return nil, fmt.Errorf("ticket %s is %s, and the run expected it at %s: something else changed it while the run was going, so the run does not write over it", t.ID, t.Status, strings.Join(from, " or "))
 	}
-	if to == StatusDone && t.Status != StatusInReview && t.Status != StatusChangesRequested && t.Status != StatusBlocked {
-		return nil, fmt.Errorf("ticket %s is %s: a run's ticket is done when its pull request merged, from in_review, changes_requested, or blocked waiting for the Chief's approval", t.ID, t.Status)
+	if to == StatusDone && !contains(NoRunStatuses, t.Status) {
+		return nil, fmt.Errorf("ticket %s is %s: a run's ticket is done when its pull request merged, from %s, and never while a run of it goes", t.ID, t.Status, strings.Join(NoRunStatuses, ", "))
 	}
 	// A run takes up a ticket for the Builder it is addressed to alone: a
 	// person may have addressed it to another since the run read it, and the
@@ -2307,10 +2339,12 @@ func (s *Service) transitionLocked(ctx context.Context, id string, from []string
 			return nil, err
 		}
 	}
-	// The one-real-run rule, judged again on the records as they hold now, for
-	// a claim that starts work: never for the writes in a round's place.
-	if s.Alone != nil && claims(from, to) && !mv.held && !mv.atLimit && !mv.settled {
-		if err := s.Alone(t); err != nil {
+	// The repository's lanes, judged again on the records as they hold now, for
+	// a claim that starts work: never for the writes in a claim's place, which
+	// take none.
+	takesLane := claims(from, to) && !mv.held && !mv.atLimit && !mv.settled
+	if s.Lane != nil && takesLane {
+		if err := s.Lane(t); err != nil {
 			return nil, err
 		}
 	}
@@ -2345,6 +2379,9 @@ func (s *Service) transitionLocked(ctx context.Context, id string, from []string
 	// A round sent back is the machine's return, which names its run; every
 	// other move of a run's clears that.
 	t.Status, t.ReturnedBy = to, ""
+	if takesLane {
+		t.HoldsLane = true
+	}
 	if mv.back {
 		t.ReturnedBy = rec.RunID
 	}
@@ -2657,8 +2694,9 @@ func personsField(id, field string) string {
 // hold is a two-machine conflict, the Chief's to settle on a machine,
 // whichever keep is asked and whatever tickets/ holds: asked first. And the
 // version kept is held to the take's rule against the version tickets/ holds
-// (sessionsWords, personsWords), its to too where that version waits for the
-// Chief's approval by the session's thresholds (WaitsForApproval), so that a
+// (sessionsWords, personsWords), its to and its status too where that version
+// waits for the Chief's approval by the session's thresholds (WaitsForApproval),
+// so that a
 // keep the take would refuse is refused here, naming the other. Where either
 // version cannot be read, --keep local proceeds, saying so: it leaves
 // tickets/ as it is, which the take judges as it judges any; --keep remote is
@@ -2696,8 +2734,11 @@ func (s *Service) keepable(ctx context.Context, id, keep string, gone bool) erro
 	if why == "" {
 		_, why = personsWords(local, kept)
 	}
-	if why == "" && kept.To != local.To && local.WaitsForApproval(s.threshold(local.To)) {
-		why = fmt.Sprintf("which changes its to from %s to %s while it is blocked at round %d, waiting for the Chief's approval, and a waiting ticket keeps the Builder whose threshold judges the wait", vcs.Printable(local.To, 80), vcs.Printable(kept.To, 80), local.Round())
+	if why == "" && movesPastWait(local, kept) && local.WaitsForApproval(s.threshold(local.To)) {
+		why = fmt.Sprintf("which moves it to %s while it is blocked at round %d, waiting for the Chief's approval, and an approval or a close alone moves a waiting ticket", kept.Status, local.Round())
+		if kept.To != local.To {
+			why = fmt.Sprintf("which changes its to from %s to %s while it is blocked at round %d, waiting for the Chief's approval, and a waiting ticket keeps the Builder whose threshold judges the wait", vcs.Printable(local.To, 80), vcs.Printable(kept.To, 80), local.Round())
+		}
 	}
 	if why != "" {
 		return fmt.Errorf("ticket %s: --keep %s is refused, since the take would refuse the version it keeps, %s; `saasy ticket resolve %s --keep %s` keeps the other", id, keep, why, id, other)

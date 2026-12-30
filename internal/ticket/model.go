@@ -26,9 +26,11 @@ import (
 // version 3 with the levels' and the roster's fields empty, version 3 as
 // version 4 with the shadow fields empty, version 4 as version 5 with the
 // tally's fields absent (schema.go), version 5 as version 6 with nothing
-// changed but its number (RoundsVersion), and version 6 as version 7 the same
-// way, a shadow's continuation absent; any other is refused, naming it.
-const SchemaVersion = 7
+// changed but its number (RoundsVersion), version 6 as version 7 the same
+// way, a shadow's continuation absent, and version 7 as version 8 with a
+// ticket's lane read out of its status (laneUp); any other is refused, naming
+// it.
+const SchemaVersion = 8
 
 // RoundsVersion is the records version from which a ticket's rounds and a run
 // record's round count the ticket's rounds as a person counts them, round 1
@@ -88,6 +90,10 @@ var statusesByType = map[string][]string{
 	TypeNote:    {StatusOpen, StatusAcked},
 	TypeDispute: {StatusOpen, StatusRuled},
 }
+
+// parkedFrom are where a person's move takes a task to the backlog from, but for
+// a blocked one that waits for the Chief's approval.
+var parkedFrom = []string{StatusReady, StatusFailed, StatusBlocked}
 
 // StatusesFor returns the legal statuses for a ticket type, in lifecycle order.
 func StatusesFor(typ string) []string { return statusesByType[typ] }
@@ -221,6 +227,18 @@ type Ticket struct {
 	// leaves Rounds. 0 when absent, as on a ticket written before. Written by
 	// saasy alone.
 	RoundRuns int `json:"round_runs,omitempty"`
+	// HoldsLane is set while the task holds a repo Builder lane: from a run's
+	// claim, whatever its status and its runs become, until it is done or in the
+	// backlog (endHolds). Written by saasy alone; a claim by hand with no run
+	// (`saasy ticket claim`) takes none.
+	HoldsLane bool `json:"holds_lane,omitempty"`
+	// GateAgainOwed is the run whose verified commit the daemon is to have
+	// judged again with no new session, "" for none: written with the retry
+	// that counts it (Service.RetryGate), and cleared by every move out of
+	// failed (endHolds), the gate-again's own claim among them, and where the
+	// daemon settles it unmade (Service.SettleGateAgain). Written by saasy
+	// alone.
+	GateAgainOwed string `json:"gate_again_owed,omitempty"`
 	// LastReview is the mark of the daemon's poll: the host's ID of the last
 	// review it read on the pull request of the task's latest run, "" when
 	// absent, as on a ticket written before or one no review was read on. Only
@@ -397,9 +415,9 @@ func (t *Ticket) LimitsOver(builder config.Limits) config.Limits {
 
 // SetStatusByHand is a person's move of the ticket to status, as `saasy
 // ticket update --status` makes it: status is one of the type's; a task is
-// parked in the backlog from ready or failed only, and leaves it for ready
+// parked in the backlog from ready, failed, or blocked only, and leaves it for ready
 // only, since the backlog waits for a person to schedule it; blocked is
-// saasy's to write, and a task leaves it for ready only, or by a close, but
+// saasy's to write, and a task leaves it for ready or the backlog, or by a close, but
 // one that waits for the Chief's approval, which the service refuses any
 // move of (Service.moveByHand); a refused move out of it names those ways,
 // and the gate-again a run that ended at a cap is taken up by, which is no
@@ -417,24 +435,25 @@ func (t *Ticket) SetStatusByHand(status string) error {
 	}
 	ways := ""
 	if t.Status == StatusBlocked {
-		ways = fmt.Sprintf("; a blocked task leaves it two ways: `saasy ticket update %s --status ready`, which continues its branch, or `saasy ticket close %s`; and one whose run ended at its session's budget, its turns, or its own time limit, or at the run's bound, a third: `saasy run %s --gate-again`, which judges that run's commit as it stands, with no new session", t.ID, t.ID, t.ID)
+		ways = fmt.Sprintf("; a blocked task leaves it three ways: `saasy ticket update %s --status ready`, which continues its branch, `saasy ticket update %s --status backlog`, which parks it, or `saasy ticket close %s`; and one whose run ended at its session's budget, its turns, or its own time limit, or at the run's bound, a fourth: `saasy run %s --gate-again`, which judges that run's commit as it stands, with no new session", t.ID, t.ID, t.ID, t.ID)
 	}
 	switch {
 	case t.Status == StatusBacklog && status == StatusBacklog:
 		return fmt.Errorf("ticket %s is in the backlog already; `saasy ticket schedule %s` moves it to ready", t.ID, t.ID)
 	case t.Status == StatusBacklog && status != StatusReady:
 		return fmt.Errorf("ticket %s is %s, and a task leaves the backlog for ready only (`saasy ticket schedule %s`), not for %s; to drop it, close it", t.ID, StatusBacklog, t.ID, status)
-	case status == StatusBacklog && t.Status != StatusReady && t.Status != StatusFailed:
-		return fmt.Errorf("ticket %s is %s, and only a ready or a failed task is parked in the backlog: a claimed, running, or verifying one is a run's, one in review or with changes requested has its pull request open, and a done one is closed%s", t.ID, t.Status, ways)
+	case status == StatusBacklog && !contains(parkedFrom, t.Status):
+		return fmt.Errorf("ticket %s is %s, and only a ready, a failed, or a blocked task is parked in the backlog: a claimed, running, or verifying one is a run's, one in review or with changes requested has its pull request open, and a done one is closed", t.ID, t.Status)
 	case status == StatusBlocked:
 		return fmt.Errorf("ticket %s: blocked is written by saasy, for a run whose session ended on the work's own account with its branch at origin or a round that waits for the Chief's approval, and by no person", t.ID)
-	case t.Status == StatusBlocked && status != StatusReady:
+	case t.Status == StatusBlocked && status != StatusReady && status != StatusBacklog:
 		return fmt.Errorf("ticket %s is blocked, and not for %s%s", t.ID, status, ways)
 	}
 	t.Status, t.ReturnedBy = status, ""
 	if status == StatusReady {
 		t.Retries, t.RoundRuns = 0, 0
 	}
+	t.endHolds()
 	return nil
 }
 
@@ -1343,6 +1362,9 @@ func (t *Ticket) Validate() error {
 	if (t.ReturnedBy != "" || t.RoundRuns != 0) && t.Type != TypeTask {
 		return fmt.Errorf("ticket %s: returned_by and round_runs are said of a run's ticket, and only a task is run; a %s has none", t.ID, t.Type)
 	}
+	if err := t.checkHolds(); err != nil {
+		return err
+	}
 	if t.LastReview != "" && t.Type != TypeTask {
 		return fmt.Errorf("ticket %s: last_review marks the reviews read on a run's pull request, and only a task is run; a %s has none", t.ID, t.Type)
 	}
@@ -1587,10 +1609,12 @@ func (r *RunRecord) Validate() error {
 
 // Normalize puts a ticket into canonical form so that two encodings of
 // the same content are byte-equal: nil slices become empty, dependencies
-// are sorted and deduplicated, times are UTC, an old value its new name. An
-// acceptance field is left as it is, absent where the ticket has none.
+// are sorted and deduplicated, times are UTC, an old value its new name, and
+// what the task's status ends is cleared (endHolds). An acceptance field is
+// left as it is, absent where the ticket has none.
 func (t *Ticket) Normalize() {
 	t.readOld()
+	t.endHolds()
 	if t.TestAllowance == nil {
 		t.TestAllowance = []string{}
 	}

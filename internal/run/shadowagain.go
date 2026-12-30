@@ -32,7 +32,7 @@ import (
 // up, its commit verified again from origin (verifiedAgain) once each run
 // between them held nothing more (nothingNew). It reads no ticket status and
 // no run comment: the shadow moves nothing of its ticket. It makes no claim
-// and no move to verifying, and no one-real-run rule holds it, since a shadow
+// and no move to verifying, and it asks for no repo Builder lane, since a shadow
 // runs beside the real run by design; it takes the lock of the ticket's
 // shadow, its records read under it, and its own, and the ticket's limits as
 // they stand (ShadowLimits). Origin is asked for the shadow's branch by name

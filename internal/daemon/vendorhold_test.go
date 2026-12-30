@@ -502,7 +502,7 @@ func TestTheVendorHoldStopsThePickAndNotTheEndOfARun(t *testing.T) {
 	failAt(t, p, svc, owed, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e52", run.StagePR, true)
 	ch := &charter.Charter{Project: "p", Builders: config.Builders{"b": claudeMachine(t, s)}}
 	s.owe(owed.ID)
-	s.startOwed(ch, s.owedTickets(), map[string]bool{})
+	s.startOwed(t.Context(), ch, s.owedNow())
 	if owed := s.owedTickets(); len(owed) != 1 || s.children.Count() != 0 || strings.Contains(logged.String(), "gate-again run owed") {
 		t.Fatalf("a gate-again owed was looked at while held: owed %v\n%s", owed, logged.String())
 	}
@@ -534,7 +534,7 @@ func TestTheVendorHoldStopsThePickAndNotTheEndOfARun(t *testing.T) {
 	if n := strings.Count(logged.String(), "the hold on a server has run out"); n != 1 {
 		t.Errorf("the hold's end was said %d times:\n%s", n, logged.String())
 	}
-	s.startOwed(ch, s.owedTickets(), map[string]bool{})
+	s.startOwed(t.Context(), ch, s.owedNow())
 	if owed := s.owedTickets(); len(owed) != 0 {
 		t.Errorf("the gate-again owed was not looked at once the hold ran out: %v", owed)
 	}

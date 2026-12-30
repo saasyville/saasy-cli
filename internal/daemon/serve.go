@@ -216,6 +216,13 @@ func Serve(ctx context.Context, o Options) error {
 	sayReviewers(log, o.Hosts, reviewers)
 
 	s := &server{o: o, log: log, lease: lease, program: program, svc: svc, children: children, cap: cap, held: map[string]int{}, locks: map[string]heldLock{}, polls: poller{hosts: o.Hosts}}
+	svc.Repository = func(ctx context.Context, builder string) (string, error) {
+		ch, err := s.openCharter(ctx)
+		if err != nil {
+			return "", err
+		}
+		return ch.Builders.Repository(builder), nil
+	}
 	if o.serverSet != nil {
 		o.serverSet(s)
 	}
@@ -506,17 +513,24 @@ type server struct {
 	takeSaid    string
 	// held are the tickets a child refused before claiming, or that a child
 	// could not be started for, by version; a child's end writes it from its
-	// own goroutine, a failed start from the tick's.
-	heldMu sync.Mutex
-	held   map[string]int
-	// owed are the failed tickets owed a gate-again run, which the judgement
-	// of a run's end writes (retry): a child's from its own goroutine, and a
-	// dead run's the daemon failed from the goroutine that failed it; memory
-	// only.
-	owedMu sync.Mutex
-	owed   map[string]bool
+	// own goroutine, a failed start from the tick's. backoffs are the waits
+	// after a refused start that nothing is held for (backoff.go), by key
+	// (child.key), written the same way.
+	heldMu   sync.Mutex
+	held     map[string]int
+	backoffs map[string]refusedStart
+	// owedUnread is what was said of each ticket whose owed gate-again's run
+	// the tick could not read (owedHere); full is set once a start of the tick
+	// found no place (roomLeft); lanes are the repositories' lanes as this
+	// tick's walk read them, and lanesSaid what was said of each on which a
+	// ticket waits for one (waitsForLane). The tick's goroutine's alone.
+	owedUnread map[string]string
+	full       bool
+	lanes      map[string]walkedLanes
+	lanesSaid  map[string]lanesWait
 	// holds are the holds per server and per account (vendorhold.go), which a
-	// run's end writes (weigh) from the same goroutines as owed, and the pick
+	// run's end writes (weigh): a child's from its own goroutine, and a dead
+	// run's the daemon failed from the goroutine that failed it; and the pick
 	// asks; memory only. trying are the accounts whose plan's limit is being
 	// tried (planTries), under the holds' lock.
 	holds  holds
@@ -620,14 +634,13 @@ type server struct {
 	shadowSaid    map[string]string
 	// The reasons tickets are told they are passed over for (waits.go): the
 	// reason each ticket's start was last passed over for, by key; the keys the tick judged, in
-	// its order; the gate-agains it dropped; how many of the comments' writes
+	// its order; how many of the comments' writes
 	// have failed; since when each problem of the whole project has stood,
 	// and when a check last found it (found); and whether the records'
 	// problem is the pull's, which the next pull that succeeds ends. The
 	// tick's goroutine's alone.
 	standing     map[string]*standing
 	judgedOrder  []string
-	dropped      []droppedGate
 	sayFails     int
 	problemSince map[string]time.Time
 	problemFound map[string]time.Time

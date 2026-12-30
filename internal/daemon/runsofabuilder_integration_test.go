@@ -74,6 +74,7 @@ func TestARunOfAnOlderSaasyIsAdoptedAndItsBuildersOthersWait(t *testing.T) {
 	const otherReal = "55555555-6666-4777-8888-999999999912"
 	marked, older := d.markedClaimed("b", "c", realRun, inBatch), d.markedClaimed("b", "c", otherReal, inBatch)
 	own := d.file("c", "c's own", false, ticket.PriorityNormal)
+	holdsLane(t, d.mayor, own.ID) // or it would wait for a lane, and not for the older run
 	key := marked.ID + "-shadow"
 	d.mode(own.ID, "claim")
 	d.mode(key, "claim")

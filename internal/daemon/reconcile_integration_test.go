@@ -167,6 +167,17 @@ func plantRecord(t *testing.T, p config.Paths, tk *ticket.Ticket, runID string, 
 	return rec
 }
 
+// claimed writes, from the Chief's clone, the claim of run runID, one of this
+// machine's, in the records: its ticket holds its repository's lane.
+func (d *dispatcher) claimed(tk *ticket.Ticket, runID string) {
+	d.t.Helper()
+	rec := &ticket.RunRecord{RunID: runID, Ticket: tk.ID, RunEntry: claude, Attempt: ticket.AttemptFirst, StartedAt: d.clock.Now(), Machine: "host-a",
+		BuilderPart: ticket.BuilderPart{Builder: tk.To, Gate: []ticket.GateResult{}}}
+	if _, err := d.mayor.As(config.ActorSaasy, runID).Transition(d.t.Context(), tk.ID, []string{ticket.StatusReady}, ticket.StatusClaimed, "", rec); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
 // said counts the lines of the log that hold every one of parts.
 func said(log string, parts ...string) int {
 	n := 0
@@ -186,7 +197,7 @@ func said(log string, parts ...string) int {
 // daemon before it left going, whose process it confirms and whose record
 // says a daemon started it, adopts it: a child with its process, its ticket,
 // its Builder, its record's start and bound, and no pipes, counted for the
-// cap and making its repository busy. A stop sends it the stop signal by its
+// cap and as a holder of its repository's lane. A stop sends it the stop signal by its
 // group and waits for its end, which its lock freeing tells, before the
 // lease goes.
 func TestADaemonStartedOverALiveRunAdoptsItAndStopsIt(t *testing.T) {
@@ -211,7 +222,7 @@ func TestADaemonStartedOverALiveRunAdoptsItAndStopsIt(t *testing.T) {
 	if said(d.logged.String(), "run adopted", "ticket="+tb.ID, "run="+leftRun, "pid="+strconv.Itoa(l.pid), "bound=10m0s") != 1 {
 		t.Errorf("the adoption was not said once:\n%s", d.logged.String())
 	}
-	// Counted: the cap of one is full, and b's repository is busy.
+	// Counted: the cap of one is full, and so is the lane of b's repository.
 	d.tick()
 	if d.started(next.ID) || d.started(tc.ID) {
 		t.Fatalf("a run was started beside the adopted one: b's next %v, c's %v", d.started(next.ID), d.started(tc.ID))
@@ -298,7 +309,7 @@ func TestAnAdoptedRunIsHeldToItsBound(t *testing.T) {
 // Rule 1: an adopted run that ends by itself frees its lock, and its end is
 // handled as a child's: judged from this machine's copy of its record, here
 // failed at run with no verified commit, so returned to ready with retry 1;
-// its repository is free, and the next tick picks the ticket.
+// it holds its lane still, and the next tick picks the ticket.
 func TestAnAdoptedRunThatEndsByItselfIsJudged(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "ends by itself", false, ticket.PriorityNormal)
@@ -351,18 +362,21 @@ func TestAnAdoptedRunThatEndsByItselfIsJudged(t *testing.T) {
 }
 
 // Rule 1: a held lock whose run has no record yet is a run before its claim:
-// its repository is busy, one line says so, and the lock is looked at again each
-// tick; the run is adopted at the first tick that finds its record.
+// one line says so, and the lock is looked at again each tick; it holds no lane,
+// so another ticket of its repository starts; the run is adopted at the first
+// tick that finds its record.
 func TestARunBeforeItsClaimIsAdoptedOnceItsRecordIsThere(t *testing.T) {
-	d := newDispatcher(t, []string{"b"}, 2)
+	d := newDispatcherOn(t, []string{"b", "c"}, map[string]string{"b": onApi["b"], "c": onApi["c"]}, 2)
 	tb := d.file("b", "claimed late", false, ticket.PriorityNormal)
-	next := d.file("b", "b's next", false, ticket.PriorityHigh)
+	holdLockAt(t, d.p.TicketLock("p", tb.ID)) // as its run holds it
+	next := d.file("c", "c's, on its repository", false, ticket.PriorityHigh)
 	d.mode(next.ID, "claim")
 	l := startLiveRun(t, d.p, "b", leftRun, false)
 	d.start()
+	d.await("c's start", func() bool { return d.started(next.ID) })
 	d.tick()
-	if n := d.server.children.Count(); n != 0 || d.started(next.ID) {
-		t.Fatalf("before its claim: %d children, b's next started %v", n, d.started(next.ID))
+	if n := d.server.children.Count(); n != 1 || d.started(tb.ID) {
+		t.Fatalf("before its claim: %d children, its own ticket started %v", n, d.started(tb.ID))
 	}
 	if n := said(d.logged.String(), "builder=b"); n != 1 || said(d.logged.String(), "a run before its claim holds its run lock", "run="+leftRun) != 1 {
 		t.Errorf("said %d lines of b, want the one:\n%s", n, d.logged.String())
@@ -370,7 +384,7 @@ func TestARunBeforeItsClaimIsAdoptedOnceItsRecordIsThere(t *testing.T) {
 
 	plantRecord(t, d.p, tb, leftRun, d.clock.Now(), nil)
 	d.tick()
-	if !d.server.children.Running(tb.ID) || said(d.logged.String(), "run adopted", "run="+leftRun) != 1 || d.started(next.ID) {
+	if !d.server.children.Running(tb.ID) || said(d.logged.String(), "run adopted", "run="+leftRun) != 1 || d.started(tb.ID) {
 		t.Fatalf("once its record is there:\n%s", d.logged.String())
 	}
 	if err := d.stop(); err != nil {
@@ -446,13 +460,14 @@ func TestAMissingLockFileDoesNotEndAnAdoptedRun(t *testing.T) {
 
 // Rule 1: a run started by hand in its parent's process group, as a script
 // starts it, fails the leader check alone; its record saying no daemon started
-// it, it is said as a hand run, at Info, and not as an unknown. Its Builder's
-// repository is busy as for either.
+// it, it is said as a hand run, at Info, and not as an unknown. Its ticket holds
+// its repository's lane as either's would.
 func TestAHandRunInItsParentsGroupIsSaidAsAHandRun(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
 	tb := d.file("b", "run by hand from a script", false, ticket.PriorityNormal)
 	next := d.file("b", "b's next", false, ticket.PriorityHigh)
 	d.mode(next.ID, "claim")
+	d.claimed(tb, leftRun)
 	plantRecord(t, d.p, tb, leftRun, d.clock.Now(), func(r *ticket.RunRecord) { r.Unattended = false })
 	sleeper := exec.Command("sleep", "300")
 	if err := sleeper.Start(); err != nil {
@@ -479,6 +494,7 @@ func TestAHandRunIsCountedAndLeftAlone(t *testing.T) {
 	tb := d.file("b", "run by hand", false, ticket.PriorityNormal)
 	next := d.file("b", "b's next", false, ticket.PriorityHigh)
 	d.mode(next.ID, "claim")
+	d.claimed(tb, leftRun)
 	plantRecord(t, d.p, tb, leftRun, d.clock.Now(), func(r *ticket.RunRecord) { r.Unattended = false })
 	l := startLiveRun(t, d.p, "b", leftRun, false)
 	d.start()
@@ -502,8 +518,8 @@ func TestAHandRunIsCountedAndLeftAlone(t *testing.T) {
 // unknown, though its record says a daemon started the run: a line that names
 // the test's own process (no group leader under go test), a process that is in
 // another's group, one that started after the lock's time, one that is gone,
-// or no line a run writes. Each makes its repository busy, is said once, and is
-// left alone; the repository is free again when its lock frees.
+// or no line a run writes. Each is said once and left alone, and its ticket,
+// whose lock its run holds too, starts once both locks are free.
 func TestALockWhoseProcessIsNotConfirmedIsLeftAlone(t *testing.T) {
 	builders := []string{"c", "e", "f", "g"}
 	if syscall.Getpgrp() != os.Getpid() {
@@ -536,12 +552,13 @@ func TestALockWhoseProcessIsNotConfirmedIsLeftAlone(t *testing.T) {
 		"f": run.LockLine(runOf("f"), sleeper(true), now.Add(-time.Hour)),
 		"g": run.LockLine(runOf("g"), gone.Process.Pid, now),
 	}
-	locks := map[string]*os.File{}
+	locks, ticketLocks := map[string]*os.File{}, map[string]*os.File{}
 	tickets := map[string]*ticket.Ticket{}
 	for _, b := range builders {
 		tk := d.file(b, b+"'s", false, ticket.PriorityNormal)
 		d.mode(tk.ID, "claim")
 		tickets[b] = tk
+		ticketLocks[b] = holdLockAt(t, d.p.TicketLock("p", tk.ID))
 		locks[b] = holdLock(t, d.p, b, runOf(b))
 		writeLockLine(t, locks[b], lines[b])
 		plantRecord(t, d.p, tk, runOf(b), d.clock.Now(), nil)
@@ -564,9 +581,8 @@ func TestALockWhoseProcessIsNotConfirmedIsLeftAlone(t *testing.T) {
 		}
 	}
 
-	if err := locks["c"].Close(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, locks["c"].Close())
+	must(t, ticketLocks["c"].Close())
 	d.tick()
 	d.await("c's ticket to be started once its lock freed", func() bool { return d.started(tickets["c"].ID) })
 	if said(d.logged.String(), "the run lock is free", "builder=c ") != 1 {
@@ -658,8 +674,9 @@ func TestAHandRunsLockThatFreesWritesNothingToItsTicket(t *testing.T) {
 }
 
 // A held run lock that cannot be opened, at mode 000, is not known, said once,
-// and its repository is busy: its ticket is not started.
-func TestALockThatCannotBeOpenedKeepsItsBuildersRepositoryBusy(t *testing.T) {
+// and holds back no ticket: a lane is a ticket's, so a ticket whose own lock is
+// free starts beside it.
+func TestARunLockThatCannotBeOpenedHoldsBackNoTicket(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens a file whatever its mode")
 	}
@@ -674,10 +691,8 @@ func TestALockThatCannotBeOpenedKeepsItsBuildersRepositoryBusy(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 	d.start()
 	d.tick()
-	if d.started(tb.ID) {
-		t.Errorf("a ticket of b was started while its lock is held\n%s", d.logged.String())
-	}
-	if said(d.logged.String(), "builder=b ") != 1 || said(d.logged.String(), "not confirmed as its run's", "builder=b ", "opening the run lock") != 1 {
+	d.await("b's ticket beside the lock", func() bool { return d.started(tb.ID) })
+	if said(d.logged.String(), "not confirmed as its run's", "builder=b ", "opening the run lock") != 1 || said(d.logged.String(), "level=WARN", "builder=b ") != 1 {
 		t.Errorf("that the lock could not be opened was not said once:\n%s", d.logged.String())
 	}
 	if err := d.stop(); err != nil {

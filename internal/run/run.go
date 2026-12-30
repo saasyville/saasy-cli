@@ -103,7 +103,7 @@ type Gater interface {
 // ticket and its spec (preflight), a pause that is there at the start or by
 // the claim (unpaused), limits whose run_timeout is not above timeout and
 // check_timeout together (bound), a run of the ticket that goes on this
-// machine (acquireTicketLock), another real run on its repository (realRunOn),
+// machine (acquireTicketLock), no repo Builder lane free (LaneFor),
 // the repository's checkout held by another run past the wait
 // (acquireCheckoutLock), a base branch that cannot be fetched, gate settings
 // the gate could not use, a prefetch that fails, and a claim that cannot be
@@ -553,10 +553,9 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		}
 		return res, fmt.Errorf("ticket %s was not claimed: %w", t.ID, err)
 	}
-	// One real run on the repository at a time (realRunOn): another
-	// Builder's on it refuses this one before its setup, and again before its
-	// claim, below.
-	if err := realRunOn(svc, ch, t); err != nil {
+	// A lane for the ticket on its repository: asked before the setup, which
+	// takes minutes, and again before the claim and inside it, below.
+	if err := d.laneFor(svc, t); err != nil {
 		return refuse(err)
 	}
 	// The code host first: its API is asked who the run is there, whether the
@@ -607,9 +606,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	}
 	own := svc.As(config.ActorSaasy, runID)
 	own.Unattended = d.Unattended
-	// The one-real-run rule judged again inside the claim, under the records
-	// lock, after an unattended claim's pull and on every retry.
-	own.Alone = func(t *ticket.Ticket) error { return realRunOn(own, ch, t) }
+	own.Lane = func(t *ticket.Ticket) error { return d.laneFor(own, t) }
 	// A person may pause the Builder or the project in the minutes the setup
 	// takes, and the claim is the last moment that still counts.
 	own.Unpaused = func() error { return d.unpaused(t.To) }
@@ -808,8 +805,8 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 	unlock()
 	// The claim is written whatever becomes of the context, so an interrupt
 	// that came while the clone was made is looked for here, the last moment
-	// a refusal is still possible; and another Builder's real run on the
-	// repository that claimed while this one was set up refuses it.
+	// a refusal is still possible; and a ticket that took the repository's last
+	// lane while this one was set up refuses it.
 	if err := ctx.Err(); err != nil {
 		return drop(err)
 	}
@@ -820,7 +817,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 			return drop(err)
 		}
 	}
-	if err := realRunOn(svc, ch, t); err != nil {
+	if err := d.laneFor(svc, t); err != nil {
 		return drop(err)
 	}
 

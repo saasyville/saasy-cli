@@ -67,6 +67,38 @@ func TestADeadRunsFailureIsRecordedForIt(t *testing.T) {
 	}
 }
 
+// The record written for a round names the pull request of the run it continued,
+// since the poll goes by the latest record alone; not one that record says has
+// settled; and where the record cannot be read, the ticket says so.
+func TestADeadRoundsRecordNamesItsTicketsPullRequest(t *testing.T) {
+	t.Parallel()
+	const before, url = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f19", "https://github.com/org/api/pull/7"
+	for _, row := range []struct{ was, pull string }{{ticket.StatusInReview, url}, {ticket.StatusFailed, ""}, {"", ""}} {
+		p := config.Paths{Root: t.TempDir()}
+		svc, rec := claimedRun(t, p, config.Limits{RunTimeout: config.Duration(10 * time.Minute)}.WithDefaults())
+		if row.was != "" {
+			was := *rec
+			was.RunID, was.Status, was.PRURL = before, row.was, url
+			if row.was == ticket.StatusFailed {
+				was.Failure = &ticket.RunFailure{Stage: ticket.StageReview, Reason: "it was closed"}
+			}
+			if err := svc.WriteRun(t.Context(), &was); err != nil {
+				t.Fatal(err)
+			}
+		}
+		round := *rec
+		round.Continues = before
+		moved, _, err := FailDead(t.Context(), svc, &round, "its process is gone", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.Store.ReadRun(boundRun)
+		if said := strings.Contains(moved.Comments[len(moved.Comments)-1].Text, "The record of run "+before); err != nil || got.PRURL != row.pull || said != (row.was == "") {
+			t.Errorf("continuing a run at %q: %+v, %v; the ticket says %+v", row.was, got, err, moved.Comments)
+		}
+	}
+}
+
 // A run that failed and kept its failure in this machine's
 // copy, its records write refused, leaves its ticket where a going run
 // leaves it. Its failure is written for it with the stage, the reason, and

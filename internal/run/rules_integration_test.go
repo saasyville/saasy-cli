@@ -193,6 +193,7 @@ func TestEveryRunOfAShadowIsGivenItsFirstRealRunsRules(t *testing.T) {
 	}
 
 	s.session.work, s.session.result = goodWork(t), nil
+	s.landed(tk.ID)
 	if res, err = s.driver.Run(t.Context(), s.ticket(goodBody).ID); err != nil {
 		t.Fatal(err)
 	}
@@ -390,6 +391,7 @@ func TestARunPastTheCapIsOfferedWhatItsProjectCanShorten(t *testing.T) {
 		return spec, nil
 	}
 	other := s.ticket(goodBody)
+	s.set(other.ID, func(x *ticket.Ticket) { x.HoldsLane = true }) // or the first, in review, would refuse it
 	_, err := s.driver.Run(t.Context(), other.ID)
 	refused("a run of a project with rules alone", err, off, rules)
 	s.charterCommit(map[string]string{"templates/instructions/builder.md.tmpl": "# The project's own\n"}, "own instructions")
@@ -422,6 +424,7 @@ func TestTheBoundsOfARunAndItsShadowNameTheirContractPaths(t *testing.T) {
 	for _, start := range []func() (Result, error){
 		func() (Result, error) { return s.driver.Shadow(t.Context(), tk.ID, "web") },
 		func() (Result, error) {
+			s.landed(tk.ID)
 			own, err := s.svc.Create(t.Context(), ticket.Ticket{To: "web", Title: "web's work", Body: goodBody, Level: 2})
 			if err != nil {
 				t.Fatal(err)

@@ -9,10 +9,10 @@ import (
 )
 
 // Records version 7 keeps a shadow's continuation on its own record, every
-// kind together: a ticket, a run record, a pause, and a publication are
-// written at version 7; a version 6 file of each kind is read as version 7
-// with nothing changed but its number; and a version 6 reader refuses a
-// version 7 file as a version it does not know, naming it.
+// kind together: a version 6 file of a ticket, a run record, a pause, and a
+// publication is read as version 7, and from there as the version this binary
+// writes, with nothing changed but its number; and a version 6 reader refuses
+// a version 7 file as a version it does not know, naming it.
 func TestVersion6RecordsAreReadAsVersion7(t *testing.T) {
 	svc := newTestService(t, "p")
 	tk := mustCreate(t, svc, Ticket{Title: "continued"})
@@ -26,19 +26,20 @@ func TestVersion6RecordsAreReadAsVersion7(t *testing.T) {
 	}
 	at := fmt.Sprintf(`"schema_version": %d`, SchemaVersion)
 	paths := map[string]string{"ticket": svc.Store.TicketPath(tk.ID), "run": svc.Store.RunPath(rec.RunID), "pause": svc.Store.PausePath()}
-	v6 := func(kind string) []byte {
+	as := func(kind string, version int) []byte {
 		raw := mustRead(t, paths[kind])
-		if SchemaVersion != 7 || !bytes.Contains(raw, []byte(at)) {
-			t.Fatalf("the %s is not written at version 7:\n%s", kind, raw)
+		if SchemaVersion != 8 || !bytes.Contains(raw, []byte(at)) {
+			t.Fatalf("the %s is not written at version 8:\n%s", kind, raw)
 		}
-		return bytes.Replace(raw, []byte(at), []byte(`"schema_version": 6`), 1)
+		return bytes.Replace(raw, []byte(at), fmt.Appendf(nil, `"schema_version": %d`, version), 1)
 	}
+	v6 := func(kind string) []byte { return as(kind, 6) }
 	gotTicket, err := ValidateTicketJSON(v6("ticket"))
-	if err != nil || gotTicket.SchemaVersion != 7 {
+	if err != nil || gotTicket.SchemaVersion != 8 {
 		t.Fatalf("a version 6 ticket: %+v, %v", gotTicket, err)
 	}
 	gotRun, err := ValidateRunJSON(v6("run"))
-	if err != nil || gotRun.Written != 6 || gotRun.SchemaVersion != 7 {
+	if err != nil || gotRun.Written != 6 || gotRun.SchemaVersion != 8 {
 		t.Fatalf("a version 6 run record: %+v, %v", gotRun, err)
 	}
 	for kind, read := range map[string]any{"ticket": gotTicket, "run": gotRun} {
@@ -46,21 +47,21 @@ func TestVersion6RecordsAreReadAsVersion7(t *testing.T) {
 			t.Errorf("the version 6 %s read changes more than its number:\n%s\nwant\n%s", kind, raw, mustRead(t, paths[kind]))
 		}
 	}
-	if got, err := ValidatePauseJSON(v6("pause")); err != nil || got.SchemaVersion != 7 {
+	if got, err := ValidatePauseJSON(v6("pause")); err != nil || got.SchemaVersion != 8 {
 		t.Errorf("a version 6 pause: %+v, %v", got, err)
 	}
 	pub := func(v int) []byte {
 		return fmt.Appendf(nil, `{"schema_version": %d, "remote": "github.com/org/api-public", "merge": "%s", "public": "%s", "line": "Added a thing", "kind": "added", "bot": "pub-app[bot]", "at": "2026-11-09T09:30:00Z"}`, v, headA, headB)
 	}
 	for _, v := range []int{6, 7} {
-		if got, err := ValidatePublicationJSON(pub(v)); err != nil || got.SchemaVersion != 7 {
+		if got, err := ValidatePublicationJSON(pub(v)); err != nil || got.SchemaVersion != 8 {
 			t.Errorf("a publication at version %d: %+v, %v", v, got, err)
 		}
 	}
 	asVersion(t, 6, func() {
-		_, terr := ValidateTicketJSON(mustRead(t, paths["ticket"]))
-		_, rerr := ValidateRunJSON(mustRead(t, paths["run"]))
-		_, perr := ValidatePauseJSON(mustRead(t, paths["pause"]))
+		_, terr := ValidateTicketJSON(as("ticket", 7))
+		_, rerr := ValidateRunJSON(as("run", 7))
+		_, perr := ValidatePauseJSON(as("pause", 7))
 		_, uerr := ValidatePublicationJSON(pub(7))
 		for kind, err := range map[string]error{"ticket": terr, "run": rerr, "pause": perr, "publication": uerr} {
 			if err == nil || !strings.Contains(err.Error(), "schema_version 7 is not one this binary reads") {
@@ -97,7 +98,7 @@ func TestAShadowsContinuationIsKeptOnItsOwnRecord(t *testing.T) {
 	if err != nil || read.ShadowContinues != "0b5c1c9e-6a53-4c5e-9a55-000000000x69" || read.Continuation == nil || *read.Continuation != *shadow(nil).Continuation {
 		t.Fatalf("a shadow's continued record: %+v, %v", read, err)
 	}
-	if _, err := ValidateRunJSON(bytes.Replace(raw, []byte(`"schema_version": 7`), []byte(`"schema_version": 6`), 1)); err == nil || !strings.Contains(err.Error(), "schema") {
+	if _, err := ValidateRunJSON(bytes.Replace(raw, []byte(`"schema_version": 8`), []byte(`"schema_version": 6`), 1)); err == nil || !strings.Contains(err.Error(), "schema") {
 		t.Errorf("a version 6 record holding a continuation: %v", err)
 	}
 	for name, change := range map[string]func(r *RunRecord){
@@ -157,7 +158,7 @@ func TestAShadowsDeclaredWordsAndWhyItStartedNothingAreKept(t *testing.T) {
 		if err != nil || read.DeclaredWords != rec.DeclaredWords || (rec.Held == nil) != (read.Held == nil) || rec.Held != nil && *read.Held != *rec.Held {
 			t.Errorf("%s: %+v, %v", name, read, err)
 		}
-		if _, err := ValidateRunJSON(bytes.Replace(raw, []byte(`"schema_version": 7`), []byte(`"schema_version": 6`), 1)); err == nil || !strings.Contains(err.Error(), "schema") {
+		if _, err := ValidateRunJSON(bytes.Replace(raw, []byte(`"schema_version": 8`), []byte(`"schema_version": 6`), 1)); err == nil || !strings.Contains(err.Error(), "schema") {
 			t.Errorf("%s at version 6: %v", name, err)
 		}
 	}

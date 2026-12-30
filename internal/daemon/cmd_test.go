@@ -511,21 +511,21 @@ func TestServesHelpGivesTheStopsBound(t *testing.T) {
 	}
 }
 
-// Serve's help says the pick as it is, a Builder's turn to its first task at
-// changes_requested before any at ready, and the mark as the poll moves it,
+// Serve's help says the pick as it is, one queue for a repository in which the
+// tasks that hold a lane go first, and the mark as the poll moves it,
 // no further than the review acted on and not at all while the ticket waits.
 func TestServesHelpSaysThePickAndTheMarkAsTheyAre(t *testing.T) {
 	help := strings.Join(strings.Fields(newServeCmd(nil, "test").Long), " ")
 	for _, want := range []string{
 		"starts a run for each task at ready or at changes_requested whose dependencies are done",
-		"a builder's turn goes to its first task at changes_requested where it has one, a branch a person has read, before any of its at ready",
+		"A repository's tasks wait in one queue, whichever builder each is for: those that hold a repo Builder lane first, then the urgent, then by priority, then the oldest. A task that cannot start holds up none behind it",
 		"the ticket's last_review moves to each review read up to and including the one acted on, and not at all while the ticket waits at changes_requested",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("serve's help lacks %q:\n%s", want, help)
 		}
 	}
-	if strings.Contains(help, "each ready task") || strings.Contains(help, "moves past every review read") {
+	if strings.Contains(help, "a builder's turn") || strings.Contains(help, "each ready task") || strings.Contains(help, "moves past every review read") {
 		t.Errorf("serve's help keeps the old words:\n%s", help)
 	}
 }

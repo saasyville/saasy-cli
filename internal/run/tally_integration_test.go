@@ -63,6 +63,7 @@ func TestTheBehaviourLinesOnTheRecord(t *testing.T) {
 	if rec := s.record(res.RunID); err != nil || rec.Status != ticket.StatusDone || rec.BehaviourLines == nil || *rec.BehaviourLines != 4 || rec.DiffLines != 10 {
 		t.Errorf("the shadow's record: %+v, %v", rec, err)
 	}
+	s.landed(tk.ID)
 	failing, err := s.svc.Create(t.Context(), ticket.Ticket{To: "api", Title: "Add a big thing", Body: goodBody, Level: 2, Limits: &config.Limits{MaxDiffLines: 5}})
 	if err != nil {
 		t.Fatal(err)

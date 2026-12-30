@@ -147,8 +147,6 @@ func nothingStartsBesideACheck(t *testing.T, afterFirstLook bool) {
 	for _, id := range starts {
 		d.mode(id, "claim")
 	}
-	set := d.opts.serverSet
-	d.opts.serverSet = func(s *server) { set(s); s.owe(owed.ID) }
 	var release func()
 	hold := func() { release = holdCheckLock(t, d.p, holderLine(t, checkHolder(os.Getpid(), d.clock.Now()))) }
 	if afterFirstLook {

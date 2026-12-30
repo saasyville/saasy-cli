@@ -17,13 +17,12 @@ import (
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
-// A Builder's round before its ready tickets, over records with no git: the
-// candidates take a task at changes_requested as they take one at ready, its
-// dependencies done; each Builder's turn goes to its first at
-// changes_requested, before an older, urgent one at ready; a held one stands
-// aside for the Builder's next; and the turns are in the order of the tickets
-// they go to, so another Builder's ready task before it is not held back.
-func TestAChangesRequestedTaskTakesItsBuildersTurn(t *testing.T) {
+// The queue's order, over records with no git: the candidates take a task at
+// changes_requested as they take one at ready, its dependencies done; one that
+// holds a repo Builder lane comes before an older, urgent one at ready,
+// whichever Builder each is for, and one that holds none after them, by its own
+// urgency, priority, and age.
+func TestALanesHolderComesBeforeEveryTicketThatHoldsNone(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	svc.Builders = []string{"b", "c"}
 	s, _, _ := daemonOver(t, p, svc)
@@ -43,30 +42,32 @@ func TestAChangesRequestedTaskTakesItsBuildersTurn(t *testing.T) {
 	undone := create("c", "not done", false, ticket.StatusBacklog)
 	create("b", "a round whose dependency is not done", true, ticket.StatusChangesRequested, undone.ID)
 	round := create("b", "a round", false, ticket.StatusChangesRequested)
-	tasks, _, err := s.candidates()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ids := func(ts []*ticket.Ticket) []string {
+	order := func() []string {
+		t.Helper()
+		tasks, _, err := s.candidates()
+		if err != nil {
+			t.Fatal(err)
+		}
 		var out []string
-		for _, t := range ts {
+		for _, t := range tasks {
 			out = append(out, t.ID)
 		}
 		return out
 	}
-	if got, want := ids(tasks), []string{older.ID, other.ID, round.ID}; !slices.Equal(got, want) {
-		t.Errorf("the candidates: %v, want %v", got, want)
+	if got, want := order(), []string{older.ID, other.ID, round.ID}; !slices.Equal(got, want) {
+		t.Errorf("the candidates, none holding a lane: %v, want %v", got, want)
 	}
-	for _, c := range []struct {
-		held string
-		want []string
-	}{
-		{"", []string{other.ID, round.ID}},
-		{round.ID, []string{older.ID, other.ID}},
-	} {
-		if got := ids(turns(tasks, func(t *ticket.Ticket) bool { return t.ID == c.held })); !slices.Equal(got, c.want) {
-			t.Errorf("the turns with %q held: %v, want %v", c.held, got, c.want)
-		}
+	holdsLane(t, svc, round.ID)
+	if got, want := order(), []string{round.ID, older.ID, other.ID}; !slices.Equal(got, want) {
+		t.Errorf("the candidates, the round holding a lane: %v, want %v", got, want)
+	}
+}
+
+// holdsLane has ticket id hold a repo Builder lane, as its claim does.
+func holdsLane(t *testing.T, svc *ticket.Service, id string) {
+	t.Helper()
+	if _, err := svc.Update(t.Context(), id, "lane", func(x *ticket.Ticket) error { x.HoldsLane = true; return nil }); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -281,7 +282,7 @@ func TestTheLowerOfTwoOwedGateAgainsStartsFirst(t *testing.T) {
 	}
 	s.owe(higher)
 	s.owe(lower)
-	s.startOwed(ch, s.owedTickets(), map[string]bool{})
+	s.startOwed(t.Context(), ch, s.owedNow())
 	if !s.children.Running(lower) || s.children.Running(higher) {
 		t.Fatalf("with room for one: %s started %v, %s started %v\n%s", lower, s.children.Running(lower), higher, s.children.Running(higher), logged.String())
 	}
@@ -303,17 +304,22 @@ func TestAnOwedGateAgainStartsThoughItsTicketIsHeld(t *testing.T) {
 	standIn(t, s)
 	ch := &charter.Charter{Project: "p", Builders: config.Builders{"b": claudeMachine(t, s)}}
 	tk := failedAt(t, p, svc, "b", "held and owed", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f19")
-	s.hold(tk.ID, tk.Version)
 	s.owe(tk.ID)
-	s.startOwed(ch, s.owedTickets(), map[string]bool{})
+	tk, err := svc.Store.ReadTicket(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.hold(tk.ID, tk.Version)
+	s.startOwed(t.Context(), ch, s.owedNow())
 	if !s.children.Running(tk.ID) || len(s.owedTickets()) != 0 || !s.isHeld(tk.ID, tk.Version) {
 		t.Errorf("a held ticket's gate-again: started %v, owed %v, held %v\n%s", s.children.Running(tk.ID), s.owedTickets(), s.isHeld(tk.ID, tk.Version), logged.String())
 	}
 }
 
-// An owed gate-again is dropped, nothing started, when its ticket cannot be
-// read, is no longer failed, is in conflict, or its Builder is not registered.
-// The control: one owed that can run starts.
+// An owed gate-again is dropped, nothing started, when its ticket is no longer
+// failed, or its Builder is not registered; and none starts of a ticket in
+// conflict, which stays owed one until the conflict is resolved. The control:
+// one owed that can run starts.
 func TestAnOwedGateAgainIsDroppedWhereItsTicketNoLongerTakesOne(t *testing.T) {
 	ctx := t.Context()
 	p, svc := recordsWithoutGit(t)
@@ -322,30 +328,30 @@ func TestAnOwedGateAgainIsDroppedWhereItsTicketNoLongerTakesOne(t *testing.T) {
 	s.cap = 2
 	standIn(t, s)
 	ch := &charter.Charter{Project: "p", Builders: config.Builders{"b": claudeMachine(t, s)}}
-	returned, err := svc.Create(ctx, ticket.Ticket{To: "b", Title: "returned to ready"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	conflict := failedAt(t, p, svc, "b", "in conflict", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f20")
-	if err := svc.Index.SetConflict(svc.Project, conflict.ID, true); err != nil {
-		t.Fatal(err)
-	}
+	returned := failedAt(t, p, svc, "b", "returned to ready", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f23")
 	unregistered := failedAt(t, p, svc, "z", "of a builder the charter does not register", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f21")
-	for _, c := range []struct{ name, id string }{
-		{"a ticket that cannot be read", "ex-fffffff"},
-		{"a ticket no longer failed", returned.ID},
-		{"a ticket in conflict", conflict.ID},
-		{"a ticket whose builder is not registered", unregistered.ID},
+	conflict := failedAt(t, p, svc, "b", "in conflict", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f20")
+	for _, c := range []struct {
+		name, id string
+		then     func(id string) error
+		owed     []string
+	}{
+		{"a ticket no longer failed", returned.ID, func(id string) error { _, err := svc.SetStatus(ctx, id, ticket.StatusReady); return err }, []string{}},
+		{"a ticket whose builder is not registered", unregistered.ID, func(string) error { return nil }, []string{}},
+		{"a ticket in conflict", conflict.ID, func(id string) error { return svc.Index.SetConflict(svc.Project, id, true) }, []string{conflict.ID}},
 	} {
 		s.owe(c.id)
-		s.startOwed(ch, s.owedTickets(), map[string]bool{})
-		if s.children.Count() != 0 || len(s.owedTickets()) != 0 {
+		if err := c.then(c.id); err != nil {
+			t.Fatal(err)
+		}
+		s.startOwed(t.Context(), ch, s.owedNow())
+		if s.children.Count() != 0 || !slices.Equal(s.owedTickets(), c.owed) {
 			t.Errorf("%s: %d children, owed %v\n%s", c.name, s.children.Count(), s.owedTickets(), logged.String())
 		}
 	}
 	ok := failedAt(t, p, svc, "b", "owed, and can run", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f22")
 	s.owe(ok.ID)
-	s.startOwed(ch, s.owedTickets(), map[string]bool{})
+	s.startOwed(t.Context(), ch, s.owedNow())
 	if !s.children.Running(ok.ID) {
 		t.Errorf("the control: the gate-again owed did not start\n%s", logged.String())
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 )
 
@@ -265,6 +266,46 @@ func TestTheThresholdIsACharterKeyAndTheRoundsLimitIsRefused(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(c.text)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want a refusal holding %q, got %v", name, c.want, err)
+		}
+	}
+}
+
+// A Builder's table takes max_builder_lanes_per_repo at 1, which is what a
+// table that leaves it out has; 0 and below are refused as a limit's are; more
+// than 1 for the merge queue it needs; and two tables of one repository that
+// name different numbers in the key's own words, one that leaves it out read
+// as 1.
+func TestTheRepositorysLanesAreACharterKeyOfOneForNow(t *testing.T) {
+	second := strings.Replace(apiBuilder, "[builders.api]", "[builders.beside]", 1)
+	for name, text := range map[string]string{"left out": builderHead, "at 1": builderHead + "max_builder_lanes_per_repo = 1\n", "at 1 beside one left out": builderHead + "max_builder_lanes_per_repo = 1\n" + second} {
+		c := parse(t, text)
+		if got := c.Builders["api"].RepoLanes(); got != 1 {
+			t.Errorf("%s: %d lanes", name, got)
+		}
+		raw, err := c.Encode()
+		if err != nil || strings.Contains(string(raw), " max_builder_lanes_per_repo = 1\n") != (name != "left out") {
+			t.Errorf("%s: the round trip: %v", name, err)
+		}
+		if !strings.Contains(string(raw), "#   max_builder_lanes_per_repo = 1") {
+			t.Errorf("%s: the header does not name the key", name)
+		}
+	}
+	for name, c := range map[string]struct {
+		text, want string
+		code       cli.ErrorCode
+		hint       string
+	}{
+		"zero":               {builderHead + "max_builder_lanes_per_repo = 0\n", `builder "api": max_builder_lanes_per_repo is zero`, config.CodeRepoLanesRefused, "write 1"},
+		"below zero":         {builderHead + "max_builder_lanes_per_repo = -1\n", "max_builder_lanes_per_repo is -1", config.CodeRepoLanesRefused, "write 1"},
+		"no whole number":    {builderHead + "max_builder_lanes_per_repo = 1.5\n", "max_builder_lanes_per_repo", "", ""},
+		"more than one":      {builderHead + "max_builder_lanes_per_repo = 2\n", "need its merge queue, which this saasy does not have", config.CodeRepoLanesRefused, "write 1"},
+		"two numbers":        {builderHead + "max_builder_lanes_per_repo = 2\n" + second + "max_builder_lanes_per_repo = 3\n", "differ in max_builder_lanes_per_repo (2 and 3, 1 when left out)", CodeRepoLanesDiffer, "the same number"},
+		"one and one absent": {builderHead + second + "max_builder_lanes_per_repo = 2\n", "differ in max_builder_lanes_per_repo (1 and 2, 1 when left out)", CodeRepoLanesDiffer, "the same number"},
+	} {
+		if _, err := Parse([]byte(c.text)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want a refusal holding %q, got %v", name, c.want, err)
+		} else if v := cli.ValuesOf(err); v.Code != c.code || !strings.Contains(v.Hint, c.hint) {
+			t.Errorf("%s: the refusal's values are %+v; want the code %q and a hint holding %q", name, v, c.code, c.hint)
 		}
 	}
 }

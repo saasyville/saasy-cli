@@ -52,6 +52,17 @@ type branchRound struct {
 // for the ask by its number after the gate to settle or keep.
 func (r *branchRound) kept() string { return r.pull }
 
+// named is the pull request that a record which starts no session names: the one
+// kept, or, where the host was not had for it, the continued record's, unless
+// that one says it settled. The poll goes by the ticket's latest record alone,
+// so a merge would never be seen of one that this record left out.
+func (r *branchRound) named() string {
+	if r.pull != "" || r.untold == "" || r.continued.PullSettled() {
+		return r.pull
+	}
+	return r.continued.PRURL
+}
+
 // SentBackRecord reports whether rec is the record of a round whose session
 // the machine cut short with nothing committed, which returned its ticket to
 // where its claim took it from (attempt.failBack), told by its own shape:
@@ -474,10 +485,11 @@ func holdComment(t *ticket.Ticket, r *branchRound) string {
 // round the ticket's, which the write names under the records lock; no
 // session, no verified commit, pushed not set, and no failure, as every round
 // that pushed nothing, so that the next round continues the branch from that
-// commit (continuedAt).
+// commit (continuedAt); and the pull request the ticket has (named).
 func waitRecord(rec ticket.RunRecord, r *branchRound) *ticket.RunRecord {
 	c := r.continued
 	rec.Continues, rec.Branch, rec.BaseCommit, rec.ContinuedCommit = c.RunID, r.branch, c.BaseCommit, r.commit
+	rec.PRURL = r.named()
 	rec.Gate = []ticket.GateResult{}
 	return &rec
 }
@@ -546,7 +558,7 @@ func limitComment(id string, limit int, r *branchRound) string {
 	if r != nil {
 		at, on = fmt.Sprintf("; the branch is at `%s`", shortCommit(r.commit)), "continues the branch; a comment before it is the Builder's input"
 	}
-	return fmt.Sprintf("runs of the round exhausted (`%s` of `%d`, runs_per_round)%s, and no session is started. `saasy ticket update %s --status ready` %s; or `saasy ticket close %s`.", ticket.RunsPlace, limit, at, id, on, id)
+	return fmt.Sprintf("runs of the round exhausted (`%s` of `%d`, runs_per_round)%s, and no session is started. `saasy ticket update %s --status ready` %s; or `saasy ticket close %s`. `saasy ticket update %s --status backlog` parks it.", ticket.RunsPlace, limit, at, id, on, id, id)
 }
 
 // limitRecord is the record of the write in place of a claim at the runs of
@@ -603,7 +615,7 @@ func limitEnded(res *Result, id string, r *branchRound, limit int) error {
 	if r != nil {
 		at = fmt.Sprintf(", its branch %s at origin at %s", r.branch, shortCommit(r.commit))
 	}
-	return fmt.Errorf("run %s of ticket %s started no session: the runs of its round are at the limit of %d (runs_per_round), so the ticket is blocked%s. `saasy ticket update %s --status ready` starts the round's runs again", res.RunID, id, limit, at, id)
+	return fmt.Errorf("run %s of ticket %s started no session: the runs of its round are at the limit of %d (runs_per_round), so the ticket is blocked%s. `saasy ticket update %s --status ready` starts the round's runs again, `saasy ticket update %s --status backlog` parks it, or `saasy ticket close %s` ends it", res.RunID, id, limit, at, id, id, id)
 }
 
 // settledAnswer is what the host answered of a round's settled pull request,

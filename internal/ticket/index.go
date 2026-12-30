@@ -50,8 +50,9 @@ type Index struct {
 // Version 13 is both views' gate returns, each run's mark by the retry table
 // (gate_return) with its failed checks' names, whether every failed check
 // names who mends it, and a pull request's returns before its gate first
-// passed, a write in place of a claim no try of it.
-const IndexVersion = 13
+// passed, a write in place of a claim no try of it. Version 14 is each
+// ticket's lane, which a row that an older saasy wrote does not say.
+const IndexVersion = 14
 
 // What the retry table says of a run whose end is not the work's, so that it
 // is no result and no first try (run.NoResult): NoResultAgain, one it sends
@@ -264,13 +265,13 @@ func mendsNamedSQL(table string) string {
 // record is a write in place of its claim, which started no session: no
 // session's marks and no verified commit, and blocked, as the write at the
 // runs of a round and the hold for the Chief's approval are, or naming the run
-// it continues and the pull request a person settled, as the write on a
-// settled pull request does, a merge or the poll's close of it after. Package
-// run tells the same writes by the same marks (internal/run/round.go's
-// waited, limited, and settledAt).
+// it continues, or the commit it would have continued from as the write at the
+// runs of a round does, and a pull request that settled, before the write or by
+// a merge or the poll's close of it after. Package run tells the same writes by
+// the same marks (internal/run/round.go's waited, limited, and settledAt).
 const wroteSQL = `json_extract(json, '$.session_end') IS NULL AND json_extract(json, '$.session_id') IS NULL
       AND json_extract(json, '$.builder.verified_commit') IS NULL
-      AND (status = 'blocked' OR json_extract(json, '$.builder.continues') IS NOT NULL AND json_extract(json, '$.builder.pr_url') IS NOT NULL
+      AND (status = 'blocked' OR coalesce(json_extract(json, '$.builder.continues'), json_extract(json, '$.builder.continued_commit')) IS NOT NULL AND json_extract(json, '$.builder.pr_url') IS NOT NULL
         AND coalesce(json_extract(json, '$.failure.stage'), '` + StageReview + `') = '` + StageReview + `')`
 
 var indexSchema = `

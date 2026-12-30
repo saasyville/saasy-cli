@@ -243,7 +243,7 @@ func TestTheBacklogThroughTheCommands(t *testing.T) {
 	if got := ticketOf("ticket", "update", plain.ID, "--status", "in_review"); got.Status != StatusInReview {
 		t.Fatalf("a task moved to in_review: %+v", got)
 	}
-	if _, _, err := command(t, true, "ticket", "update", plain.ID, "--status", "backlog"); err == nil || !strings.Contains(err.Error(), "is in_review, and only a ready or a failed task is parked") {
+	if _, _, err := command(t, true, "ticket", "update", plain.ID, "--status", "backlog"); err == nil || !strings.Contains(err.Error(), "is in_review, and only a ready, a failed, or a blocked task is parked") {
 		t.Errorf("an in_review task parked: %v", err)
 	}
 	if got, err := store.ReadTicket(plain.ID); err != nil || got.Status != StatusInReview {

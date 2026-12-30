@@ -415,7 +415,9 @@ func TestTheChiefsChecksWaitAndTheMachinesAreGatedAgain(t *testing.T) {
 		}
 		s.retry(tk.ID, tk.To, runID, rec)
 		got, err := svc.Store.ReadTicket(tk.ID)
-		if err != nil || got.Status != ticket.StatusFailed || got.Retries != min(i+1, 2) || !slices.Equal(s.owedTickets(), []string{tk.ID}) {
+		// The third is owed none: the debt of the second went with its gate-again's
+		// claim.
+		if err != nil || got.Status != ticket.StatusFailed || got.Retries != min(i+1, 2) || slices.Contains(s.owedTickets(), tk.ID) != (i < 2) {
 			t.Fatalf("after the machine's failure %d: %+v, %v, owed %v\n%s", i+1, got, err, s.owedTickets(), logged.String())
 		}
 		if last := got.Comments[len(got.Comments)-1].Text; last != strings.ReplaceAll(want, "%s", runID) {
@@ -1086,9 +1088,9 @@ func failAt(t *testing.T, p config.Paths, svc *ticket.Service, tk *ticket.Ticket
 // child it started from this machine's copy of the run's record. A run
 // failed at its launch is returned to ready, retry 1, its comment saying so;
 // one failed at its pull request stays failed, retry 2, its comment saying a
-// gate-again is owed, a debt kept in memory, which the daemon starts as
-// `run --gate-again --unattended` when there is room and its repository is
-// free; that run failing at its push is no retry, said, and the ticket
+// gate-again is owed, a debt kept on the ticket, which the daemon starts as
+// `run --gate-again --unattended` when there is room and no run of the ticket
+// goes here; that run failing at its push is no retry, said, and the ticket
 // waits. The work's own failure waits with nothing written, and a run
 // started by hand, which is no child, is never judged.
 func TestTheDaemonRetriesAFailedRunOfItsChildTwiceAtMost(t *testing.T) {
@@ -1112,6 +1114,8 @@ func TestTheDaemonRetriesAFailedRunOfItsChildTwiceAtMost(t *testing.T) {
 	// handled.
 	start := func(runID, stage string, verified, gateAgain bool, change ...func(r *ticket.RunRecord)) *ticket.Ticket {
 		t.Helper()
+		// As it is owed before the gate-again's claim, which failAt makes.
+		owed := s.owedNow()
 		failAt(t, p, svc, tk, runID, stage, verified, change...)
 		if err := os.WriteFile(filepath.Join(record, "id-"+tk.ID), []byte(runID), 0o644); err != nil {
 			t.Fatal(err)
@@ -1121,7 +1125,7 @@ func TestTheDaemonRetriesAFailedRunOfItsChildTwiceAtMost(t *testing.T) {
 			t.Fatal(err)
 		}
 		if gateAgain {
-			s.startOwed(ch, s.owedTickets(), map[string]bool{})
+			s.startOwed(t.Context(), ch, owed)
 		} else {
 			s.launch(now, s.o.Secrets, time.Hour, false)
 		}
@@ -1149,13 +1153,17 @@ func TestTheDaemonRetriesAFailedRunOfItsChildTwiceAtMost(t *testing.T) {
 	if owed := s.owedTickets(); len(owed) != 1 || owed[0] != tk.ID {
 		t.Fatalf("owed: %v", owed)
 	}
-	// No room, or the repository busy: still owed, nothing started.
+	// No room, or a run of the ticket going here: still owed, nothing started.
 	s.cap = 0
-	s.startOwed(ch, s.owedTickets(), map[string]bool{})
-	s.cap = 2
-	s.startOwed(ch, s.owedTickets(), map[string]bool{"b": true})
+	s.startOwed(t.Context(), ch, s.owedNow())
+	s.cap, s.full = 2, false
+	lock := takeLockAt(t, p.TicketLock("p", tk.ID), "")
+	s.startOwed(t.Context(), ch, s.owedNow())
 	if len(s.owedTickets()) != 1 || s.children.Count() != 0 {
-		t.Fatalf("a gate-again was started without room or with its repository busy: owed %v\n%s", s.owedTickets(), logged.String())
+		t.Fatalf("a gate-again was started without room or beside a run of its ticket: owed %v\n%s", s.owedTickets(), logged.String())
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
 	}
 
 	got = start(runs[2], run.StagePush, true, true)
@@ -1423,7 +1431,7 @@ func TestAChildsEndIsJudgedByThisMachinesCopyOfItsRecord(t *testing.T) {
 
 // A gate-again the daemon owed and could not start, since its program could
 // not be started, is said on the ticket, which stays failed and is owed
-// nothing more: the debt was the daemon's memory alone.
+// nothing more, in the one write that says why and what a person runs.
 func TestAGateAgainThatCouldNotBeStartedIsSaidOnTheTicket(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	s, _, logged := daemonOver(t, p, svc)
@@ -1435,13 +1443,17 @@ func TestAGateAgainThatCouldNotBeStartedIsSaidOnTheTicket(t *testing.T) {
 	failAt(t, p, svc, tk, "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e49", run.StagePR, true)
 	s.program.Path = filepath.Join(t.TempDir(), "gone", "saasy")
 	s.owe(tk.ID)
-	s.startOwed(&charter.Charter{Project: "p", Builders: config.Builders{"b": claudeMachine(t, s)}}, s.owedTickets(), map[string]bool{})
+	before, err := svc.Store.ReadTicket(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.startOwed(t.Context(), &charter.Charter{Project: "p", Builders: config.Builders{"b": claudeMachine(t, s)}}, s.owedNow())
 	got, err := svc.Store.ReadTicket(tk.ID)
-	if err != nil || got.Status != ticket.StatusFailed || len(s.owedTickets()) != 0 || s.children.Count() != 0 {
+	if err != nil || got.Status != ticket.StatusFailed || len(s.owedTickets()) != 0 || s.children.Count() != 0 || got.Version != before.Version+1 {
 		t.Fatalf("after the gate-again could not be started: %+v, %v, owed %v\n%s", got, err, s.owedTickets(), logged.String())
 	}
 	c := got.Comments[len(got.Comments)-1]
-	if c.Author != config.ActorSaasy || !strings.HasPrefix(c.Text, "the gate-again owed could not be started: starting "+s.program.Path) || !strings.HasSuffix(c.Text, "; run it by hand") {
+	if c.Author != config.ActorSaasy || !strings.HasPrefix(c.Text, "the gate-again owed could not be started: starting "+s.program.Path) || !strings.Contains(c.Text, "; run it by hand") || !strings.Contains(c.Text, "`saasy run "+tk.ID+" --gate-again` on host-a") {
 		t.Errorf("the comment: %+v", c)
 	}
 }

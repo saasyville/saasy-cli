@@ -22,7 +22,7 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-10-05-reading-the-charter-in-the-code.md` | How the charter, the studio, and the records are read and synced in the code | 2026-10-05 | intact |
 | `2026-10-05-writing-the-architects-workspace.md` | How the Architect's workspace and settings are written from the charter and checked | 2026-10-05 | intact |
 | `2026-10-07-the-daemons-mechanics.md` | How the daemon starts its children, tells a failure's cause, stops a dead run, and reaches the code host | 2026-10-07 | intact |
-| `2026-10-14-branch-runs-in-the-code.md` | How a run from a ticket's branch is carried in the code | 2026-10-14 | intact |
+| `2026-10-14-branch-runs-in-the-code.md` | How a run from a ticket's branch is carried in the code | 2026-10-14 | revised |
 | `2026-10-14-replaying-a-session-onto-the-daemons-version.md` | How a session's ticket writes are replayed onto the daemon's version, and how a conflict is kept and settled | 2026-10-14 | intact |
 | `2026-10-14-the-takes-merge-and-the-virtual-base.md` | How the take merges two versions of a ticket, and the virtual base it compares them against | 2026-10-14 | intact |
 | `2026-10-19-the-layouts-names-in-one-place.md` | The studio layout's folder and file names defined once in the code | 2026-10-19 | revised |
@@ -33,7 +33,7 @@ Append-only. One file per entry, named by the day it was made and a short name, 
 | `2026-10-24-sealing-the-credentials-folder.md` | How the credentials folder is sealed, locked, and cleared of saasy's own leftovers | 2026-10-24 | intact |
 | `2026-10-25-the-codes-interfaces.md` | Which interface types the code has, and which it does not | 2026-10-25 | intact |
 | `2026-10-27-the-run-index-and-its-migrations.md` | How the records are migrated, and how the index is versioned, built, and given its views | 2026-10-27 | revised |
-| `2026-10-30-shadow-runs-in-the-code.md` | How a shadow run is kept apart from its real run, judged, fingerprinted, and held to the account's usage | 2026-10-30 | intact |
+| `2026-10-30-shadow-runs-in-the-code.md` | How a shadow run is kept apart from its real run, judged, fingerprinted, and held to the account's usage | 2026-10-30 | revised |
 | `2026-11-07-markdown-and-front-matter-in-the-code.md` | How Markdown and front matter are read: one package over goldmark, and a strict parser of saasy's own | 2026-11-07 | revised |
 | `2026-11-07-one-fingerprint-function.md` | One function computes a living spec statement's fingerprint | 2026-11-07 | intact |
 | `2026-11-07-the-public-lines-one-check.md` | The public line's rule is held in one check, which the records' schema mirrors | 2026-11-07 | intact |

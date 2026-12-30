@@ -54,6 +54,7 @@ func TestBothRunnersWriteTheSharedRow(t *testing.T) {
 	// as well (TestTablesAndOverridesNameEntries): an
 	// entry the roster does not hold claims nothing.
 	s.session.result = nil
+	s.landed(tk.ID)
 	over := s.ticket(goodBody)
 	if _, err := s.svc.Update(t.Context(), over.ID, "update", func(t *ticket.Ticket) error { t.Model, t.Effort = "claude-opus-5-5", "max"; return nil }); err != nil {
 		t.Fatal(err)

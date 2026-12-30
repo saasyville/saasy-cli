@@ -105,7 +105,7 @@ func TestTheCodeOfARefusedRunReachesTheDaemon(t *testing.T) {
 	}
 	d.await("the refusal", func() bool { return d.server.children.Count() == 0 })
 	log := d.logged.String()
-	if c.errCode != "repository-busy" || !strings.HasSuffix(c.lastErr, "Nothing was claimed") {
+	if c.errCode != "repo-builder-lanes-full" || !strings.HasSuffix(c.lastErr, "Nothing was claimed") {
 		t.Errorf("the refusal reached the daemon as %q, %q\n%s", c.errCode, c.lastErr, log)
 	}
 	if said(log, "run says", "start ticket "+tk.ID+" again") != 1 || said(log, "run refused before it claimed", `Nothing was claimed"`) != 1 {

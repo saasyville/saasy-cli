@@ -63,10 +63,10 @@ func TestTransitionWritesTheTicketAndTheRunRecordTogether(t *testing.T) {
 	}
 
 	// Only a run's own states, only for a task, only with that ticket's record;
-	// done only once the pull request merged, from where an open one leaves
-	// its ticket.
-	if _, err := own.Transition(t.Context(), created.ID, []string{StatusFailed}, StatusDone, "", rec); err == nil || !strings.Contains(err.Error(), "done when its pull request merged") {
-		t.Errorf("a failed ticket moved to done: %v", err)
+	// done only once the pull request merged, never while a run goes.
+	going := mustCreate(t, svc, Ticket{Title: "going", Status: StatusInProgress})
+	if _, err := own.Transition(t.Context(), going.ID, []string{StatusInProgress}, StatusDone, "", &RunRecord{RunID: transitionRun, Ticket: going.ID}); err == nil || !strings.Contains(err.Error(), "done when its pull request merged") {
+		t.Errorf("a ticket whose run goes moved to done: %v", err)
 	}
 	other := mustCreate(t, svc, Ticket{Title: "another"})
 	if _, err := own.Transition(t.Context(), other.ID, []string{StatusReady}, StatusClaimed, "", rec); err == nil || !strings.Contains(err.Error(), "record of a run of that ticket") {
@@ -154,9 +154,9 @@ func TestTheRecordsTakeRoundsBlockedUncommittedAndPushed(t *testing.T) {
 		t.Errorf("a note with rounds: %v", err)
 	}
 	for to, want := range map[string]string{
-		StatusFailed:  "is blocked, and not for failed; a blocked task leaves it two ways: `saasy ticket update ex-0123abc --status ready`, which continues its branch, or `saasy ticket close ex-0123abc`",
-		StatusBacklog: "a blocked task leaves it two ways",
-		StatusBlocked: "blocked is written by saasy, for a run whose session ended on the work's own account",
+		StatusFailed:   "is blocked, and not for failed; a blocked task leaves it three ways: `saasy ticket update ex-0123abc --status ready`, which continues its branch, `saasy ticket update ex-0123abc --status backlog`, which parks it, or `saasy ticket close ex-0123abc`",
+		StatusInReview: "a blocked task leaves it three ways",
+		StatusBlocked:  "blocked is written by saasy, for a run whose session ended on the work's own account",
 	} {
 		x := tk
 		if err := x.SetStatusByHand(to); err == nil || !strings.Contains(err.Error(), want) || x.Status != StatusBlocked {
@@ -191,15 +191,15 @@ func TestTheRecordsTakeRoundsBlockedUncommittedAndPushed(t *testing.T) {
 	}
 }
 
-// A person's move out of blocked to anything but ready is refused naming the
-// ways on: ready, a close, and, for a ticket whose run ended at its session's
-// budget, turns, or own time limit, or at the run's bound, the gate-again,
-// which judges that run's commit as it stands.
+// A person's move out of blocked to anything but ready and the backlog is
+// refused naming the ways on: ready, the backlog, a close, and, for a ticket
+// whose run ended at its session's budget, turns, or own time limit, or at the
+// run's bound, the gate-again, which judges that run's commit as it stands.
 func TestAHandMoveOutOfBlockedNamesTheGateAgain(t *testing.T) {
 	t.Parallel()
 	tk := validTicket()
 	tk.Status = StatusBlocked
-	for _, to := range []string{StatusFailed, StatusBacklog, StatusInReview} {
+	for _, to := range []string{StatusFailed, StatusInReview} {
 		x := tk
 		err := x.SetStatusByHand(to)
 		if err == nil || x.Status != StatusBlocked {
@@ -207,8 +207,9 @@ func TestAHandMoveOutOfBlockedNamesTheGateAgain(t *testing.T) {
 		}
 		for _, want := range []string{
 			"`saasy ticket update ex-0123abc --status ready`, which continues its branch",
+			"`saasy ticket update ex-0123abc --status backlog`, which parks it",
 			"`saasy ticket close ex-0123abc`",
-			"one whose run ended at its session's budget, its turns, or its own time limit, or at the run's bound, a third: `saasy run ex-0123abc --gate-again`, which judges that run's commit as it stands, with no new session",
+			"one whose run ended at its session's budget, its turns, or its own time limit, or at the run's bound, a fourth: `saasy run ex-0123abc --gate-again`, which judges that run's commit as it stands, with no new session",
 		} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("moved to %s: %v lacks %q", to, err, want)

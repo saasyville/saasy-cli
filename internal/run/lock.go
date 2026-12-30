@@ -13,17 +13,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
-	"github.com/saasyville/saasy-cli/internal/ticket"
-	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
 // The codes of a run refused for what frees by itself (BusyExit).
 const (
-	// CodeRepositoryBusy is of a repository that another run, or a
-	// publication, is on.
+	// CodeRepositoryBusy is of a repository whose checkout another run, or a
+	// publication, is moving.
 	CodeRepositoryBusy cli.ErrorCode = "repository-busy"
 	// CodeAccountLoginChanging is of a Builder's account that is being signed
 	// in or removed.
@@ -129,48 +126,10 @@ func CheckoutLock(ctx context.Context, p config.Paths, project, repo, id string,
 // NewRunID is a fresh ID of a run's shape, a lowercase UUID.
 func NewRunID() (string, error) { return newRunID() }
 
-// realRunOn refuses a run of t while a ticket of any Builder on its
-// repository (one key, vcs.RepoKey), its own Builder's other tickets among
-// them, is claimed, in progress, or verifying in the records, on any machine
-// as the records were last brought here, naming that ticket and its Builder:
-// one real run goes on a repository at a time while the daemon does not
-// update branches, whoever starts it, a run by hand and a gate judged again
-// among them. The run's own ticket alone is passed over. The daemon's pick
-// skips such a repository already (dispatch); a
-// run asks before its setup, again before its claim, by which time a run that
-// took the checkout's lock before it has claimed, and once more under the
-// records lock in the claim itself (ticket.Service.Alone). Its refusal is a
-// RepositoryBusyError. A shadow run skips it: it runs beside the real run by
-// design.
-func realRunOn(svc *ticket.Service, ch *charter.Charter, t *ticket.Ticket) error {
-	for _, name := range ch.Builders.OnRepository(t.To) {
-		entries, err := svc.Index.List(ticket.Filter{Project: svc.Project, To: name, Type: ticket.TypeTask})
-		if err != nil {
-			return fmt.Errorf("reading the tickets of builder %s, on the repository builder %s shares: %w", name, t.To, err)
-		}
-		for _, e := range entries {
-			switch s := e.Ticket.Status; s {
-			case ticket.StatusClaimed, ticket.StatusInProgress, ticket.StatusVerifying:
-				if e.Ticket.ID == t.ID {
-					continue
-				}
-				on := "the repository builder " + t.To + " shares with it"
-				if name == t.To {
-					on = "its own repository"
-				}
-				return &RepositoryBusyError{cli.WithHint("", fmt.Errorf("ticket %s of builder %s is %s, a real run on %s (%s): one real run goes on a repository at a time, since each starts from its base branch and a second would race the first for it. Nothing was claimed", e.Ticket.ID, name, s, on, vcs.RepoKey(ch.Builders[t.To].Remote)),
-					"; ", "start ticket "+t.ID+" again once that run has ended")}
-			}
-		}
-	}
-	return nil
-}
-
-// RepositoryBusyError is a run refused before its claim because another run
-// is on its repository: a real run in the records (realRunOn), or a run on
-// this machine holding the checkout's lock past the wait
-// (acquireCheckoutLock). The daemon holds no ticket for it, and picks it again
-// once the repository frees: the command exits BusyExit.
+// RepositoryBusyError is a run refused before its claim because another run,
+// or a publication, holds the lock of its repository's checkout on this
+// machine past the wait (acquireCheckoutLock). The daemon holds no ticket for
+// it, and picks it again: the command exits BusyExit.
 type RepositoryBusyError struct{ Err error }
 
 func (e *RepositoryBusyError) Error() string { return e.Err.Error() }

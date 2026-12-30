@@ -42,7 +42,7 @@ func TestTheRunCommandsShadowForm(t *testing.T) {
 			t.Errorf("--gate-again %v, --shadow %q: no run started (%v)", row.again, row.shadow, err)
 		}
 	}
-	busy := &RepositoryBusyError{errors.New("ticket ex-0000001 of builder b is in_progress, a real run on its own repository")}
+	busy := &RepositoryBusyError{errors.New("the checkout of repository api is being moved by another run")}
 	signIn := fmt.Errorf("builder b's account plan is being signed in or removed on this machine: %w", credentials.ErrAccountLocked)
 	for _, err := range []error{busy, fmt.Errorf("ticket ex-0000002 was not taken up again: %w", busy), signIn} {
 		var exit *cli.Exit

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -88,9 +87,10 @@ func (s *server) endRecord(c *child, runID string) *ticket.RunRecord {
 // retry judges a run that has ended, by its record rec, when it failed, and
 // acts on the judgement: for again or gate again it raises the ticket's
 // retries as the run, below the bound (ticket.Service.Retry), the ticket
-// going back for again where returnTo says; for gate again the daemon owes
-// the ticket a gate-again run, started at the first tick with room
-// (startOwed), and only while the ticket is addressed to the Builder whose
+// going back for again where returnTo says; for gate again the same write names
+// the run as owed a gate-again on the ticket, which the daemon starts at the
+// first tick with room (startOwed), and only while the ticket is addressed to
+// the Builder whose
 // run it judges, any other's being owed none and told both ways on
 // (notJudgedAgain); for again from the branch it moves the ticket back the
 // same way with no retry counted (fromBranch). A ticket that a person or another
@@ -116,7 +116,7 @@ func (s *server) retry(id, builder, runID string, rec *ticket.RunRecord) {
 		// commit it continued, and a new run's write names no branch at all.
 		attrs = append(attrs, "round", rec.Round)
 		if rec.Branch == "" && rec.VerifiedCommit == "" && rec.ContinuedCommit == "" {
-			s.log.Info("run ended blocked with no branch of its own; the ticket waits in its round for a person's --status ready or a close", attrs...)
+			s.log.Info("run ended blocked with no branch of its own; the ticket waits in its round for a person's --status ready, a parking, or a close", attrs...)
 			return
 		}
 		at := []any{"commit", rec.VerifiedCommit}
@@ -126,10 +126,10 @@ func (s *server) retry(id, builder, runID string, rec *ticket.RunRecord) {
 		// A cap end a gate-again takes up has a third way on, which the daemon
 		// never takes itself.
 		if run.CapEnded(rec) {
-			s.log.Info("run ended blocked, its branch at origin, "+run.CapEnds()+"; the ticket waits in its round for a person's --status ready, which continues the branch inside it, a gate-again, which judges its commit as it stands, or a close", append(attrs, at...)...)
+			s.log.Info("run ended blocked, its branch at origin, "+run.CapEnds()+"; the ticket waits in its round for a person's --status ready, which continues the branch inside it, a parking, a gate-again, which judges its commit as it stands, or a close", append(attrs, at...)...)
 			return
 		}
-		s.log.Info("run ended blocked, its branch at origin; the ticket waits in its round for a person's --status ready, which continues the branch inside it, or a close", append(attrs, at...)...)
+		s.log.Info("run ended blocked, its branch at origin; the ticket waits in its round for a person's --status ready, which continues the branch inside it, a parking, or a close", append(attrs, at...)...)
 		return
 	}
 	if rec.Status != ticket.StatusFailed || rec.Failure == nil {
@@ -177,7 +177,6 @@ func (s *server) retry(id, builder, runID string, rec *ticket.RunRecord) {
 	case !retried:
 		s.log.Warn(ticket.NoRetryComment, attrs...)
 	case j.verdict == verdictGateAgain:
-		s.owe(t.ID)
 		s.log.Info("run failed; its verified commit is to be judged again at the first tick with room", append(attrs, "retries", t.Retries)...)
 	default:
 		s.log.Info("run failed; the ticket is returned to "+to+" for another run", append(attrs, "retries", t.Retries)...)
@@ -278,8 +277,8 @@ func (s *server) retryError(err error, attrs []any) {
 		s.log.Error("the retry was not written: its write failed and was put back; the ticket waits for the Chief", append(attrs, "error", err.Error())...)
 	case errors.As(err, &unknown):
 		// HEAD could not be read: the commit may be there or not, and the
-		// ticket is left as the retry wrote it either way. No gate-again is
-		// owed for it.
+		// ticket is left as the retry wrote it either way, a gate-again owed
+		// with it.
 		s.log.Error("the retry may have been written: its commit failed, and whether it was made could not be found out, so the ticket is left as the retry wrote it, committed or not", append(attrs, "error", err.Error())...)
 	default:
 		s.log.Error("the retry's write failed; the ticket waits for the Chief", append(attrs, "error", err.Error())...)
@@ -420,46 +419,68 @@ func (s *server) owedElsewhere(id, runID string, rec *ticket.RunRecord, attrs []
 	s.log.Info("run of another machine failed; its verified commit is that machine's, so no retry is spent here, and the ticket waits for the Chief", append(attrs, "machine", rec.Machine)...)
 }
 
-// owe remembers that the ticket is owed a gate-again run. The memory is the
-// daemon's only: a daemon restarted leaves the ticket failed, its retry's
-// comment saying a gate-again is owed, for the Chief.
-func (s *server) owe(id string) {
-	s.owedMu.Lock()
-	defer s.owedMu.Unlock()
-	if s.owed == nil {
-		s.owed = map[string]bool{}
+// owedHere reports whether failed ticket t is owed a gate-again that this
+// daemon is to start: its record names the run to be judged, which is still its
+// latest and is this machine's, whose clone holds the commit; and none of it
+// goes. The record is the one memory of the debt, so that a daemon started again
+// owes it still. A run that cannot be read leaves it owed, for a later tick: it
+// is said once until why changes, and kept in unread.
+func (s *server) owedHere(t *ticket.Ticket, unread map[string]string) bool {
+	owed := t.GateAgainOwed
+	if owed == "" || owed != t.LatestRun() || s.children.Running(t.ID) {
+		return false
 	}
-	s.owed[id] = true
+	rec, err := s.svc.Store.ReadRun(owed)
+	if err != nil {
+		said := s.owedUnread[t.ID]
+		s.sayOnce(&said, "the run that a ticket's gate-again judges could not be read; it is owed still, and looked at again at the next tick", err.Error(), "ticket", t.ID, "run", owed)
+		unread[t.ID] = said
+		return false
+	}
+	return rec.Machine == "" || rec.Machine == s.svc.Machine
 }
 
-// owedTickets lists the tickets owed a gate-again run, sorted.
-func (s *server) owedTickets() []string {
-	s.owedMu.Lock()
-	defer s.owedMu.Unlock()
-	ids := make([]string, 0, len(s.owed))
-	for id := range s.owed {
-		ids = append(ids, id)
+// dropGate settles the gate-again that ticket t is owed as dropped, said going
+// on from "the gate-again this ticket was owed" with why and what a person
+// runs. A daemon that is stopping writes nothing: the next one owes it still.
+func (s *server) dropGate(ctx context.Context, t *ticket.Ticket, said string) {
+	if ctx.Err() != nil {
+		return
 	}
-	sort.Strings(ids)
-	return ids
+	s.judgedWithout(t.ID)
+	s.settleGate(t.ID, t.Version, t.GateAgainOwed, fmt.Sprintf("%s drops the gate-again this ticket was owed%s", s.svc.Machine, said))
 }
 
-// owedUnstarted says on the ticket that the gate-again run it was owed
-// could not be started, why, and that the Chief runs it by hand: the debt
-// was in the daemon's memory alone, and the ticket stays failed.
-// The comment is written as saasy with no run, bounded as a retry is.
-func (s *server) owedUnstarted(id string, why error) {
+// unregisteredWords are why the gate-again of ticket t is dropped where the
+// charter does not register its Builder, and what a person runs (dropGate).
+func (s *server) unregisteredWords(t *ticket.Ticket) string {
+	return fmt.Sprintf(": its Builder %s is not registered in the charter. Run it by hand, `saasy run %s --gate-again` on %s, once its Builder is registered. `saasy serve status` on %s and the daemon's log there say more.", printableBuilder(t.To), t.ID, s.svc.Machine, s.svc.Machine)
+}
+
+// refuseGate settles the gate-again of child c, whose start ended as what says
+// for why, before it took its ticket up: refused for good, so the ticket says
+// why and what a person runs. Where the ticket changed since the start, it was
+// refused as it was then, and the next tick judges what it is now.
+func (s *server) refuseGate(c *child, what, why string) {
+	why = vcs.Printable(s.o.Secrets.RedactPrintable(why), againReasonMax)
+	s.settleGate(c.Ticket, c.Version, c.Judges, fmt.Sprintf("the gate-again owed %s: %s; run it by hand once that is mended, `saasy run %s --gate-again` on %s, or return the ticket for another run, `saasy ticket update %s --status ready`", what, why, c.Ticket, s.svc.Machine, c.Ticket))
+}
+
+// settleGate ends the gate-again of run owed that ticket id is owed, with none
+// made, and says text as the machine with no run, in one write
+// (ticket.Service.SettleGateAgain), where the ticket is still at version. A
+// write that fails leaves it owed, for the next tick. Bounded as a retry is.
+func (s *server) settleGate(id string, version int, owed, text string) {
 	ctx, cancel := context.WithTimeout(context.Background(), retryTimeout)
 	defer cancel()
-	text := s.o.Secrets.Redact("the gate-again owed could not be started: " + why.Error() + "; run it by hand")
-	if _, err := s.svc.As(config.ActorSaasy, "").Comment(ctx, id, text); err != nil {
-		s.log.Error("the ticket does not say that its gate-again could not be started; it waits for the Chief all the same", "ticket", id, "error", err.Error())
+	_, err := s.svc.As(config.ActorSaasy, "").SettleGateAgain(ctx, id, owed, version, s.o.Secrets.Redact(text))
+	var changed *ticket.RetryRefusedError
+	switch {
+	case err == nil:
+		s.log.Info("the gate-again owed is not made, and the ticket says why; it waits for the Chief", "ticket", id, "run", owed)
+	case errors.As(err, &changed):
+		s.log.Info("the ticket changed since its gate-again was judged; the next tick judges whether it is still owed", "ticket", id, "run", owed, "why", run.Printable(changed.Why))
+	default:
+		s.log.Warn("the ticket does not say why its gate-again is not made, since that could not be written; it is owed still, for the next tick to judge", "ticket", id, "run", owed, "error", err.Error())
 	}
-}
-
-// paid forgets a ticket's gate-again run: started, or no longer owed.
-func (s *server) paid(id string) {
-	s.owedMu.Lock()
-	defer s.owedMu.Unlock()
-	delete(s.owed, id)
 }

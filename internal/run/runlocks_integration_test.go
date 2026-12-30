@@ -139,6 +139,7 @@ func (s *scratch) markedForWeb(file string) *ticket.Ticket {
 		s.t.Fatal(err)
 	}
 	s.session.work = func(spec runner.RunSpec) { builderCommit(s.t, spec, file, "real\n") }
+	s.set(tk.ID, func(x *ticket.Ticket) { x.HoldsLane = true }) // or one still in review would refuse it
 	if res, err := s.driver.Run(s.t.Context(), tk.ID); err != nil || res.Status != ticket.StatusInReview {
 		s.t.Fatalf("the real run: %+v, %v", res, err)
 	}

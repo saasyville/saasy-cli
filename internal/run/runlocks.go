@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -47,6 +48,11 @@ const (
 	CodeRunLocksUnlistable cli.ErrorCode = "run-locks-unlistable"
 )
 
+// outOfReach are the codes of a run refused, with BusyExit, for a lock or a
+// place that it could not use, whoever holds it: what a look by a reader alone
+// may find free, and what no other run's end mends.
+var outOfReach = []cli.ErrorCode{CodeRunLockUnusable, CodeRunLockUnreadable, CodeOlderSaasyLockUnreadable, CodeRunPlaceUnusable, CodeRunPlaceUnreadable, CodeRunPlacesBusy, CodeRunPlaceFlagRefused}
+
 // mendTheRead is what to do where a lock or a pause could not be looked at, and
 // mendTheFile where a lock could not be made, taken, or written.
 const (
@@ -65,16 +71,20 @@ func (e *NotNowError) Error() string { return e.Err.Error() }
 func (e *NotNowError) Unwrap() error { return e.Err }
 
 // freesItself reports whether err refuses a run for what ends with no change
-// of its ticket: another run on its repository (RepositoryBusyError), another
+// of its ticket: no repo Builder lane free (LanesFullError), its repository's
+// checkout moved by another (RepositoryBusyError), another
 // run, a pause, or a lock out of reach (NotNowError), a sign-in or a removal of
 // its account (shareAccount), or a record that could not be looked for
 // (ticket.RecordUnseenError).
 func freesItself(err error) bool {
+	var full *LanesFullError
 	var busy *RepositoryBusyError
 	var notNow *NotNowError
 	var unseen *ticket.RecordUnseenError
-	return errors.As(err, &busy) || errors.As(err, &notNow) || errors.As(err, &unseen) || errors.Is(err, credentials.ErrAccountLocked)
+	return errors.As(err, &full) || errors.As(err, &busy) || errors.As(err, &notNow) || errors.As(err, &unseen) || errors.Is(err, credentials.ErrAccountLocked)
 }
+
+func OutOfReach(code cli.ErrorCode) bool { return slices.Contains(outOfReach, code) }
 
 // ownLock is one of a run's two locks, as the run takes it.
 type ownLock struct {

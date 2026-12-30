@@ -71,8 +71,8 @@ func TestBacklogIsATaskStatusFirstInTheLifecycle(t *testing.T) {
 	}
 }
 
-// A person parks a ready or failed task in the backlog, and nothing else; a
-// task leaves the backlog for ready only, which sets retries to 0 and says
+// A person parks a ready, failed, or blocked task in the backlog, and nothing
+// else; a task leaves the backlog for ready only, which sets retries to 0 and says
 // "scheduled". Every refusal names the status and writes nothing.
 func TestAPersonParksAndReleasesATaskByHand(t *testing.T) {
 	t.Parallel()
@@ -81,7 +81,7 @@ func TestAPersonParksAndReleasesATaskByHand(t *testing.T) {
 		tk := mustCreate(t, svc, Ticket{Title: "at " + from, Status: from, Retries: 1})
 		got, err := svc.SetStatus(t.Context(), tk.ID, StatusBacklog)
 		switch from {
-		case StatusReady, StatusFailed:
+		case StatusReady, StatusFailed, StatusBlocked:
 			if err != nil || got.Status != StatusBacklog || got.Retries != 1 {
 				t.Errorf("parking a %s task: %+v, %v", from, got, err)
 			}
@@ -90,7 +90,7 @@ func TestAPersonParksAndReleasesATaskByHand(t *testing.T) {
 				t.Errorf("parking a backlog task again: %v", err)
 			}
 		default:
-			if err == nil || !strings.Contains(err.Error(), "is "+from+",") || !strings.Contains(err.Error(), "only a ready or a failed task is parked") {
+			if err == nil || !strings.Contains(err.Error(), "is "+from+",") || !strings.Contains(err.Error(), "only a ready, a failed, or a blocked task is parked") {
 				t.Errorf("parking a %s task: %+v, %v", from, got, err)
 			}
 		}

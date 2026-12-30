@@ -1,12 +1,12 @@
 ---
-status: intact
+status: revised
 layer: framework
 keeps-guarantee: yes
 ---
 
 # How a run from a ticket's branch is carried in the code
 
-*Status: intact.*
+*Status: revised. No Builder has a turn: the pick takes the tickets that hold a repo Builder lane first, so the first reason against a wait at `changes_requested` below no longer holds, and `blocked` is still the status that waits for a person's word.*
 
 **Decision:**
 

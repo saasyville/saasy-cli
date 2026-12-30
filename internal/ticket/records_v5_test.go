@@ -179,8 +179,8 @@ func TestVersion5RecordsAreReadAsVersion6(t *testing.T) {
 	paths := map[string]string{"ticket": svc.Store.TicketPath(tk.ID), "run": svc.Store.RunPath(rec.RunID), "pause": svc.Store.PausePath()}
 	v5 := func(kind string) []byte {
 		raw := mustRead(t, paths[kind])
-		if SchemaVersion != 7 || !bytes.Contains(raw, []byte(at)) {
-			t.Fatalf("the %s is not written at version 7:\n%s", kind, raw)
+		if SchemaVersion != 8 || !bytes.Contains(raw, []byte(at)) {
+			t.Fatalf("the %s is not written at version 8:\n%s", kind, raw)
 		}
 		return bytes.Replace(raw, []byte(at), []byte(`"schema_version": 5`), 1)
 	}

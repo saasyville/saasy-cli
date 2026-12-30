@@ -24,7 +24,8 @@ func Kept(p config.Paths, runID string) (*ticket.RunRecord, error) { return kept
 // run's own failure leaves on its ticket, naming the branch at origin when
 // the copy says pushed (but for a head the host answered elsewhere, of which
 // the run's own says nothing of origin) and what the session left
-// uncommitted, and is bounded at recordTimeout whatever becomes of ctx.
+// uncommitted, and is bounded at recordTimeout whatever becomes of ctx. The
+// record names the pull request of the run it continued (continuedPull).
 //
 // rec is the run's record as the run last wrote it: this machine's copy
 // (Kept), or the records' for a run of another machine; it is not changed.
@@ -53,12 +54,15 @@ func FailDead(ctx context.Context, svc *ticket.Service, rec *ticket.RunRecord, r
 		machine = svc.Machine
 	}
 	own := svc.As(config.ActorSaasy, rec.RunID)
+	// The poll goes by the ticket's latest record alone, which this one becomes.
+	pull, unknown := continuedPull(svc, rec)
+	failed.PRURL = pull
 	from := []string{ticket.StatusClaimed, ticket.StatusInProgress, ticket.StatusVerifying}
 	if rec.Status == ticket.StatusBlocked && rec.Failure == nil {
 		if failed.EndedAt == nil {
 			failed.EndedAt = &ended
 		}
-		t, err := own.Transition(ctx, rec.Ticket, from, ticket.StatusBlocked, blockedComment(rec, machine, ""), &failed)
+		t, err := own.Transition(ctx, rec.Ticket, from, ticket.StatusBlocked, blockedComment(rec, machine, "")+unknown, &failed)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -75,10 +79,27 @@ func FailDead(ctx context.Context, svc *ticket.Service, rec *ticket.RunRecord, r
 	if failure.Stage != StagePR || !strings.Contains(failure.Reason, movedOnTheHost) {
 		comment += originLine(rec)
 	}
-	comment += uncommittedLine(rec.Uncommitted)
+	comment += uncommittedLine(rec.Uncommitted) + unknown
 	t, err := own.Transition(ctx, rec.Ticket, from, ticket.StatusFailed, comment, &failed)
 	if err != nil {
 		return nil, nil, err
 	}
 	return t, &failed, nil
+}
+
+// continuedPull is the pull request that the record of the run which rec
+// continued names, "" for none and for one it says has settled; and where that
+// record cannot be read, the line that says so on the ticket.
+func continuedPull(svc *ticket.Service, rec *ticket.RunRecord) (pull, unknown string) {
+	if rec.Continues == "" {
+		return "", ""
+	}
+	was, err := svc.Store.ReadRun(rec.Continues)
+	if err != nil {
+		return "", fmt.Sprintf("\nThe record of run %s, which it continued, could not be read, so its record names no pull request, and a merge of one is not seen: %s", printable(rec.Continues), printable(err.Error()))
+	}
+	if was.Ticket != rec.Ticket || was.PullSettled() {
+		return "", ""
+	}
+	return was.PRURL, ""
 }

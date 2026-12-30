@@ -124,6 +124,7 @@ func TestATaskNeedsALevelAndItsRunCarriesItsTags(t *testing.T) {
 	if rec := s.record(res.RunID); !slices.Equal(rec.Tags, []string{"go"}) {
 		t.Errorf("the Builder table's tags, as their words: %q", rec.Tags)
 	}
+	s.landed(tk.ID)
 	tagged, err := s.svc.Create(t.Context(), ticket.Ticket{To: "api", Title: "Add a thing", Body: goodBody, Level: 2, Tags: []string{"testing", "cli"}})
 	if err != nil {
 		t.Fatal(err)

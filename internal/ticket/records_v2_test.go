@@ -57,7 +57,7 @@ func TestTheRecordsAreVersion2(t *testing.T) {
 	}
 	at, next := fmt.Sprintf(`"schema_version": %d`, SchemaVersion), fmt.Sprintf(`"schema_version": %d`, SchemaVersion+1)
 	for _, path := range []string{svc.Store.TicketPath(tk.ID), svc.Store.RunPath(rec.RunID), svc.Store.PausePath()} {
-		if raw, _ := os.ReadFile(path); SchemaVersion != 7 || !strings.Contains(string(raw), at) {
+		if raw, _ := os.ReadFile(path); SchemaVersion != 8 || !strings.Contains(string(raw), at) {
 			t.Errorf("%s is not at version %d:\n%s", path, SchemaVersion, raw)
 		}
 	}

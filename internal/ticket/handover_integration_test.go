@@ -4,6 +4,7 @@ package ticket
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,6 +31,16 @@ func TestUpdateToSaysTheBranchTheNextRunGoesOnWith(t *testing.T) {
 	rec := &RunRecord{RunID: run, Ticket: tk.ID, RunEntry: claude, Attempt: AttemptFirst,
 		BuilderPart: BuilderPart{Builder: "web", Branch: branch, BaseCommit: strings.Repeat("b", 40), VerifiedCommit: strings.Repeat("a", 40), Pushed: true, PRURL: "https://example.invalid/org/web/pull/7"}}
 	_, err = svc.As(config.ActorSaasy, run).Transition(t.Context(), tk.ID, []string{StatusReady}, StatusInReview, "Run opened its pull request.", rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One with its branch at origin and no pull request, which alone may go to
+	// another repository.
+	unopened := ticketOut(t, "ticket", "create", "--to", "web", "--title", "handed on", "--level", "2")
+	const pushed = "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d6904"
+	of := *rec
+	of.RunID, of.Ticket, of.Branch, of.PRURL, of.Failure = pushed, unopened.ID, "agent/web/"+unopened.ID+"-handed-on", "", &RunFailure{Stage: "pull-request", Reason: "the pull request was not opened"}
+	_, err = svc.As(config.ActorSaasy, pushed).Transition(t.Context(), unopened.ID, []string{StatusReady}, StatusFailed, "Run failed.", &of)
 	svc.Index.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +60,11 @@ func TestUpdateToSaysTheBranchTheNextRunGoesOnWith(t *testing.T) {
 		{"a Builder of another repository", []string{"--to", "api"}, nil},
 		{"back to the first", []string{"--to", "web"}, []string{"ticket " + tk.ID, branch, "builder web"}},
 	} {
-		out, warned, err := command(t, true, append([]string{"ticket", "update", tk.ID}, c.args...)...)
+		id := tk.ID
+		if slices.Contains(c.args, "api") {
+			id = unopened.ID
+		}
+		out, warned, err := command(t, true, append([]string{"ticket", "update", id}, c.args...)...)
 		line := ""
 		for _, l := range strings.Split(warned, "\n") {
 			if strings.Contains(l, said) {

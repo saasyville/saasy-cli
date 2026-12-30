@@ -71,7 +71,10 @@ type child struct {
 	// Version is the ticket's version when the child was started: what a
 	// refusal is held against.
 	Version int
-	PID     int
+	// HoldsLane is set where the ticket held a repo Builder lane when the daemon
+	// started the child, so that a refusal holds nothing (waitsUnheld).
+	HoldsLane bool
+	PID       int
 	// Started is when the daemon started it, by the daemon's clock; Bound is
 	// its run_timeout, the ticket's limits over the Builder's as they were at
 	// the pick, which the backstop holds it to. An adopted child's are its
@@ -82,6 +85,9 @@ type child struct {
 	// run whose verified commit did not reach its pull request; with Shadow,
 	// a shadow's gate-again, a verified commit of the shadow's judged again.
 	GateAgain bool
+	// Judges is the run that a real gate-again this daemon started judges, as
+	// the ticket named it (GateAgainOwed), "" for any other child.
+	Judges string
 	// Shadow marks a child started as `run --shadow <Builder>`, a shadow run
 	// of the ticket by Builder, kept apart from the ticket's real run by its
 	// key, never holding the ticket, and holding one of the machine's places
@@ -191,8 +197,8 @@ func (c *child) RunID() string {
 // Children are the runs a daemon has going, by key (child.key): a ticket's
 // real run and its shadow apart. A child is in the set from its start until
 // its end has been handled (launch): a run whose failure the daemon is still
-// writing is still going, for its repository where it is no shadow's, and for
-// a daemon that waits for its children before it lets go of its lease.
+// writing is still going, for its ticket, and for a daemon that waits for its
+// children before it lets go of its lease.
 type Children struct {
 	mu       sync.Mutex
 	byTicket map[string]*child
@@ -219,18 +225,15 @@ func (cs *Children) Count() int {
 	return len(cs.byTicket)
 }
 
-// BusyReal reports whether a real run of the Builder is going here, which
-// holds its repository: a child that has not claimed yet is not in the
-// records. A shadow holds back no real run of its repository.
-func (cs *Children) BusyReal(builder string) bool {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	for _, c := range cs.byTicket {
-		if c.Builder == builder && !c.Shadow {
-			return true
+// goingReal are the real runs going here, one that has not claimed yet among
+// them, which no record shows.
+func (cs *Children) goingReal() (runs []run.Going) {
+	for _, c := range cs.all() {
+		if !c.Shadow {
+			runs = append(runs, run.Going{Ticket: c.Ticket, Builder: c.Builder})
 		}
 	}
-	return false
+	return runs
 }
 
 // Running reports whether a real run of the ticket is going here, and

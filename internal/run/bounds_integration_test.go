@@ -124,6 +124,7 @@ func TestASessionsWarningsRefuseNothing(t *testing.T) {
 			(levels == 1) != (c.recorded == 0) || (statements == 1) != (c.statements != "") || s.record(res.RunID).PRLevel != c.recorded {
 			t.Errorf("a level of %d: %+v, %v; recorded %d", c.level, res, err, s.record(res.RunID).PRLevel)
 		}
+		s.landed(tk.ID)
 	}
 }
 

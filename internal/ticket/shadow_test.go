@@ -179,17 +179,18 @@ func TestShadowsAreLeftOutOfATicketsRuns(t *testing.T) {
 	}
 }
 
-// The one-real-run rule is judged again inside the claim, under the records
-// lock, for a first claim, a round's, and a gate judged again, its refusal
-// writing nothing; and asked of no write in a round's place nor of a move that
-// claims nothing. The run's wiring of it is run's TestOneRealRunPerRepository.
+// Whether the repository has a lane free is judged again inside the claim,
+// under the records lock, for a first claim, a round's, and a gate judged
+// again, its refusal writing nothing; and asked of no write in a round's place
+// nor of a move that claims nothing. The run's wiring of it is run's
+// TestOneRealRunPerRepository.
 func TestTheOneRealRunRuleIsJudgedInsideTheClaim(t *testing.T) {
 	t.Parallel()
 	svc := shadowService(t)
-	busy := errors.New("another real run is on the repository")
+	busy := errors.New("no repo Builder lane is free")
 	var asked []string
 	own := svc.As("saasy", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e60")
-	own.Alone = func(tk *Ticket) error { asked = append(asked, tk.ID+" "+tk.Status); return busy }
+	own.Lane = func(tk *Ticket) error { asked = append(asked, tk.ID+" "+tk.Status); return busy }
 	rec := func(tk *Ticket) *RunRecord {
 		return &RunRecord{RunID: own.Run, Ticket: tk.ID, RunEntry: claude, Attempt: AttemptFirst, StartedAt: svc.now(), BuilderPart: BuilderPart{Builder: "api"}}
 	}
@@ -221,11 +222,11 @@ func TestTheOneRealRunRuleIsJudgedInsideTheClaim(t *testing.T) {
 	if _, err := own.HoldForApproval(t.Context(), round.ID, []string{StatusReady}, 2, "", rec(round)); err == nil || errors.Is(err, busy) {
 		t.Errorf("the hold's write: %v", err)
 	}
-	own.Alone = nil
+	own.Lane = nil
 	if _, err := own.Transition(t.Context(), first.ID, []string{StatusReady}, StatusClaimed, "", rec(first)); err != nil {
 		t.Fatal(err)
 	}
-	own.Alone = func(*Ticket) error { return busy }
+	own.Lane = func(*Ticket) error { return busy }
 	if _, err := own.Transition(t.Context(), first.ID, []string{StatusClaimed}, StatusInProgress, "", rec(first)); err != nil {
 		t.Errorf("a move that claims nothing: %v", err)
 	}

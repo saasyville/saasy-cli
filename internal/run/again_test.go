@@ -90,7 +90,7 @@ func TestAGateAgainTakesUpASessionsOwnTimeLimitAndRefusesAStop(t *testing.T) {
 func TestTheHandMoveOutOfBlockedSaysTheEndsAGateAgainTakesUp(t *testing.T) {
 	t.Parallel()
 	tk := &ticket.Ticket{ID: "ex-0123abc", Type: ticket.TypeTask, Status: ticket.StatusBlocked}
-	if err := tk.SetStatusByHand(ticket.StatusFailed); err == nil || !strings.Contains(err.Error(), "one whose run ended "+CapEnds()+", a third: `saasy run ex-0123abc --gate-again`") {
+	if err := tk.SetStatusByHand(ticket.StatusFailed); err == nil || !strings.Contains(err.Error(), "one whose run ended "+CapEnds()+", a fourth: `saasy run ex-0123abc --gate-again`") {
 		t.Errorf("the hand move out of blocked: %v", err)
 	}
 }

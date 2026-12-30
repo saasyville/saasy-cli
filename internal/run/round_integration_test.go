@@ -469,7 +469,7 @@ func TestTheWaitHoldsTheClaimUntilTheApproval(t *testing.T) {
 		!commented(got, "round `3` waits for the Chief's approval to answer review `2001`: `saasy ticket approve "+tk.ID+"`, or `saasy ticket close "+tk.ID+"`; the branch is at `"+shortCommit(was.VerifiedCommit)+"`") {
 		t.Fatalf("round 3: %+v, %v; the ticket %+v", held, err, got)
 	}
-	if rec.ContinuedCommit != was.VerifiedCommit || rec.VerifiedCommit != "" || rec.Pushed || rec.Continues != first.RunID || rec.SessionEnd != "" || rec.Failure != nil || rec.ClaimedFrom != "" || rec.Round != 3 {
+	if rec.ContinuedCommit != was.VerifiedCommit || rec.VerifiedCommit != "" || rec.Pushed || rec.Continues != first.RunID || rec.SessionEnd != "" || rec.Failure != nil || rec.ClaimedFrom != "" || rec.Round != 3 || rec.PRURL != scratchPR {
 		t.Errorf("the hold's record: %+v", rec)
 	}
 	if len(s.host.opened) != 0 || len(s.host.commented) != 0 || len(s.host.requested) != 0 {

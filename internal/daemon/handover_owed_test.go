@@ -207,6 +207,7 @@ func TestAGateAgainRefusedOverAChangedTicketIsJudgedAtTheNextTick(t *testing.T) 
 	}
 	f := gateAgainFailures[0]
 	tk, rec := w.failedOf("changed since its start", f)
+	w.s.owe(tk.ID)
 	started := w.read(tk.ID)
 	refused := func(n int) {
 		t.Helper()
@@ -219,6 +220,11 @@ func TestAGateAgainRefusedOverAChangedTicketIsJudgedAtTheNextTick(t *testing.T) 
 	if owed := w.s.owedTickets(); len(owed) != 0 {
 		t.Fatalf("a ticket not changed is owed %v", owed)
 	}
+	if said := w.said(tk.ID); !strings.HasPrefix(said[len(said)-1], "the gate-again owed was refused before it took the ticket up: error: refused; ") || !strings.Contains(said[len(said)-1], "`saasy run "+tk.ID+" --gate-again` on host-a") {
+		t.Errorf("a ticket not changed says %q", said[len(said)-1])
+	}
+	w.s.owe(tk.ID)
+	started = w.read(tk.ID)
 	w.address(tk.ID, "c")
 	refused(2)
 	if owed := w.s.owedTickets(); !slices.Equal(owed, []string{tk.ID}) {
@@ -303,7 +309,7 @@ func TestATicketMovedOnIsOwedNoGateAgainAndToldNothing(t *testing.T) {
 	}
 	before := len(w.said(tk.ID))
 	w.s.cap = 5
-	w.s.startOwed(w.ch, w.s.owedTickets(), map[string]bool{})
+	w.s.startOwed(context.Background(), w.ch, w.s.owedNow())
 	w.s.sayWaits(context.Background())
 	if len(w.s.owedTickets()) != 0 || len(w.said(tk.ID)) != before {
 		t.Errorf("owed %v, said %q", w.s.owedTickets(), w.said(tk.ID)[before:])

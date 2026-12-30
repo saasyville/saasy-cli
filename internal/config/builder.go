@@ -1,14 +1,22 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
+
+// CodeRepoLanesRefused is of a number of repo Builder lanes that a table names
+// and this saasy does not take.
+const CodeRepoLanesRefused cli.ErrorCode = "repo-builder-lanes-refused"
+
+const DefaultRepoLanes = 1
 
 // The harnesses saasy can launch builders in, the program a session runs in:
 // Claude Code and Codex. The names keep the word vendor, which the run
@@ -138,6 +146,11 @@ type Builder struct {
 	// at a time. The charter's alone, so that no ticket raises it for itself;
 	// 0 when left out, read as DefaultRoundsBeforeApproval (Threshold).
 	RoundsBeforeApproval int `toml:"rounds_before_approval,omitzero"`
+	// MaxBuilderLanesPerRepo is how many tickets of the Builder's repository may
+	// be under way at once, from a ticket's claim until it is merged, closed, or
+	// parked: the same in every table on one repository. 0 when left out, read
+	// as DefaultRepoLanes (RepoLanes).
+	MaxBuilderLanesPerRepo int `toml:"max_builder_lanes_per_repo,omitzero"`
 	// Limits bound every run of the Builder; a key left out takes its default.
 	Limits Limits `toml:"limits,omitempty"`
 	// Caps are the most a ticket's own limits, laid over the Builder's, may
@@ -166,6 +179,35 @@ func (b Builder) Threshold() int {
 		return DefaultRoundsBeforeApproval
 	}
 	return b.RoundsBeforeApproval
+}
+
+// RepoLanes is how many repo Builder lanes the Builder's repository has
+// (MaxBuilderLanesPerRepo).
+func (b Builder) RepoLanes() int {
+	if b.MaxBuilderLanesPerRepo == 0 {
+		return DefaultRepoLanes
+	}
+	return b.MaxBuilderLanesPerRepo
+}
+
+// RepoLanesRefused refuses n, written as max_builder_lanes_per_repo, unless it
+// is the default: a second unmerged ticket of a repository would be built on a
+// base that the first is about to move, which a merge queue alone settles. A
+// table read already holds 0 for the key left out, so its reader asks of a zero
+// that is written.
+func RepoLanesRefused(n int) error {
+	var why error
+	switch {
+	case n == DefaultRepoLanes:
+		return nil
+	case n == 0:
+		why = errors.New("max_builder_lanes_per_repo is zero; it is a whole number of 1 or more, the tickets of the repository that may be unmerged at once")
+	case n < 0:
+		why = fmt.Errorf("max_builder_lanes_per_repo is %d; it is a whole number of 1 or more, the tickets of the repository that may be unmerged at once", n)
+	default:
+		why = fmt.Errorf("max_builder_lanes_per_repo is %d, and this saasy takes %d alone: several unmerged tickets on one repository need its merge queue, which this saasy does not have", n, DefaultRepoLanes)
+	}
+	return cli.WithHint(CodeRepoLanesRefused, why, "; ", fmt.Sprintf("write %d, or remove the line, which gives the same", DefaultRepoLanes))
 }
 
 // Key is the roster entry the Builder's table names: the builder's role, its
@@ -230,6 +272,15 @@ func (bs Builders) OnRepository(name string) []string {
 		}
 	}
 	return on
+}
+
+// Repository is "" for a name that the Builders do not hold.
+func (bs Builders) Repository(name string) string {
+	b, ok := bs[name]
+	if !ok {
+		return ""
+	}
+	return vcs.RepoKey(b.Remote)
 }
 
 // Validate checks the invariants the rest of the code relies on for a
@@ -302,6 +353,9 @@ func (bs Builders) Validate() error {
 		}
 		if b.RoundsBeforeApproval < 0 {
 			return fmt.Errorf("%s: rounds_before_approval is %d; it is a whole number of 1 or more, the rounds of a ticket that start on their own, %d when left out", who, b.RoundsBeforeApproval, DefaultRoundsBeforeApproval)
+		}
+		if err := RepoLanesRefused(b.RepoLanes()); err != nil {
+			return fmt.Errorf("%s: %w", who, err)
 		}
 		if err := b.Limits.Check(); err != nil {
 			return fmt.Errorf("%s: %w", who, err)

@@ -221,6 +221,7 @@ func NewService(ctx context.Context, out *cli.Output, p config.Paths, proj confi
 		KeptForShadowing: ch.Builders.KeptForShadowing(),
 		Harnesses:        harnesses,
 		Thresholds:       thresholds,
+		Repository:       func(_ context.Context, builder string) (string, error) { return ch.Builders.Repository(builder), nil },
 		Place:            ch.Place,
 		TagWords:         ch.Tags.Canonical,
 		Publishes:        ch.Publishes,
@@ -763,7 +764,7 @@ func newReadyCmd(out *cli.Output, project *string) *cobra.Command {
 func newClaimCmd(out *cli.Output, project *string) *cobra.Command {
 	return &cobra.Command{
 		Use:   "claim <id>",
-		Short: "Move a ready task to claimed",
+		Short: "Move a ready task to claimed: it marks the ticket alone, starts no run, and takes no repo Builder lane",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withService(out, project, cmd, func(svc *Service) error {
@@ -857,8 +858,12 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 						what = append(what, "status "+status)
 					}
 					if flags.Changed("to") {
-						elsewhere = t.To != to
+						from := t.To
+						elsewhere = from != to
 						if err := svc.readdress(t, to); err != nil {
+							return err
+						}
+						if err := svc.leavesRepository(cmd.Context(), t, from); err != nil {
 							return err
 						}
 						what = append(what, "to "+to)
@@ -1016,6 +1021,9 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 						if err := svc.checkDependencies(dependsOn); err != nil {
 							return err
 						}
+						if err := svc.waitsForNone(t, dependsOn); err != nil {
+							return err
+						}
 						t.DependsOn = append(t.DependsOn, dependsOn...)
 						what = append(what, "depends_on")
 					}
@@ -1117,14 +1125,14 @@ func newUpdateCmd(out *cli.Output, project *string) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&title, "title", "", "new title")
 	f.StringVar(&body, "body", "", "new body; '-' reads stdin")
-	f.StringVar(&status, "status", "", "new status (must be legal for the ticket's type); ready also clears the daemon's retries, the run that sent the ticket back, and the round's runs, and leaves the ticket's round (rounds), which only a request for changes the daemon acts on raises; backlog parks a ready or failed task, which leaves the backlog for ready only; a task blocked at a round past its Builder's rounds_before_approval waits for the Chief, and is refused any move: `saasy ticket approve` or `saasy ticket close` is its way on")
-	f.StringVar(&to, "to", "", "readdress it: to this builder, never for a task one kept for shadowing (shadow = true in its table), or for a note also architect or chief; a task addressed to another builder of its repository goes on with the branch it has, where origin still holds it, and its open pull request, from its next run on, with that builder's model, account, limits, and rounds_before_approval but for what the task sets itself, and a run already going ends as it would have; a task waiting for the Chief's approval keeps its builder until `saasy ticket approve`")
+	f.StringVar(&status, "status", "", "new status (must be legal for the ticket's type); ready also clears the daemon's retries, the run that sent the ticket back, and the round's runs, and leaves the ticket's round (rounds), which only a request for changes the daemon acts on raises; backlog parks a ready, failed, or blocked task, which leaves the backlog for ready only and lets go of its repo Builder lane; a task blocked at a round past its Builder's rounds_before_approval waits for the Chief, and is refused any move: `saasy ticket approve` or `saasy ticket close` is its way on")
+	f.StringVar(&to, "to", "", "readdress it: to this builder, never for a task one kept for shadowing (shadow = true in its table), or for a note also architect or chief; a task addressed to another builder of its repository goes on with the branch it has, where origin still holds it, and its open pull request, from its next run on, with that builder's model, account, limits, and rounds_before_approval but for what the task sets itself, and a run already going ends as it would have; a task waiting for the Chief's approval keeps its builder until `saasy ticket approve`, and one that holds a repo Builder lane, or whose pull request is open, goes to no builder of another repository until it is parked or closed and its pull request is closed")
 	f.IntVar(&priority, "priority", PriorityNormal, "1 high, 2 normal, 3 low")
 	f.BoolVar(&urgent, "urgent", false, "set the urgent flag")
 	f.BoolVar(&notUrgent, "not-urgent", false, "clear the urgent flag")
 	f.StringVar(&model, "model", "", "override the builder's model")
 	f.StringVar(&effort, "effort", "", "override the builder's effort")
-	f.StringArrayVar(&dependsOn, "depends-on", nil, "add a dependency (repeatable)")
+	f.StringArrayVar(&dependsOn, "depends-on", nil, "add a dependency (repeatable); a task that holds a repo Builder lane is given none that is not done, until --status backlog parks it")
 	f.StringArrayVar(&allowance, "test-allowance", nil, "allow the builder to change this protected test path (repeatable). A person's field, never the bridge's nor the Architect's session's")
 	f.BoolVar(&clearAllowance, "clear-test-allowance", false, "remove every path of the ticket's test_allowance, before any --test-allowance given with it. A person's field, never the bridge's nor the Architect's session's")
 	f.StringArrayVar(&contract, "contract-allowance", nil, "allow the builder to add, change, or remove this file under its contract paths, an exact path from the repository's top (repeatable); the gate's breaking-change check still runs on it. A person's field, never the bridge's nor the Architect's session's")

@@ -4,6 +4,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -87,7 +88,7 @@ func TestTheRunsInARoundBoundTheLoopsInsideARound(t *testing.T) {
 	t.Run("a round sent back after a vendor's cut with nothing committed", func(t *testing.T) {
 		t.Parallel()
 		s := roundScratch(t, nil, "")
-		tk, _ := inReviewThenReady(t, s)
+		tk, first := inReviewThenReady(t, s)
 		s.session.work, s.session.result = nil, vendorCut
 		for n := 1; n <= 3; n++ {
 			res, err := s.driver.Run(t.Context(), tk.ID)
@@ -95,7 +96,17 @@ func TestTheRunsInARoundBoundTheLoopsInsideARound(t *testing.T) {
 				t.Fatalf("run %d of the round should be sent back: %+v, %v; the ticket %+v", n, res, err, got)
 			}
 		}
-		stopped(t, s, tk, 4, 1)
+		// The record names the pull request the ticket has, and so does one made
+		// where the host could not be asked for it.
+		limited := stopped(t, s, tk, 4, 1)
+		s.ready(tk.ID)
+		s.set(tk.ID, func(x *ticket.Ticket) { x.RoundRuns = 3 })
+		s.host.listErr = errors.New("GitHub answered 502")
+		for _, res := range []Result{limited, stopped(t, s, tk, 4, 1)} {
+			if rec := s.record(res.RunID); rec.PRURL == "" || rec.PRURL != first.PRURL {
+				t.Errorf("the limit's record names %q, and the ticket's pull request is %q", rec.PRURL, first.PRURL)
+			}
+		}
 	})
 }
 
