@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -81,9 +80,8 @@ type notOwedAt struct {
 // shadowsOwed are the tickets owed a shadow now, oldest first, and every
 // record of the run files they were judged from: a task marked shadow, in no
 // conflict, whose real run has claimed (ticket.ShadowedRun), with no shadow
-// going here, by this daemon's children or by its lock (countHeld), none held
-// at its version, its shadows settled first
-// (settleShadow: one left in_progress by a run gone is failed), none standing
+// going here, by this daemon's children or by its lock (countHeld), its shadows
+// settled first (settleShadow: one left in_progress by a run gone is failed), none standing
 // in_progress, its next run owed by the records of the Builder its mark names
 // (run.ShadowOf: none once its real pull request has settled), and, judged and
 // said only then, its real run held by an open batch with room by the last
@@ -104,8 +102,10 @@ type notOwedAt struct {
 func (s *server) shadowsOwed() (owed []shadowOwed) {
 	entries, err := s.svc.Index.List(ticket.Filter{Project: s.o.Project, Type: ticket.TypeTask, IncludeClosed: true})
 	if err != nil {
+		s.sayOnce(&s.shadowsUnread, "which tickets are owed a shadow could not be read; none is started until it can", err.Error())
 		return nil
 	}
+	s.shadowsUnread = ""
 	if s.shadowContinued, err = s.svc.Index.ShadowContinuations(s.o.Project); err != nil {
 		s.shadowContinued = nil
 	}
@@ -128,7 +128,7 @@ func (s *server) shadowsOwed() (owed []shadowOwed) {
 			continue
 		}
 		delete(s.notOwed, t.ID)
-		if !s.children.RunningShadow(t.ID) && !s.isHeld(keyOf(t.ID, true), t.Version) {
+		if !s.children.RunningShadow(t.ID) {
 			marked = append(marked, t)
 		}
 	}
@@ -147,7 +147,7 @@ func (s *server) shadowsOwed() (owed []shadowOwed) {
 	held := s.countHeld(marked)
 	for _, t := range marked {
 		var runs []*ticket.RunRecord
-		going := held[t.ID]
+		going := false
 		for _, r := range all[t.ID] {
 			if r.IsShadow() {
 				r = s.settleShadow(r)
@@ -155,7 +155,15 @@ func (s *server) shadowsOwed() (owed []shadowOwed) {
 			}
 			runs = append(runs, r)
 		}
-		if going {
+		switch {
+		case going:
+			continue
+		case held[t.ID]:
+			// It may still be refused, so a wait after a refusal goes on.
+			if s.wereGoing == nil {
+				s.wereGoing = map[string]bool{}
+			}
+			s.wereGoing[keyOf(t.ID, true)] = true
 			continue
 		}
 		state := run.ShadowOf(t, runs, s.svc.Machine)
@@ -274,10 +282,10 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 // (heldAtLaunch) and the fail-to-pass check's lock (startWaits)
 // right before its child starts, with a place taken last (start). One that
 // must wait stays
-// owed; its refusal holds its own key alone, never the ticket's, and is said
-// once a ticket until it changes. One passed over for its Builder's
-// registration, its mark, its Builder's entry, its account, or its readiness
-// is said on its ticket (waits.go), from its
+// owed, and why is said in the log once a ticket until it changes; its refusal
+// keeps back its own key alone, never the ticket's. One passed over for its
+// Builder's registration, its mark, its Builder's entry, its account, or its
+// readiness, or refused, is said on its ticket (waits.go), from its
 // real run's claim on, whatever the ticket's status, once that run, where it
 // is another machine's, no longer goes (heldBack).
 func (s *server) startShadows(ch *charter.Charter, owed []shadowOwed) {
@@ -548,24 +556,24 @@ func shadowUsageRefusal(ch *charter.Charter, account config.AccountKey, readings
 // nothing, as a real run refused so does, and is owed again once that has
 // ended; an owed run refused otherwise wrote its record held in its place, and
 // said its run, which waits to be continued (run.Driver.Shadow), so one that
-// said none, refused before its records were read or its write failed, holds
-// its own key alone; one that ended without recording its end, or that the
+// said none, refused before its records were read or its write failed, has its
+// next start wait, and its ticket says why at the next tick; one that ended
+// without recording its end, or that the
 // backstop killed, has what is left of its session stopped and its record
 // failed from this machine's copy (run.FailShadow), as endGone does a real
 // run's; and its end is weighed against the holds, as any run's is, and said
 // with a real run's table's verdict on it. Nothing of the ticket is written
-// or judged: the next tick owes the shadow its next run where its own records
+// or judged here: the next tick owes the shadow its next run where its own records
 // say so (run.ShadowNow), again, again from its branch, or a gate-again, and
 // else it waits to be continued.
-func (s *server) shadowEnded(c *child, runID, last string, killed bool) {
+func (s *server) shadowEnded(c *child, runID, last string, killed bool, wait time.Duration) {
 	attrs := []any{"ticket", c.Ticket, "builder", c.Builder, "run", runID, "exit", c.exitCode(), "shadow", true}
 	switch {
-	case runID == "" && c.exitCode() == strconv.Itoa(run.BusyExit):
+	case runID == "" && c.busy():
 		s.log.Info("shadow refused before it started, for what ends without a change of the ticket; nothing is held, and its shadow is owed again once that has ended", append(attrs, "reason", last)...)
 		return
 	case runID == "":
-		s.log.Warn("shadow refused before it started; its shadow is held until the ticket's version changes, the charter moves, a sync of the studio changes the commit its rules are read at, or the daemon restarts, and the ticket is untouched", append(attrs, "reason", last)...)
-		s.hold(c.key(), c.Version)
+		s.log.Warn("shadow refused before it started; its next start waits", append(attrs, "reason", last, "waits", wait.String())...)
 		return
 	}
 	rec := s.endRecord(c, runID)

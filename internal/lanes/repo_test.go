@@ -2,6 +2,7 @@ package lanes
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,12 +183,12 @@ func TestAFullRepositorysHintNamesAParkingOnlyWhereItIsTaken(t *testing.T) {
 	}
 }
 
-// The end of a run that has not claimed yet frees no lane, since it claims and
-// then holds one until its merge, so the hint goes on to that merge; the end of
-// a run whose ticket is closed frees the lane at once.
+// A run that has not claimed yet may still be refused, so the hint over it says to
+// wait until it has claimed or ended, and promises no merge; the end of a run
+// whose ticket is closed frees the lane at once.
 func TestTheHintOverARunFitsWhatItsEndFrees(t *testing.T) {
 	t.Parallel()
-	for status, merges := range map[string]bool{ticket.StatusReady: true, ticket.StatusDone: false} {
+	for status, waits := range map[string]string{ticket.StatusReady: "wait until the run of ticket %s has claimed it or ended", ticket.StatusDone: "wait for the run of ticket %s to end"} {
 		w := newWorld(t)
 		var going *ticket.Ticket
 		if status == ticket.StatusReady {
@@ -200,8 +201,7 @@ func TestTheHintOverARunFitsWhatItsEndFrees(t *testing.T) {
 			t.Fatal(err)
 		}
 		hint := cli.ValuesOf(l.For(w.file("api"))).Hint
-		ends := "to free one, wait for the run of ticket " + going.ID + " to end"
-		if !strings.HasPrefix(hint, ends) || strings.HasPrefix(hint, ends+", then merge the pull request of ticket "+going.ID) != merges || strings.Contains(hint, "`saasy ticket close "+going.ID+"`") != merges {
+		if !strings.HasPrefix(hint, "to free one, "+fmt.Sprintf(waits, going.ID)) || strings.Contains(hint, "merge") || strings.Contains(hint, "ticket close") {
 			t.Errorf("a run going of a ticket at %s: the hint is %q", status, hint)
 		}
 	}

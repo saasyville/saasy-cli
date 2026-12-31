@@ -22,7 +22,7 @@ const (
 	NotNowStopping NotNow = "the daemon was stopping when it wrote it"
 	NotNowStopped  NotNow = "the daemon that wrote it has stopped"
 	NotNowState    NotNow = "it gives the daemon a state that this saasy does not know"
-	NotNowOld      NotNow = "it is more than 13 minutes old, so the daemon that wrote it was killed or could not renew its lease"
+	NotNowOld      NotNow = "it is more than 13 minutes old, so the daemon that wrote it was killed, could not renew its lease, or could not write its note"
 	NotNowAhead    NotNow = "its time is more than a minute ahead of this machine's clock"
 	NotNowNoLease  NotNow = "whether the daemon that wrote it still holds the project's lease is not known"
 )

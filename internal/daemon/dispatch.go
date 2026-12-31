@@ -1,14 +1,13 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/ticket"
+	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
 // In one tick, after the lease, the records are pulled and the Architect's
@@ -35,7 +35,8 @@ import (
 // shadows owed started, each Builder's holds asked at its start; then a
 // ticket passed over because its Builder cannot start here, its account is
 // held, or the charter does not register it or refuses a shadow's mark or
-// entry, is told why (waits.go); then, and also at a tick that stopped short
+// entry, or whose last start was refused, is told why (waits.go); then, and also
+// at a tick that stopped short
 // of a start but for want of the records, one thing the fail-to-pass check
 // found is told (checktold.go); last, one piece of the work the charter lists
 // for after hours is started (afterhours.go).
@@ -147,9 +148,9 @@ func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 		s.charterSaid = ""
 	}
 	if ch.Commit != s.charterCommit {
-		// A new charter may make a refused ticket pass: every hold goes.
-		if n := s.releaseHolds(); s.charterCommit != "" && n > 0 {
-			s.log.Info("the charter moved; every held ticket is tried again", "commit", ch.Commit, "held", n)
+		// A new charter may make a refused start pass.
+		if n := s.endWaits(); n > 0 {
+			s.log.Info("the charter moved; every start that waits after a refusal is tried again now", "commit", ch.Commit, "waited", n)
 		}
 		s.charterCommit = ch.Commit
 	}
@@ -160,14 +161,14 @@ func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 	return fetched
 }
 
-// lookAtRules lets every held ticket go where the commit this machine keeps
+// lookAtRules ends every wait after a refusal where the commit this machine keeps
 // for the project's rules has changed since the last look, as a sync of the
 // studio changes it: a run refused because those rules were not known here, or
 // because its instructions were too long with them or with the project's
-// skills, is told to sync, so the sync must free it. Rules that cannot be read
-// let nothing go and stop no dispatch, since a run, which reads them itself,
-// is refused and says why; once they read again after that, the holds go too,
-// whatever the commit, because the mend may have left it where it was.
+// skills, is told to sync, so the sync must have it tried at once. Rules that
+// cannot be read end no wait and stop no dispatch, since a run, which reads them
+// itself, is refused and says why; once they read again after that, the waits end
+// too, whatever the commit, because the mend may have left it where it was.
 func (s *server) lookAtRules(ctx context.Context, ch *charter.Charter) {
 	commit, err := ch.RulesCommit(ctx)
 	if err != nil {
@@ -178,23 +179,27 @@ func (s *server) lookAtRules(ctx context.Context, ch *charter.Charter) {
 		return
 	}
 	s.rulesCommit, s.rulesSaid = commit, ""
-	if n := s.releaseHolds(); n > 0 {
-		s.log.Info("the project's rules in force here changed, or read again; every held ticket is tried again", "commit", commit, "held", n)
+	if n := s.endWaits(); n > 0 {
+		s.log.Info("the project's rules in force here changed, or read again; every start that waits after a refusal is tried again now", "commit", commit, "waited", n)
 	}
 }
 
 // keepAsked lets go of what is kept of each start that is asked for no more: the
-// reason its ticket was told, which a held ticket and one of behind, whose
-// Builder's earlier ticket was judged in its place, lose too; its wait after a
-// refusal; and what was said of its locks, and of its repository's lanes. A
-// ticket whose owed run could not be read this time keeps all of it.
+// reason its ticket was told, which one of behind, whose Builder's earlier ticket
+// was judged in its place, loses too; its wait after a refusal, with the reason of
+// that; and what was said of its locks, and of its repository's lanes. A
+// ticket whose owed run could not be read this time keeps all of it, and so does
+// every shadow where the shadows could not. A start whose run went as the tick
+// listed them keeps its wait, though the lists may leave it out: that run may have
+// been refused since.
 func (s *server) keepAsked(candidates, owed []*ticket.Ticket, shadows []shadowOwed, behind map[string]bool) {
 	present := map[string]bool{}
+	asked := func(key string) bool { return present[key] || s.shadowsUnread != "" && isShadowKey(key) }
 	for id := range s.owedUnread {
 		present[id] = true
 	}
 	for _, t := range candidates {
-		present[t.ID] = !s.isHeld(t.ID, t.Version) && !behind[t.ID]
+		present[t.ID] = !behind[t.ID]
 	}
 	for _, t := range owed {
 		present[t.ID] = true
@@ -202,11 +207,13 @@ func (s *server) keepAsked(candidates, owed []*ticket.Ticket, shadows []shadowOw
 	for _, o := range shadows {
 		present[keyOf(o.t.ID, true)] = true
 	}
-	s.keepPresent(present)
+	s.keepPresent(asked)
 	for _, t := range candidates {
 		present[t.ID] = true
 	}
-	s.keepBackoffs(present)
+	maps.Copy(present, s.wereGoing)
+	s.keepBackoffs(asked)
+	s.takeRefusals()
 	s.keepUnread(candidates, owed, shadows)
 	s.keepLanesSaid(slices.Concat(candidates, owed))
 }
@@ -217,14 +224,18 @@ func (s *server) keepAsked(candidates, owed []*ticket.Ticket, shadows []shadowOw
 // before a start (startWaits) ends the starts, as one that found no place does
 // (roomLeft): the tick then says what it judged before. What was said of a
 // ticket is kept or let go after the walk, since a lock can change under it and
-// give a turn to a ticket that had none.
+// give a turn to a ticket that had none. What became of the starts before is taken
+// up before the walk too, so that a refusal that a start got past is told again
+// where the walk's own start meets it.
 func (s *server) pick(ctx context.Context, ch *charter.Charter, candidates, owed []*ticket.Ticket, shadows []shadowOwed) {
 	s.check.found, s.full, s.lanes = false, false, nil
 	s.beginJudging()
+	s.takeRefusals()
 	s.startOwed(ctx, ch, owed)
 	behind := s.startQueue(ch, candidates)
 	s.startShadows(ch, shadows)
 	s.keepAsked(candidates, owed, shadows, behind)
+	s.judgeRefused(candidates, shadows)
 	s.sayWaits(ctx)
 }
 
@@ -240,8 +251,6 @@ func (s *server) startQueue(ch *charter.Charter, candidates []*ticket.Ticket) (b
 	waits := map[string]bool{}
 	for _, t := range candidates {
 		switch {
-		case s.isHeld(t.ID, t.Version):
-			continue
 		case waits[t.To]:
 			behind[t.ID] = true
 			continue
@@ -356,9 +365,10 @@ func (s *server) sayUnread(path, msg, why string, attrs ...any) {
 
 // keepUnread lets go of what was said of each lock that nothing asks for any
 // more: no ticket that a start may be of, and no look at the runs' own locks
-// (keepLock). Nothing is let go while which run a ticket is owed is not known.
+// (keepLock). Nothing is let go while which run a ticket is owed is not known, or
+// which tickets are owed a shadow.
 func (s *server) keepUnread(candidates, owed []*ticket.Ticket, shadows []shadowOwed) {
-	if len(s.unreadLocks) == 0 || len(s.owedUnread) > 0 {
+	if len(s.unreadLocks) == 0 || len(s.owedUnread) > 0 || s.shadowsUnread != "" {
 		return
 	}
 	asked := map[string]bool{}
@@ -617,13 +627,19 @@ var (
 )
 
 // candidates are the project's queue (lanes.Queue), and the failed tasks this
-// daemon owes a gate-again (owedHere). Held tickets are among them: whether a
-// hold still stands is judged at the pick.
+// daemon owes a gate-again (owedHere). Those whose next start waits after a
+// refusal are among them: whether it still waits is judged at the pick. A change
+// of a ticket ends that wait here, since the tick may come to no pick.
 func (s *server) candidates() (tasks, owed []*ticket.Ticket, err error) {
+	s.wereGoing = map[string]bool{}
+	for _, c := range s.children.all() {
+		s.wereGoing[c.key()] = true
+	}
 	entries, err := listAtPick(s.svc.Index, ticket.Filter{Project: s.o.Project, Type: ticket.TypeTask})
 	if err != nil {
 		return nil, nil, err
 	}
+	s.endChanged(entries)
 	unread := map[string]string{}
 	for _, e := range entries {
 		if t := e.Ticket; !e.Conflict && t.Status == ticket.StatusFailed && s.owedHere(t, unread) {
@@ -648,7 +664,7 @@ func (s *server) candidates() (tasks, owed []*ticket.Ticket, err error) {
 // go to the log (ended). The caller has asked every wait of the start but a
 // place (start).
 func (s *server) launch(t *ticket.Ticket, given run.Secrets, bound time.Duration, gateAgain bool) startOutcome {
-	c := &child{Ticket: t.ID, Builder: t.To, Version: t.Version, HoldsLane: t.HoldsLane, Started: s.now(), Bound: bound, GateAgain: gateAgain}
+	c := &child{Ticket: t.ID, Builder: t.To, Version: t.Version, Started: s.now(), Bound: bound, GateAgain: gateAgain}
 	if gateAgain {
 		c.Judges = t.GateAgainOwed
 	}
@@ -658,13 +674,13 @@ func (s *server) launch(t *ticket.Ticket, given run.Secrets, bound time.Duration
 // start is launch of c, `saasy run <ticket> --shadow <builder> --unattended`
 // for a shadow, with --gate-again too for a shadow's gate-again. It takes one
 // of the machine's places first, and with none free touches nothing. The start
-// is judged with the place taken: the reason kept of it goes.
+// is judged with the place taken: the reason that the pick passed it over for
+// goes, but not that of a refusal before it, which this start may meet again.
 // The child has the place from its start, and the daemon's copy is
 // closed at once, whether it started or not, since what is said of a start that
-// failed may take minutes. A child that cannot be started holds its own key
-// alone, so that a shadow's holds no real run, and settles a real gate-again;
-// one of a ticket that holds a lane holds nothing, and its next start waits
-// (backOff).
+// failed may take minutes. A child that cannot be started keeps back its own key
+// alone, so that a shadow's keeps back no real run: its next start waits
+// (backOff), and a real gate-again is settled.
 func (s *server) start(c *child, given run.Secrets) startOutcome {
 	place := s.takePlace(c)
 	if place == nil {
@@ -686,13 +702,11 @@ func (s *server) start(c *child, given run.Secrets) startOutcome {
 	}
 	place.Close()
 	if err != nil {
+		c.lastErr = err.Error()
 		wait := s.backOff(c)
 		s.log.Error("the run could not be started", "ticket", c.Ticket, "builder", c.Builder, "gate_again", c.GateAgain, "shadow", c.Shadow, "error", err.Error(), "waits", wait.String())
-		if wait == 0 {
-			s.hold(c.key(), c.Version)
-		}
 		if c.GateAgain && !c.Shadow {
-			s.refuseGate(c, "could not be started", err.Error())
+			s.refuseGate(c, "could not be started", vcs.Printable(s.o.Secrets.RedactPrintable(err.Error()), againReasonMax))
 		}
 		return runNotStarted
 	}
@@ -739,14 +753,12 @@ func childEnv(environ []string) []string {
 
 // ended is called when a child has ended, on the child's own goroutine. A
 // child that ended before it said its run ID claimed nothing (refused by
-// run before its claim): unless it exited run.BusyExit, which holds nothing, or
-// its ticket holds a repo Builder lane, whose next start waits instead
-// (backOff), its ticket is held until its version changes, the
-// charter moves, the studio is synced to another commit (lookAtRules), or the
-// daemon restarts, and nothing is written to the
-// ticket, since a comment would change its version and start the loop
-// again, and a ticket addressed to another Builder since the pick has moved
-// its version already, so the next pick takes it for that one; a gate-again
+// run before its claim): unless it exited run.BusyExit, its next start waits
+// (backOff) until its time comes, the ticket changes, the charter moves, or the
+// studio is synced to another commit (lookAtRules), and the next tick has the
+// ticket say why (takeRefusals), since the comments are the tick's alone. A
+// ticket addressed to another Builder since the pick has moved its version
+// already, so the next pick takes it for that one. A gate-again
 // refused so is settled on its failed ticket (refuseGate), but stays owed for the
 // next tick to judge where the ticket changed since it was started. A
 // child that printed its result ended itself, whatever the backstop did in
@@ -770,12 +782,12 @@ func (s *server) ended(c *child) {
 	c.mu.Unlock()
 	wait := s.backOff(c)
 	if c.Shadow {
-		s.shadowEnded(c, runID, last, killed && res == nil)
+		s.shadowEnded(c, runID, last, killed && res == nil, wait)
 		return
 	}
 	var rec *ticket.RunRecord
 	switch {
-	case runID == "" && c.exitCode() == strconv.Itoa(run.BusyExit):
+	case runID == "" && c.busy():
 		// Refused for what ends without a change of the ticket (run.BusyExit):
 		// nothing is held, a gate-again owed stays owed, and the ticket is picked
 		// again once that has ended.
@@ -786,14 +798,10 @@ func (s *server) ended(c *child) {
 		return
 	case runID == "" && c.GateAgain:
 		s.log.Warn("gate-again refused before it took the ticket up", "ticket", c.Ticket, "builder", c.Builder, "exit", c.exitCode(), "reason", last)
-		s.refuseGate(c, "was refused before it took the ticket up", cmp.Or(last, "its run ended with "+c.exitCode()+" and said nothing"))
-		return
-	case runID == "" && wait > 0:
-		s.log.Warn("run refused before it claimed; its ticket holds a repo Builder lane, so it is not held, and its next start waits", "ticket", c.Ticket, "builder", c.Builder, "version", c.Version, "exit", c.exitCode(), "reason", last, "waits", wait.String())
+		s.refuseGate(c, "was refused before it took the ticket up", s.tellable(c.whyRefused()))
 		return
 	case runID == "":
-		s.log.Warn("run refused before it claimed; the ticket is held until its version changes, the charter moves, a sync of the studio changes the commit its rules are read at, or the daemon restarts", "ticket", c.Ticket, "builder", c.Builder, "version", c.Version, "exit", c.exitCode(), "reason", last)
-		s.hold(c.Ticket, c.Version)
+		s.log.Warn("run refused before it claimed; its next start waits", "ticket", c.Ticket, "builder", c.Builder, "version", c.Version, "exit", c.exitCode(), "reason", last, "waits", wait.String())
 		return
 	case killed && res == nil:
 		// The copy in the run's directory keeps the run as it was left, which
@@ -836,43 +844,6 @@ func (s *server) judgeEnd(id, builder, runID string, rec *ticket.RunRecord) {
 	s.sayUsage(rec)
 	s.weigh(rec)
 	s.retry(id, builder, runID, rec)
-}
-
-// hold keeps the ticket from being picked again at this version, or its
-// shadow from being started, by its key (child.key).
-func (s *server) hold(id string, version int) {
-	s.heldMu.Lock()
-	defer s.heldMu.Unlock()
-	s.held[id] = version
-}
-
-// isHeld reports whether the ticket is held at this version.
-func (s *server) isHeld(id string, version int) bool {
-	s.heldMu.Lock()
-	defer s.heldMu.Unlock()
-	v, ok := s.held[id]
-	return ok && v == version
-}
-
-// releaseHolds lets every held ticket go and says how many there were.
-func (s *server) releaseHolds() int {
-	s.heldMu.Lock()
-	defer s.heldMu.Unlock()
-	n := len(s.held)
-	s.held = map[string]int{}
-	return n
-}
-
-// Held lists the held tickets with the version each is held at, sorted.
-func (s *server) Held() []string {
-	s.heldMu.Lock()
-	defer s.heldMu.Unlock()
-	ids := make([]string, 0, len(s.held))
-	for id, v := range s.held {
-		ids = append(ids, fmt.Sprintf("%s@%d", id, v))
-	}
-	sort.Strings(ids)
-	return ids
 }
 
 // sayOnce logs a problem once, with attrs beside why, until why changes; said

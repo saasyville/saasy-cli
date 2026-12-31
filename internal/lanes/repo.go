@@ -88,10 +88,10 @@ func (h Holder) beyondRecords() string {
 func (h Holder) freed() string {
 	ends := "wait for the run of ticket " + h.Ticket + " to end"
 	merge, closing := "merge the pull request of ticket "+h.Ticket, "(`saasy ticket close "+h.Ticket+"`)"
-	afterRun := ends + ", then " + merge + "; or close the ticket " + closing + ", whose run keeps the lane until it ends"
 	switch h.Why {
 	case HeldByNewRun:
-		return afterRun
+		// It may be refused, which frees the lane, and there is no pull request yet.
+		return "wait until the run of ticket " + h.Ticket + " has claimed it or ended"
 	case HeldByLeftRun:
 		return ends
 	case HeldByLock:
@@ -102,7 +102,7 @@ func (h Holder) freed() string {
 	case ticket.ParkNow:
 		return fmt.Sprintf("%s; or, with none open, any open one closed first, park the ticket (`saasy ticket update %s --status backlog`) or close it %s", merge, h.Ticket, closing)
 	case ticket.ParkAfterRun:
-		return afterRun
+		return ends + ", then " + merge + "; or close the ticket " + closing + ", whose run keeps the lane until it ends"
 	case ticket.ParkAfterApproval:
 		return fmt.Sprintf("%s; or approve its round (`saasy ticket approve %s`), which starts the round, and merge what it leads to; or, with none open, any open one closed first, close the ticket %s", merge, h.Ticket, closing)
 	case ticket.ParkAfterPull, ticket.ParkedOrClosed:
@@ -229,12 +229,9 @@ func (l *Repo) Started(t *ticket.Ticket) {
 	}
 }
 
-// Free reports whether fewer tickets count as holding a lane than there are.
-// For asks more of a ticket that counts among them already.
-func (l *Repo) Free() bool { return len(l.Holders) < l.Number }
-
 // For refuses, with a FullError, a run of ticket t, one of the
-// repository's that holds no lane, while others hold as many as there are.
+// repository's that holds no lane, while others hold as many as there are. One
+// that counts as a holder already, for its run that has not claimed yet, passes.
 func (l *Repo) For(t *ticket.Ticket) error {
 	var held, freed []string
 	for _, h := range l.Holders {

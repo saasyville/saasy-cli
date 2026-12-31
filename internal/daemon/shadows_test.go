@@ -711,8 +711,8 @@ func TestTheShadowsBooksLetGo(t *testing.T) {
 }
 
 // A child refused before any run ID for its repository's full lane, exiting
-// run.BusyExit, holds no ticket, and a gate-again refused so stays owed, each
-// picked again once what it was refused for has ended.
+// run.BusyExit, has no next start wait, and a gate-again refused so stays owed,
+// each picked again once what it was refused for has ended.
 func TestARunRefusedForItsRepositoryIsNotHeld(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	s, _, logged := daemonOver(t, p, svc)
@@ -736,7 +736,7 @@ func TestARunRefusedForItsRepositoryIsNotHeld(t *testing.T) {
 			return s.children.Count() == 0 && strings.Count(logged.String(), "run refused before it claimed, for what ends without a change of the ticket") == map[bool]int{false: 1, true: 2}[gateAgain]
 		})
 	}
-	if len(s.Held()) != 0 || len(s.owedTickets()) != 1 {
-		t.Errorf("held %v, owed %v\n%s", s.isHeld(tk.ID, tk.Version), s.owedTickets(), logged.String())
+	if len(s.waiting()) != 0 || len(s.owedTickets()) != 1 {
+		t.Errorf("waiting %v, owed %v\n%s", s.waiting(), s.owedTickets(), logged.String())
 	}
 }

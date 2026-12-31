@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -435,7 +436,7 @@ func (m *machine) unreadCodex(t *testing.T, program string) {
 // left out of the pin as an older one is, never the whole pin, the tested
 // Codex the pin held dropped: Claude Code, the sandbox runtime, and the
 // interpreter pinned beside it, the output naming what it printed, cut at 200
-// bytes and written out, and the mend with the daemon's restart; `saasy pin`
+// bytes and written out, and the mend, with no restart of the daemon; `saasy pin`
 // shows the rest installed and says why Codex is left out. With --untested it
 // is left out the same way: TestACodexThatPrintsAnotherFormIsLeftOutWithUntestedToo,
 // since --untested makes the Architect's proof, which takes a project's
@@ -450,8 +451,8 @@ func TestACodexThatPrintsAnotherFormIsLeftOut(t *testing.T) {
 			}
 			m.unreadableCodex(t, c.script)
 			said, err := pinCommand(t, m, "set")
-			for _, says := range []string{"Codex is left out of the pin", c.says, "so it counts as older than " + TestedCodex + ", the version this saasy was tested with", olderMend + "; " + restartMend} {
-				if err != nil || !strings.Contains(said, says) {
+			for _, says := range []string{"Codex is left out of the pin", c.says, "so it counts as older than " + TestedCodex + ", the version this saasy was tested with", olderMend} {
+				if err != nil || !strings.Contains(said, says) || asksRestart(said) {
 					t.Errorf("pin set: %v, want %q said\n%s", err, says, said)
 				}
 			}
@@ -557,7 +558,7 @@ func pinnedBefore(t *testing.T, m *machine, version string) config.Pin {
 // A pin whose Codex is older than the tested one, as an earlier saasy pinned
 // it, fails no verify, so a Claude Builder's run and the daemon's start go on,
 // and refuses a Codex Builder's run (CodexFloor), naming the pinned and
-// tested versions, the mend, and the daemon's restart; `saasy pin` shows it as
+// tested versions and the mend, with no restart; `saasy pin` shows it as
 // refused with its mend, never as untested, in text and in JSON. A newer
 // pinned Codex is untested by saasy, never refused, and a Codex Builder's run
 // goes on on it.
@@ -585,8 +586,8 @@ func TestSaasyPinShowsAnOlderPinnedCodexAsRefused(t *testing.T) {
 				}
 				return
 			}
-			for _, says := range []string{"the pinned Codex is version " + version, TestedCodex + ", the version this saasy was tested with", olderMend, "restart `saasy serve`, so that the tickets it held are taken"} {
-				if floor == nil || !strings.Contains(floor.Error(), says) {
+			for _, says := range []string{"the pinned Codex is version " + version, TestedCodex + ", the version this saasy was tested with", olderMend} {
+				if floor == nil || !strings.Contains(floor.Error(), says) || asksRestart(floor.Error()) {
 					t.Errorf("a Codex Builder's run on this pin: %v, want %q said", floor, says)
 				}
 			}
@@ -600,18 +601,20 @@ func TestSaasyPinShowsAnOlderPinnedCodexAsRefused(t *testing.T) {
 	}
 }
 
-// restartMend is the daemon's restart, which every mend of an older Codex
-// ends with.
-const restartMend = "then restart `saasy serve`, so that the tickets it held are taken"
+// restarts is a word on a restart of the daemon, which no run needs to find the
+// pin that was mended. A test's name in the path of its folder is none.
+var restarts = regexp.MustCompile(`(?i)\brestart`)
 
-// Every text that gives an older Codex's mend names the daemon's restart:
+func asksRestart(said string) bool { return restarts.MatchString(said) }
+
+// Every text that gives an older Codex's mend asks for no restart of the daemon:
 // saasy pin's refused line in text and JSON, the leave-out line of pin set and
 // of saasy pin, and a Codex Builder's refusal (CodexFloor). pin set, where it
 // pins a Codex the pin did not hold at that version before, a first Codex or
-// one in place of an older, says that a running daemon takes the tickets it
-// held once restarted; where the pin held that version, or Codex is left
-// out, it does not.
-func TestEveryMendOfAnOlderCodexNamesTheDaemonsRestart(t *testing.T) {
+// one in place of an older, says that a running daemon tries the runs refused
+// for want of it again by itself; where the pin held that version, or Codex is
+// left out, it does not.
+func TestEveryMendOfAnOlderCodexAsksForNoRestart(t *testing.T) {
 	m := testedMachine(t)
 	pinned := pinnedBefore(t, m, "0.164.0")
 	said, err := pinCommand(t, m)
@@ -623,22 +626,22 @@ func TestEveryMendOfAnOlderCodexNamesTheDaemonsRestart(t *testing.T) {
 		t.Fatalf("saasy pin: %v, %v\n%s\n%s", err, jerr, said, raw)
 	}
 	for text, mend := range map[string]string{"saasy pin": said, "saasy pin --json": got.CodexRefused, "the notice": OlderCodexNotice(pinned), "a Codex Builder's refusal": fmt.Sprint(CodexFloor(pinned))} {
-		if !strings.Contains(mend, olderMend+"; "+restartMend) {
-			t.Errorf("%s does not name the restart after the mend: %s", text, mend)
+		if !strings.Contains(mend, olderMend) || asksRestart(mend) {
+			t.Errorf("%s does not give the mend, or asks for a restart: %s", text, mend)
 		}
 	}
-	// The same machine with Codex 0.164.0 installed: left out, said with the
-	// restart, and no Codex pinned to say a restart takes it.
+	// The same machine with Codex 0.164.0 installed: left out, and no Codex
+	// pinned to say that the runs refused for want of it are tried again.
 	said, err = pinCommand(t, m, "set")
-	if err != nil || !strings.Contains(said, "Codex is left out of the pin") || !strings.Contains(said, olderMend+"; "+restartMend) || strings.Contains(said, "was not pinned before") {
+	if err != nil || !strings.Contains(said, "Codex is left out of the pin") || !strings.Contains(said, olderMend) || asksRestart(said) || strings.Contains(said, "was not pinned before") {
 		t.Errorf("pin set beside an older Codex: %v\n%s", err, said)
 	}
-	if said, err := pinCommand(t, m); err != nil || !strings.Contains(said, "Codex is left out of what `saasy pin set` would pin") || !strings.Contains(said, olderMend+"; "+restartMend) {
+	if said, err := pinCommand(t, m); err != nil || !strings.Contains(said, "Codex is left out of what `saasy pin set` would pin") || !strings.Contains(said, olderMend) || asksRestart(said) {
 		t.Errorf("saasy pin beside an older Codex: %v\n%s", err, said)
 	}
 	// The tested Codex in its place, then again, then a newer one.
 	newly := func(version string) string {
-		return "Codex " + version + " was not pinned before: a running `saasy serve` takes the tickets it held for want of it once it is restarted."
+		return "Codex " + version + " was not pinned before: a running `saasy serve` tries the runs that were refused for want of it again by itself, within 15 minutes."
 	}
 	for _, c := range []struct {
 		version string
@@ -647,8 +650,8 @@ func TestEveryMendOfAnOlderCodexNamesTheDaemonsRestart(t *testing.T) {
 	}{{TestedCodex, []string{"set"}, true}, {TestedCodex, []string{"set"}, false}, {"0.177.5", []string{"set", "--untested"}, true}} {
 		m.withCodex(t, c.version)
 		said, err := pinCommand(t, m, c.args...)
-		if err != nil || strings.Contains(said, newly(c.version)) != c.says {
-			t.Errorf("pin %v of Codex %s, saying a restart takes the tickets %v: %v\n%s", c.args, c.version, c.says, err, said)
+		if err != nil || strings.Contains(said, newly(c.version)) != c.says || asksRestart(said) {
+			t.Errorf("pin %v of Codex %s, saying that the runs are tried again %v: %v\n%s", c.args, c.version, c.says, err, said)
 		}
 	}
 }

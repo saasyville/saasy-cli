@@ -21,14 +21,36 @@ import (
 // What serve status says of the note in its own words.
 const (
 	statusCommand   = "saasy serve status"
-	sayFromNote     = "the holds, the Builders passed over, the project's problems, and the runs"
-	sayInHoldsFile  = "the holds, the Builders passed over, and the project's problems"
+	sayStateAlone   = "the daemon's state and its time"
+	sayPartsClosed  = "what tells them on this machine is closed to the Architect's session"
 	sayHoldsClosed  = "the file that this machine's daemon writes them to is closed to the Architect's session"
 	sayHoldsInNote  = sayHoldsClosed + "; status_note has by kind what is known of them"
 	sayHoldsNotSaid = sayHoldsClosed + "; the status note gives the daemon's state alone"
 	sayStartsWait   = "no run starts while after-hours work goes on this machine, since "
 	sayTroubleHold  = "the server was down, overloaded, or cut its answers short: the hold lifts by itself, and each such failure after it makes the next longer"
 	sayEndNotKnown  = "when it ends is not known"
+)
+
+// notePart is a part of what the note tells.
+type notePart int
+
+const (
+	partHolds notePart = iota
+	partPassedOver
+	partProblems
+	partRuns
+	partStartsWait
+)
+
+var (
+	allParts  = []notePart{partHolds, partPassedOver, partProblems, partRuns, partStartsWait}
+	partWords = map[notePart]string{
+		partHolds:      "the holds",
+		partPassedOver: "the Builders passed over",
+		partProblems:   "the project's problems",
+		partRuns:       "the runs",
+		partStartsWait: "whether starts wait for after-hours work",
+	}
 )
 
 // holdKinds are the kinds of a hold whose end this saasy can tell.
@@ -80,10 +102,35 @@ func holdOfNote(h entries.Hold) Hold {
 	return Hold{Server: h.Server, Account: account, Kind: string(h.Kind), Cause: string(h.Cause), Until: h.Until, RefusedAt: h.RefusedAt, Since: h.Since, TriesEnd: h.TriesEnd}
 }
 
-// printNote is what the note tells, for a person: a line on the note itself, and
-// then its parts, each marked as past where the note does not count as now.
+func partsHad(work *entries.Work) []notePart {
+	lacks := map[notePart]bool{partHolds: work.Holds == nil, partPassedOver: work.PassedOver == nil, partProblems: work.Problems == nil, partRuns: work.Runs == nil}
+	return slices.DeleteFunc(slices.Clone(allParts), func(part notePart) bool { return lacks[part] })
+}
+
+func named(parts ...notePart) string {
+	said := ""
+	for i, part := range parts {
+		switch {
+		case i == 0:
+		case i == len(parts)-1:
+			said += ", and "
+		default:
+			said += ", "
+		}
+		said += partWords[part]
+	}
+	return said
+}
+
+// printNote is what the note tells, for a person: a line on the note itself, which
+// names what comes from it, and then its parts, each marked as past where the note
+// does not count as now, and said as not known where the note does not have it.
 func printNote(w io.Writer, c cli.Palette, note *StatusNote) {
-	fmt.Fprintf(w, "%s %s\n", c.Dim("note"), note.Said(sayFromNote, statusCommand))
+	from := sayStateAlone
+	if note.Work != nil {
+		from = named(partsHad(note.Work)...)
+	}
+	fmt.Fprintf(w, "%s %s\n", c.Dim("note"), note.Said(from, statusCommand))
 	mark := func(now, past string, style func(string) string) string {
 		if note.Now {
 			return style(now)
@@ -95,27 +142,27 @@ func printNote(w io.Writer, c cli.Palette, note *StatusNote) {
 	work := note.Work
 	switch {
 	case note.UnreadKind != "":
-		notKnown(sayInHoldsFile, sayHoldsClosed)
+		notKnown(named(allParts...), sayPartsClosed)
 		return
 	case work == nil:
-		notKnown(sayFromNote, entries.StateAlone.Words())
+		notKnown(named(allParts...), entries.StateAlone.Words())
 		return
 	}
 	if work.Holds == nil {
-		notKnown("the holds", work.HoldsNotKnown.Words())
+		notKnown(named(partHolds), work.HoldsNotKnown.Words())
 	}
 	if work.PassedOver == nil {
-		notKnown("the Builders passed over", work.PassedOverNotKnown.Words())
+		notKnown(named(partPassedOver), work.PassedOverNotKnown.Words())
 	}
 	if work.Problems == nil {
-		notKnown("the project's problems", entries.WhyNot("").Words())
+		notKnown(named(partProblems), entries.WhyNot("").Words())
 	}
 	printHolds(w, c, holdsOfNote(note))
 	if work.AfterHours.Wait {
 		fmt.Fprintf(w, "%s %s%s\n", mark("waiting", "was waiting", c.Yellow), sayStartsWait, inUTC(work.AfterHours.Since))
 	}
 	if work.Runs == nil {
-		notKnown("the runs", work.RunsNotKnown.Words())
+		notKnown(named(partRuns), work.RunsNotKnown.Words())
 	}
 	for _, r := range work.Runs {
 		going := mark("running", "was running", c.Green)

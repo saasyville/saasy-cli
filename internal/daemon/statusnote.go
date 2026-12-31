@@ -75,9 +75,11 @@ func (s *server) sayWork(ctx context.Context, renewed bool) {
 	s.writeNote(ctx, entries.AtWork, work)
 }
 
-// writeNote writes a note, though ctx has ended, unless the daemon has said that
-// it stopped, or the lease is not its any more: the new holder writes the note
-// then. A failure costs nothing else, and the next tick tries again.
+// writeNote writes a note, unless the daemon has said that it stopped, or the
+// lease is not its any more: the new holder writes the note then. A failure costs
+// nothing else, and the next tick tries again. The stop's own two are written
+// though ctx has ended. A stop ends the write of any other, which is no failure,
+// so that no run waits for its stop signal behind it.
 func (s *server) writeNote(ctx context.Context, state entries.State, work *entries.Work) {
 	if s.note.store == nil || s.note.landed != nil && s.note.landed.State == entries.Stopped {
 		return
@@ -87,10 +89,17 @@ func (s *server) writeNote(ctx context.Context, state entries.State, work *entri
 	}
 	note := entries.Note{SchemaVersion: entries.NoteSchemaVersion, WrittenAt: entries.At(s.now()), Machine: s.lease.machine(), PID: s.lease.PID, State: state, Work: work}
 	raw, err := note.Encode()
+	if state == entries.Stopping || state == entries.Stopped {
+		ctx = context.WithoutCancel(ctx)
+	}
 	if err == nil {
-		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), noteBound)
+		bound, cancel := context.WithTimeout(ctx, noteBound)
 		defer cancel()
 		err = s.note.store.KeepStatus(bound, entries.NoteRef, raw)
+	}
+	if err != nil && ctx.Err() != nil {
+		s.log.Info("the daemon stops, so its status note was not written; the stop's own notes follow", "error", err.Error())
+		return
 	}
 	if err != nil {
 		s.note.owed = true
@@ -362,7 +371,8 @@ func serverNamed(server string) string {
 
 // passedOverForNote are the reasons that stand for passing over a start
 // (waits.go), one for each Builder, account, kind, and start, and for each
-// ticket where the kind's mend names it.
+// ticket where the kind's words are its own. A refused start's words and the time
+// of its next try stay out, so that a try refused again as before changes nothing.
 func (s *server) passedOverForNote(registered func(string) *string) []entries.PassedOver {
 	by := map[string]*entries.PassedOver{}
 	for _, key := range slices.Sorted(maps.Keys(s.standing)) {

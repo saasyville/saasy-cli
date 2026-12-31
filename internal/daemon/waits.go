@@ -21,16 +21,18 @@ import (
 // start on this machine, its account is held, or the charter does not
 // register it or refuses a shadow's mark or its Builder's entry (the wait
 // kinds below), its ticket gets one comment as the machine, carrying no run,
-// that says what stops it and how it is mended or when it lifts (comment).
+// that says what stops it and how it is mended or when it lifts (comment). So
+// does the ticket of a run or a shadow refused before its claim, or that could
+// not be started, whose next start waits (refused.go): it says why in the run's
+// own words, and that it is tried again by itself.
 // Every other wait is said on no ticket: a sign-in or a removal going, a
 // server's hold, a renewal not answered or still going, the ordinary waits
 // (a pause, a fail-to-pass check going on the machine, no repo Builder lane
-// free, a run of the ticket going here already, the wait after a refused start,
-// a run of an older saasy going for the
+// free, a run of the ticket going here already, a start refused for what ends by
+// itself or for a lock or a place out of reach, a run of an older saasy going for the
 // Builder, either's lock not known, no place on the machine free, a dependency
 // not done, a batch full or not begun, a second shadow of the tick on one
-// account, a shadow's share of the usage), a run or a shadow
-// refused before its start, a child that cannot be started, the real
+// account, a shadow's share of the usage), the real
 // ticket's own entry where its shadow is asked, and a problem of the whole
 // project, which serve status says (statusView).
 //
@@ -45,7 +47,10 @@ import (
 // older saasy, a lock not known, the wait after a refused start,
 // another shadow of the tick on the account, or no place free judges
 // nothing and keeps it, and no
-// move of the ticket's version says it again. The memory is the daemon's
+// move of the ticket's version says it again. A refusal's reason stands beside
+// that one and by a rule of its own: until a start got past the refusal, another
+// refusal told took its place, a change ended the wait (endChanged, endWaits), or
+// the start is asked for no more (keepBackoffs). The memory is the daemon's
 // alone, so a daemon started again says each standing reason once more, and
 // nothing is ever read back from a comment.
 //
@@ -75,7 +80,8 @@ import (
 // organization that may not use Claude Code, a usage window, a plan's limit
 // on its tries, and one whose tries have ended. The charter: a Builder it
 // does not register, a shadow's mark the shadow rule refuses, and a shadow's
-// Builder whose entry takes no work.
+// Builder whose entry takes no work. A refused start's kind is its refusal's code,
+// or waitRefusedStart.
 const (
 	waitConfigUnread   = "config_unread"
 	waitNoAccount      = run.RefusedNoAccount
@@ -117,13 +123,15 @@ const (
 const builderMax = 64
 
 // reason is why the pick passes a ticket's start over: the Builder, made
-// printable, its account where it has one, the kind, and for a held account
-// the hold it is said by, whose times its words name.
+// printable, its account where it has one, the kind, for a held account
+// the hold it is said by, whose times its words name, and for a refused start the
+// run's own words, "" where the kind alone is known.
 type reason struct {
 	builder string
 	account config.AccountKey
 	kind    string
 	hold    *Hold
+	refused string
 }
 
 // same reports whether r and o are one reason: one Builder, account, and
@@ -152,8 +160,11 @@ func holdWait(h *Hold) string {
 // person runs for what start would have started, or, for a hold that lifts
 // itself, how it lifts, for a comment on ticket id and for serve status:
 // never a path, a secret's name, or a vendor's message, which the log and
-// serve status's holds say.
+// serve status's holds say. A refused start's are the run's own (refusedWords).
 func (r reason) words(id, start string) string {
+	if isRefusal(r.kind) {
+		return r.refusedWords()
+	}
 	update := func(flags string) string { return "`saasy ticket update " + id + " " + flags + "`" }
 	unmark := "mark another Builder to shadow it, " + update("--shadow <builder>") + ", or clear its mark, " + update("--no-shadow")
 	login := "`saasy login claude " + r.account.Name + "`"
@@ -229,7 +240,8 @@ func (r reason) words(id, start string) string {
 }
 
 // standing is the reason the pick last judged a ticket's start passed over
-// for, by the key of what it would start (keyOf): the reason, its ticket, the
+// for, by the key of what it would start (keyOf), or its last refusal's, by
+// refusedKey: the reason, its ticket, the
 // version the pick read it at, what it would start, since when the reason
 // stands, whether it was said, whether the pick judged it this tick, whether
 // its comment waits for another machine's run (heldBack), and, where its
@@ -276,11 +288,12 @@ func (s *server) passedOver(key string, t *ticket.Ticket, start string, r reason
 // start with none, or started it.
 func (s *server) judgedWithout(key string) { delete(s.standing, key) }
 
-// keepPresent lets go of every reason whose key is not among present, those
-// that a start is asked for as the tick has them (keepAsked).
-func (s *server) keepPresent(present map[string]bool) {
-	for key := range s.standing {
-		if !present[key] {
+// keepPresent lets go of every reason whose start is not asked for (keepAsked),
+// but for the refusals', which go with the wait that they are the reason of
+// (takeRefusals).
+func (s *server) keepPresent(asked func(key string) bool) {
+	for key, w := range s.standing {
+		if !asked(key) && !isRefusal(w.kind) {
 			delete(s.standing, key)
 		}
 	}
@@ -425,14 +438,20 @@ func (s *server) say(ctx context.Context, id string, version int, text string, a
 // write under it, which ticket.Service.SayAtOrigin keeps inside a records
 // writer's wait for the lock; and reports whether it counts as said: at
 // origin, or, with the error, where whether it landed could not be found out,
-// or where it could not undo itself, which stays in the records here.
+// or where it could not undo itself, which stays in the records here. One that
+// may not have landed is not taken to have moved the ticket (commented): the
+// version it would have made may be another's change.
 func (s *server) sayAtOrigin(ctx context.Context, id string, version int, text string) (said bool, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retryTimeout)
 	defer cancel()
 	_, err = sayOnTicket(s.svc.As(config.ActorSaasy, ""), ctx, id, version, s.o.Secrets.Redact(text))
 	var unknown *ticket.CommentUnknownError
 	var kept *ticket.CommentKeptError
-	return err == nil || errors.As(err, &unknown) || errors.As(err, &kept), err
+	if err == nil || errors.As(err, &kept) {
+		s.commented(id, version)
+		return true, err
+	}
+	return errors.As(err, &unknown), err
 }
 
 // comment is the words of w's comment: the machine, what it does not start,
@@ -446,11 +465,15 @@ func (s *server) comment(w *standing) string {
 		on = ", on account " + w.account.String()
 	}
 	what := "passes this ticket over at its turn"
-	switch w.start {
-	case startGateAgain:
+	switch {
+	case w.start == startGateAgain:
 		what = "does not start the gate-again this ticket is owed"
-	case startShadow:
+	case w.start == startShadow && isRefusal(w.kind):
+		what = sayNoShadow
+	case w.start == startShadow:
 		what = "does not start this ticket's shadow"
+	case isRefusal(w.kind):
+		what = sayNoRun
 	}
 	text := fmt.Sprintf("%s %s: Builder %s%s: %s.", machine, what, w.builder, on, w.words(w.ticket, w.start))
 	if w.start == startGateAgain {
@@ -463,7 +486,7 @@ func (s *server) comment(w *standing) string {
 // Builder, its account where it has one, the reason's kind and its words,
 // since when it stands, and the tickets it was judged on. One stands for
 // each Builder, account, and kind, and one for each ticket where the kind's
-// mend names the ticket (namesTicket).
+// words are the ticket's own (namesTicket).
 type PassedOver struct {
 	Builder string    `json:"builder"`
 	Account string    `json:"account,omitempty"`
@@ -522,18 +545,20 @@ type statusView struct {
 // and what the daemon knows of its after-hours work as the view written beside
 // the holds, and writes it where it changed. On the tick's goroutine.
 func (s *server) sayView() {
+	s.takeRefusals()
 	s.holds.setView(statusView{passed: s.passedOverNow(), problems: s.problemsNow(), afterHours: s.afterHoursNow()})
 	s.sayHolds()
 }
 
-// namesTicket reports whether the words of a reason of kind name the ticket
-// it is said on, in the command that mends it.
+// namesTicket reports whether the words of a reason of kind are those of the one
+// ticket it is said on: they name it in the command that mends it, or are its
+// refused run's.
 func namesTicket(kind string) bool {
-	return kind == waitUnregistered || kind == waitShadowMark || kind == waitShadowEntry
+	return kind == waitUnregistered || kind == waitShadowMark || kind == waitShadowEntry || isRefusal(kind)
 }
 
 // passedOverNow are the standing reasons by Builder, account, and kind, and
-// by ticket where the kind's mend names it, each with the tickets it stands
+// by ticket where the kind's words are its own, each with the tickets it stands
 // on and its earliest start, in the order of the Builders, the accounts, the
 // kinds, and the tickets.
 func (s *server) passedOverNow() []PassedOver {

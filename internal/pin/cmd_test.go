@@ -167,8 +167,8 @@ func TestAPinSetCutShortWritesNothing(t *testing.T) {
 	}
 }
 
-// pin set says the daemon's restart where the Codex it pins was not held at
-// that version: versions are compared as numbers, so one written two ways is
+// pin set says that the runs refused for want of it are tried again where the
+// Codex it pins was not held at that version: versions are compared as numbers, so one written two ways is
 // the same; another form is compared by its text.
 func TestCodexMovedComparesVersionsAsNumbers(t *testing.T) {
 	at := func(version string) *config.Pin { return &config.Pin{Codex: &config.PinnedTool{Version: version}} }

@@ -148,8 +148,8 @@ func TestARunsSecretsComeOnAPipe(t *testing.T) {
 	if said := logged.String(); !strings.Contains(said, "the run could not be started") || !strings.Contains(said, "over the 65536 it takes") || strings.Contains(said, "ggggg") {
 		t.Errorf("the refusal to start is not said, or says a secret:\n%s", said)
 	}
-	if !s.isHeld(tk.ID, tk.Version) {
-		t.Error("the ticket whose child was not started is not held")
+	if !s.backedOff(tk.ID) {
+		t.Error("the ticket whose child was not started does not wait for its next start")
 	}
 	// And one the pipe cannot hold, written to the pipe itself.
 	if _, err := secretsPipe(make([]byte, run.MaxSecretsPipe+1)); err == nil || !strings.Contains(err.Error(), "over the") {

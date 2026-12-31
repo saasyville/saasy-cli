@@ -146,9 +146,53 @@ func TestServeStatusSaysOfANoteThatIsNotNowWhatItLastSaid(t *testing.T) {
 		if past != c.last || strings.Contains(text, "\nheld ") || strings.Contains(text, "\nrunning ") || strings.Contains(raw, `"work":null`) == c.last {
 			t.Errorf("%s: what was last known is not shown as past:\n%s\n%s", name, text, raw)
 		}
-		notKnown := strings.Contains(text, "\nunknown "+sayFromNote+": not known: the note gives the daemon's state alone\n") && strings.Contains(raw, `"holds_unread":"`+sayHoldsNotSaid+`"`)
+		notKnown := strings.Contains(text, "\nunknown "+everyPart+": not known: the note gives the daemon's state alone\n") && strings.Contains(raw, `"holds_unread":"`+sayHoldsNotSaid+`"`)
 		if notKnown == c.last || !strings.Contains(raw, `"holds":null`) {
 			t.Errorf("%s: whether the rest is not known:\n%s\n%s", name, text, raw)
+		}
+		// The line on the note says of no part that it comes from a note without it.
+		first, _, _ := strings.Cut(text, "\n")
+		if strings.Contains(first, everyPart) != c.last || strings.Contains(first, "the holds") != c.last || strings.Contains(first, "the daemon's state and its time") == c.last {
+			t.Errorf("%s: what comes from the note: %s", name, first)
+		}
+	}
+}
+
+// everyPart is every part of what the daemon does, as serve status names those
+// that are not known.
+const everyPart = "the holds, the Builders passed over, the project's problems, the runs, and whether starts wait for after-hours work"
+
+// A note that is too old says each way in which its daemon may have come to write
+// none since.
+func TestTheWordsOnANoteThatIsTooOldSayEachWayItGotSo(t *testing.T) {
+	testutil.SaysEach(t, "an old note", string(entries.NotNowOld), "was killed", "could not renew its lease", "could not write its note")
+}
+
+// The line on a note names the parts that it has alone, and each part that it left
+// out for its length is said to be not known.
+func TestServeStatusNamesFromTheNoteOnlyThePartsThatItHas(t *testing.T) {
+	w, _ := noteWorld(t)
+	at := w.clk.Now().Format(time.RFC3339)
+	for name, c := range map[string]struct {
+		work, from string
+		notKnown   []string
+	}{
+		"all five":                     {`"holds":[],"passed_over":[],"problems":[],"runs":[]`, everyPart, nil},
+		"no list of those passed over": {`"holds":[],"passed_over":null,"passed_over_not_known":"too_long","problems":[],"runs":[]`, "the holds, the project's problems, the runs, and whether starts wait for after-hours work", []string{"the Builders passed over"}},
+		"problems alone":               {`"holds":null,"passed_over":null,"problems":[],"runs":null`, "the project's problems, and whether starts wait for after-hours work", []string{"the holds", "the Builders passed over", "the runs"}},
+	} {
+		text, _ := w.sessionSees(w.held(), noteRead{raw: []byte(`{"schema_version":1,"written_at":"` + at + `","machine":"host-a","pid":4242,"state":"at_work","work":{` + c.work + `}}`)})
+		first, rest, _ := strings.Cut(text, "\n")
+		if !strings.HasPrefix(first, "note "+c.from+" ") {
+			t.Errorf("%s: what comes from the note: %s", name, first)
+		}
+		if n := strings.Count(rest, "unknown "); n != len(c.notKnown) {
+			t.Errorf("%s: %d parts are not known, want %q:\n%s", name, n, c.notKnown, rest)
+		}
+		for _, part := range c.notKnown {
+			if !strings.Contains("\n"+rest, "\nunknown "+part+": not known") {
+				t.Errorf("%s: that %s are not known is not said:\n%s", name, part, rest)
+			}
 		}
 	}
 }
@@ -175,7 +219,7 @@ func TestServeStatusOpensNoHoldsFileInTheSessionWhereThereIsNoNote(t *testing.T)
 	} {
 		text, raw := w.sessionSees(w.held(), c.note)
 		said, rest, _ := strings.Cut(text, "\n")
-		if !strings.Contains(said, c.says) || rest != "unknown "+sayInHoldsFile+": "+sayHoldsClosed+"\n" {
+		if !strings.Contains(said, c.says) || strings.Contains(said, "the holds") || !strings.HasPrefix(rest, "unknown "+everyPart+": ") || !strings.Contains(rest, "closed to the Architect's session") || strings.Count(rest, "\n") != 1 {
 			t.Errorf("%s:\n%s", name, text)
 		}
 		testutil.SaysEach(t, name+", --json", raw, `"holds":null`, `"passed_over":null`, `"problems":null`, `"holds_unread":"`+sayHoldsClosed+`"`, `"unread_kind":"`+string(c.kind)+`"`, `"work":null`)
@@ -200,6 +244,10 @@ func TestServeStatusShowsAKindItDoesNotKnowByItsName(t *testing.T) {
 	if strings.Contains(text, "server openai") {
 		t.Errorf("a hold whose end has passed is shown:\n%s", text)
 	}
+	raw = []byte(`{"schema_version":1,"written_at":"` + at + `","machine":"host-a","pid":4242,"state":"at_work","work":{"runs":[],"holds":[],"problems":[],
+		"passed_over":[{"builder":"b","kind":"no_account","start":"rehearsal","tickets":["ex-1000001"],"since":"` + at + `"}]}}`)
+	text, _ = w.sessionSees(w.held(), noteRead{raw: raw})
+	testutil.SaysEach(t, "a start that this saasy does not know", text, "passed over builder b: no_account", "waiting ex-1000001 (for a start of kind rehearsal: ")
 }
 
 // The help says what serve status reads in the Architect's session, how old a

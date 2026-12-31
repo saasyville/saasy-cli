@@ -109,13 +109,9 @@ func olderThan(version string) string {
 const codexFloorWhy = "a run's config names keys an older Codex may not know, which its app server refuses under --strict-config"
 
 // codexMend is the way past a Codex older than TestedCodex, which each word
-// of one says: the pin moved, then the daemon restarted (restartServe).
-const codexMend = "install Codex " + TestedCodex + " and run `saasy pin set`, or a newer Codex with `saasy pin set --untested`; then " + restartServe
-
-// restartServe ends each mend of a pin that refuses a Codex Builder's run, an
-// older Codex or none: the daemon holds such a Builder's ticket until it
-// starts again.
-const restartServe = "restart `saasy serve`, so that the tickets it held are taken"
+// of one says. It asks for no restart of the daemon, since a run reads the pin
+// at its own start.
+const codexMend = "install Codex " + TestedCodex + " and run `saasy pin set`, or a newer Codex with `saasy pin set --untested`"
 
 // OlderCodex reports whether a pin names a Codex older than TestedCodex,
 // which an earlier saasy pinned: no Codex Builder's run starts on it, and a
@@ -1036,11 +1032,10 @@ func VerifyClaude(paths config.Paths, pin config.Pin) error {
 // where `saasy pin set` keeps it, the package holding what it held when it
 // was pinned, every file by its path and content. A pin with no Codex, or
 // of the shape an older saasy wrote (its copy of codex alone), is refused,
-// saying how one is made, and for none the daemon's restart, since this is
-// the refusal before a Codex Builder's claim.
+// saying how one is made: this is the refusal before a Codex Builder's claim.
 func VerifyCodex(paths config.Paths, pin config.Pin) error {
 	if pin.Codex == nil {
-		return fmt.Errorf("the pin names no Codex: install Codex %s from Homebrew's cask, %s, and run `saasy pin set`; then %s", TestedCodex, CodexInstall, restartServe)
+		return fmt.Errorf("the pin names no Codex: install Codex %s from Homebrew's cask, %s, and run `saasy pin set`", TestedCodex, CodexInstall)
 	}
 	if lone, err := loneCodexPath(paths, pin.Codex.Version); err == nil && pin.Codex.Path == lone {
 		return fmt.Errorf("the pinned Codex is saasy's copy of codex alone, %s, as an older saasy pinned it; code mode, through which gpt-6-astra runs every command, needs the cask's whole package: run `saasy pin set` again, which copies it", lone)

@@ -269,7 +269,7 @@ func TestATurnMovingToAnotherTicketOfAHeldBuilderSaysEachAndAgainOnItsReturn(t *
 	urgent := w.file("b", "urgent", true)
 	w.tick()
 	w.tick()
-	w.s.hold(urgent.ID, urgent.Version+1)
+	w.s.refusedBefore(urgent.ID, w.read(urgent.ID).Version)
 	w.tick()
 	w.tick()
 	if a, b := w.said(first.ID), w.said(urgent.ID); len(a) != 2 || len(b) != 1 {
@@ -622,12 +622,11 @@ func (w *waitWorld) shadowOf(id string, real *ticket.RunRecord, runID, machine, 
 // Each wait left out of the comments writes none, though the Builder's
 // account is held where the row says so, each row's condition met as the
 // pick meets it: no place free on the machine, a dependency not done, a ticket
-// held after a run
-// refused before its claim, a shadow owed none for want of a batch, a batch
+// whose start waits after a refusal, a shadow owed none for want of a batch, a batch
 // not begun, a batch full, a shadow whose copy was not made, which is its own
 // end; and, the account free, a shadow's share of the usage alone, a
-// server's hold alone, and a real run's and a shadow's child that cannot be
-// started.
+// server's hold alone, and a real run and a shadow refused for what ends by
+// itself.
 func TestEachWaitLeftOutWritesNoComment(t *testing.T) {
 	logs := func(parts ...string) func(w *waitWorld, tk *ticket.Ticket) bool {
 		return func(w *waitWorld, tk *ticket.Ticket) bool {
@@ -664,11 +663,11 @@ func TestEachWaitLeftOutWritesNoComment(t *testing.T) {
 			queue, _, err := w.s.candidates()
 			return err == nil && !slices.ContainsFunc(queue, func(x *ticket.Ticket) bool { return x.ID == tk.ID })
 		}},
-		{"a run refused before its claim", true, func(w *waitWorld) *ticket.Ticket {
-			tk := w.file("b", "refused before its claim", false)
-			w.s.hold(tk.ID, tk.Version)
+		{"the wait after a refusal", true, func(w *waitWorld) *ticket.Ticket {
+			tk := w.file("b", "waits after a refusal", false)
+			w.s.refusedBefore(tk.ID, tk.Version)
 			return tk
-		}, func(w *waitWorld, tk *ticket.Ticket) bool { return w.s.isHeld(tk.ID, tk.Version) }},
+		}, func(w *waitWorld, tk *ticket.Ticket) bool { return w.s.backedOff(tk.ID) }},
 		{"no batch", true, func(w *waitWorld) *ticket.Ticket {
 			w.ch.ShadowBatches = nil
 			tk, _ := w.markedFor("owed none", "host-a", "77777777-8888-4999-8aaa-bbbbbbbbbbb7")
@@ -702,14 +701,22 @@ func TestEachWaitLeftOutWritesNoComment(t *testing.T) {
 			w.s.holds.put(&Hold{Server: config.ServerAnthropic, Kind: HoldTrouble, Reason: "trouble", Until: w.clk.Now().Add(time.Hour)}, nil, w.s.log)
 			return w.file("b", "under a server's hold", false)
 		}, func(w *waitWorld, _ *ticket.Ticket) bool { return w.s.heldFor(config.ServerAnthropic, "plan") }},
-		{"a child that cannot be started", false, func(w *waitWorld) *ticket.Ticket {
-			return w.file("b", "its child not started", false)
-		}, logs("the run could not be started", "shadow=false")},
-		{"a shadow's child that cannot be started", false, func(w *waitWorld) *ticket.Ticket {
-			tk, real := w.markedFor("its shadow's child not started", "host-a", "77777777-8888-4999-8aaa-bbbbbbbbbbe7")
+		{"a run refused for what ends by itself", false, func(w *waitWorld) *ticket.Ticket {
+			w.refusing("busy")
+			return w.file("b", "its run refused", false)
+		}, func(w *waitWorld, tk *ticket.Ticket) bool {
+			w.awaitEnds()
+			return logs("for what ends without a change of the ticket", "gate_again=false")(w, tk)
+		}},
+		{"a shadow refused for what ends by itself", false, func(w *waitWorld) *ticket.Ticket {
+			w.refusing("busy")
+			tk, real := w.markedFor("its shadow refused", "host-a", "77777777-8888-4999-8aaa-bbbbbbbbbbe7")
 			w.step(tk.ID, real, ticket.StatusClaimed, ticket.StatusInReview)
 			return tk
-		}, logs("the run could not be started", "shadow=true")},
+		}, func(w *waitWorld, tk *ticket.Ticket) bool {
+			w.awaitEnds()
+			return logs("shadow", "for what ends without a change of the ticket")(w, tk)
+		}},
 	} {
 		w := newWaitWorld(t)
 		tk := row.ready(w)

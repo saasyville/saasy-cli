@@ -64,7 +64,7 @@ func holderLine(t *testing.T, h run.FailToPassHolder) string {
 
 // While the lock is held, by a call of another project's or by nobody named, a
 // tick stops before it reads the tickets to pick from, writes nothing on the
-// ticket that waits, and holds none; once the lock is free the tick goes on to
+// ticket that waits, and tries none; once the lock is free the tick goes on to
 // the charter. The wait is said once for each piece of work, and its end once.
 func TestATickStartsNothingWhileACheckHoldsTheMachinesLock(t *testing.T) {
 	for name, named := range map[string]bool{"named": true, "not named": false} {
@@ -83,8 +83,8 @@ func TestATickStartsNothingWhileACheckHoldsTheMachinesLock(t *testing.T) {
 		for range 3 {
 			s.dispatch(t.Context())
 		}
-		if s.charterSaid != "" || s.children.Count() != 0 || len(s.Held()) != 0 || len(s.standing) != 0 {
-			t.Errorf("%s: the tick went on to the pick: charter %q, held %v, judged %v", name, s.charterSaid, s.Held(), s.standing)
+		if s.charterSaid != "" || s.children.Count() != 0 || len(s.waiting()) != 0 || len(s.standing) != 0 {
+			t.Errorf("%s: the tick went on to the pick: charter %q, waiting %v, judged %v", name, s.charterSaid, s.waiting(), s.standing)
 		}
 		// A wait for nobody named, and the end of each wait, say the lock alone.
 		byLock := func() int { return countLines(logged.String(), "level=INFO", "lock="+p.FailToPassLock()) }
@@ -126,7 +126,7 @@ func TestATickStartsNothingWhileACheckHoldsTheMachinesLock(t *testing.T) {
 // before the pick, holds back a start of every kind: a run, a gate-again, a new
 // shadow, and a shadow that is continued. Each is left as a tick that waited
 // from its beginning leaves it, the reason it stood for before among it: not
-// judged, not held, not told, and owed still. The wait is said once, and the
+// judged, not tried, not told, and owed still. The wait is said once, and the
 // first tick once the lock is free starts it.
 func TestACheckThatBeginsAfterTheFirstLookHoldsBackEveryKindOfStart(t *testing.T) {
 	const real, shadow = "77777777-8888-4999-8aaa-bbbbbbbbbbd1", "77777777-8888-4999-8aaa-bbbbbbbbbbd2"
@@ -178,8 +178,8 @@ func TestACheckThatBeginsAfterTheFirstLookHoldsBackEveryKindOfStart(t *testing.T
 		release := holdCheckLock(t, w.s.o.Paths, holderLine(t, checkHolder(os.Getpid(), w.clk.Now())))
 		w.tick()
 		w.tick()
-		if w.s.children.Count() != 0 || len(w.s.Held()) != 0 || w.s.standing[key] == nil || *w.s.standing[key] != stood || !slices.Equal(w.said(tk.ID), before) {
-			t.Errorf("%s beside the check: %d children, held %v, its reason %+v, said %q\n%s", name, w.s.children.Count(), w.s.Held(), w.s.standing[key], w.said(tk.ID), w.logged.String())
+		if w.s.children.Count() != 0 || len(w.s.waiting()) != 0 || w.s.standing[key] == nil || *w.s.standing[key] != stood || !slices.Equal(w.said(tk.ID), before) {
+			t.Errorf("%s beside the check: %d children, waiting %v, its reason %+v, said %q\n%s", name, w.s.children.Count(), w.s.waiting(), w.s.standing[key], w.said(tk.ID), w.logged.String())
 		}
 		if n := countLines(w.logged.String(), "project=other", "work=check"); n != 1 {
 			t.Errorf("%s: the wait was said %d times\n%s", name, n, w.logged.String())

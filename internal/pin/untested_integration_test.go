@@ -408,8 +408,8 @@ func olderLeftOutWithUntested(t *testing.T, m *machine, version string) {
 // --untested leaves out a Codex that prints its version in another form as
 // it does an older one, each row of TestACodexThatPrintsAnotherFormIsLeftOut's:
 // Claude Code, the sandbox runtime, and the interpreter pinned once the
-// Architect's proof passes, said with what Codex printed, and the mend with
-// the daemon's restart.
+// Architect's proof passes, said with what Codex printed, and the mend, with
+// no restart of the daemon.
 func TestACodexThatPrintsAnotherFormIsLeftOutWithUntestedToo(t *testing.T) {
 	for _, c := range otherFormCodexes {
 		t.Run(testutil.ByForm(c.name), func(t *testing.T) {
@@ -421,8 +421,8 @@ func TestACodexThatPrintsAnotherFormIsLeftOutWithUntestedToo(t *testing.T) {
 			if err != nil || pinned == nil || pinned.Codex != nil || pinned.Claude.Version != TestedClaude || pinned.Runtime.SHA256 == "" || pinned.Node.SHA256 == "" {
 				t.Fatal(testutil.Shown("pin set --untested beside %s: %v, %+v\n%s", c.name, err, pinned, said))
 			}
-			for _, says := range []string{"Codex is left out of the pin", c.says, olderMend + "; " + restartMend} {
-				if !strings.Contains(said, says) {
+			for _, says := range []string{"Codex is left out of the pin", c.says, olderMend} {
+				if !strings.Contains(said, says) || asksRestart(said) {
 					t.Error(testutil.Shown("pin set --untested beside %s does not say %q:\n%s", c.name, says, said))
 				}
 			}

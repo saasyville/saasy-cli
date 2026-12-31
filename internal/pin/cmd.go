@@ -241,7 +241,7 @@ files themselves.`,
 					fmt.Fprintf(w, "%s\n", out.Color.Yellow(UntestedCodexNotice(pinned)))
 				}
 				if newCodex {
-					fmt.Fprintf(w, "Codex %s was not pinned before: a running `saasy serve` takes the tickets it held for want of it once it is restarted.\n", pinned.Codex.Version)
+					fmt.Fprintf(w, "Codex %s was not pinned before: a running `saasy serve` tries the runs that were refused for want of it again by itself, within 15 minutes.\n", pinned.Codex.Version)
 				}
 				switch {
 				case unread != "":
@@ -315,9 +315,8 @@ func printPin(w io.Writer, c cli.Palette, p config.Pin) {
 }
 
 // codexMoved reports whether pinned holds a Codex that before, the pin it
-// replaces (nil for none), did not hold at that version: the daemon, which
-// holds a Codex Builder's ticket that its pin refused, takes it only once it
-// starts again on the new one. Versions of three dotted numbers are compared
+// replaces (nil for none), did not hold at that version: a Codex Builder's run
+// that the pin before refused passes now. Versions of three dotted numbers are compared
 // as numbers (compareCodex), so one written two ways is the same; any other
 // form, by its text.
 func codexMoved(before *config.Pin, pinned config.Pin) bool {

@@ -81,7 +81,7 @@ func TestATicketThatCannotStartHoldsUpNoneBehindIt(t *testing.T) {
 		"its Builder paused":           {func(w *waitWorld, _ *ticket.Ticket) { must(t, run.SetPause(w.s.o.Paths, "p", run.Pause{Builder: "b"})) }, 0},
 		"an older saasy's run":         {func(w *waitWorld, _ *ticket.Ticket) { takeLockAt(t, w.s.o.Paths.BuilderLock("p", "b"), "") }, 0},
 		"its account not set up here":  {func(w *waitWorld, _ *ticket.Ticket) { hers(w) }, 0},
-		"held at its version":          {func(w *waitWorld, first *ticket.Ticket) { w.s.hold(first.ID, first.Version) }, 1},
+		"its wait after a refusal":     {func(w *waitWorld, first *ticket.Ticket) { w.s.refusedBefore(first.ID, first.Version) }, 1},
 		"a run by hand before a claim": {func(w *waitWorld, first *ticket.Ticket) { takeLockAt(t, w.s.o.Paths.TicketLock("p", first.ID), "") }, 1},
 		"its lock turned not known": {func(w *waitWorld, first *ticket.Ticket) {
 			was := listAtPick
@@ -176,8 +176,8 @@ func TestNoStartPassesOneThatFoundNoPlace(t *testing.T) {
 // A start refused because a lock that the daemon reads as free cannot be
 // written waits a minute, and twice as long at each such refusal in a row to 15
 // minutes, in each form of a start: another's start goes on at every tick,
-// nothing is held, and what is owed stays owed. Once a start gets past that
-// refusal the wait is gone.
+// no other start waits, no ticket is told, and what is owed stays owed. Once a
+// start gets past that refusal the wait is gone.
 func TestARefusalForALockOutOfReachWaitsLongerEachTime(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes a file of any mode")
@@ -204,8 +204,8 @@ func TestARefusalForALockOutOfReachWaitsLongerEachTime(t *testing.T) {
 				t.Fatalf("%s after %d refusals: started %d times before %d minutes were over and %d after\n%s", name, i+1, early, wait, n, w.logged.String())
 			}
 		}
-		if key := keyOf(tk.ID, form.builder == "c"); len(w.s.Held()) != 0 || w.read(tk.ID).GateAgainOwed != tk.GateAgainOwed || !w.s.backedOff(key) {
-			t.Errorf("%s: held %v, the ticket %+v", name, w.s.Held(), w.read(tk.ID))
+		if key := keyOf(tk.ID, form.builder == "c"); !slices.Equal(w.s.waiting(), []string{key}) || w.read(tk.ID).GateAgainOwed != tk.GateAgainOwed || !w.s.backedOff(key) || len(w.told(tk.ID)) != 0 {
+			t.Errorf("%s: waiting %v, the ticket %+v", name, w.s.waiting(), w.read(tk.ID))
 		}
 		must(t, os.Chmod(lock, 0o600))
 		w.clk.Advance(15 * time.Minute)
@@ -239,33 +239,59 @@ func TestTheWaitBeginsAtEachCodeOutOfReachAndAnewAfterAStart(t *testing.T) {
 	}
 }
 
-// A run refused before its claim for what is its ticket's own is not held where
-// the ticket holds a lane: its next start waits, and is made. One whose ticket
-// holds none is held, and so is a shadow, whatever its ticket holds.
+// A run refused before its claim for what is its ticket's own waits, and is made
+// again: whether its ticket holds a lane or none, and a shadow's alike.
 func TestAHoldersRefusedStartWaitsAndIsNotHeld(t *testing.T) {
 	w := newWaitWorld(t)
-	starts := w.refusing("the rules do not read")
-	text, err := os.ReadFile(w.s.program.Path)
-	must(t, err)
-	w.programOf(strings.Replace(strings.TrimPrefix(string(text), "#!/bin/sh\n"), fmt.Sprintf("exit %d", run.BusyExit), "exit 1", 1))
+	starts := w.recording("echo 'error: the rules do not read' >&2\nexit 1")
 	holder, none, marked := w.file("b", "holds a lane", false), w.file("e", "holds none", false), startForms()["a shadow"].ready(w)
 	holdsLane(t, w.svc, holder.ID)
-	was := w.read(holder.ID).Version
+	all := []string{holder.ID, none.ID, marked.ID}
+	started := func() (n []int) {
+		for _, id := range all {
+			n = append(n, starts(id))
+		}
+		return n
+	}
 	w.tick()
 	for i, wait := range []time.Duration{time.Minute, 2 * time.Minute} {
-		_ = starts(holder.ID) // its end handled
+		_ = started() // their ends handled
 		w.clk.Advance(wait - time.Second)
 		w.tick()
-		early := starts(holder.ID)
+		early := started()
 		w.clk.Advance(time.Second)
 		w.tick()
-		if n := starts(holder.ID); early != i+1 || n != i+2 {
-			t.Errorf("refused %d times: started %d times before its wait of %s was over and %d after\n%s", i+1, early, wait, n, w.logged.String())
+		if n := started(); !slices.Equal(early, []int{i + 1, i + 1, i + 1}) || !slices.Equal(n, []int{i + 2, i + 2, i + 2}) {
+			t.Errorf("refused %d times: started %v times before the wait of %s was over and %v after\n%s", i+1, early, wait, n, w.logged.String())
 		}
 	}
-	held := strings.Join(w.s.Held(), " ")
-	if len(w.s.Held()) != 2 || !strings.Contains(held, none.ID+"@") || !strings.Contains(held, keyOf(marked.ID, true)+"@") || starts(none.ID) != 1 || w.read(holder.ID).Version != was || countLines(w.logged.String(), "its next start waits", holder.ID, "the rules do not read", "waits=2m0s") != 1 {
-		t.Errorf("held %s, the holder %+v\n%s", held, w.read(holder.ID), w.logged.String())
+	for _, id := range all {
+		if countLines(w.logged.String(), "its next start waits", id, "the rules do not read", "waits=2m0s") != 1 {
+			t.Errorf("the second wait of %s is not in the log\n%s", id, w.logged.String())
+		}
+	}
+}
+
+// What was said of a full lane goes once no ticket waits for it, so that the next
+// that does is said, though one whose own run fills it, not claimed yet, stays in
+// the queue; and it stays while one waits.
+func TestWhatWasSaidOfAFullLaneGoesOnceNoTicketWaitsForIt(t *testing.T) {
+	w := newWaitWorld(t)
+	starts := w.refusing("busy")
+	first, second := w.file("b", "its run goes", false), w.file("c", "waits for that run", false)
+	w.s.children.add(&child{Ticket: first.ID, Builder: "b"})
+	for i, step := range []struct {
+		status string // the second's
+		said   int
+	}{{ticket.StatusReady, 1}, {ticket.StatusReady, 1}, {ticket.StatusBacklog, 1}, {ticket.StatusReady, 2}, {ticket.StatusReady, 2}} {
+		if w.read(second.ID).Status != step.status {
+			_, err := w.svc.SetStatus(t.Context(), second.ID, step.status)
+			must(t, err)
+		}
+		w.tick()
+		if said := countLines(w.logged.String(), "no repo Builder lane is free on a repository"); said != step.said || starts(first.ID)+starts(second.ID) != 0 {
+			t.Errorf("tick %d, the second %s: said %d times in all, want %d\n%s", i+1, step.status, said, step.said, w.logged.String())
+		}
 	}
 }
 

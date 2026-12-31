@@ -177,7 +177,7 @@ func remoteRefAs(ctx context.Context, p profile, url, ref string) (string, error
 		}
 		got, name, ok := strings.Cut(line, "\t")
 		if !ok || name != ref || !commitRe.MatchString(got) || id != "" {
-			return "", fmt.Errorf("the answer of %s for %s cannot be read: %q", url, ref, printable(withoutURLLogin(out), 200))
+			return "", fmt.Errorf("the answer of %s for %s cannot be read: %q", url, ref, printable(WithoutURLLogin(out), 200))
 		}
 		id = got
 	}

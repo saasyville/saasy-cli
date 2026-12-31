@@ -44,13 +44,15 @@ func startForms() map[string]startForm {
 // it was started for a ticket, once the end of every start is handled.
 func (w *waitWorld) refusing(why string) (starts func(id string) int) {
 	w.t.Helper()
+	return w.recording(fmt.Sprintf("echo 'error: %s' >&2\nexit %d", why, run.BusyExit))
+}
+
+// recording makes the daemon's program one that goes on as text says once it
+// recorded its start; starts is as refusing's.
+func (w *waitWorld) recording(text string) (starts func(id string) int) {
+	w.t.Helper()
 	record := filepath.Join(w.t.TempDir(), "starts")
-	dir, err := filepath.EvalSymlinks(w.t.TempDir())
-	must(w.t, err)
-	program := filepath.Join(dir, "saasy")
-	must(w.t, os.WriteFile(program, fmt.Appendf(nil, "#!/bin/sh\necho \"$2\" >> '%s'\necho 'error: %s' >&2\nexit %d\n", record, why, run.BusyExit), 0o755))
-	w.s.program, err = rememberProgram(program)
-	must(w.t, err)
+	w.programOf(fmt.Sprintf("echo \"$2\" >> '%s'\n%s", record, text))
 	return func(id string) int {
 		w.t.Helper()
 		// Not by the log: a line of an end is written before the end is handled.
@@ -111,8 +113,8 @@ func TestAStartWaitsWhileALockCannotBeLookedAt(t *testing.T) {
 			must(t, os.MkdirAll(path, 0o755))
 			w.tick()
 			w.tick()
-			if n := starts(tk.ID); n != 0 || countLines(w.logged.String(), "a lock could not be looked at", path) != 1 || len(w.s.Held()) != 0 || len(w.s.owedTickets()) != owed {
-				t.Errorf("%s, an older saasy's lock %v: started %d times, held %v, owed %v\n%s", name, older, n, w.s.Held(), w.s.owedTickets(), w.logged.String())
+			if n := starts(tk.ID); n != 0 || countLines(w.logged.String(), "a lock could not be looked at", path) != 1 || len(w.s.waiting()) != 0 || len(w.s.owedTickets()) != owed {
+				t.Errorf("%s, an older saasy's lock %v: started %d times, waiting %v, owed %v\n%s", name, older, n, w.s.waiting(), w.s.owedTickets(), w.logged.String())
 			}
 			must(t, os.Remove(path))
 			w.tick()
@@ -206,8 +208,8 @@ func TestARunRefusedForAPauseIsStartedAtTheFirstTickAfterItsLift(t *testing.T) {
 		if n := starts(tk.ID); n != 1 || countLines(w.logged.String(), "for what ends without a change of the ticket", tk.ID, why) != 1 {
 			t.Fatalf("%s refused for a pause: started %d times\n%s", name, n, w.logged.String())
 		}
-		if w.s.isHeld(tk.ID, tk.Version) || w.s.isHeld(keyOf(tk.ID, true), tk.Version) || len(w.s.owedTickets()) != owed {
-			t.Errorf("%s refused for a pause: its ticket held %v, its shadow %v, the gate-agains owed %v, want %d", name, w.s.isHeld(tk.ID, tk.Version), w.s.isHeld(keyOf(tk.ID, true), tk.Version), w.s.owedTickets(), owed)
+		if len(w.s.waiting()) != 0 || len(w.s.owedTickets()) != owed {
+			t.Errorf("%s refused for a pause: the starts that wait %v, the gate-agains owed %v, want %d", name, w.s.waiting(), w.s.owedTickets(), owed)
 		}
 		must(t, run.SetPause(w.s.o.Paths, "p", run.Pause{Builder: form.builder, By: "mayor", At: w.clk.Now()}))
 		w.tick()

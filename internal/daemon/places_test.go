@@ -69,7 +69,7 @@ func setCap(t *testing.T, p config.Paths, n int) {
 }
 
 // Where every place is held, by whatever project's runs, no form of a start
-// starts anything, holds its ticket, or says a thing of it, on the ticket or in
+// starts anything, has a next one wait, or says a thing of it, on the ticket or in
 // the log; its gate-again stays owed; and it starts once a place is free.
 func TestNothingIsStartedOrSaidWhileNoPlaceIsFree(t *testing.T) {
 	for name, form := range startForms() {
@@ -82,8 +82,8 @@ func TestNothingIsStartedOrSaidWhileNoPlaceIsFree(t *testing.T) {
 		last := takePlaceOf(t, w.s.o.Paths, 101)
 		w.tick()
 		w.tick()
-		if n := starts(tk.ID); n != 0 || len(w.s.Held()) != 0 || len(w.told(tk.ID)) != 0 || len(w.s.owedTickets()) != owed || strings.Contains(w.logged.String(), tk.ID) {
-			t.Errorf("%s with no place free: started %d times, held %v, said %q, owed %v\n%s", name, n, w.s.Held(), w.told(tk.ID), w.s.owedTickets(), w.logged.String())
+		if n := starts(tk.ID); n != 0 || len(w.s.waiting()) != 0 || len(w.told(tk.ID)) != 0 || len(w.s.owedTickets()) != owed || strings.Contains(w.logged.String(), tk.ID) {
+			t.Errorf("%s with no place free: started %d times, waiting %v, said %q, owed %v\n%s", name, n, w.s.waiting(), w.told(tk.ID), w.s.owedTickets(), w.logged.String())
 		}
 		last.Close()
 		w.tick()
@@ -95,7 +95,7 @@ func TestNothingIsStartedOrSaidWhileNoPlaceIsFree(t *testing.T) {
 
 // A start that finds the last place taken since the look at them, all its other
 // waits behind it, leaves everything as it was: the reason kept of its ticket,
-// the gate-again owed, and no hold.
+// the gate-again owed, and no wait after a refusal.
 func TestAStartThatLosesTheLastPlaceLeavesEverythingAsItWas(t *testing.T) {
 	w := newWaitWorld(t)
 	starts := w.refusing("busy")
@@ -110,8 +110,8 @@ func TestAStartThatLosesTheLastPlaceLeavesEverythingAsItWas(t *testing.T) {
 	if got := w.s.launch(tk, run.Secrets{}, time.Hour, true); got != noPlace {
 		t.Errorf("a start with no place free: %s", got)
 	}
-	if n := starts(tk.ID); n != 0 || w.s.standing[tk.ID] == nil || len(w.s.owedTickets()) != 1 || len(w.s.Held()) != 0 {
-		t.Errorf("after it: started %d times, kept %v, owed %v, held %v", n, w.s.standing[tk.ID], w.s.owedTickets(), w.s.Held())
+	if n := starts(tk.ID); n != 0 || w.s.standing[tk.ID] == nil || len(w.s.owedTickets()) != 1 || len(w.s.waiting()) != 0 {
+		t.Errorf("after it: started %d times, kept %v, owed %v, waiting %v", n, w.s.standing[tk.ID], w.s.owedTickets(), w.s.waiting())
 	}
 	place.Close()
 	if got := w.s.launch(tk, run.Secrets{}, time.Hour, true); got != runStarted || w.s.standing[tk.ID] != nil {
@@ -150,7 +150,7 @@ func TestTwoProjectsDaemonsStartOneRunInTheLastPlace(t *testing.T) {
 		for _, s := range []*server{w.s, other} {
 			s.children.signal(syscall.SIGKILL)
 			await(t, w.logged, "the round's run to end", func() bool { return s.children.Count() == 0 })
-			s.releaseHolds()
+			s.endWaits()
 		}
 	}
 }
@@ -293,8 +293,8 @@ func TestPlacesThatCannotBeLookedAtStopEveryStartAndAreSaidOnce(t *testing.T) {
 		said := func() int {
 			return countLines(w.logged.String(), "level=WARN", "machine Builder lanes", "no run is started")
 		}
-		if n := starts(tk.ID); n != 0 || said() != 1 || len(w.s.Held()) != 0 || len(w.s.owedTickets()) != owed {
-			t.Errorf("%s, the folder a file: started %d times, said %d times, held %v, owed %v\n%s", name, n, said(), w.s.Held(), w.s.owedTickets(), w.logged.String())
+		if n := starts(tk.ID); n != 0 || said() != 1 || len(w.s.waiting()) != 0 || len(w.s.owedTickets()) != owed {
+			t.Errorf("%s, the folder a file: started %d times, said %d times, waiting %v, owed %v\n%s", name, n, said(), w.s.waiting(), w.s.owedTickets(), w.logged.String())
 		}
 		must(t, os.Remove(p.RunPlaces()))
 		must(t, os.MkdirAll(p.RunPlace(1), 0o755))
@@ -329,8 +329,8 @@ func TestPlacesThatCannotBeTakenStopEveryStartAndAreSaidOnce(t *testing.T) {
 		for range 4 {
 			w.tick()
 		}
-		if n, said := starts(tk.ID), countLines(w.logged.String(), "level=WARN", "machine Builder lane", "no run is started"); n != 0 || said != 1 || len(w.s.Held()) != 0 || len(w.s.owedTickets()) != owed {
-			t.Errorf("%s: started %d times, said %d times, held %v, owed %v\n%s", name, n, said, w.s.Held(), w.s.owedTickets(), w.logged.String())
+		if n, said := starts(tk.ID), countLines(w.logged.String(), "level=WARN", "machine Builder lane", "no run is started"); n != 0 || said != 1 || len(w.s.waiting()) != 0 || len(w.s.owedTickets()) != owed {
+			t.Errorf("%s: started %d times, said %d times, waiting %v, owed %v\n%s", name, n, said, w.s.waiting(), w.s.owedTickets(), w.logged.String())
 		}
 		must(t, os.Chmod(places, 0o755))
 		w.tick()

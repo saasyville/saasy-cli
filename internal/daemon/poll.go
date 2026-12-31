@@ -62,8 +62,8 @@ import (
 // with it, is held to pollBound. A ticket at changes_requested waits there
 // for its round, which claims it from there, or, with the runs of its round
 // at their limit, writes blocked in place of its claim; where the round is
-// refused before its claim, the daemon's log says why, and a person's
-// --status in_review or a close is the way on.
+// refused before its claim, the ticket says why and the round is tried again by
+// itself (refused.go), until a person's --status in_review or a close ends that.
 
 // pollEvery is how often one pull request is asked at most: a tick is a
 // minute, and a review takes longer than that to write.
@@ -939,7 +939,7 @@ func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.R
 		// The round the move starts is said as the write raises it, under the
 		// records lock (ticket.RoundsPlace).
 		asked := fmt.Sprintf("review `%s` by `%s` requests changes on `%s` at `%s`", r.ID, r.Author, orUnknown(r.Commit), timeOrUnknown(r.SubmittedAt))
-		comment = s.o.Secrets.Redact(fmt.Sprintf("%s, which starts round `%s`; the ticket waits at `changes_requested` for its round, which claims it from there, or, with the runs of its round at their limit (`runs_per_round`), writes `blocked` in place of its claim; where the round is refused before its claim, the daemon's log says why, and a person's `saasy ticket update %s --status in_review` or a close is the way on", asked, ticket.RoundsPlace, w.t.ID))
+		comment = s.o.Secrets.Redact(fmt.Sprintf("%s, which starts round `%s`; the ticket waits at `changes_requested` for its round, which claims it from there, or, with the runs of its round at their limit (`runs_per_round`), writes `blocked` in place of its claim; where the round is refused before its claim, the ticket says why and the round is tried again by itself, until a person's `saasy ticket update %s --status in_review` or a close ends that", asked, ticket.RoundsPlace, w.t.ID))
 		waiting = s.o.Secrets.Redact(asked + "; " + ticket.WaitComment(w.t.ID, r.ID))
 	}
 	var moved *ticket.Ticket
@@ -954,7 +954,7 @@ func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.R
 	if moved.Status == ticket.StatusBlocked {
 		s.log.Info(fmt.Sprintf("a review requests changes and starts round %d, which waits for the Chief's approval to answer it: the ticket is blocked, watched for a merge or a close, until `saasy ticket approve %s`, or `saasy ticket close %s`", moved.Round(), w.t.ID, w.t.ID), append(said, "threshold", threshold)...)
 	} else {
-		s.log.Info("a review requests changes and starts the ticket's next round; the ticket waits at changes_requested for it, which claims it from there, or, with the runs of its round at their limit (runs_per_round), writes blocked in place of its claim; where the round is refused before its claim, this log says why, and a person's --status in_review or a close is the way on", said...)
+		s.log.Info("a review requests changes and starts the ticket's next round; the ticket waits at changes_requested for it, which claims it from there, or, with the runs of its round at their limit (runs_per_round), writes blocked in place of its claim; where the round is refused before its claim, the ticket says why and the round is tried again by itself, until a person's --status in_review or a close ends that", said...)
 	}
 	s.saidWaiting(w.t.ID, reviews[acted+1:], "an earlier review moved the ticket to "+moved.Status, attrs)
 }

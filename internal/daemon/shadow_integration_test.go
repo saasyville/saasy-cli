@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -292,8 +293,8 @@ func TestAMarkOutsideItsBatchIsNotOwed(t *testing.T) {
 
 // With the fake harness: a ticket of b's marked to be shadowed by c is owed no
 // shadow until its real run's claim, its base, is in the records, and then one
-// at a later tick; the shadow's refusal before it started holds its own key
-// and not the ticket's; a daemon started again owes it still, from the
+// at a later tick; after the shadow's refusal before it started its own next
+// start waits, and not the ticket's; a daemon started again owes it still, from the
 // records, and starts it as `run <ticket> --shadow c`, beside which f's real
 // ticket on the same repository starts once b's holds no lane, a shadow none,
 // while the cap, which counts both, holds e's back; a vendor's failure is
@@ -319,15 +320,8 @@ func TestAShadowRunsBesideItsRealRun(t *testing.T) {
 	d.await("b's real run to end", func() bool { return d.server.children.Count() == 0 })
 	d.tick()
 	d.await("the shadow's refusal", func() bool { return said(d.logged.String(), "shadow refused before it started") == 1 })
-	now, err := d.server.svc.Store.ReadTicket(tk.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The refusal is said before its hold is set (shadows.go), so the hold is
-	// waited for.
-	d.await("the shadow's refusal to hold its shadow", func() bool { return d.server.isHeld(keyOf(tk.ID, true), now.Version) })
-	if d.server.isHeld(tk.ID, now.Version) {
-		t.Errorf("the shadow's refusal held the ticket")
+	if waiting := d.server.waiting(); !slices.Equal(waiting, []string{keyOf(tk.ID, true)}) || !d.server.backedOff(keyOf(tk.ID, true)) {
+		t.Errorf("after the shadow's refusal %v wait, want the shadow alone", waiting)
 	}
 	// A try of the shadow rewrites the stand-in's script only once the try
 	// going has said its run ID, so that the try going reads its own.
@@ -429,12 +423,8 @@ func TestAShadowRefusedForItsRepositoryOrAccountIsNotHeld(t *testing.T) {
 		return said(d.logged.String(), "shadow refused before it started, for what ends without a change of the ticket", "reason=")
 	}
 	d.await("the shadow's refusal", func() bool { return refused() == 1 && d.server.children.Count() == 0 })
-	now, err := d.server.svc.Store.ReadTicket(tk.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.server.isHeld(keyOf(tk.ID, true), now.Version) || said(d.logged.String(), "its shadow is held until") != 0 {
-		t.Errorf("a shadow refused for its repository or account is held\n%s", d.logged.String())
+	if waiting := d.server.waiting(); len(waiting) != 0 || said(d.logged.String(), "its next start waits") != 0 {
+		t.Errorf("after a shadow refused for its repository or account %v wait\n%s", waiting, d.logged.String())
 	}
 	d.script(key, shadowTries[0])
 	d.clock.Advance(RenewEvery)
@@ -507,7 +497,7 @@ func TestADeadShadowsSessionIsStopped(t *testing.T) {
 		}
 		sess := startSession(t, d.p, rec.RunID, false, "--session-id", rec.RunID)
 		if i == 0 {
-			d.server.shadowEnded(&child{Ticket: tk.ID, Builder: "c", Shadow: true}, rec.RunID, "", false)
+			d.server.shadowEnded(&child{Ticket: tk.ID, Builder: "c", Shadow: true}, rec.RunID, "", false, 0)
 		} else if settled := d.server.settleShadow(rec); settled.Status != ticket.StatusFailed {
 			t.Errorf("settleShadow left the dead shadow %s", settled.Status)
 		}
@@ -592,8 +582,8 @@ func TestARunLockTakenAfterTheStartIsSeen(t *testing.T) {
 	d.await("f's refusal", func() bool {
 		return said(d.logged.String(), "run refused before it claimed, for what ends without a change of the ticket", tf.ID) == 1
 	})
-	if d.server.isHeld(tf.ID, tf.Version) {
-		t.Error("a run refused for its repository's full lane holds its ticket")
+	if d.server.backedOff(tf.ID) {
+		t.Error("the next start waits after a run refused for its repository's full lane")
 	}
 	d.mode(tf.ID, "claim")
 	if err := os.Remove(filepath.Join(d.record, "args-"+tf.ID)); err != nil {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/lanes"
@@ -28,16 +29,23 @@ func decodeLease(raw []byte) (LeaseBlob, error) {
 }
 
 // noteShelf keeps the daemon's notes in memory, each that landed in its order,
-// and fails with fail where a test sets it. onNote is told of each that landed.
+// and fails with fail where a test sets it, or with what within says of the write's
+// context. onNote is told of each that landed.
 type noteShelf struct {
 	landed []string
 	fail   error
+	within func(context.Context) error
 	onNote func(*entries.Note)
 }
 
-func (n *noteShelf) KeepStatus(_ context.Context, ref string, content []byte) error {
+func (n *noteShelf) KeepStatus(ctx context.Context, ref string, content []byte) error {
 	if ref != entries.NoteRef {
 		return errors.New("a note kept under " + ref)
+	}
+	if n.within != nil {
+		if err := n.within(ctx); err != nil {
+			return err
+		}
 	}
 	if n.fail != nil {
 		return n.fail
@@ -304,27 +312,117 @@ func TestAStopSignalsTheRunsFirstAndItsLastNoteStands(t *testing.T) {
 	}
 }
 
-// Every kind that the daemon writes of a hold, a wait, a start, and a problem
-// goes into the note unchanged and has words of its own for serve status; and so
-// would the code of an error.
-func TestEveryKindThatTheDaemonWritesPassesUnchangedAndHasItsOwnWords(t *testing.T) {
-	words := map[string]string{"an-error-code": "none of the daemon's yet"}
-	for _, kind := range holdKinds {
-		words[kind] = holdWords(&Hold{Kind: kind, Until: newClock().Now()})
+// A stop reaches a note's write that is under way, and what the stop ended is no
+// failure, though the log has its error, so that the runs get their signal at once;
+// and the stop's own two notes are written, with a run going and with none.
+func TestAStopEndsTheWriteOfANoteAndWritesItsOwnTwo(t *testing.T) {
+	bound, wait := childStopBound, killedWait
+	childStopBound, killedWait = 2*time.Second, 100*time.Millisecond
+	t.Cleanup(func() { childStopBound, killedWait = bound, wait })
+	for name, going := range map[string]bool{"with a run going": true, "with no run going": false} {
+		w, shelf := noteWorld(t)
+		var order []string
+		sendToGroup = func(_ int, sig syscall.Signal) error { order = append(order, sig.String()); return nil }
+		c := &child{Ticket: "ex-1000001", Builder: "b", PID: 101, Started: w.clk.Now(), Bound: madeUpBound, ended: make(chan struct{})}
+		shelf.onNote = func(n *entries.Note) {
+			order = append(order, string(n.State))
+			if n.State == entries.Stopping && going {
+				w.s.children.remove(c)
+				close(c.ended)
+			}
+		}
+		if going {
+			w.s.children.add(c)
+		}
+		ctx, stop := context.WithCancelCause(t.Context())
+		shelf.within = func(within context.Context) error {
+			if ctx.Err() != nil {
+				return within.Err()
+			}
+			stop(errors.New("the test stops it"))
+			select {
+			case <-within.Done():
+				return errors.New("a made-up end of the write")
+			case <-time.After(noteBound / 2):
+				t.Errorf("%s: the stop did not reach the write", name)
+				return within.Err()
+			}
+		}
+		must(t, w.s.tick(ctx))
+		if len(shelf.landed) != 0 || strings.Contains(w.logged.String(), "status note could not be written") || countLines(w.logged.String(), "level=INFO", "a made-up end of the write") != 1 {
+			t.Errorf("%s, the write that the stop ended: %d notes landed\n%s", name, len(shelf.landed), w.logged.String())
+		}
+		w.s.wind(ctx, nil, nil, nil)
+		want := []string{"stopping", "stopped"}
+		if going {
+			want = append([]string{syscall.SIGTERM.String()}, want...)
+		}
+		if !slices.Equal(order, want) {
+			t.Errorf("%s, the stop went %q, want %q\n%s", name, order, want, w.logged.String())
+		}
 	}
-	for _, kind := range []string{waitConfigUnread, waitNoAccount, waitAccountMissing, waitAccountKind, waitSecretMissing, waitClosed, waitLoginFolder, waitSignIn, waitSignInUnread, waitRenewalFailed, waitLockFault,
-		waitKeyRefused, waitFolderError, waitAccountRefused, waitQuotaSpent, waitRefusedLogin, waitOrgNotAllowed, waitUsageWindow, waitPlanLimit, waitPlanTriesEnded, waitUnregistered, waitShadowMark, waitShadowEntry} {
-		words[kind] = reason{kind: kind}.words("ex-1000001", startTurn)
+}
+
+// Every kind that the daemon writes of a hold, a wait, a start, and a problem
+// goes into the note unchanged and has words of its own for serve status, a hold
+// and a wait of one name each; and so has a refused start's, whether a code or
+// the one kind of those with none.
+func TestEveryKindThatTheDaemonWritesPassesUnchangedAndHasItsOwnWords(t *testing.T) {
+	type said struct{ what, kind, words string }
+	var all []said
+	for _, kind := range holdKinds {
+		all = append(all, said{"a hold", kind, holdWords(&Hold{Kind: kind, Until: newClock().Now()})})
+	}
+	refusals := []string{waitRefusedStart}
+	for _, code := range []cli.ErrorCode{run.CodeRunLocksUnlistable, run.CodeRepositoryBusy, run.CodeShadowRealRunMissing, run.CodeShadowMarkedForAnother, lanes.CodeRepoLanesUnread} {
+		refusals = append(refusals, string(code))
+	}
+	for _, kind := range append(refusals, waitConfigUnread, waitNoAccount, waitAccountMissing, waitAccountKind, waitSecretMissing, waitClosed, waitLoginFolder, waitSignIn, waitSignInUnread, waitRenewalFailed, waitLockFault,
+		waitKeyRefused, waitFolderError, waitAccountRefused, waitQuotaSpent, waitRefusedLogin, waitOrgNotAllowed, waitUsageWindow, waitPlanLimit, waitPlanTriesEnded, waitUnregistered, waitShadowMark, waitShadowEntry) {
+		all = append(all, said{"a wait", kind, reason{kind: kind}.words("ex-1000001", startTurn)})
 	}
 	for _, kind := range []string{startTurn, startGateAgain, startShadow} {
-		words[kind] = startSaid(entries.StartKind(kind))
+		all = append(all, said{"a start", kind, startSaid(entries.StartKind(kind))})
 	}
 	for _, kind := range []string{problemStale, problemRecords, problemCharter, problemArchitect} {
-		words[kind] = problemWords(kind)
+		all = append(all, said{"a problem", kind, problemWords(kind)})
 	}
-	for kind, said := range words {
-		if got := entries.KindOf[string](kind); got != kind || said == "" || strings.Contains(said, "of kind "+kind) {
-			t.Errorf("the kind %s is %s in the note, and in words %q", kind, got, said)
+	had := map[string]string{}
+	for _, s := range all {
+		if got := entries.KindOf[string](s.kind); got != s.kind || s.words == "" || strings.Contains(s.words, "of kind "+s.kind) {
+			t.Errorf("%s's kind %s is %s in the note, and in words %q", s.what, s.kind, got, s.words)
+		}
+		if other, is := had[s.what+s.words]; is {
+			t.Errorf("%s's kinds %s and %s have the same words %q", s.what, other, s.kind, s.words)
+		}
+		had[s.what+s.words] = s.kind
+	}
+}
+
+// Of several lines that still name the daemon on one ticket, the newest is its
+// child's, which has not written its own yet, and an older one is what an ended
+// child left.
+func TestTheNewestLineThatNamesTheDaemonIsItsChilds(t *testing.T) {
+	w, shelf := noteWorld(t)
+	at, was := w.clk.Now(), lookForNote
+	t.Cleanup(func() { lookForNote = was })
+	w.s.children.add(&child{Ticket: "ex-1000001", Builder: "b", PID: 101, Started: at, Bound: madeUpBound, runID: "a run"})
+	line := func(ago time.Duration) lanes.PlaceHolder {
+		return lanes.PlaceHolder{Project: "p", Ticket: "ex-1000001", PID: os.Getpid(), Since: at.Add(-ago)}
+	}
+	for _, held := range [][]lanes.PlaceHolder{{line(0), line(time.Hour)}, {line(time.Hour), line(0)}} {
+		lookForNote = func(config.Paths) ([]lanes.PlaceHolder, error) { return held, nil }
+		w.s.sayWork(t.Context(), true)
+		var got []string
+		for _, r := range shelf.newest(t).Work.Runs {
+			got = append(got, runSaid(r))
+		}
+		want := []string{
+			"ex-1000001, b, real, 12:00, goes yes, claimed yes, by daemon, lane yes",
+			"ex-1000001, null, unknown, 11:00, goes unknown, claimed unknown, by unknown, lane yes",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the runs: %q, want %q", got, want)
 		}
 	}
 }

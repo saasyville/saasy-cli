@@ -82,14 +82,17 @@ func (s *server) laneTaken(ch *charter.Charter, t *ticket.Ticket) {
 }
 
 // keepLanesSaid lets go of what was said of each repository that no ticket of
-// asked, the tick's tickets, waits on: a lane of it is free once the walk has
-// ended, or each of its own holds one. The walk's end and no ticket that passes
-// decides it: the one whose run has not claimed yet passes at every tick, while
-// the others go on waiting for the lane that its run is to take.
+// asked, the tick's tickets, waits on, as the walk ended: each of its own holds a
+// lane, or is given one, as a ticket whose own run has not claimed yet is at every
+// tick while the others wait for the lane that this run is to take. Where the walk
+// did not read the lanes, one that holds none may wait.
 func (s *server) keepLanesSaid(asked []*ticket.Ticket) {
 	for repo, said := range s.lanesSaid {
 		at := s.lanes[repo]
-		if at.lanes != nil && at.lanes.Free() || !slices.ContainsFunc(asked, func(t *ticket.Ticket) bool { return !t.HoldsLane && slices.Contains(said.builders, t.To) }) {
+		waits := func(t *ticket.Ticket) bool {
+			return !t.HoldsLane && slices.Contains(said.builders, t.To) && (at.lanes == nil || at.lanes.For(t) != nil)
+		}
+		if !slices.ContainsFunc(asked, waits) {
 			delete(s.lanesSaid, repo)
 		}
 	}

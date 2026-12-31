@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -355,10 +356,10 @@ func TestAShadowsCommentBesideAKeptMoveOfItsRealRunHereCarriesTheMove(t *testing
 	}
 }
 
-// On a shadowed ticket, the comment of a gate-again passed over moves its
-// version, which lets a shadow held at the version after a refusal before its
-// start be tried once more: refused the same way, it is held again, and no
-// further comment is written.
+// On a shadowed ticket, the comments of a gate-again passed over and of its
+// shadow's own refusal move its version, and end no wait of the shadow's; a
+// person's comment has it tried once more, and refused the same way it waits
+// again, which is said once more.
 func TestAShadowHeldAtItsVersionIsTriedOnceMoreAfterAComment(t *testing.T) {
 	d, _ := shadowWorld(t, "", batchOf("c", 1), "b", "c")
 	text := testutil.CharterHead("sv") + strings.Replace(testutil.CharterBuilder("b", onApi["b"], "go"), `account = "`+testutil.ClaudeAccountName+`"`, `account = "elsewhere"`, 1) + testutil.CharterBuilder("c", onApi["b"], "go") + batchOf("c", 1)
@@ -389,19 +390,26 @@ func TestAShadowHeldAtItsVersionIsTriedOnceMoreAfterAComment(t *testing.T) {
 	starts := func() int {
 		return strings.Count(d.logged.String(), `msg="shadow started" ticket=`+tk.ID)
 	}
+	const ofGate, ofShadow = "host-a does not start the gate-again this ticket is owed: Builder b, on account anthropic.elsewhere: its account is not in this machine's config", "host-a did not start this ticket's shadow: Builder c: its shadow was refused before it started: "
 	d.start()
-	d.await("the shadow's first refusal", func() bool { return strings.Contains(d.logged.String(), "shadow refused before it started") })
-	for range 5 {
-		d.clock.Advance(RenewEvery)
-		d.tick()
-		time.Sleep(200 * time.Millisecond)
-	}
-	if _, err := os.Lstat(filepath.Join(d.record, "args-"+key)); err != nil || starts() != 2 || strings.Count(d.logged.String(), "shadow refused before it started") != 2 {
-		t.Errorf("the shadow started %d times, want twice\n%s", starts(), d.logged.String())
-	}
-	said := d.saidAtOrigin(tk.ID)
-	if len(said) != 1 || !strings.HasPrefix(said[0].Text, "host-a does not start the gate-again this ticket is owed: Builder b, on account anthropic.elsewhere: its account is not in this machine's config") {
-		t.Errorf("the comments on the shadowed ticket: %+v", said)
+	for i, want := range [][]string{{ofGate, ofShadow}, {ofGate, ofShadow, ofShadow}} {
+		d.await("the shadow's refusal", func() bool { return d.server.backedOff(keyOf(tk.ID, true)) })
+		for range 5 {
+			d.tick()
+		}
+		if _, err := os.Lstat(filepath.Join(d.record, "args-"+key)); err != nil || starts() != i+1 || strings.Count(d.logged.String(), "shadow refused before it started") != i+1 {
+			t.Errorf("the shadow started %d times, want %d\n%s", starts(), i+1, d.logged.String())
+		}
+		said := d.saidAtOrigin(tk.ID)
+		if !slices.EqualFunc(said, want, func(c ticket.Comment, begins string) bool { return strings.HasPrefix(c.Text, begins) }) {
+			t.Errorf("the comments on the shadowed ticket: %+v\nwant %q", said, want)
+		}
+		if i == 0 {
+			if _, err := d.mayor.Comment(ctx, tk.ID, "mended"); err != nil {
+				t.Fatal(err)
+			}
+			d.tick()
+		}
 	}
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)

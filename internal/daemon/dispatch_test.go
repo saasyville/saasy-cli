@@ -249,24 +249,20 @@ func TestTheLowerOfTwoOwedGateAgainsStartsFirst(t *testing.T) {
 	}
 }
 
-// An owed gate-again starts though its ticket is held at its version: a hold
-// keeps the pick off a ticket, not the gate-again it is owed.
+// An owed gate-again starts though a run of its ticket was refused before: the
+// ticket has changed since, by the run that failed, which ends that wait.
 func TestAnOwedGateAgainStartsThoughItsTicketIsHeld(t *testing.T) {
 	p, svc := recordsWithoutGit(t)
 	s, _, logged := daemonOver(t, p, svc)
 	s.cap = 2
 	standIn(t, s)
 	ch := &charter.Charter{Project: "p", Builders: config.Builders{"b": claudeMachine(t, s)}}
-	tk := failedAt(t, p, svc, "b", "held and owed", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f19")
+	tk := failedAt(t, p, svc, "b", "refused before, and owed", "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7f19")
+	s.refusedBefore(tk.ID, tk.Version-1)
 	s.owe(tk.ID)
-	tk, err := svc.Store.ReadTicket(tk.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.hold(tk.ID, tk.Version)
-	s.startOwed(t.Context(), ch, s.owedNow())
-	if !s.children.Running(tk.ID) || len(s.owedTickets()) != 0 || !s.isHeld(tk.ID, tk.Version) {
-		t.Errorf("a held ticket's gate-again: started %v, owed %v, held %v\n%s", s.children.Running(tk.ID), s.owedTickets(), s.isHeld(tk.ID, tk.Version), logged.String())
+	s.pick(t.Context(), ch, nil, s.owedNow(), nil)
+	if !s.children.Running(tk.ID) || len(s.owedTickets()) != 0 {
+		t.Errorf("the gate-again of a ticket whose run was refused before: started %v, owed %v, waiting %v\n%s", s.children.Running(tk.ID), s.owedTickets(), s.waiting(), logged.String())
 	}
 }
 

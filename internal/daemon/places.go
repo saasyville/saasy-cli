@@ -25,7 +25,7 @@ type startOutcome string
 
 const (
 	runStarted startOutcome = "started"
-	// runNotStarted is a child that could not be started: its key is held.
+	// runNotStarted is a child that could not be started: its next start waits.
 	runNotStarted startOutcome = "could not be started"
 	// noPlace is a start that found no place: nothing was started, held, or
 	// let go of, and nothing more is started in the tick (roomLeft).

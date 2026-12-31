@@ -203,10 +203,10 @@ var heldCodexes = []struct {
 // text and in both commands' JSON as codex_unread, never codex_left_out.
 // `saasy pin` shows the installed Codex unread and what is installed
 // differing from the pin, and, with no pin, compares nothing. The next pin
-// set, Codex answering, says the daemon's restart where the Codex it pins was
-// not held.
+// set, Codex answering, says that the runs refused for want of it are tried again
+// where the Codex it pins was not held, and asks for no restart.
 func TestAnUnreadCodexKeepsASoundPinAndDropsAnyOther(t *testing.T) {
-	restart := "Codex " + TestedCodex + " was not pinned before: a running `saasy serve` takes the tickets it held"
+	triedAgain := "Codex " + TestedCodex + " was not pinned before: a running `saasy serve` tries the runs that were refused for want of it again by itself"
 	for _, u := range unreadCodexes {
 		for _, h := range heldCodexes {
 			t.Run(u.name+"/"+h.name, func(t *testing.T) {
@@ -262,8 +262,8 @@ func TestAnUnreadCodexKeepsASoundPinAndDropsAnyOther(t *testing.T) {
 					}
 				}
 				m.withCodex(t, TestedCodex)
-				if said, err := pinCommand(t, m, "set"); err != nil || strings.Contains(said, restart) == h.kept {
-					t.Errorf("pin set with Codex answering, saying the restart %v: %v\n%s", !h.kept, err, said)
+				if said, err := pinCommand(t, m, "set"); err != nil || strings.Contains(said, triedAgain) == h.kept || asksRestart(said) {
+					t.Errorf("pin set with Codex answering, saying that the runs are tried again %v: %v\n%s", !h.kept, err, said)
 				}
 			})
 		}

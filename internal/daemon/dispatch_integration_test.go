@@ -362,8 +362,8 @@ func (d *dispatcher) await(what string, cond func() bool) {
 // The pick, urgent first, then priority, then the oldest, under the cap, with a
 // paused Builder skipped and a repository whose lane the records say is held
 // skipped; the launch from the remembered program with the daemon's
-// root and the secrets; a refused run holds its ticket until its version
-// changes; a wake ticks at once; a stop signals each child's group.
+// root and the secrets; a refused run's ticket waits, and is tried at once when it
+// changes, its wait beginning anew; a wake ticks at once; a stop signals each child's group.
 func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 	d := newDispatcher(t, []string{"b", "c", "e", "f"}, 2)
 	ctx := context.Background()
@@ -381,8 +381,8 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 	d.start()
 
 	// The first tick: b first (urgent), then e (priority high); the cap is
-	// two, so c and f wait. b refuses at once and is held at its version.
-	d.await("b's refusal to be held", func() bool { return d.server.isHeld(tb.ID, tb.Version) })
+	// two, so c and f wait. b refuses at once, and its next start waits.
+	d.await("b's refusal", func() bool { return d.server.backedOff(tb.ID) })
 	d.await("e's start", func() bool { return d.started(te.ID) })
 	if d.started(tc.ID) || d.started(tf1.ID) {
 		t.Fatalf("the first pick: b %v, e %v, c %v, f %v", d.started(tb.ID), d.started(te.ID), d.started(tc.ID), d.started(tf1.ID))
@@ -405,7 +405,7 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 		t.Errorf("the refusal and its reason were not logged:\n%s", d.logged.String())
 	}
 
-	// The next tick: b is held, e is going, so c is started (the cap); f
+	// The next tick: b waits, e is going, so c is started (the cap); f
 	// still waits. Nothing is started twice.
 	d.tick()
 	d.await("c's start", func() bool { return d.started(tc.ID) })
@@ -429,15 +429,19 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 	d.finish(tf2.ID)
 	d.finish(tc.ID)
 
-	// The hold: b's ticket is not tried again at its version, however many
-	// ticks; a new version is tried, and refused again at that version.
+	// The wait: b's ticket is not tried again within its minute, however many
+	// ticks, though it was told why; a change of it is tried at the next, and,
+	// refused again, waits one minute and no more.
 	if err := os.Remove(filepath.Join(d.record, "args-"+tb.ID)); err != nil {
 		t.Fatal(err)
 	}
 	d.tick()
 	d.tick()
 	if d.started(tb.ID) {
-		t.Fatal("a held ticket was started again at the same version")
+		t.Fatal("a refused ticket was started again before its wait was over")
+	}
+	if told := d.saidAtOrigin(tb.ID); len(told) != 1 || !strings.Contains(told[0].Text, "its run was refused before its claim: ") || !strings.Contains(told[0].Text, "preflight failed") {
+		t.Errorf("the refused ticket was told %+v", told)
 	}
 	if err := d.mayor.Refresh(ctx); err != nil {
 		t.Fatal(err)
@@ -446,8 +450,9 @@ func TestTheDispatcherPicksLaunchesHoldsAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.tick()
-	d.await("b's second refusal", func() bool { return d.server.isHeld(tb.ID, tb.Version+1) })
-	d.await("the held ticket's new version to be tried", func() bool { return d.started(tb.ID) })
+	d.await("the changed ticket to be tried", func() bool { return d.started(tb.ID) })
+	d.await("b's second refusal", func() bool { return d.server.backedOff(tb.ID) })
+	d.await("both waits in the log", func() bool { return said(d.logged.String(), "its next start waits", tb.ID, "waits=1m0s") == 2 })
 
 	// A paused Builder is skipped, and unpausing lets it run; the pause
 	// and unpause commands wake the daemon (servelock), which a test
@@ -639,8 +644,9 @@ func TestTwoBuildersAlikeButForTheirKindArePickedAlike(t *testing.T) {
 }
 
 // A charter with uncommitted changes holds every dispatch, said once; once
-// committed, dispatch goes on and the holds are let go, since the charter
-// moved. The charter is read only when there is something to pick.
+// committed, dispatch goes on. A charter at a new commit ends the wait after a
+// refusal, and its count. The charter is read only when there is something to
+// pick.
 func TestAnUncommittedCharterHoldsDispatch(t *testing.T) {
 	d := newDispatcher(t, []string{"b"}, 2)
 	d.start()
@@ -676,30 +682,46 @@ func TestAnUncommittedCharterHoldsDispatch(t *testing.T) {
 	}
 	d.finish(tb.ID)
 
-	// A refused ticket is held; a charter that moves lets it go.
+	// A refused ticket waits; a charter that moves has it tried at the next tick,
+	// and, refused again, it waits one minute as at first, and is told once more.
 	tb2 := d.file("b", "refused", false, ticket.PriorityNormal)
+	waited := func(wait string, times int) func() bool {
+		return func() bool {
+			return said(d.logged.String(), "its next start waits", tb2.ID, "waits="+wait) == times && d.server.backedOff(tb2.ID)
+		}
+	}
 	d.tick()
-	d.await("the refusal", func() bool { return d.server.isHeld(tb2.ID, tb2.Version) })
-	testutil.CharterCommit(t, charter, map[string]string{"README.md": "moved\n"}, "moved")
+	d.await("the refusal", waited("1m0s", 1))
+	d.clock.Advance(backoffFirst)
+	d.tick()
+	d.await("the second refusal in a row", waited("2m0s", 1))
+	d.tick()
+	d.tick()
 	if err := os.Remove(filepath.Join(d.record, "args-"+tb2.ID)); err != nil {
 		t.Fatal(err)
 	}
+	if d.tick(); d.started(tb2.ID) || len(d.saidAtOrigin(tb2.ID)) != 1 {
+		t.Fatalf("before the charter moved: started %v, told %+v\n%s", d.started(tb2.ID), d.saidAtOrigin(tb2.ID), d.logged.String())
+	}
+	testutil.CharterCommit(t, charter, map[string]string{"README.md": "moved\n"}, "moved")
 	d.tick()
-	d.await("the second try", func() bool { return d.started(tb2.ID) })
-	if !strings.Contains(d.logged.String(), "the charter moved; every held ticket is tried again") {
-		t.Errorf("the release of the holds:\n%s", d.logged.String())
+	d.await("the try after the charter moved", func() bool { return d.started(tb2.ID) })
+	d.await("its refusal", waited("1m0s", 2))
+	d.tick()
+	if told := d.saidAtOrigin(tb2.ID); len(told) != 2 || said(d.logged.String(), "the charter moved; every start that waits after a refusal is tried again now", "waited=1") != 1 {
+		t.Errorf("after the charter moved: told %+v\n%s", told, d.logged.String())
 	}
 	if err := d.stop(); err != nil {
 		t.Errorf("serve ended with: %v", err)
 	}
 }
 
-// A ticket whose run was refused before its claim is let go once the commit
-// this machine keeps for the project's rules changes, as a sync of the studio
-// changes it, and tried at the next pick. While the rules cannot be read,
-// nothing is let go, the reason is said once, and other tickets are still
-// started; once they read again the ticket is tried again, though the commit is
-// the one it was. A pick with the commit unmoved lets nothing go.
+// The wait of a ticket whose run was refused before its claim ends, and its count,
+// once the commit this machine keeps for the project's rules changes, as a sync of
+// the studio changes it, and the ticket is tried at the next pick. While the rules
+// cannot be read, no wait ends for them, the reason is said once, and other tickets
+// are still started; once they read again the ticket is tried again, though the
+// commit is the one it was. A pick with the commit unmoved ends no wait.
 func TestASyncOfTheProjectsRulesLetsHeldTicketsGo(t *testing.T) {
 	d := newDispatcher(t, []string{"b", "c"}, 2)
 	studio := d.p.Studio("p")
@@ -727,10 +749,15 @@ func TestASyncOfTheProjectsRulesLetsHeldTicketsGo(t *testing.T) {
 	d.start()
 	held := d.file("b", "refused", false, ticket.PriorityNormal)
 	args := filepath.Join(d.record, "args-"+held.ID)
+	refusals := 0
 	refusedAgain := func(when string) {
 		t.Helper()
+		refusals++
 		d.await("the ticket to be tried "+when, func() bool { return d.started(held.ID) })
-		d.await("the refusal "+when, func() bool { return d.server.isHeld(held.ID, held.Version) })
+		// Each is the first in a row: the wait's count ended too.
+		d.await("the refusal "+when, func() bool {
+			return d.server.backedOff(held.ID) && said(d.logged.String(), "its next start waits", held.ID, "waits=1m0s") == refusals
+		})
 		if err := os.Remove(args); err != nil {
 			t.Fatal(err)
 		}
@@ -739,8 +766,8 @@ func TestASyncOfTheProjectsRulesLetsHeldTicketsGo(t *testing.T) {
 		t.Helper()
 		for range 2 {
 			d.tick()
-			if !d.server.isHeld(held.ID, held.Version) || d.started(held.ID) {
-				t.Fatalf("the held ticket was let go %s:\n%s", when, d.logged.String())
+			if !d.server.backedOff(held.ID) || d.started(held.ID) {
+				t.Fatalf("the ticket's wait ended %s:\n%s", when, d.logged.String())
 			}
 		}
 	}

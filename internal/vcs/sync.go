@@ -183,7 +183,7 @@ type PullResult struct {
 // remote. Keep the cause available to errors.Is and errors.As.
 type fetchError struct{ cause error }
 
-func (e fetchError) Error() string { return withoutURLLogin(e.cause.Error()) }
+func (e fetchError) Error() string { return WithoutURLLogin(e.cause.Error()) }
 func (e fetchError) Unwrap() error { return e.cause }
 
 func failedFetch(cause error) PullResult {

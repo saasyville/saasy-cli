@@ -1,5 +1,7 @@
 package cli
 
+import "slices"
+
 type codeRow struct {
 	Code ErrorCode
 	// Unused marks a code that no error gives any more. Its row stays, so that
@@ -67,4 +69,8 @@ var errorCodes = []codeRow{
 	{Code: "ticket-pull-request-unreadable"},
 	{Code: "ticket-run-going"},
 	{Code: "working-folder-unreadable"},
+}
+
+func KnownCode(text string) bool {
+	return slices.ContainsFunc(errorCodes, func(r codeRow) bool { return string(r.Code) == text })
 }

@@ -55,7 +55,8 @@ func AnswerOf(is bool) Answer {
 // saasy may hold others.
 type (
 	HoldKind string
-	// WaitKind is why a start is passed over, and the cause of a hold.
+	// WaitKind is why a start is passed over, for one that was refused its
+	// refusal's code, and the cause of a hold.
 	WaitKind string
 	// StartKind is what would have started.
 	StartKind   string

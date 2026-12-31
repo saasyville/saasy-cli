@@ -36,7 +36,7 @@ func TestATickOverAPausedProjectStopsBeforeThePick(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logged bytes.Buffer
-	s := &server{o: Options{Paths: p, Project: "p"}, log: slog.New(slog.NewTextHandler(&logged, nil)), svc: svc, children: NewChildren(), cap: 2, held: map[string]int{}}
+	s := &server{o: Options{Paths: p, Project: "p"}, log: slog.New(slog.NewTextHandler(&logged, nil)), svc: svc, children: NewChildren(), cap: 2}
 
 	if _, err := svc.Pause(ctx, "the vendor is down"); err != nil {
 		t.Fatal(err)

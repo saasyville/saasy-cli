@@ -86,10 +86,10 @@ func TestRunTakesACodexBuilder(t *testing.T) {
 }
 
 // A Codex Builder's run on a pin that names no Codex is refused before its
-// claim, naming the Codex to install, `saasy pin set`, and the daemon's
-// restart, since the daemon holds the ticket until it starts again, as it
-// does for an older pinned Codex; it is given no launcher.
-func TestACodexBuildersRunOnAPinWithNoCodexNamesTheInstallAndTheRestart(t *testing.T) {
+// claim, naming the Codex to install and `saasy pin set`, and asks for no restart
+// of the daemon, since its next run reads the pin anew, as it is for an older
+// pinned Codex; it is given no launcher.
+func TestACodexBuildersRunOnAPinWithNoCodexNamesTheInstallAndNoRestart(t *testing.T) {
 	t.Parallel()
 	d := &Driver{
 		Paths: config.Paths{Root: filepath.Join(t.TempDir(), ".saasy")}, Pin: &config.Pin{}, Codex: &fakeLauncher{},
@@ -97,8 +97,8 @@ func TestACodexBuildersRunOnAPinWithNoCodexNamesTheInstallAndTheRestart(t *testi
 		Secrets: Secrets{Accounts: map[string]runner.Secret{"TEAM_OPENAI_KEY": "sk-proj-the-accounts-key-0123456789"}},
 	}
 	err := d.codexRun(t.Context(), "api", config.Builder{Harness: config.VendorCodex, Account: "keyed"})
-	for _, says := range []string{"the pin names no Codex", "install Codex " + pin.TestedCodex + " from Homebrew's cask, " + pin.CodexInstall, "run `saasy pin set`", "restart `saasy serve`, so that the tickets it held are taken"} {
-		if err == nil || !strings.Contains(err.Error(), says) || d.Launcher != nil {
+	for _, says := range []string{"the pin names no Codex", "install Codex " + pin.TestedCodex + " from Homebrew's cask, " + pin.CodexInstall, "run `saasy pin set`"} {
+		if err == nil || !strings.Contains(err.Error(), says) || strings.Contains(err.Error(), "restart") || d.Launcher != nil {
 			t.Errorf("a Codex Builder's run on a pin with no Codex: %v, want it refused saying %q", err, says)
 		}
 	}
@@ -126,8 +126,8 @@ func pinnedCodexAt(t *testing.T, p config.Paths, version string) *config.PinnedT
 
 // A Codex Builder's run on a pin whose Codex is older than the tested one,
 // every file of its package what it was, is refused before its claim, naming
-// the pinned and tested versions, the Codex to install, `saasy pin set`, and
-// the daemon's restart, and given no launcher; one on the tested Codex or a
+// the pinned and tested versions, the Codex to install, and `saasy pin set`, with
+// no restart of the daemon, and given no launcher; one on the tested Codex or a
 // newer one goes on. A run, a shadow, and a Claude Builder's run on such a
 // pin are TestAnOlderPinnedCodexStopsCodexRunsAlone's.
 func TestAnOlderPinnedCodexRefusesACodexBuildersRun(t *testing.T) {
@@ -147,8 +147,8 @@ func TestAnOlderPinnedCodexRefusesACodexBuildersRun(t *testing.T) {
 			}
 			continue
 		}
-		for _, says := range []string{"the pinned Codex is version " + version, pin.TestedCodex + ", the version this saasy was tested with", "install Codex " + pin.TestedCodex + " and run `saasy pin set`", "a newer Codex with `saasy pin set --untested`", "restart `saasy serve`"} {
-			if err == nil || !strings.Contains(err.Error(), says) || d.Launcher != nil {
+		for _, says := range []string{"the pinned Codex is version " + version, pin.TestedCodex + ", the version this saasy was tested with", "install Codex " + pin.TestedCodex + " and run `saasy pin set`", "a newer Codex with `saasy pin set --untested`"} {
+			if err == nil || !strings.Contains(err.Error(), says) || strings.Contains(err.Error(), "restart") || d.Launcher != nil {
 				t.Errorf("Codex %s: %v, want it refused saying %q", version, err, says)
 			}
 		}

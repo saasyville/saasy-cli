@@ -209,7 +209,7 @@ func Serve(ctx context.Context, o Options) error {
 	sayHosts(log, o.Hosts, apps)
 	sayReviewers(log, o.Hosts, reviewers)
 
-	s := &server{o: o, log: log, lease: lease, program: program, svc: svc, children: children, cap: cap, held: map[string]int{}, locks: map[string]heldLock{}, polls: poller{hosts: o.Hosts}, note: statusNote{store: repo}}
+	s := &server{o: o, log: log, lease: lease, program: program, svc: svc, children: children, cap: cap, locks: map[string]heldLock{}, polls: poller{hosts: o.Hosts}, note: statusNote{store: repo}}
 	svc.Repository = func(ctx context.Context, builder string) (string, error) {
 		ch, err := s.openCharter(ctx)
 		if err != nil {
@@ -509,14 +509,13 @@ type server struct {
 	placesSaid  string
 	holdersSaid string
 	takeSaid    string
-	// held are the tickets a child refused before claiming, or that a child
-	// could not be started for, by version; a child's end writes it from its
-	// own goroutine, a failed start from the tick's. backoffs are the waits
-	// after a refused start that nothing is held for (backoff.go), by key
-	// (child.key), written the same way.
-	heldMu   sync.Mutex
-	held     map[string]int
-	backoffs map[string]refusedStart
+	// backoffs are the waits after a refused start (backoff.go), by key
+	// (child.key), and ownMoves the daemon's own comments on their tickets, by
+	// ticket. A child's end writes them from its own goroutine, and a start that
+	// could not be made, a comment, and what ends a wait from the tick's.
+	backoffMu sync.Mutex
+	backoffs  map[string]refusedStart
+	ownMoves  map[string]ownMoves
 	// owedUnread is what was said of each ticket whose owed gate-again's run
 	// the tick could not read (owedHere); full is set once a start of the tick
 	// found no place (roomLeft); lanes are the repositories' lanes as this
@@ -526,6 +525,11 @@ type server struct {
 	full       bool
 	lanes      map[string]walkedLanes
 	lanesSaid  map[string]lanesWait
+	// wereGoing are the starts whose runs went as the tick listed those asked for
+	// (candidates, shadowsOwed), by key, which its lists may leave out, and
+	// shadowsUnread why it could not list the shadows, "" where it could.
+	wereGoing     map[string]bool
+	shadowsUnread string
 	// holds are the holds per server and per account (vendorhold.go), which a
 	// run's end writes (weigh): a child's from its own goroutine, and a dead
 	// run's the daemon failed from the goroutine that failed it; and the pick
@@ -578,13 +582,13 @@ type server struct {
 	// stopping is set once the daemon stops its children: a child that ends
 	// without recording its end is left to the next start (endGone).
 	stopping atomic.Bool
-	// charterCommit is the charter the last pick was made against; a
-	// change lets every hold go. lastCharter is that charter, whose batches
+	// charterCommit is the charter the last pick was made against; a change
+	// ends every wait after a refusal. lastCharter is that charter, whose batches
 	// judge a marked ticket not owed at the next tick's shadowsOwed.
 	charterCommit string
 	lastCharter   *charter.Charter
 	// rulesCommit is the commit this machine kept for the project's rules at
-	// the last look that could read them, a change of which lets every hold go
+	// the last look that could read them, a change of which ends every such wait
 	// too, and rulesSaid why the look since could not, "" where it could
 	// (lookAtRules).
 	rulesCommit, rulesSaid string
@@ -633,7 +637,8 @@ type server struct {
 	pauseSaid     string
 	shadowSaid    map[string]string
 	// The reasons tickets are told they are passed over for (waits.go): the
-	// reason each ticket's start was last passed over for, by key; the keys the tick judged, in
+	// reason each ticket's start was last passed over for, by key, and the one its
+	// last refusal is told by, by refusedKey; the keys the tick judged, in
 	// its order; how many of the comments' writes
 	// have failed; since when each problem of the whole project has stood,
 	// and when a check last found it (found); and whether the records'

@@ -137,7 +137,8 @@ func TestALeaseThatDoesNotReadIsSaidWithTheNote(t *testing.T) {
 }
 
 // A note over the bound leaves out its longest lists one after another, each
-// null with why, and keeps the rest, a list with nothing in it among them; one
+// null with why, and keeps the rest with all they had, a list with nothing in it
+// among them; one
 // still over with none of them is an error. The note it was made from keeps them
 // all.
 func TestANoteOverItsBoundLeavesOutAListAndSaysSo(t *testing.T) {
@@ -185,12 +186,17 @@ func TestANoteOverItsBoundLeavesOutAListAndSaysSo(t *testing.T) {
 			had      int
 			none     bool
 			notKnown WhyNot
-		}{{len(was.PassedOver), w.PassedOver == nil, w.PassedOverNotKnown}, {len(was.Runs), w.Runs == nil, w.RunsNotKnown}, {len(was.Holds), w.Holds == nil, w.HoldsNotKnown}} {
-			if out := i < c.left && l.had > 0; l.none != out || (l.notKnown == TooLong) != out {
+			whole    bool
+		}{
+			{len(was.PassedOver), w.PassedOver == nil, w.PassedOverNotKnown, reflect.DeepEqual(w.PassedOver, was.PassedOver)},
+			{len(was.Runs), w.Runs == nil, w.RunsNotKnown, reflect.DeepEqual(w.Runs, was.Runs)},
+			{len(was.Holds), w.Holds == nil, w.HoldsNotKnown, reflect.DeepEqual(w.Holds, was.Holds)},
+		} {
+			if out := i < c.left && l.had > 0; l.none != out || (l.notKnown == TooLong) != out || l.whole == out {
 				t.Errorf("%s: list %d: %+v", name, i+1, l)
 			}
 		}
-		if w.Problems == nil || (c.left > 1 && w.RunsMayLack != "") {
+		if !reflect.DeepEqual(w.Problems, was.Problems) || (c.left > 1 && w.RunsMayLack != "") {
 			t.Errorf("%s: %+v", name, w)
 		}
 	}

@@ -562,7 +562,7 @@ func TestTheSettlesEndJudgesNothingAndThePollSettlesFromItsRecord(t *testing.T) 
 // which starts the ticket's next round, a ticket at no round counted going to
 // round 2. The comment and the log say the round, that the round claims the
 // ticket from there, or writes blocked at the limit on the runs of its round,
-// and the way on where the round is refused before its claim. The run's own
+// and what becomes of a round refused before its claim. The run's own
 // login is asked once a tick. A charter that does not read holds the
 // judgement, said once, and nothing is written until it reads; since it names
 // the one repository the pull request may be asked of, the host is asked
@@ -593,7 +593,7 @@ func TestAReviewFromSomeoneAllowedAsksForChanges(t *testing.T) {
 
 	got := w.ticket(tk.ID)
 	last := got.Comments[len(got.Comments)-1]
-	want := "review `102` by `mayor` requests changes on `" + headSHA + "` at `2026-10-12T09:10:00Z`, which starts round `2`; the ticket waits at `changes_requested` for its round, which claims it from there, or, with the runs of its round at their limit (`runs_per_round`), writes `blocked` in place of its claim; where the round is refused before its claim, the daemon's log says why, and a person's `saasy ticket update " + tk.ID + " --status in_review` or a close is the way on"
+	want := "review `102` by `mayor` requests changes on `" + headSHA + "` at `2026-10-12T09:10:00Z`, which starts round `2`; the ticket waits at `changes_requested` for its round, which claims it from there, or, with the runs of its round at their limit (`runs_per_round`), writes `blocked` in place of its claim; where the round is refused before its claim, the ticket says why and the round is tried again by itself, until a person's `saasy ticket update " + tk.ID + " --status in_review` or a close ends that"
 	if got.Status != ticket.StatusChangesRequested || got.LastReview != "102" || got.Version != tk.Version+1 || got.Rounds != 2 || last.Text != want || last.Author != config.ActorSaasy || last.Run != pollRunA {
 		t.Fatalf("after the request for changes: %s, mark %q, version %d (was %d), %+v\n%s", got.Status, got.LastReview, got.Version, tk.Version, last, w.logged.String())
 	}
@@ -602,7 +602,7 @@ func TestAReviewFromSomeoneAllowedAsksForChanges(t *testing.T) {
 		`review=101 verdict=commented standing=true author=mayor done="passed over"`,
 		`review=102 verdict=changes_requested standing=true author=mayor done="acted on"`,
 		`review=103 verdict=changes_requested standing=true author=mayor done="passed over" why="an earlier review moved the ticket to changes_requested"`,
-		`msg="a review requests changes and starts the ticket's next round; the ticket waits at changes_requested for it, which claims it from there, or, with the runs of its round at their limit (runs_per_round), writes blocked in place of its claim; where the round is refused before its claim, this log says why, and a person's --status in_review or a close is the way on"`,
+		`msg="a review requests changes and starts the ticket's next round; the ticket waits at changes_requested for it, which claims it from there, or, with the runs of its round at their limit (runs_per_round), writes blocked in place of its claim; where the round is refused before its claim, the ticket says why and the round is tried again by itself, until a person's --status in_review or a close ends that"`,
 		`review=102 mark=102 round=2`,
 	} {
 		if !strings.Contains(log, want) {

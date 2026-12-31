@@ -220,7 +220,7 @@ func TestAGateAgainRefusedOverAChangedTicketIsJudgedAtTheNextTick(t *testing.T) 
 	if owed := w.s.owedTickets(); len(owed) != 0 {
 		t.Fatalf("a ticket not changed is owed %v", owed)
 	}
-	if said := w.said(tk.ID); !strings.HasPrefix(said[len(said)-1], "the gate-again owed was refused before it took the ticket up: error: refused; ") || !strings.Contains(said[len(said)-1], "`saasy run "+tk.ID+" --gate-again` on host-a") {
+	if said := w.said(tk.ID); !strings.HasPrefix(said[len(said)-1], "the gate-again owed was refused before it took the ticket up: it ended with exit status 1, and said last: error: refused; ") || !strings.Contains(said[len(said)-1], "`saasy run "+tk.ID+" --gate-again` on host-a") {
 		t.Errorf("a ticket not changed says %q", said[len(said)-1])
 	}
 	w.s.owe(tk.ID)

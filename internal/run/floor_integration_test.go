@@ -15,7 +15,7 @@ import (
 // On a pin whose Codex is older than the tested one, every pinned file what
 // it was: a Codex Builder's run is refused before its claim, nothing claimed
 // and no session started, naming the pinned and tested versions, the Codex
-// to install, `saasy pin set`, and the daemon's restart; a Codex Builder's
+// to install, and `saasy pin set`, with no restart of the daemon; a Codex Builder's
 // shadow is refused before its start, no record of it written and no session
 // started; and a Claude Builder's run goes on. That pin.Verify passes such a
 // pin is pin's TestSaasyPinShowsAnOlderPinnedCodexAsRefused; the refusal's
@@ -23,7 +23,7 @@ import (
 func TestAnOlderPinnedCodexStopsCodexRunsAlone(t *testing.T) {
 	t.Parallel()
 	const older = "0.164.0"
-	says := []string{"the pinned Codex is version " + older, pin.TestedCodex + ", the version this saasy was tested with", "install Codex " + pin.TestedCodex + " and run `saasy pin set`", "restart `saasy serve`"}
+	says := []string{"the pinned Codex is version " + older, pin.TestedCodex + ", the version this saasy was tested with", "install Codex " + pin.TestedCodex + " and run `saasy pin set`"}
 	t.Run("a Codex Builder's run", func(t *testing.T) {
 		t.Parallel()
 		s := newScratch(t, nil)
@@ -33,8 +33,8 @@ func TestAnOlderPinnedCodexStopsCodexRunsAlone(t *testing.T) {
 		tk := s.ticket(goodBody)
 		res, err := s.driver.Run(s.ctx, tk.ID)
 		for _, want := range says {
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("want a refusal before the claim saying %q, got %v", want, err)
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "restart") {
+				t.Errorf("want a refusal before the claim saying %q, and no restart, got %v", want, err)
 			}
 		}
 		if res.Status != "" || len(s.runs()) != 0 || s.session.launched != 0 || s.read(tk.ID).Status != ticket.StatusReady {
@@ -61,8 +61,8 @@ func TestAnOlderPinnedCodexStopsCodexRunsAlone(t *testing.T) {
 		s.driver.Codex = s.session
 		res, err := s.driver.Shadow(t.Context(), tk.ID, "web")
 		for _, want := range says {
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("want the shadow refused before its start saying %q, got %v", want, err)
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "restart") {
+				t.Errorf("want the shadow refused before its start saying %q, and no restart, got %v", want, err)
 			}
 		}
 		if res.RunID != "" || len(s.svc.Store.ShadowsOf(tk.ID)) != 0 || s.session.launched != launched {

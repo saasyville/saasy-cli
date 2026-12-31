@@ -69,13 +69,10 @@ var runIDLine = regexp.MustCompile(`^run ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 type child struct {
 	Ticket  string
 	Builder string
-	// Version is the ticket's version when the child was started: what a
-	// refusal is held against.
+	// Version is the ticket's version when the child was started: a change since
+	// ends the wait after its refusal (endChanged).
 	Version int
-	// HoldsLane is set where the ticket held a repo Builder lane when the daemon
-	// started the child, so that a refusal holds nothing (waitsUnheld).
-	HoldsLane bool
-	PID       int
+	PID     int
 	// Started is when the daemon started it, by the daemon's clock; Bound is
 	// its run_timeout, the ticket's limits over the Builder's as they were at
 	// the pick, which the backstop holds it to. An adopted child's are its
@@ -106,12 +103,15 @@ type child struct {
 	mu sync.Mutex
 	// runID is set once the child said its run ID; result once it printed
 	// its result; lastErr is the last line it said on standard error, or the
-	// last of its error's message, which is its error when it ends refused;
-	// errCode is that error's code, "" where it has none or said none.
-	runID   string
-	result  *run.Result
-	lastErr string
-	errCode cli.ErrorCode
+	// last of its error's message, which is its error when it ends refused, or
+	// why it could not be started; errCode is that error's code, "" where it has
+	// none or said none; wholeErr is that error whole, its message and then its
+	// hint on one line, "" where the child ended with none.
+	runID    string
+	result   *run.Result
+	lastErr  string
+	errCode  cli.ErrorCode
+	wholeErr string
 	// stopped is when the backstop sent the child the stop signal, and
 	// killed is set once it killed it (backstop).
 	stopped time.Time
@@ -161,7 +161,7 @@ func (c *child) sessionOurs(pgid int) bool {
 	return c.adopted == nil || (c.adopted.session != nil && c.adopted.session(pgid))
 }
 
-// key is the child's key in the daemon's books, its children and its holds:
+// key is the child's key in the daemon's books, its children and its waits:
 // its ticket for a real run, and the ticket's shadowKey for a shadow, so that
 // neither ever replaces the other.
 func (c *child) key() string { return keyOf(c.Ticket, c.Shadow) }
@@ -624,26 +624,40 @@ func (c *child) readStderr(r io.Reader, log *slog.Logger) {
 
 // sayError says the error a child ended with, its message line by line and
 // then its hint, and leaves the message's last line as the child's last word,
-// the reason of its end. The secrets are taken out of the whole first: a
-// secret may be broken over the message's lines, which the log reads apart.
+// the reason of its end in the log, and the whole for its ticket. The secrets
+// are taken out of the whole first: a secret may be broken over the message's
+// lines, which the log reads apart.
 func (c *child) sayError(v cli.ErrorValues, says func(string)) {
 	message, hint := c.redacted(v.Message), c.redacted(v.Hint)
 	if whole := message + "\n" + hint; c.redacted(whole) != whole {
 		message, hint = c.redacted(whole), ""
 	}
-	reason := ""
+	reason, whole := "", ""
 	for text := range strings.Lines(message) {
 		if text = strings.TrimSpace(text); text != "" {
 			says(text)
-			reason = text
+			reason, whole = text, sameLine(whole, text)
 		}
 	}
 	if hint = strings.TrimSpace(hint); hint != "" {
 		says(hint)
+		whole = sameLine(whole, hint)
 	}
 	c.mu.Lock()
-	c.lastErr, c.errCode = reason, v.Code
+	c.lastErr, c.errCode, c.wholeErr = reason, v.Code, whole
 	c.mu.Unlock()
+}
+
+// sameLine is said with next after it on one line, told apart from it: a message
+// may have each of its problems on a line of its own.
+func sameLine(said, next string) string {
+	switch {
+	case said == "":
+		return next
+	case strings.HasSuffix(said, ":"):
+		return said + " " + next
+	}
+	return strings.TrimSuffix(said, ".") + "; " + next
 }
 
 // redactedLine is line, whose values are v, as it is; but where they hold a
@@ -664,14 +678,25 @@ func (c *child) redacted(text string) string {
 	return c.redact(text)
 }
 
+// busy reports whether the child was refused for what ends by itself.
+func (c *child) busy() bool { return c.wait != nil && c.wait.ExitCode() == run.BusyExit }
+
 // exitCode is how the child ended, for the log: its status, or the signal
 // that ended it.
 func (c *child) exitCode() string {
 	if c.wait == nil {
 		return "unknown"
 	}
-	if ws, ok := c.wait.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-		return "signal " + ws.Signal().String()
+	if by := c.endSignal(); by != "" {
+		return "signal " + by
 	}
 	return fmt.Sprint(c.wait.ExitCode())
+}
+
+// endSignal is the signal that ended a child that has ended, "" where none did.
+func (c *child) endSignal() string {
+	if ws, ok := c.wait.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return ws.Signal().String()
+	}
+	return ""
 }

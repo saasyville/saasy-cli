@@ -91,7 +91,7 @@ func TestAShadowWhoseLockIsNotKnownStaysOwedAndTakesNoPlaceInItsBatch(t *testing
 		t.Errorf("%d shadows owed, want both\n%s", len(owed), w.logged.String())
 	}
 	mend()
-	w.s.hold(keyOf(next.ID, true), next.Version+2)
+	w.s.refusedBefore(keyOf(next.ID, true), w.read(next.ID).Version)
 	w.tick()
 	if n := starts(first.ID); n != 1 {
 		t.Errorf("the first, its lock mended: its shadow was started %d times, want once\n%s", n, w.logged.String())

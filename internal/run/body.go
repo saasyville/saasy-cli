@@ -89,7 +89,7 @@ type Summary struct {
 	Change     []string
 }
 
-// Hidden is a path of this machine and the word a pull request has for it.
+// Hidden is a path of this machine and the word that a text has for it.
 type Hidden struct {
 	Path string
 	As   string
@@ -97,11 +97,16 @@ type Hidden struct {
 
 // placeless is text with this machine's paths taken out: the run directory
 // becomes "<run>", which the run's ID below it names, the home directory
-// "~", and each further place its own word. The longest path goes first, so
-// a folder inside the home directory is named for itself and not as a path
-// under "~".
+// "~", and each further place its own word.
 func (s Summary) placeless(text string) string {
-	places := append([]Hidden{{s.RunDir, "<run>"}, {s.Home, "~"}}, s.Hidden...)
+	return Placeless(text, append([]Hidden{{s.RunDir, "<run>"}, {s.Home, "~"}}, s.Hidden...))
+}
+
+// Placeless is text with each of places written as its word. The longest path
+// goes first, so a folder inside the home directory is named for itself and not
+// as a path under "~".
+func Placeless(text string, places []Hidden) string {
+	places = slices.Clone(places)
 	sort.SliceStable(places, func(i, j int) bool { return len(places[i].Path) > len(places[j].Path) })
 	for _, p := range places {
 		// A path of one character would be "/", and every path holds it.

@@ -359,9 +359,19 @@ func (s *server) wayOn(id, runID string, rec *ticket.RunRecord, j judgement, att
 		}
 		return s.o.Secrets.Redact(fmt.Sprintf("no retry after run %s failed at %s: %s. Its commit %s is verified and waits for a person's word: %s", runID, rec.Failure.Stage, why, shortID(rec.VerifiedCommit), ways))
 	}
-	if _, err := s.svc.As(config.ActorSaasy, runID).JudgedComment(ctx, id, text); err != nil {
+	if err := s.judgedComment(ctx, id, runID, text); err != nil {
 		s.unsaid(err, "the ticket does not say that its verified commit waits for a person's word; it waits for the Chief all the same", attrs)
 	}
+}
+
+// judgedComment writes a comment after run runID was judged
+// (ticket.Service.JudgedComment), which ends no wait of the ticket's shadow.
+func (s *server) judgedComment(ctx context.Context, id, runID string, text func(*ticket.Ticket) string) error {
+	t, err := s.svc.As(config.ActorSaasy, runID).JudgedComment(ctx, id, text)
+	if err == nil {
+		s.commented(id, t.Version-1)
+	}
+	return err
 }
 
 // unsaid logs a comment on a judged run that was not written (JudgedComment):
@@ -412,7 +422,7 @@ func (s *server) owedElsewhere(id, runID string, rec *ticket.RunRecord, attrs []
 		}
 		return s.o.Secrets.Redact(fmt.Sprintf("no retry after run %s failed at %s: %s (%s)", runID, rec.Failure.Stage, rec.Failure.Reason, ways))
 	}
-	if _, err := s.svc.As(config.ActorSaasy, runID).JudgedComment(ctx, id, text); err != nil {
+	if err := s.judgedComment(ctx, id, runID, text); err != nil {
 		s.unsaid(err, "the ticket does not say that a gate-again is owed on the run's machine; it waits for the Chief all the same", append(attrs, "machine", rec.Machine))
 		return
 	}
@@ -458,11 +468,11 @@ func (s *server) unregisteredWords(t *ticket.Ticket) string {
 }
 
 // refuseGate settles the gate-again of child c, whose start ended as what says
-// for why, before it took its ticket up: refused for good, so the ticket says
-// why and what a person runs. Where the ticket changed since the start, it was
-// refused as it was then, and the next tick judges what it is now.
+// before it took its ticket up: refused for good, so the ticket says why and what
+// a person runs. why goes on the ticket as it is, so the caller takes the secrets
+// out of it. Where the ticket changed since the start, it was refused as it was
+// then, and the next tick judges what it is now.
 func (s *server) refuseGate(c *child, what, why string) {
-	why = vcs.Printable(s.o.Secrets.RedactPrintable(why), againReasonMax)
 	s.settleGate(c.Ticket, c.Version, c.Judges, fmt.Sprintf("the gate-again owed %s: %s; run it by hand once that is mended, `saasy run %s --gate-again` on %s, or return the ticket for another run, `saasy ticket update %s --status ready`", what, why, c.Ticket, s.svc.Machine, c.Ticket))
 }
 

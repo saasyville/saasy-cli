@@ -164,7 +164,7 @@ type gitError struct {
 func (e *gitError) Error() string {
 	args, stderr := strings.Join(e.Args, " "), e.Stderr
 	if len(e.Args) != 0 && (e.Args[0] == "fetch" || e.Args[0] == "ls-remote") {
-		args, stderr = withoutURLLogin(args), withoutURLLogin(stderr)
+		args, stderr = WithoutURLLogin(args), WithoutURLLogin(stderr)
 	}
 	msg := firstLine(stderr)
 	if msg == "" {
@@ -175,10 +175,11 @@ func (e *gitError) Error() string {
 
 // A remote may occur several times, in the arguments and again in what
 // git prints. Remove the whole login before shortening any diagnostic.
-// Stop at the authority, since an @ in the path belongs to the path.
-var urlLogin = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s?#]*@`)
+// Stop at the authority, since an @ in the path belongs to the path. A login
+// may have had a secret taken out of it, and holds the words in its place then.
+var urlLogin = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://(?:\[[^\[\]]* removed\]|[^/\s?#])*@`)
 
-func withoutURLLogin(text string) string {
+func WithoutURLLogin(text string) string {
 	if !strings.Contains(text, "://") || !strings.Contains(text, "@") {
 		return text
 	}

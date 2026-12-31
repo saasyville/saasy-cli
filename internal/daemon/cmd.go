@@ -90,19 +90,20 @@ each repo and each machine Builder lane, and each repository's queue.
 A run is a child
 ` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started
 from the program file this daemon started from: after a make install, no run
-starts until the daemon is restarted. A run that is refused before it claims
-holds its ticket until the ticket changes, the charter moves, a saasy studio
-sync changes the commit this machine reads the project's rules at, or the
-daemon restarts; the reason is in the log. One that is refused for another
-run, a full repo Builder lane, a pause, or a sign-in or a removal of its
-account, or because it cannot
-make, write, or look at one of its own locks or a machine Builder lane, or
-cannot look for a shadow's record, holds nothing, and its ticket is picked again
-once that has ended. A run of a ticket that holds a repo Builder lane holds
-nothing either, whatever refuses it. After such a refusal, and after one, a
-gate-again's and a shadow's too, for a lock or a machine Builder lane that it
-could not use, the next start waits a minute first, and twice as long at each
-such refusal in a row, up to 15 minutes. A charter with uncommitted changes,
+starts until the daemon is restarted. A run that is refused before it claims, or
+that could not be started, is tried again by itself: its next start waits a
+minute, and twice as long at each refusal in a row, up to 15 minutes. So does a
+shadow's. The ticket says why, once while the reason stands, and other tickets
+start meanwhile. A change of the ticket, but for the daemon's own comment, the
+charter at another commit, or a saasy studio sync that changes the commit this
+machine reads the project's rules at ends the wait, and the next minute's look
+tries at once. A run that is refused for another run, a full repo Builder lane, a
+pause, or a sign-in or a removal of its account waits for no more than that: its
+ticket is picked again once that has ended, and is told nothing. Nor is it told
+of a run, a gate-again's and a shadow's too, that could not make, write, or look
+at one of its own locks or a machine Builder lane, or could not look for a
+shadow's record, whose next start waits as after any other refusal. A charter
+with uncommitted changes,
 or one that has diverged from or is ahead of its origin, holds every run. A run
 whose code host does not hold the rule that keeps the run's identity from
 merging into the base branch, the weaker mode, is refused so unless the
@@ -209,6 +210,12 @@ before its push, is undone, and its ticket judged again at a later tick,
 said then only where its reason still stands; one whose landing cannot be
 found out is undone and counted as said; and one that cannot undo itself
 stays in the records here, counted as said, and the log says so.
+A ticket whose run or shadow was refused before it began, or could not be
+started, is told so in such a comment too, in the run's own words, its error and
+then how to mend it, with secrets, the login of an address, and this machine's
+folders taken out. All refusals with one code are one reason,
+and so are all that have none. It is said again once a start got past the
+refusal, once another took its place, or after a change that ended the wait.
 A gate-again dropped for an unregistered Builder, or since its ticket is
 addressed to another Builder than the one whose run it judges, and one refused
 before it took its ticket up or that could not be started, is owed no more,
@@ -217,16 +224,14 @@ Builder
 it was picked for, and one whose ticket is another's by the time it reads it
 is refused before its claim, for the next pick to take it for that one.
 A wait for a pause, a fail-to-pass check going on this machine, a full repo
-Builder lane, the wait after a refused start, a run of the ticket going here
-already, a run of an older saasy,
+Builder lane, a run of the ticket going here already, a run of an older saasy,
 a lock that cannot be looked at, no machine Builder lane free, a dependency
 not done, a batch full or not begun, another shadow that began on the account,
 a shadow's share of the usage, a sign-in or a removal going or its lock held,
-a renewal not answered or still going, or a server's passing trouble; a run
-refused before its claim or a shadow before its start; a child that cannot be
-started, but for a gate-again of a real run, whose ticket is told that it was
-not; and a problem of the whole project, are said on no ticket; serve
-status says the Builders passed over and the project's problems.
+a renewal not answered or still going, or a server's passing trouble, and a
+problem of the whole project, are said on no ticket; serve
+status says the Builders passed over, each ticket whose start was refused, and
+the project's problems.
 
 While a piece of the fail-to-pass check's work goes on this machine, which
 tests merged tickets again and fills the machine for minutes, no daemon here
@@ -656,7 +661,10 @@ machine, its account is held, or the charter does not register it or
 refuses a shadow's mark or entry, with its account, the kind, since when,
 the tickets it waits on, and the reason with its mend, which each of those
 tickets is told in a comment, a mend that names a ticket said for each
-ticket; and each problem of the whole project while it stands (the program
+ticket; so too each ticket whose run or shadow was refused before it began, on
+a line of its own, with the refusal's code, or refused_start where it has none,
+the words of its comment, and that it is tried again by itself;
+and each problem of the whole project while it stands (the program
 file changed, the records not brought up to date or read, a charter that
 holds dispatch, the Architect's records not taken), since when, when it was
 last found, and why. In the Architect's session, to which the file that the
@@ -664,14 +672,15 @@ daemon writes these to is closed, they come from the status note that the
 daemon keeps in this machine's records and never pushes: each by its kind, in
 words that saasy makes from the kind, with the runs going here and whether
 runs wait for after-hours work. The note holds no text of an error or of a
-server, so the same command in a terminal says more. It says once when the
+server, so the same command in a terminal says more, and a refused start's
+ticket is told the run's own words. It says once when the
 note was written; and where the daemon that wrote it does not hold the lease
 any more, was only starting or was stopping, or has written none for 13
 minutes, or the note's time is more than a minute ahead of this machine's
 clock, that these are the last it wrote and what goes on since is not known.
-Where there is no note, or it cannot be read, it says so, and that they are
-not known; it does not open the file. Nothing starts, waits, or is held by the
-note. Then it warns of
+Where there is no note, it cannot be read, or it gives the daemon's state alone,
+it says so, and that none of these is known; it does not open the file.
+Nothing starts, waits, or is held by the note. Then it warns of
 each of this machine's anthropic accounts of kind subscription that needs a
 sign-in: one whose folder holds no login file, one with no sign-in recorded
 or one whose recorded sign-in cannot be read, or one whose last was 25 days
@@ -762,8 +771,9 @@ type ServeStatus struct {
 	// Holds are those in force where HoldsInForce; else the last a daemon
 	// here wrote, which no daemon holding the lease keeps now. PassedOver
 	// are the Builders it passed over because they could not start on its
-	// machine, their accounts were held, or the charter did not register them
-	// or refused a shadow's mark or entry (waits.go), and Problems those of
+	// machine, their accounts were held, the charter did not register them
+	// or refused a shadow's mark or entry, or a start of theirs was refused
+	// (waits.go), and Problems those of
 	// the whole project that stood, written with them; each an empty list
 	// where none was written, and null in the Architect's session, where
 	// StatusNote has them or they are not known.
@@ -986,8 +996,9 @@ func printHolds(w io.Writer, c cli.Palette, st ServeStatus) {
 }
 
 // printPassedOver is, right after the holds, each Builder the daemon passes
-// over because it cannot start on its machine, its account is held, or the
-// charter does not register it or refuses a shadow's mark or entry, with its
+// over because it cannot start on its machine, its account is held, the
+// charter does not register it or refuses a shadow's mark or entry, or a start of
+// its was refused and waits, with its
 // account, the kind, since when, the tickets it waits on, and the reason's
 // words with its mend; then each problem of the whole project that stands,
 // since when, when it was last found, and why. A stopped daemon's are marked
