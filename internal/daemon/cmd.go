@@ -20,6 +20,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/passphrase"
 	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/policy"
@@ -649,7 +650,7 @@ account, kind, and until when, a refused login naming the sign-in that
 lifts it, and a ChatGPT plan's limit with OpenAI's message, its next test
 request, and when the tries end, while that daemon holds the lease; otherwise
 the last it wrote, with the time, since a clean stop writes none; or one
-line saying why they could not be read, as from a session. Right after the
+line saying why they could not be read. Right after the
 holds, each Builder that daemon passes over because it cannot start on this
 machine, its account is held, or the charter does not register it or
 refuses a shadow's mark or entry, with its account, the kind, since when,
@@ -658,7 +659,19 @@ tickets is told in a comment, a mend that names a ticket said for each
 ticket; and each problem of the whole project while it stands (the program
 file changed, the records not brought up to date or read, a charter that
 holds dispatch, the Architect's records not taken), since when, when it was
-last found, and why. Then it warns of
+last found, and why. In the Architect's session, to which the file that the
+daemon writes these to is closed, they come from the status note that the
+daemon keeps in this machine's records and never pushes: each by its kind, in
+words that saasy makes from the kind, with the runs going here and whether
+runs wait for after-hours work. The note holds no text of an error or of a
+server, so the same command in a terminal says more. It says once when the
+note was written; and where the daemon that wrote it does not hold the lease
+any more, was only starting or was stopping, or has written none for 13
+minutes, or the note's time is more than a minute ahead of this machine's
+clock, that these are the last it wrote and what goes on since is not known.
+Where there is no note, or it cannot be read, it says so, and that they are
+not known; it does not open the file. Nothing starts, waits, or is held by the
+note. Then it warns of
 each of this machine's anthropic accounts of kind subscription that needs a
 sign-in: one whose folder holds no login file, one with no sign-in recorded
 or one whose recorded sign-in cannot be read, or one whose last was 25 days
@@ -698,7 +711,12 @@ Architect's requests for changes with no person's look at them.`,
 				return err
 			}
 			now := time.Now()
-			full := serveStatus(st, p, name, config.Machine(), now)
+			var full ServeStatus
+			if config.ArchitectSession() {
+				full = serveStatusByNote(cmd.Context(), st, entries.Records(p, name, proj), p, name, config.Machine(), now)
+			} else {
+				full = serveStatus(st, p, name, config.Machine(), now)
+			}
 			full.SignIns = signInsSaid(p, cfg, now)
 			full.ChatGPT = chatgptSaid(cmd.Context(), p, cfg)
 			full.UnseenRequests = unseenRequests(cmd.Context(), p, cfg)
@@ -708,7 +726,7 @@ Architect's requests for changes with no person's look at them.`,
 				printOwnPiece(w, out.Color, full)
 				printAfterHoursPause(w, out.Color, full.AfterHoursPause)
 				printAfterHoursRequest(w, out.Color, full.AfterHoursRequest)
-				printHolds(w, out.Color, full)
+				printDaemonSays(w, out.Color, full)
 				for _, said := range full.UnseenRequests {
 					fmt.Fprintf(w, "%s %s\n", out.Color.Yellow("warning:"), said)
 				}
@@ -728,7 +746,7 @@ Architect's requests for changes with no person's look at them.`,
 // readStatus opens the project's records as a held repository and reads the
 // lease, as last fetched where origin cannot be fetched from.
 func readStatus(ctx context.Context, p config.Paths, name string, proj config.Project) (LeaseStatus, error) {
-	repo := recordsRepo(p, name, proj)
+	repo := entries.Records(p, name, proj)
 	if err := repo.Guard(ctx); err != nil {
 		return LeaseStatus{}, fmt.Errorf("the records of project %s: %w", name, err)
 	}
@@ -747,13 +765,20 @@ type ServeStatus struct {
 	// machine, their accounts were held, or the charter did not register them
 	// or refused a shadow's mark or entry (waits.go), and Problems those of
 	// the whole project that stood, written with them; each an empty list
-	// where none was written.
+	// where none was written, and null in the Architect's session, where
+	// StatusNote has them or they are not known.
 	Holds          []Hold       `json:"holds"`
 	PassedOver     []PassedOver `json:"passed_over"`
 	Problems       []Problem    `json:"problems"`
 	HoldsInForce   bool         `json:"holds_in_force"`
 	HoldsWrittenAt time.Time    `json:"holds_written_at,omitzero"`
 	HoldsUnread    string       `json:"holds_unread,omitempty"`
+	// StatusNote is what the daemon's status note tells the Architect's session,
+	// to which the file of the holds is closed; nil from a terminal.
+	StatusNote *StatusNote `json:"status_note,omitempty"`
+	// byNote is set where the holds and what is beside them are made from the
+	// note, to print: it has no server's words and no time of a last look.
+	byNote bool
 	// Check is the machine's lock of the fail-to-pass check that runs here wait
 	// for, or that could not be looked at; nil where neither is so, or where the
 	// lease is no daemon's of this machine (checkWaitOf).
@@ -850,15 +875,12 @@ func signInsSaid(p config.Paths, cfg *config.Config, now time.Time) []string {
 
 // serveStatus is the lease st with the holds the project's daemon here last
 // wrote: in force only while the daemon that wrote them, of this machine and
-// process, holds the lease unexpired; a file that cannot be read, as from a
-// session, whose boundary closes the project's folder, said with its reason;
-// and beside them the fail-to-pass check that runs here wait for, by its lock,
+// process, holds the lease unexpired; a file that cannot be read said with its
+// reason; and beside them the fail-to-pass check that runs here wait for, by its lock,
 // the machine's pause for after hours, and a person's request for that work.
 func serveStatus(st LeaseStatus, p config.Paths, project, machine string, now time.Time) ServeStatus {
-	full := ServeStatus{
-		LeaseStatus: st, Holds: []Hold{}, PassedOver: []PassedOver{}, Problems: []Problem{},
-		Check: checkWaitOf(st, p, machine), AfterHoursPause: afterHoursPauseOf(p, now), AfterHoursRequest: afterHoursRequestOf(p, project, now),
-	}
+	full := statusBesideHolds(st, p, project, machine, now)
+	full.Holds, full.PassedOver, full.Problems = []Hold{}, []PassedOver{}, []Problem{}
 	written, err := ReadHolds(p, project)
 	if err != nil {
 		full.HoldsUnread = err.Error()
@@ -879,6 +901,15 @@ func serveStatus(st LeaseStatus, p config.Paths, project, machine string, now ti
 	}
 	full.Holds = written.Holds
 	return full
+}
+
+// statusBesideHolds is serveStatus with nothing of what the daemon wrote of its
+// holds.
+func statusBesideHolds(st LeaseStatus, p config.Paths, project, machine string, now time.Time) ServeStatus {
+	return ServeStatus{
+		LeaseStatus: st, Check: checkWaitOf(st, p, machine),
+		AfterHoursPause: afterHoursPauseOf(p, now), AfterHoursRequest: afterHoursRequestOf(p, project, now),
+	}
 }
 
 // AfterHoursOwnPiece is a daemon's own piece of after-hours work, with how far
@@ -917,7 +948,9 @@ func printHolds(w io.Writer, c cli.Palette, st ServeStatus) {
 	}
 	mark := c.Yellow("held")
 	if !st.HoldsInForce && len(st.Holds) > 0 {
-		fmt.Fprintf(w, "%s the holds a daemon here last wrote, at %s; no daemon of this machine's holds them now:\n", c.Dim("stopped"), st.HoldsWrittenAt.UTC().Format(time.RFC3339))
+		if !st.byNote {
+			fmt.Fprintf(w, "%s the holds a daemon here last wrote, at %s; no daemon of this machine's holds them now:\n", c.Dim("stopped"), st.HoldsWrittenAt.UTC().Format(time.RFC3339))
+		}
 		mark = c.Dim("was held")
 	}
 	for _, h := range st.Holds {
@@ -931,6 +964,8 @@ func printHolds(w io.Writer, c cli.Palette, st ServeStatus) {
 			login = "chatgpt"
 		}
 		switch {
+		case st.byNote && !slices.Contains(holdKinds, h.Kind):
+			until = timesOf(h)
 		case h.Kind == HoldRefusedLogin:
 			until = "until a sign-in after " + h.RefusedAt.UTC().Format(time.RFC3339) + " (`saasy login " + login + " " + h.Account + "`)"
 		case h.Kind == HoldPlanLimit:
@@ -938,7 +973,10 @@ func printHolds(w io.Writer, c cli.Palette, st ServeStatus) {
 			if !h.Until.IsZero() {
 				next = "its next test request " + h.Until.UTC().Format(time.RFC3339) + ", the tries ending " + h.TriesEnd.UTC().Format(time.RFC3339)
 			}
-			until = fmt.Sprintf("since %s, %s; OpenAI said %q; a test request the model answers, a sign-in after its start (`saasy login chatgpt %s`), or saasy serve started again lifts it", h.Since.UTC().Format(time.RFC3339), next, h.Message, h.Account)
+			if !st.byNote {
+				next += fmt.Sprintf("; OpenAI said %q", h.Message)
+			}
+			until = fmt.Sprintf("since %s, %s; a test request the model answers, a sign-in after its start (`saasy login chatgpt %s`), or saasy serve started again lifts it", h.Since.UTC().Format(time.RFC3339), next, h.Account)
 		case !h.Until.IsZero():
 			until = "until " + h.Until.UTC().Format(time.RFC3339)
 		}
@@ -961,6 +999,9 @@ func printPassedOver(w io.Writer, c cli.Palette, st ServeStatus) {
 	}
 	for _, p := range st.PassedOver {
 		on := "builder " + c.Bold(cli.WrittenOut(p.Builder))
+		if st.byNote && p.Builder == "" {
+			on = entries.SayNoBuilder
+		}
 		if p.Account != "" {
 			on += ", account " + c.Bold(p.Account)
 		}
@@ -971,11 +1012,15 @@ func printPassedOver(w io.Writer, c cli.Palette, st ServeStatus) {
 		fmt.Fprintf(w, "%s %s: %s, since %s, waiting %s (%s)\n", passed, on, p.Kind, p.Since.UTC().Format(time.RFC3339), strings.Join(tickets, ", "), cli.WrittenOut(p.Reason))
 	}
 	for _, p := range st.Problems {
+		found := ", last found " + p.Found.UTC().Format(time.RFC3339)
+		if st.byNote {
+			found = ""
+		}
 		why := ""
 		if p.Why != "" {
 			why = ": " + cli.WrittenOut(p.Why)
 		}
-		fmt.Fprintf(w, "%s %s, since %s, last found %s: %s%s\n", problem, p.Kind, p.Since.UTC().Format(time.RFC3339), p.Found.UTC().Format(time.RFC3339), p.Said, why)
+		fmt.Fprintf(w, "%s %s, since %s%s: %s%s\n", problem, p.Kind, p.Since.UTC().Format(time.RFC3339), found, p.Said, why)
 	}
 }
 

@@ -6,11 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
@@ -20,11 +19,11 @@ import (
 // expects the ref's last-seen value, so of two daemons that decide on the
 // same reading one wins and the other is told.
 
-// LeaseRef is the ref the lease lives under, off every branch.
-const LeaseRef = "refs/saasy/lease"
-
-// LeaseSchemaVersion is the shape of the blob this binary writes and reads.
-const LeaseSchemaVersion = 1
+// LeaseRef and LeaseSchemaVersion are the lease's as every reader has them.
+const (
+	LeaseRef           = entries.LeaseRef
+	LeaseSchemaVersion = entries.LeaseSchemaVersion
+)
 
 // The three times of the lease, constants until a need shows: how often the
 // daemon looks (Tick), how often it renews (RenewEvery), and how long a
@@ -41,26 +40,10 @@ const (
 const takeAttempts = 3
 
 // LeaseBlob is what the lease ref points at.
-type LeaseBlob struct {
-	SchemaVersion int `json:"schema_version"`
-	// Machine is the holder's hostname, PID its daemon's process ID.
-	Machine string `json:"machine"`
-	PID     int    `json:"pid"`
-	// Epoch is one more than the lease this one replaced, 1 for a lease
-	// that replaced none (the ref was absent, as after a clean release); a
-	// renewal keeps it. It is not unique on its own: a lease is told from
-	// another by its machine, its taken_at, and its epoch together.
-	Epoch int `json:"epoch"`
-	// TakenAt is when this holder took the lease; ExpiresAt is when the last
-	// renewal runs out, on the holder's clock.
-	TakenAt   time.Time `json:"taken_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	// Saasy is the holder's saasy version.
-	Saasy string `json:"saasy"`
-}
+type LeaseBlob entries.Lease
 
 // Expired reports whether the lease has run out at now.
-func (b LeaseBlob) Expired(now time.Time) bool { return !now.Before(b.ExpiresAt) }
+func (b LeaseBlob) Expired(now time.Time) bool { return entries.Lease(b).Expired(now) }
 
 // Same reports whether two blobs are the same lease, renewed or not: the
 // same machine, process, epoch, and start.
@@ -82,54 +65,16 @@ func (b LeaseBlob) encode() ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
-// NotALeaseError is a ref that points at something that is not a lease
-// blob. It is told apart from a blob that could not be fetched or read: the
-// first is taken over with --take, the second is a remote that did not
-// answer, and is tried again.
-type NotALeaseError struct{ Why string }
-
-func (e *NotALeaseError) Error() string { return e.Why }
+// NotALeaseError is a ref that points at something that is not a lease.
+type NotALeaseError = entries.NotALeaseError
 
 func isNotALease(err error) bool {
 	var nl *NotALeaseError
 	return errors.As(err, &nl)
 }
 
-// decodeLease reads a lease blob. A blob that is not one is a
-// NotALeaseError; the ref is then somebody's, and is not taken over by
-// accident.
-func decodeLease(raw []byte) (LeaseBlob, error) {
-	var b LeaseBlob
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&b); err != nil {
-		return b, &NotALeaseError{Why: "the lease blob is not one this saasy reads: " + err.Error()}
-	}
-	switch {
-	case b.SchemaVersion != LeaseSchemaVersion:
-		return b, &NotALeaseError{Why: fmt.Sprintf("the lease blob has schema_version %d; this saasy reads %d", b.SchemaVersion, LeaseSchemaVersion)}
-	case b.Machine == "" || b.PID <= 0 || b.Epoch <= 0 || b.TakenAt.IsZero() || b.ExpiresAt.IsZero():
-		return b, &NotALeaseError{Why: "the lease blob lacks its holder, epoch, or times"}
-	}
-	b.Machine = clean(b.Machine)
-	b.Saasy = clean(b.Saasy)
-	return b, nil
-}
-
-// clean keeps a field as it is printed: runes that show (cli.Unseen),
-// bounded.
-func clean(s string) string {
-	runes := make([]rune, 0, len(s))
-	for _, r := range s {
-		if !cli.Unseen(r) {
-			runes = append(runes, r)
-		}
-	}
-	if len(runes) > 80 {
-		runes = runes[:80]
-	}
-	return string(runes)
-}
+// clean keeps a field of the lease as it is printed.
+func clean(s string) string { return entries.Clean(s) }
 
 // LeaseStore is what the lease needs of the records repository: vcs.Repo.
 type LeaseStore interface {
@@ -313,22 +258,13 @@ func (l *Lease) ask(ctx context.Context) (string, error) {
 // readAt reads the lease the commit id holds, as read does once the commit
 // is in the repository.
 func (l *Lease) readAt(ctx context.Context, id string) (string, *LeaseBlob, error) {
-	raw, err := l.Store.ReadLeaseCommit(ctx, id)
-	if err != nil {
-		// Somebody's ref at something that is no lease commit: named as
-		// such, with its ID, so that --take can take it over. Anything else
-		// (an object missing, or not what its ID says) is the repository's.
-		var notLease *vcs.NotLeaseCommitError
-		if errors.As(err, &notLease) {
-			return id, nil, &NotALeaseError{Why: err.Error()}
-		}
-		return "", nil, fmt.Errorf("reading the lease: %w", err)
+	holder, err := entries.LeaseAt(ctx, l.Store, id)
+	// Somebody's ref at something that is no lease is named with its ID, so that
+	// --take can take it over.
+	if err != nil && !isNotALease(err) {
+		return "", nil, err
 	}
-	b, err := decodeLease(raw)
-	if err != nil {
-		return id, nil, err
-	}
-	return id, &b, nil
+	return id, (*LeaseBlob)(holder), err
 }
 
 // Take takes the lease, or refuses. Absent: taken. Held by this machine, run
@@ -718,12 +654,8 @@ func ReadLeaseStatusAsFetched(ctx context.Context, store FetchedLeaseStore, now 
 // asks origin nothing and writes nothing. It is this machine's daemon's own as
 // that last landed it, and another machine's as last fetched.
 func ReadLeaseStatusHere(ctx context.Context, store FetchedLeaseStore, now time.Time) (LeaseStatus, error) {
-	id, err := store.FetchedRef(ctx, LeaseRef)
-	if err != nil || id == "" {
-		return LeaseStatus{}, err
-	}
-	id, holder, err := (&Lease{Store: store}).readAt(ctx, id)
-	return leaseStatus(id, holder, err, now)
+	id, holder, err := entries.LeaseHere(ctx, store)
+	return leaseStatus(id, (*LeaseBlob)(holder), err, now)
 }
 
 // heldBy reports whether the lease is held, and not run out, by the process pid
@@ -733,30 +665,18 @@ func (st LeaseStatus) heldBy(machine string, pid int) bool {
 }
 
 // leaseNotHeld is why a lease is not held by one process, "" where it is.
-type leaseNotHeld string
+type leaseNotHeld = entries.LeaseNotHeld
 
 const (
-	leaseNone         leaseNotHeld = "nobody holds the project's lease"
-	leaseUnreadable   leaseNotHeld = "what stands in the place of the project's lease is none"
-	leaseRunOut       leaseNotHeld = "the project's lease ran out"
-	leaseOtherMachine leaseNotHeld = "another machine holds the project's lease"
-	leaseOtherProcess leaseNotHeld = "another process holds the project's lease"
+	leaseNone         = entries.LeaseNone
+	leaseUnreadable   = entries.LeaseUnreadable
+	leaseRunOut       = entries.LeaseRunOut
+	leaseOtherMachine = entries.LeaseOtherMachine
+	leaseOtherProcess = entries.LeaseOtherProcess
 )
 
 func (st LeaseStatus) notHeldBy(machine string, pid int) leaseNotHeld {
-	switch h := st.Holder; {
-	case !st.Held:
-		return leaseNone
-	case h == nil:
-		return leaseUnreadable
-	case st.Expired:
-		return leaseRunOut
-	case h.Machine != machine:
-		return leaseOtherMachine
-	case h.PID != pid:
-		return leaseOtherProcess
-	}
-	return ""
+	return entries.NotHeldBy(st.Held, (*entries.Lease)(st.Holder), st.Expired, machine, pid)
 }
 
 // leaseStatus is what a read of the lease says, as `saasy serve status` has

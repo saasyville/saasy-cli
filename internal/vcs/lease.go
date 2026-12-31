@@ -30,8 +30,8 @@ var ownRefRe = regexp.MustCompile(`^refs/saasy(/[a-z][a-z0-9-]*)+$`)
 // uses it; update-ref takes the SHA-1 one for "the ref must not exist".
 const zeroID = "0000000000000000000000000000000000000000"
 
-// maxOwnBlob bounds the file read from under one of these refs.
-const maxOwnBlob = 64 << 10
+// MaxOwnBlob bounds the file written and read under one of these refs.
+const MaxOwnBlob = 64 << 10
 
 // checkOwnRef holds ref to the refs this file and kept.go move.
 func checkOwnRef(ref string) error {
@@ -223,8 +223,19 @@ const LeaseFile = "lease.json"
 // held to its ID, and held to what was given before it is returned, as
 // CommitFiles does.
 func (r Repo) WriteLeaseCommit(ctx context.Context, content []byte) (string, error) {
-	if len(content) > maxOwnBlob {
-		return "", fmt.Errorf("a lease of %d bytes is over the %d allowed", len(content), maxOwnBlob)
+	return r.writeOwnCommit(ctx, leaseOwn, content)
+}
+
+// ownFile is the one file of a commit that saasy writes for itself: its name,
+// what an error calls it, and the commit's message.
+type ownFile struct{ name, what, message string }
+
+var leaseOwn = ownFile{name: LeaseFile, what: "lease", message: "saasy: the daemon lease"}
+
+// writeOwnCommit is WriteLeaseCommit for whichever file f is.
+func (r Repo) writeOwnCommit(ctx context.Context, f ownFile, content []byte) (string, error) {
+	if len(content) > MaxOwnBlob {
+		return "", fmt.Errorf("a %s of %d bytes is over the %d allowed", f.what, len(content), MaxOwnBlob)
 	}
 	like := ""
 	format, err := r.git(ctx, "rev-parse", "--show-object-format")
@@ -237,36 +248,35 @@ func (r Repo) WriteLeaseCommit(ctx context.Context, content []byte) (string, err
 	id := objectID("blob", content, like)
 	out, err := r.gitIn(ctx, content, "hash-object", "-w", "--no-filters", "-t", "blob", "--stdin")
 	if err != nil {
-		return "", fmt.Errorf("storing the lease: %w", err)
+		return "", fmt.Errorf("storing the %s: %w", f.what, err)
 	}
 	if strings.TrimSpace(out) != id {
-		return "", fmt.Errorf("git stored the lease under the ID %s, and its bytes hash to %s", printable(strings.TrimSpace(out), 80), id)
+		return "", fmt.Errorf("git stored the %s under the ID %s, and its bytes hash to %s", f.what, printable(strings.TrimSpace(out), 80), id)
 	}
 	if _, err := r.object(ctx, "blob", id, int64(len(content))); err != nil {
 		return "", err
 	}
-	tree, err := r.makeTree(ctx, &treeNode{dirs: map[string]*treeNode{}, files: map[string]string{LeaseFile: id}})
+	tree, err := r.makeTree(ctx, &treeNode{dirs: map[string]*treeNode{}, files: map[string]string{f.name: id}})
 	if err != nil {
 		return "", err
 	}
-	out, err = r.git(ctx, "commit-tree", tree, "-m", "saasy: the daemon lease")
+	out, err = r.git(ctx, "commit-tree", tree, "-m", f.message)
 	if err != nil {
-		return "", fmt.Errorf("storing the lease's commit: %w", err)
+		return "", fmt.Errorf("storing the %s's commit: %w", f.what, err)
 	}
 	commit := strings.TrimSpace(out)
 	if !commitRe.MatchString(commit) {
-		return "", fmt.Errorf("git answered %q for the lease's commit", printable(commit, 80))
+		return "", fmt.Errorf("git answered %q for the %s's commit", printable(commit, 80), f.what)
 	}
 	// Read back, each object held to its ID, before anything points at it.
-	if _, parents, err := r.commitObject(ctx, commit); err != nil {
+	got, not, err := r.ownEntry(ctx, f, commit)
+	switch {
+	case err != nil:
 		return "", err
-	} else if len(parents) != 0 {
-		return "", fmt.Errorf("the lease's commit %s has parents, and was to have none", short(commit))
-	}
-	if got, err := r.leaseEntry(ctx, commit); err != nil {
-		return "", err
-	} else if got.Object != id {
-		return "", fmt.Errorf("the lease's commit %s holds %s as %s, which is not what was given", short(commit), LeaseFile, short(got.Object))
+	case not != "":
+		return "", fmt.Errorf("the %s's commit %s was not written as it was to be: %s", f.what, short(commit), not)
+	case got.Object != id:
+		return "", fmt.Errorf("the %s's commit %s holds %s as %s, which is not what was given", f.what, short(commit), f.name, short(got.Object))
 	}
 	return commit, nil
 }
@@ -286,43 +296,47 @@ func (e *NotLeaseCommitError) Error() string {
 	return fmt.Sprintf("%s is not a lease commit: %s", short(e.ID), e.Why)
 }
 
-// leaseEntry is the one entry a lease commit's root tree holds: a regular
-// file named LeaseFile, and nothing else, under a commit with no parent.
-// Only the root tree is read, held to its ID: a lease has no folders, and a
-// walk of a crafted tree could be made to cost more than a lease read may.
-func (r Repo) leaseEntry(ctx context.Context, commit string) (Entry, error) {
+// ownEntry is the one entry that the root tree of a commit of f holds: a
+// regular file of f's name, and nothing else, under a commit with no parent.
+// not says why the commit is none of f, and err is the repository's trouble.
+// Only the root tree is read, held to its ID: such a commit has no folders, and
+// a walk of a crafted tree could be made to cost more than its read may.
+func (r Repo) ownEntry(ctx context.Context, f ownFile, commit string) (e Entry, not string, err error) {
 	tree, parents, err := r.commitObject(ctx, commit)
 	if err != nil {
 		var wrong *WrongTypeError
 		if errors.As(err, &wrong) {
-			return Entry{}, &NotLeaseCommitError{ID: commit, Why: "it is a " + wrong.Got + ", not a commit"}
+			return Entry{}, "it is a " + wrong.Got + ", not a commit", nil
 		}
-		return Entry{}, err
+		return Entry{}, "", err
 	}
 	if len(parents) != 0 {
-		return Entry{}, &NotLeaseCommitError{ID: commit, Why: "it has parents, and a lease commit has none"}
+		return Entry{}, "it has parents, and a " + f.what + " commit has none", nil
 	}
 	entries, err := r.readTree(ctx, tree, maxTreeObject)
 	if err != nil {
-		return Entry{}, err
+		return Entry{}, "", err
 	}
-	if len(entries) != 1 || entries[0].name != LeaseFile || (entries[0].mode != "100644" && entries[0].mode != "100755") {
-		return Entry{}, &NotLeaseCommitError{ID: commit, Why: "its tree does not hold " + LeaseFile + " alone, as a regular file"}
+	if len(entries) != 1 || entries[0].name != f.name || (entries[0].mode != "100644" && entries[0].mode != "100755") {
+		return Entry{}, "its tree does not hold " + f.name + " alone, as a regular file", nil
 	}
-	return Entry{Mode: entries[0].mode, Type: "blob", Object: entries[0].id, Path: LeaseFile}, nil
+	return Entry{Mode: entries[0].mode, Type: "blob", Object: entries[0].id, Path: f.name}, "", nil
 }
 
 // ReadLeaseCommit reads the lease a commit holds: the commit and its root
 // tree held to their IDs, the one file held to its entry's, at most
-// maxOwnBlob bytes. The objects must be in the repository: FetchRef brings
+// MaxOwnBlob bytes. The objects must be in the repository: FetchRef brings
 // origin's. A commit that is no lease commit, or a ref that points at
 // something that is no commit, is a NotLeaseCommitError.
 func (r Repo) ReadLeaseCommit(ctx context.Context, commit string) ([]byte, error) {
-	e, err := r.leaseEntry(ctx, commit)
+	e, not, err := r.ownEntry(ctx, leaseOwn, commit)
 	if err != nil {
 		return nil, err
 	}
-	return r.Blob(ctx, e, maxOwnBlob)
+	if not != "" {
+		return nil, &NotLeaseCommitError{ID: commit, Why: not}
+	}
+	return r.Blob(ctx, e, MaxOwnBlob)
 }
 
 // MoveRefAtOrigin points origin's ref at the object to, when origin's ref

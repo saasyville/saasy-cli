@@ -495,6 +495,21 @@ const (
 	problemArchitect = "architect_records"
 )
 
+// problemWords are what a problem of kind is and what it keeps from going.
+func problemWords(kind string) string {
+	switch kind {
+	case problemStale:
+		return "saasy's own program file is not the one this daemon started from; no child is started until the file is back or the daemon is started again"
+	case problemRecords:
+		return "the records could not be brought up to date or read; nothing is dispatched until they can"
+	case problemCharter:
+		return "the charter holds every dispatch until it is mended"
+	case problemArchitect:
+		return "the Architect's records are not taken: the tickets and changes of its sessions wait in its clone, and nothing else waits on them"
+	}
+	return "a problem of kind " + kind
+}
+
 // statusView is what the daemon writes beside its holds for serve status and
 // after-hours status.
 type statusView struct {
@@ -571,20 +586,21 @@ func (s *server) found(kind string) {
 func (s *server) problemsNow() []Problem {
 	stand := []Problem{}
 	if s.staleSaid {
-		stand = append(stand, Problem{Kind: problemStale, Said: "saasy's own program file is not the one this daemon started from; no child is started until the file is back or the daemon is started again"})
+		stand = append(stand, Problem{Kind: problemStale})
 	}
 	if s.recordsSaid != "" {
-		stand = append(stand, Problem{Kind: problemRecords, Said: "the records could not be brought up to date or read; nothing is dispatched until they can", Why: s.recordsSaid})
+		stand = append(stand, Problem{Kind: problemRecords, Why: s.recordsSaid})
 	}
 	if s.charterSaid != "" {
-		stand = append(stand, Problem{Kind: problemCharter, Said: "the charter holds every dispatch until it is mended", Why: s.charterSaid})
+		stand = append(stand, Problem{Kind: problemCharter, Why: s.charterSaid})
 	}
 	if s.architectSaid != "" {
-		stand = append(stand, Problem{Kind: problemArchitect, Said: "the Architect's records are not taken: the tickets and changes of its sessions wait in its clone, and nothing else waits on them", Why: s.architectSaid})
+		stand = append(stand, Problem{Kind: problemArchitect, Why: s.architectSaid})
 	}
 	kinds := map[string]bool{}
 	for i := range stand {
 		p := &stand[i]
+		p.Said = problemWords(p.Kind)
 		kinds[p.Kind] = true
 		if _, ok := s.problemSince[p.Kind]; !ok {
 			s.found(p.Kind)

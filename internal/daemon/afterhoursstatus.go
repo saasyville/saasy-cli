@@ -14,10 +14,10 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/servelock"
 	"github.com/saasyville/saasy-cli/internal/ticket"
-	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
 // AfterHoursStatus is what `saasy after-hours status` says of the machine and of
@@ -201,20 +201,11 @@ func looksHere(p config.Paths, cfg *config.Config) afterHoursLooks {
 			return charter.At(p, project, cfg.Projects[project]).Quiet().Open(ctx)
 		},
 		lease: func(ctx context.Context, project string, now time.Time) (LeaseStatus, error) {
-			return ReadLeaseStatusHere(ctx, recordsRepo(p, project, cfg.Projects[project]), now)
+			return ReadLeaseStatusHere(ctx, entries.Records(p, project, cfg.Projects[project]), now)
 		},
 		merged: func(ctx context.Context, ch *charter.Charter, nights *run.FailToPassNights, nightsRead bool) (run.FailToPassWaiting, []run.FailToPassUnread, error) {
 			return run.CountFailToPass(ctx, p, cfg, ch, nights, nightsRead)
 		},
-	}
-}
-
-// recordsRepo is the project's records clone here, as a held repository.
-func recordsRepo(p config.Paths, project string, proj config.Project) *vcs.Repo {
-	actor, machine := config.Actor(), config.Machine()
-	return &vcs.Repo{
-		Dir: p.Records(project), Name: actor, Email: actor + "@" + machine, Timeout: leaseSyncTimeout,
-		Held: true, Origin: proj.RecordsRemote,
 	}
 }
 

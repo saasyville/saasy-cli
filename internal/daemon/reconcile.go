@@ -57,12 +57,14 @@ var listRunLocks = run.RunLocks
 // heldLock is a run lock held by a run the daemon has not adopted, or one that
 // could not be looked at (the kinds above), as the last look found it. why says
 // what was not confirmed, for an unknown, or what stopped the look; shadow is
-// set where this machine's record says the run is a shadow's.
+// set where this machine's record says the run is a shadow's; and since is when
+// the lock was taken, by its line, zero where that does not say.
 type heldLock struct {
 	lock             run.RunLock
 	kind, runID, why string
 	pid              int
 	shadow           bool
+	since            time.Time
 }
 
 // reconcile is the pass at start, after the lease is taken and before the
@@ -188,7 +190,7 @@ func (s *server) lookAtLock(lock run.RunLock) error {
 		s.keepLock(heldLock{lock: lock, kind: lockUnknown, why: err.Error()})
 		return nil
 	}
-	h := heldLock{lock: lock, runID: holder.RunID, pid: holder.PID}
+	h := heldLock{lock: lock, runID: holder.RunID, pid: holder.PID, since: holder.Since}
 	rec, err := run.Kept(s.o.Paths, holder.RunID)
 	h.shadow = err == nil && rec.Builder == builder && rec.IsShadow()
 	started, why := s.confirm(holder)

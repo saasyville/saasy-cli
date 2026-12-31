@@ -15,6 +15,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
@@ -133,6 +134,56 @@ func TestTheLanesCommandFailsForNothingThatIsClosedToTheArchitectsSession(t *tes
 			}
 		}
 	}
+}
+
+// Through the command, over records that hold the daemon's status note and its
+// lease: from the Architect's session both forms show the closed ticket whose
+// run the note has, and exit 0, as they do where the note does not read; and
+// from a terminal both say with the note what they said without it.
+func TestTheLanesCommandReadsTheStatusNoteFromTheArchitectsSessionAlone(t *testing.T) {
+	p, must := lanesHome(t), (&world{t: t}).must
+	must(vcs.Init(t.Context(), p.Records("p")))
+	filed(t, "api")
+	const closed = "ex-7654321"
+	commitPast(t, p, closed, ticket.StatusDone)
+	must(os.MkdirAll(p.Architect("p"), 0o755))
+	must(vcs.CloneNoLocal(t.Context(), p.Records("p"), p.ArchitectRecords("p")))
+	both := func(session string) (said [2]string) {
+		t.Helper()
+		t.Setenv(config.EnvSession, session)
+		for i, jsonOut := range []bool{false, true} {
+			out, errs, status := command(t, jsonOut, "lanes")
+			if status != 0 {
+				t.Fatalf("%s=%q, --json %v: exit %d\n%s%s", config.EnvSession, session, jsonOut, status, out, errs)
+			}
+			said[i] = out
+		}
+		return said
+	}
+	without := both("")
+
+	repo, now := entries.Records(p, "p", config.Project{}), time.Now().UTC()
+	repo.Name, repo.Email = "mayor", "mayor@host-a"
+	held, err := json.Marshal(entries.Lease{SchemaVersion: entries.LeaseSchemaVersion, Machine: "host-a", PID: 7, Epoch: 1, TakenAt: now, ExpiresAt: now.Add(time.Hour)})
+	must(err)
+	lease, err := repo.WriteLeaseCommit(t.Context(), held)
+	must(err)
+	must(repo.MoveRefAtOrigin(t.Context(), entries.LeaseRef, lease, ""))
+	note := noteWith(entries.AtWork, &entries.Work{Runs: []entries.Run{noteRun(closed, "web")}, Machine: counts(1, 0, 0)})
+	note.WrittenAt = entries.At(now)
+	raw, err := note.Encode()
+	must(err)
+	must(repo.KeepStatus(t.Context(), entries.NoteRef, raw))
+	if with := both(""); with != without {
+		t.Errorf("from a terminal with a note:\n%s\nwithout one:\n%s", with, without)
+	}
+	session := both(config.SessionArchitect)
+	testutil.SaysEach(t, "from the session", session[0], closed, "its run still goes on this machine", "3 machine Builder lanes, 1 held", note.WrittenAt.Format(time.RFC3339))
+	testutil.SaysEach(t, "from the session, --json", session[1], closed, `"now": true`, `"written_at": "`+note.WrittenAt.Format(time.RFC3339))
+
+	must(repo.KeepCommit(t.Context(), entries.NoteRef, lease))
+	session = both(config.SessionArchitect)
+	testutil.SaysEach(t, "from the session, a note that does not read", session[0], "could not be read", "is not looked at from the Architect's session")
 }
 
 // Through the command, over a project's own charter and records: it says the

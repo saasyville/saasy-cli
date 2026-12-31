@@ -305,7 +305,7 @@ func (cs *Children) signalGroup(c *child, sig syscall.Signal, before func()) boo
 	if before != nil {
 		before()
 	}
-	_ = syscall.Kill(-c.PID, sig)
+	_ = sendToGroup(c.PID, sig)
 	return true
 }
 
@@ -339,9 +339,9 @@ func (cs *Children) kill(c *child, before func()) bool {
 		before()
 	}
 	if pgid := cs.sessionGroup(c); pgid > 1 && c.sessionOurs(pgid) {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = sendToGroup(pgid, syscall.SIGKILL)
 	}
-	_ = syscall.Kill(-c.PID, syscall.SIGKILL)
+	_ = sendToGroup(c.PID, syscall.SIGKILL)
 	return true
 }
 

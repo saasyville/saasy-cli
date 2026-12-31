@@ -18,16 +18,12 @@ import (
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/credentials"
+	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/servelock"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
-
-// leaseSyncTimeout bounds one fetch or push of the lease: as a records sync
-// has (ticket/cmd.go), since the lease lives in the same repository and a
-// remote that does not answer is given up on, to be asked again next tick.
-const leaseSyncTimeout = 90 * time.Second
 
 // stopBound is how long a stopping daemon gives the release of its lease:
 // one push with its bound, and the reads around it.
@@ -178,10 +174,8 @@ func Serve(ctx context.Context, o Options) error {
 	if machine == "" {
 		machine = config.Machine()
 	}
-	repo := &vcs.Repo{
-		Dir: o.Paths.Records(o.Project), Name: actor, Email: actor + "@" + machine, Timeout: leaseSyncTimeout,
-		Held: true, Origin: o.Proj.RecordsRemote,
-	}
+	repo := entries.Records(o.Paths, o.Project, o.Proj)
+	repo.Email = actor + "@" + machine
 	if err := repo.Guard(ctx); err != nil {
 		return fmt.Errorf("the records of project %s: %w", o.Project, err)
 	}
@@ -215,7 +209,7 @@ func Serve(ctx context.Context, o Options) error {
 	sayHosts(log, o.Hosts, apps)
 	sayReviewers(log, o.Hosts, reviewers)
 
-	s := &server{o: o, log: log, lease: lease, program: program, svc: svc, children: children, cap: cap, held: map[string]int{}, locks: map[string]heldLock{}, polls: poller{hosts: o.Hosts}}
+	s := &server{o: o, log: log, lease: lease, program: program, svc: svc, children: children, cap: cap, held: map[string]int{}, locks: map[string]heldLock{}, polls: poller{hosts: o.Hosts}, note: statusNote{store: repo}}
 	svc.Repository = func(ctx context.Context, builder string) (string, error) {
 		ch, err := s.openCharter(ctx)
 		if err != nil {
@@ -230,6 +224,7 @@ func Serve(ctx context.Context, o Options) error {
 	// holds and of its after-hours work is written over.
 	s.holds.changed = true
 	s.sayHolds()
+	s.writeNote(ctx, entries.Starting, nil)
 	// The runs a daemon before this one left going here, found before the
 	// first tick so that its pick counts them, and the dead runs it left. Its
 	// writes are done before the loop, so a stop asked meanwhile waits for
@@ -449,7 +444,8 @@ func reviewerKeyAt(sealed bool) string {
 // (stopChildren). Either way every child's end is waited for, the records
 // writes it makes with it (a killed child's failure, the retry), before the
 // lease is released: the daemon never exits with git mid-commit in the
-// records. Then the holds are written empty.
+// records. Then the holds are written empty. A stop writes the status note once
+// the runs have their signal and, saying that alone, once they have ended.
 //
 // A piece of after-hours work is stopped at once either way: it is of no
 // ticket's claim, so nothing is lost with it, and another daemon that holds the
@@ -476,12 +472,14 @@ func (s *server) wind(ctx context.Context, err error, ticks <-chan time.Time, ti
 	if ctx.Err() != nil {
 		s.log.Info("stopping", "reason", context.Cause(ctx).Error())
 		s.stopping.Store(true)
-		s.stopChildren()
+		// What the last tick found, since the runs are waited for from here on.
+		s.stopChildren(func() { s.writeNote(ctx, entries.Stopping, s.note.work) })
 	}
 	pieceEnded()
 	// The holds were this daemon's memory alone, and end with it: serve
 	// status prints none of a stopped daemon's.
 	s.sayNoHolds()
+	s.writeNote(ctx, entries.Stopped, nil)
 	// The lease is released whatever became of ctx: the stop is what ends
 	// it, and the release is bounded instead. A lost lease is not released.
 	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopBound)
@@ -549,7 +547,9 @@ type server struct {
 	// each lock not known, by its path, whichever reader found it so
 	// (sayUnread); the tick's goroutine alone reads and writes them. procs
 	// is the kernel's process table the reconcile confirms a run's process by;
-	// kernelProcs when nil.
+	// kernelProcs when nil. locksUnlisted is set where the tick's look could not
+	// list them, so that a run may go that locks does not have.
+	locksUnlisted bool
 	locks         map[string]heldLock
 	leftLocksSaid string
 	unreadLocks   map[string]string
@@ -645,6 +645,9 @@ type server struct {
 	problemSince map[string]time.Time
 	problemFound map[string]time.Time
 	pullFailed   bool
+	// note is the daemon's memory of its status note (statusnote.go), the tick's
+	// goroutine's alone.
+	note statusNote
 }
 
 func (s *server) now() time.Time {
@@ -664,7 +667,8 @@ func (s *server) now() time.Time {
 // read once for the whole tick (readCap), and the dispatcher's steps
 // while the lease lets the daemon dispatch, the tickets passed over told why
 // among them, and the Builders passed over, the project's problems, and what is
-// known of the after-hours work written beside the holds (sayView). A lease
+// known of the after-hours work written beside the holds (sayView), and last the
+// status note (sayWork). A lease
 // found lost at the tick's start writes nothing. An error ends the daemon's loop:
 // the lease lost. A tick after that looks at the locks, holds the children to
 // their bounds and the check to its time, renews and tries, and does nothing
@@ -690,7 +694,7 @@ func (s *server) tick(ctx context.Context) error {
 	}
 	// A folder that cannot be listed was said by the start (reconcile), and is
 	// said again where the after-hours work waits for it (heldHere).
-	_ = s.recheckLocks()
+	s.locksUnlisted = s.recheckLocks() != nil
 	s.backstop()
 	s.stopStuckCheck()
 	// The request first: what a piece that has ended found is of the one it
@@ -702,10 +706,13 @@ func (s *server) tick(ctx context.Context) error {
 	if s.lease.State() == LeaseLost {
 		return ErrLeaseLost
 	}
+	renewed := false
 	if s.lease.Due(s.now()) {
-		if err := s.lease.Renew(ctx); errors.Is(err, ErrLeaseLost) {
+		err := s.lease.Renew(ctx)
+		if errors.Is(err, ErrLeaseLost) {
 			return err
 		}
+		renewed = err == nil
 	}
 	if !s.lease.Dispatching() {
 		return nil
@@ -716,6 +723,7 @@ func (s *server) tick(ctx context.Context) error {
 	// after-hours work, a piece that this tick started among it, beside the holds
 	// for serve status and after-hours status.
 	s.sayView()
+	s.sayWork(ctx, renewed)
 	return nil
 }
 
@@ -733,16 +741,20 @@ var killedWait = 10 * time.Second
 // child is waited for until its end here has been handled too, and the
 // bound counts the writes that makes: the failure of one the backstop killed
 // (failKilled), and the retry of a run judged worth another try (retry),
-// each bounded on its own.
-func (s *server) stopChildren() {
+// each bounded on its own. signalled is called once the stop signal has gone
+// out, before the wait, and at once where no run goes: what a stop writes may
+// stall, and holds no signal back.
+func (s *server) stopChildren(signalled func()) {
 	n := s.children.Count()
 	if n == 0 {
+		signalled()
 		return
 	}
 	s.log.Info("stopping the runs going; each records its failure and returns its ticket", "runs", n, "bound", childStopBound.String())
 	s.children.signal(syscall.SIGTERM)
 	ctx, cancel := context.WithTimeout(context.Background(), childStopBound)
 	defer cancel()
+	signalled()
 	if s.children.wait(ctx) {
 		s.log.Info("every run has ended")
 		return

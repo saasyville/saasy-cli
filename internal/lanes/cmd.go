@@ -12,6 +12,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
@@ -69,9 +70,19 @@ and since when a ticket holds its repo Builder lane, which no record says.
 The tickets are read as saasy ticket list reads them. The machine Builder lanes
 are looked at through files that are only read, and none is made. In the
 Architect's session the tickets' locks and those files are closed, and it looks
-at neither: it gives the holders of the repo Builder lanes by the records alone
-and names no holder of a machine Builder lane, says so once for each, and does
-not fail for it. In your own terminal it says both.
+at neither, and does not fail for it: it gives the holders of the repo Builder
+lanes by the records, and the rest by the status note that this machine's daemon
+keeps in the project's records here and never pushes. By the note it shows each
+closed or parked ticket whose run still goes, beside the holders that the
+records count, each run of the project that holds a machine Builder lane, and
+how many runs of other projects hold one. It says once that the rest comes from
+the note, and when the note was written. A note counts as now while the daemon
+that wrote it is at work, holds the project's lease, and wrote it at most 13
+minutes ago, and while its time is no more than a minute ahead of this
+machine's clock; any other is shown as the last that was written, and what goes
+on since is said to be not known. Where there is no note, or it cannot be read, it
+says so, and names no holder that the records do not. Nothing starts or waits by
+the note. In your own terminal it looks for itself, and reads no note.
 
 Where a repository's repo Builder lanes or this machine's machine Builder lanes
 cannot be looked at, it says why in their place, shows the rest, and exits 1.`
@@ -93,7 +104,7 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 			if err != nil {
 				return err
 			}
-			name, _, err := config.ProjectFor(cfg, project)
+			name, proj, err := config.ProjectFor(cfg, project)
 			if err != nil {
 				return err
 			}
@@ -105,6 +116,9 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 			}
 			r.seeRepos(cmd.Context(), p, svc, ch, err)
 			r.seeMachine(p, cfg.Daemon.Cap(), PlacesWait)
+			if config.ArchitectSession() {
+				r.seeNote(entries.ReadHere(cmd.Context(), entries.Records(p, name, proj), time.Now()), svc)
+			}
 			if err := out.Emit(r, func(w io.Writer) { r.print(w, out.Color) }); err != nil {
 				return err
 			}
@@ -118,8 +132,15 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 // What the report takes from a file, such as a lane's line, may hold any
 // character, so all of it is written out.
 func (r report) print(w io.Writer, c cli.Palette) {
+	// The one line on the note stands in place of the two on what is not looked
+	// at, where the note has that.
+	noted := r.StatusNote != nil && r.StatusNote.UnreadKind == ""
+	if r.StatusNote != nil {
+		fmt.Fprintf(w, "%s\n\n", r.StatusNote.Said(sayFromNote, lanesCommand))
+	}
+	now := noted && r.StatusNote.Now
 	fmt.Fprintln(w, c.Bold(repoHeading))
-	if r.NotLookedAt != "" {
+	if r.NotLookedAt != "" && !noted {
 		fmt.Fprintf(w, "\n  %s\n", r.NotLookedAt)
 	}
 	for _, unread := range []*cli.ErrorValues{r.ReposUnread, r.TicketsUnread} {
@@ -128,7 +149,7 @@ func (r report) print(w io.Writer, c cli.Palette) {
 		}
 	}
 	for _, repo := range r.Repos {
-		repo.print(w, c)
+		repo.print(w, c, now)
 	}
 	if len(r.OnNoRepo) > 0 {
 		fmt.Fprintf(w, "\n  %s\n", c.Yellow("on no repository, since the charter does not register the builder"))
@@ -139,6 +160,9 @@ func (r report) print(w io.Writer, c cli.Palette) {
 	of := counted(r.Machine.Number, "machine Builder lane")
 	fmt.Fprintf(w, "\n%s\n\n", c.Bold(machineHeading))
 	switch {
+	case r.Machine.ByNote != nil:
+		r.Machine.ByNote.print(w, c, of, now)
+		return
 	case r.Machine.NotLookedAt != "":
 		fmt.Fprintf(w, "  %s\n    %s  %s\n", of, label(c, "held"), r.Machine.NotLookedAt)
 		return
@@ -152,10 +176,14 @@ func (r report) print(w io.Writer, c cli.Palette) {
 	}
 }
 
-func (repo repoReport) print(w io.Writer, c cli.Palette) {
+// print shows one repository; now is whether the status note counts as now.
+func (repo repoReport) print(w io.Writer, c cli.Palette, now bool) {
 	of := counted(repo.Number, "repo Builder lane")
 	if repo.Held != nil {
 		of += fmt.Sprintf(", %d held", len(repo.Held))
+		if repo.ByNote != nil {
+			of += sayByRecords
+		}
 	}
 	fmt.Fprintf(w, "\n  %s  %s  %s\n", c.Bold(cli.WrittenOut(repo.Repository)), of, c.Dim("builders "+strings.Join(repo.Builders, ", ")))
 	switch {
@@ -167,6 +195,7 @@ func (repo repoReport) print(w io.Writer, c cli.Palette) {
 	for _, h := range repo.Held {
 		row(w, c, "held", h.ticketReport, cli.WrittenOut(h.said))
 	}
+	repo.ByNote.print(w, c, now)
 	switch {
 	case repo.Waiting == nil:
 		fmt.Fprintf(w, "    %s  %s\n", label(c, "waits"), notKnown(c))

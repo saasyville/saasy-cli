@@ -11,6 +11,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
@@ -26,6 +27,9 @@ type report struct {
 	// NotLookedAt is set in the Architect's session alone, where the holders are
 	// by the records alone. Nothing failed there.
 	NotLookedAt string `json:"not_looked_at,omitempty"`
+	// StatusNote is the daemon's status note, which each by_status_note comes
+	// from. It is set in the Architect's session alone.
+	StatusNote *entries.Source `json:"status_note,omitempty"`
 	// Repos has one entry for each repository, in the order of its first
 	// Builder's name.
 	Repos []repoReport `json:"builder_lanes_per_repo"`
@@ -50,6 +54,8 @@ type repoReport struct {
 	Held       []holderReport `json:"held"`
 	// Unread is why Held alone is null.
 	Unread *cli.ErrorValues `json:"unread,omitempty"`
+	// ByNote stands beside Held, which does not count its tickets.
+	ByNote *leftRunsReport `json:"by_status_note,omitempty"`
 	// Waiting is the repository's queue, in the order in which its tickets are
 	// picked, one that holds a lane already and waits for its next run among them.
 	Waiting []waitingReport `json:"waiting"`
@@ -94,8 +100,9 @@ type machineReport struct {
 	Held   []machineLaneReport `json:"held"`
 	Unread *cli.ErrorValues    `json:"unread,omitempty"`
 	// NotLookedAt is why Held is null in the Architect's session, and is set
-	// nowhere else.
-	NotLookedAt string `json:"not_looked_at,omitempty"`
+	// nowhere else. ByNote is what the daemon's status note says in its place.
+	NotLookedAt string             `json:"not_looked_at,omitempty"`
+	ByNote      *machineNoteReport `json:"by_status_note,omitempty"`
 }
 
 type machineLaneReport struct {

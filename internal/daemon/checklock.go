@@ -139,7 +139,9 @@ const stuckKillAfter = 5 * time.Minute
 // past its time and is not stuck. Tests replace it.
 var stuckRelook = func() { time.Sleep(100 * time.Millisecond) }
 
-// sendToGroup sends a signal to a process group. Tests replace it.
+// sendToGroup sends a signal to a process group, a stuck check's or a child's.
+// Tests replace it, so that a process they made up is no process of the
+// machine's.
 var sendToGroup = func(pgid int, sig syscall.Signal) error { return syscall.Kill(-pgid, sig) }
 
 // sameCall reports whether two looks at the lock name one call. Its work, its

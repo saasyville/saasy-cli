@@ -122,3 +122,66 @@ func TestAKeptCommitMovesOnlyWhenOneIsKept(t *testing.T) {
 	}
 	kept("with no remote", at)
 }
+
+// A status note is kept whole under its ref, the newest alone, beside the lease
+// and in this repository alone: no push or fetch of the records or of the lease
+// takes it to origin or changes it. One over the bound leaves the note before
+// it, and a ref at anything else reads as no note.
+func TestAStatusNoteStaysInTheRepositoryAloneAndTheNewestAlone(t *testing.T) {
+	remote, _, _ := seededRemote(t)
+	r, _ := heldClone(t, remote)
+	ctx := t.Context()
+	const ref, lease = "refs/saasy/status", "refs/saasy/lease"
+	kept := func(when, want string) {
+		t.Helper()
+		if got, err := r.KeptStatus(ctx, ref); err != nil || string(got) != want {
+			t.Errorf("%s: kept %q, %v; want %q", when, got, err, want)
+		}
+	}
+	kept("before any is", "")
+	for _, note := range []string{"one\n", "two\n"} {
+		if err := r.KeepStatus(ctx, ref, []byte(note)); err != nil {
+			t.Fatal(err)
+		}
+		kept("given "+note, note)
+	}
+	if n := testutil.GitOut(t, r.Dir, "rev-list", "--count", ref); n != "1" {
+		t.Errorf("the newest note has %s commits, want itself alone", n)
+	}
+
+	held, err := r.WriteLeaseCommit(ctx, []byte("lease\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.MoveRefAtOrigin(ctx, lease, held, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeNotes(t, r); err != nil {
+		t.Fatal(err)
+	}
+	for what, do := range map[string]func() error{
+		"push":        func() error { return r.Push(ctx) },
+		"fetch":       func() error { return r.Fetch(ctx) },
+		"lease fetch": func() error { return r.FetchRef(ctx, lease) },
+	} {
+		if err := do(); err != nil {
+			t.Fatalf("the %s: %v", what, err)
+		}
+	}
+	refs := testutil.GitOut(t, remote, "for-each-ref", "--format=%(refname)")
+	if strings.Contains(refs, "status") || !strings.Contains(refs, lease) {
+		t.Errorf("origin's refs after a push of the records and of the lease: %q", refs)
+	}
+	kept("after the pushes and the fetches", "two\n")
+
+	if err := r.KeepStatus(ctx, ref, make([]byte, MaxOwnBlob+1)); err == nil {
+		t.Error("a note over the bound was kept")
+	}
+	kept("after one over the bound", "two\n")
+	if err := r.KeepCommit(ctx, ref, held); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.KeptStatus(ctx, ref); err == nil || !strings.Contains(err.Error(), StatusFile) {
+		t.Errorf("a lease's commit under the note's ref: %q, %v", got, err)
+	}
+}

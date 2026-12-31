@@ -654,6 +654,21 @@ func (h *holds) weigh(rec *ticket.RunRecord, w vendorWord, now time.Time, log *s
 func (h *holds) inForce() ([]Hold, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	changed := h.changed
+	h.changed = false
+	return h.list(), changed
+}
+
+// copied is the list of inForce for a reader beside the writer of the holds: it
+// leaves whether they changed for the writer's own call.
+func (h *holds) copied() []Hold {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.list()
+}
+
+// list is the holds in their order (inForce); the caller holds the lock.
+func (h *holds) list() []Hold {
 	var out []Hold
 	for _, name := range slices.Sorted(maps.Keys(h.servers)) {
 		out = append(out, *h.servers[name])
@@ -664,9 +679,7 @@ func (h *holds) inForce() ([]Hold, bool) {
 	for _, k := range keys {
 		out = append(out, *h.accounts[k])
 	}
-	changed := h.changed
-	h.changed = false
-	return out, changed
+	return out
 }
 
 // setView keeps v as the view written beside the holds, a change of it
