@@ -47,6 +47,16 @@ func (w *nightWorld) gateWaits() *lanes.CITurn {
 	return turn
 }
 
+// checkGoes takes every CI lane, as another project's check does.
+func (w *nightWorld) checkGoes() {
+	w.t.Helper()
+	every, found, err := lanes.TakeEveryCILane(w.p, lanes.PlaceHolder{Project: "other", PID: os.Getpid(), Since: w.clk.Now()})
+	if every == nil {
+		w.t.Fatalf("the check got no CI lanes: %+v, %v", found, err)
+	}
+	w.t.Cleanup(func() { every.Close() })
+}
+
 // laneFiles is every file and folder of the CI lanes, with what each holds.
 func (w *nightWorld) laneFiles() map[string]string {
 	w.t.Helper()
@@ -86,12 +96,17 @@ func TestTheDaemonsLookAtTheCILanesChangesNoneOfTheirFiles(t *testing.T) {
 	}
 }
 
-// The status says in words that a gate holds the work back, and that whether the
-// lanes are free is not known, with why.
+// The status says in words that a gate holds the work back, or another check that
+// has every lane, with the machine's lock or without it, and that whether the lanes
+// are free is not known, with why.
 func TestTheStatusSaysWhatTheCILanesHoldBack(t *testing.T) {
+	check := []string{"another check of merged tests", "every CI lane"}
 	for name, says := range map[string][]string{
-		"a gate that goes, of another project": {"a gate", "runs its commands", "waits for a CI lane"},
-		"CI lanes that cannot be looked at":    {"whether the CI lanes are free", "not known", "not a plain file"},
+		"a gate that goes, of another project":                 {"a gate", "runs its commands", "waits for a CI lane"},
+		"another check with every CI lane":                     check,
+		"another check with every CI lane and the lock":        check,
+		"another check beside a lock that cannot be looked at": check,
+		"CI lanes that cannot be looked at":                    {"whether the CI lanes are free", "not known", "not a plain file"},
 	} {
 		w := newNightWorld(t)
 		w.serving("p")
@@ -120,10 +135,13 @@ func TestAPieceThatGotNoCILanesIsNoFailure(t *testing.T) {
 }
 
 // A look that fails at each of three ticks is said once, and holds the work back at
-// each. Of the CI lanes, which every project shares, a project that lists no job
-// says nothing.
+// each, or what the status says in its place does. Of the CI lanes, which every
+// project shares, a project that lists no job says nothing, and one that lists one
+// says the failure again once a look between the two has worked.
 func TestALookThatFailedIsSaidOnceWhileItFails(t *testing.T) {
-	lanesUnseen := func(w *nightWorld) { must(w.t, os.MkdirAll(w.p.CILanesLock(), 0o700)) }
+	lanesUnseen := func(w *nightWorld) {
+		must(w.t, errors.Join(os.RemoveAll(w.p.CILanesLock()), os.MkdirAll(w.p.CILanesLock(), 0o700)))
+	}
 	for name, row := range map[string]struct {
 		breaks func(w *nightWorld)
 		msg    string
@@ -149,6 +167,12 @@ func TestALookThatFailedIsSaidOnceWhileItFails(t *testing.T) {
 			lanesUnseen(w)
 			w.s.charterAsHeld = func(context.Context) (*charter.Charter, error) { return listsNone() }
 		}, "CI lanes", holdLanesUnread, 0},
+		"the CI lanes, beside the lock held": {func(w *nightWorld) {
+			holdCheckLock(w.t, w.p, "")
+			lanesUnseen(w)
+		}, "the machine's CI lanes could not be looked at; no after-hours work starts", holdLocked, 1},
+		"the lock, beside another check": {nightHolds()["another check beside a lock that cannot be looked at"].hinder,
+			"lock of the fail-to-pass check could not be looked at; no after-hours work starts", holdOtherCheck, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newNightWorld(t)
@@ -162,6 +186,22 @@ func TestALookThatFailedIsSaidOnceWhileItFails(t *testing.T) {
 			}
 			if n := countLines(w.logged.String(), "level=WARN", row.msg); n != row.said {
 				t.Errorf("said %d times, want %d\n%s", n, row.said, w.logged.String())
+			}
+			if name != "the CI lanes" {
+				return
+			}
+			// A gate goes, so that the look that works starts no piece.
+			must(t, os.Remove(w.p.CILanesLock()))
+			w.gateGoes()
+			for _, want := range []afterHoursHold{holdGate, row.want} {
+				w.s.startAfterHours(t.Context())
+				if w.s.after.held != want {
+					t.Errorf("held back by %q, want %q", w.s.after.held, want)
+				}
+				row.breaks(w)
+			}
+			if n := countLines(w.logged.String(), "level=WARN", row.msg); n != row.said+1 {
+				t.Errorf("after a look that worked it was said %d times in all, want %d\n%s", n, row.said+1, w.logged.String())
 			}
 		})
 	}

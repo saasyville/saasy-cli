@@ -41,14 +41,15 @@ func (s *server) roomLeft() bool {
 }
 
 // readCap reads how many runs may go at once on the machine, for the whole
-// tick. A config that does not read leaves the number read last.
+// tick, and how many CI lanes it has, which the daemon only tells of
+// (seeCILanes). A config that does not read leaves the numbers read last.
 func (s *server) readCap() {
 	cfg, err := config.Read(s.o.Paths)
 	if err != nil {
-		s.sayOnce(&s.capSaid, "the machine's config could not be read; the number of machine Builder lanes stays as it was read last", err.Error(), "max_builder_lanes_per_machine", s.cap)
+		s.sayOnce(&s.capSaid, "the machine's config could not be read; the numbers of machine Builder lanes and of CI lanes stay as they were read last", err.Error(), "max_builder_lanes_per_machine", s.cap, "max_ci_lanes_per_machine", s.ciLanes)
 		return
 	}
-	s.capSaid = ""
+	s.capSaid, s.ciLanes = "", cfg.Daemon.CILanes()
 	if now := cfg.Daemon.Cap(); now != s.cap {
 		s.log.Info("the number of machine Builder lanes changed; it holds from this tick, and stops no run that goes", "max_builder_lanes_per_machine", now, "was", s.cap)
 		s.cap = now

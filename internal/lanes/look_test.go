@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -173,6 +174,61 @@ func TestALookAtThePlacesIsNeverCountedAsARun(t *testing.T) {
 	defer counting().Close()
 	_, err := SeePlaces(p, 50*time.Millisecond)
 	faultUnder(t, "the lock of the count held on and on", err, CodeMachineLanesNotCounted)
+}
+
+// A look at the places, and a run that finds no room, leave every free place and the
+// lock of their count free at once, though the process is starting programs all the
+// while. The close of a place that was handed to a run takes it from nobody, so the
+// run's copy holds it for as long as that is open.
+func TestAPlaceOnlyLookedAtIsFreeAtOnceAndAClosedOneStaysItsRuns(t *testing.T) {
+	p := config.Paths{Root: t.TempDir()}
+	var places []*Place
+	for range 3 {
+		place, err := TakePlace(p, PlacesWait, holderOf("ex-1111111", 4242), nil)
+		noError(t, err)
+		places = append(places, place)
+	}
+	for _, place := range places {
+		noError(t, locks.LetGo(place.File()))
+	}
+	// Each program starts beside one look or another, and the next look is at once.
+	stop := startsPrograms(t)
+	for i := range 300 {
+		for what, looks := range map[string]func() error{
+			"a look of one that takes none": func() error { _, err := SeePlaces(p, 0); return err },
+			"a look of one that takes next": func() error { _, err := HeldPlaces(p, 0); return err },
+			"a run refused for their number": func() error {
+				if _, err := TakePlace(p, 0, holderOf("ex-1111111", 4242), roomFor(0)); !errors.Is(err, ErrNoPlace) {
+					return errors.Join(err, errors.New("it was not refused for their number"))
+				}
+				return nil
+			},
+		} {
+			if err := looks(); err != nil {
+				t.Errorf("round %d, %s: %v", i, what, err)
+			}
+			if held, err := SeePlaces(p, 0); err != nil || len(held) != 0 {
+				t.Errorf("round %d, after %s, the free places: %+v held, %v", i, what, held, err)
+			}
+		}
+		if t.Failed() {
+			break
+		}
+	}
+	stop()
+
+	place, err := TakePlace(p, PlacesWait, holderOf("ex-2222222", 4343), nil)
+	noError(t, err)
+	runs, err := syscall.Dup(int(place.File().Fd()))
+	noError(t, err)
+	place.Close()
+	if held := heldPlaces(t, p); len(held) != 1 || held[0].Ticket != "ex-2222222" {
+		t.Errorf("the place whose run has a copy of it, closed by the one who took it: %+v held", held)
+	}
+	noError(t, syscall.Close(runs))
+	if held := heldPlaces(t, p); len(held) != 0 {
+		t.Errorf("once the run's copy is closed: %+v held", held)
+	}
 }
 
 // A place, or the lock of the count, that cannot be read leaves the look with no

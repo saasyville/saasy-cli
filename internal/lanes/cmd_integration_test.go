@@ -39,13 +39,14 @@ func command(t *testing.T, jsonOut bool, args ...string) (stdout, stderr string,
 }
 
 // lanesHome is a home whose project p has two Builders on one repository, on a
-// machine with three machine Builder lanes.
+// machine with three machine Builder lanes and two CI lanes.
 func lanesHome(t *testing.T) config.Paths {
 	t.Helper()
 	p := config.Paths{Root: testutil.TempHome(t)}
 	cfg := config.Default()
 	cfg.Projects["p"] = config.Project{}
 	cfg.Daemon.MaxBuilderLanesPerMachine = 3
+	cfg.Daemon.MaxCILanesPerMachine = 2
 	if err := config.Save(p, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,9 @@ func TestTheLanesCommandReadsTheStatusNoteFromTheArchitectsSessionAlone(t *testi
 	lease, err := repo.WriteLeaseCommit(t.Context(), held)
 	must(err)
 	must(repo.MoveRefAtOrigin(t.Context(), entries.LeaseRef, lease, ""))
-	note := noteWith(entries.AtWork, &entries.Work{Runs: []entries.Run{noteRun(closed, "web")}, Machine: counts(1, 0, 0)})
+	ci, waiting := ciCounts(entries.CheckOfNobody, ciCount{waiting: 1}, ciCount{held: 1}, ciCount{}), "ex-1234567"
+	ci.Jobs = []entries.CIJob{{Ticket: &waiting, Since: entries.At(now), Place: 1, Kind: entries.RunReal}}
+	note := noteWith(entries.AtWork, &entries.Work{Runs: []entries.Run{noteRun(closed, "web")}, Machine: counts(1, 0, 0), CI: ci})
 	note.WrittenAt = entries.At(now)
 	raw, err := note.Encode()
 	must(err)
@@ -178,12 +181,56 @@ func TestTheLanesCommandReadsTheStatusNoteFromTheArchitectsSessionAlone(t *testi
 		t.Errorf("from a terminal with a note:\n%s\nwithout one:\n%s", with, without)
 	}
 	session := both(config.SessionArchitect)
-	testutil.SaysEach(t, "from the session", session[0], closed, "its run still goes on this machine", "3 machine Builder lanes, 1 held", note.WrittenAt.Format(time.RFC3339))
-	testutil.SaysEach(t, "from the session, --json", session[1], closed, `"now": true`, `"written_at": "`+note.WrittenAt.Format(time.RFC3339))
+	testutil.SaysEach(t, "from the session", session[0], closed, "its run still goes on this machine", "3 machine Builder lanes, 1 held", note.WrittenAt.Format(time.RFC3339), "2 CI lanes, 1 held, 1 waiting", "ticket "+waiting+", at place 1 of 1", "by 1 gate of other projects")
+	testutil.SaysEach(t, "from the session, --json", session[1], closed, `"now": true`, `"written_at": "`+note.WrittenAt.Format(time.RFC3339), `"ticket": "`+waiting+`"`, `"waiting_of_other_projects": 0`)
 
 	must(repo.KeepCommit(t.Context(), entries.NoteRef, lease))
 	session = both(config.SessionArchitect)
 	testutil.SaysEach(t, "from the session, a note that does not read", session[0], "could not be read", "is not looked at from the Architect's session")
+}
+
+// Through the command, where the project's tickets do not read: it still shows the
+// repositories by their names and the machine's lanes of both kinds, and exits 1.
+// With --json each list that is not known is there and null, a repository's three
+// and, once they cannot be looked at either, each of the machine's.
+func TestTheLanesCommandShowsTheMachineWhereTheTicketsDoNotRead(t *testing.T) {
+	asNoRoot(t)
+	p := lanesHome(t)
+	waits := filed(t, "api")
+	place, err := TakePlace(p, PlacesWait, holderOf("ex-1111111", 4242), nil)
+	noError(t, err)
+	defer place.Close()
+	lane, _ := take(t, ciTurn(p, CIRealRun, "ex-2222222"), 2)
+	defer lane.Close()
+	noError(t, errors.Join(os.RemoveAll(p.Tickets("p")), os.WriteFile(p.Tickets("p"), []byte("no folder"), 0o600)))
+	text, errs, status := command(t, false, "lanes")
+	if status != 1 || errs == "" || strings.Contains(text, waits.ID) {
+		t.Errorf("saasy lanes: %d\n%s%s", status, text, errs)
+	}
+	testutil.SaysEach(t, "saasy lanes", text, "the project's tickets could not be read", "example.invalid/org/shop", "builders api, web", "3 machine Builder lanes, 1 held", "ticket ex-1111111", "2 CI lanes, 1 held, 0 waiting", "ticket ex-2222222")
+
+	modes(t, 0, p.RunPlacesLock(), p.CILanesLock())
+	raw, _, status := command(t, true, "lanes")
+	type lists map[string]json.RawMessage
+	var v struct {
+		Repos   []lists `json:"builder_lanes_per_repo"`
+		Machine lists   `json:"builder_lanes_per_machine"`
+		CI      lists   `json:"ci_lanes_per_machine"`
+	}
+	noError(t, json.Unmarshal([]byte(raw), &v))
+	if status != 1 || len(v.Repos) != 1 || string(v.Repos[0]["repository"]) != `"example.invalid/org/shop"` {
+		t.Fatalf("--json: %d\n%s", status, raw)
+	}
+	for of, c := range map[string]struct {
+		in   lists
+		keys []string
+	}{"the repository": {v.Repos[0], []string{"held", "waiting", "left_out"}}, "the machine": {v.Machine, []string{"held"}}, "the CI lanes": {v.CI, []string{"held", "waiting"}}} {
+		for _, key := range c.keys {
+			if list, there := c.in[key]; !there || string(list) != "null" {
+				t.Errorf("--json, %s: %q is there %v, as %s, want null\n%s", of, key, there, list, raw)
+			}
+		}
+	}
 }
 
 // Through the command, over a project's own charter and records: it says the
@@ -212,7 +259,7 @@ func TestTheLanesCommandShowsTheProjectAndFailsForWhatItCannotSee(t *testing.T) 
 		return out, errs
 	}
 	text, _ := seen(false, 0)
-	testutil.SaysEach(t, "saasy lanes", text, "Builder lanes per repo\n", "Builder lanes per machine\n", "example.invalid/org/shop", "1 repo Builder lane, 0 held", first.ID, second.ID, "3 machine Builder lanes, 0 held")
+	testutil.SaysEach(t, "saasy lanes", text, "Builder lanes per repo\n", "Builder lanes per machine\n", "CI lanes per machine\n", "example.invalid/org/shop", "1 repo Builder lane, 0 held", first.ID, second.ID, "3 machine Builder lanes, 0 held", "2 CI lanes, 0 held, 0 waiting")
 	if _, err := os.Lstat(p.RunPlaces()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the command made the folder of the machine's: %v", err)
 	}
@@ -250,6 +297,14 @@ func TestTheLanesCommandShowsTheProjectAndFailsForWhatItCannotSee(t *testing.T) 
 		t.Errorf("the machine's out of reach, --json: %v\n%s%s", err, raw, errs)
 	}
 	modes(t, 0o600, p.RunPlacesLock())
+
+	lane, _ := take(t, ciTurn(p, CIRealRun, "ex-2222222"), 2)
+	defer lane.Close()
+	modes(t, 0, p.CILanesLock())
+	text, errs = seen(false, 1)
+	testutil.SaysEach(t, "the CI lanes out of reach", text, first.ID, "3 machine Builder lanes, 1 held", "2 CI lanes\n    held      not known: ")
+	testutil.SaysEach(t, "the CI lanes out of reach, the error", errs, p.CILanesLock(), "mend")
+	modes(t, 0o600, p.CILanesLock())
 
 	if err := os.Rename(p.Charter("p"), p.Charter("p")+".away"); err != nil {
 		t.Fatal(err)

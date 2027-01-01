@@ -351,6 +351,35 @@ func TestServeWithNoPinIsRefusedAfterTheHostsCheck(t *testing.T) {
 	}
 }
 
+// The command hands the daemon how many lanes of each kind the machine's config
+// gives it, for the time until a tick has read the config.
+func TestServeHandsTheDaemonTheMachinesNumbersOfLanes(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv(config.EnvHome, root)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(config.EnvSession, "")
+	for _, name := range run.EnvNames {
+		t.Setenv(name, "")
+	}
+	t.Setenv(run.EnvGitHubToken, "github-token-of-twenty-chars")
+	cfg := config.Default()
+	cfg.Projects["p"] = config.Project{}
+	tool := config.PinnedTool{Version: "1.0.0", Path: "/nowhere/tool", SHA256: strings.Repeat("0", 64)}
+	cfg.Pin = &config.Pin{Claude: tool, Runtime: tool, Node: tool}
+	cfg.Daemon.MaxBuilderLanesPerMachine, cfg.Daemon.MaxCILanesPerMachine = 7, 3
+	must(t, config.Save(config.Paths{Root: root}, cfg))
+	logger, was := slog.Default(), startServe
+	t.Cleanup(func() { slog.SetDefault(logger); startServe = was })
+	var got Options
+	startServe = func(_ context.Context, o Options) error { got = o; return nil }
+	cmd := newServeCmd(&cli.Output{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, "test")
+	cmd.SetArgs([]string{})
+	cmd.SetContext(t.Context())
+	if err := cmd.Execute(); err != nil || got.Cap != 7 || got.CILanes != 3 {
+		t.Errorf("the daemon was handed %d machine Builder lanes and %d CI lanes, want 7 and 3: %v", got.Cap, got.CILanes, err)
+	}
+}
+
 // `saasy serve` exits as main ends it (cli.Fail): 0 after a clean stop, and 1
 // on an error, a lost lease among them, the error it prints holding none of
 // the secrets the daemon holds, here the host's token and an account's key,

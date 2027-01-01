@@ -149,6 +149,19 @@ func TestANoteOverItsBoundLeavesOutAListAndSaysSo(t *testing.T) {
 		}
 		return out
 	}
+	jobs := func(n int) *CILanes {
+		count, nobody := n, CheckOfNobody
+		return &CILanes{Number: 1, CIJobs: CIJobs{
+			LanesHeld: LanesHeld{Held: &count, OtherProjects: &count, UnknownRuns: &count}, Waiting: &count, WaitingOfOther: &count, WaitingUnknown: &count,
+			Check: &nobody, Jobs: slices.Repeat([]CIJob{{Ticket: &builder, Since: noon, Place: 1, Kind: RunReal}}, n),
+		}}
+	}
+	ciOf := func(w *Work) CIJobs {
+		if w.CI == nil {
+			return CIJobs{Jobs: []CIJob{}}
+		}
+		return w.CI.CIJobs
+	}
 	n := Note{SchemaVersion: NoteSchemaVersion, WrittenAt: noon, Machine: "host-a", PID: 7, State: AtWork}
 	runs, holds, problems := []Run{{Kind: RunReal}}, []Hold{{Server: "anthropic", Kind: "refused"}}, []Problem{}
 	manyRuns, manyHolds, manyProblems := slices.Repeat(runs, 1000), slices.Repeat(holds, 2000), slices.Repeat([]Problem{{Kind: "eclipse"}}, 2000)
@@ -156,19 +169,26 @@ func TestANoteOverItsBoundLeavesOutAListAndSaysSo(t *testing.T) {
 		work Work
 		left int
 	}{
-		"the Builders passed over":   {Work{Runs: runs, Holds: holds, PassedOver: many(1000), Problems: problems}, 1},
-		"and the runs":               {Work{Runs: manyRuns, RunsMayLack: LocksUnread, Holds: holds, PassedOver: many(1000), Problems: problems}, 2},
-		"and the holds":              {Work{Runs: manyRuns, Holds: manyHolds, PassedOver: many(1000), Problems: problems}, 3},
-		"the runs, none passed over": {Work{Runs: manyRuns, Holds: holds, PassedOver: []PassedOver{}, Problems: problems}, 2},
-		"and still over its bound":   {Work{Runs: manyRuns, Holds: manyHolds, PassedOver: many(1000), Problems: manyProblems}, 4},
+		"the Builders passed over":      {Work{Runs: runs, CI: jobs(1), Holds: holds, PassedOver: many(1000), Problems: problems}, 1},
+		"and the runs":                  {Work{Runs: manyRuns, RunsMayLack: LocksUnread, CI: jobs(1), Holds: holds, PassedOver: many(1000), Problems: problems}, 2},
+		"and the gates of the CI lanes": {Work{Runs: manyRuns, CI: jobs(2000), Holds: holds, PassedOver: many(1000), Problems: problems}, 3},
+		"and the holds":                 {Work{Runs: manyRuns, CI: jobs(2000), Holds: manyHolds, PassedOver: many(1000), Problems: problems}, 4},
+		"the runs, none passed over":    {Work{Runs: manyRuns, CI: jobs(1), Holds: holds, PassedOver: []PassedOver{}, Problems: problems}, 2},
+		"the gates alone, with no run":  {Work{Runs: []Run{}, CI: jobs(2000), Holds: holds, PassedOver: []PassedOver{}, Problems: problems}, 3},
+		"and still over its bound":      {Work{Runs: manyRuns, CI: jobs(2000), Holds: manyHolds, PassedOver: many(1000), Problems: manyProblems}, 5},
+		"no part of the CI lanes":       {Work{Runs: manyRuns, Holds: manyHolds, PassedOver: many(1000), Problems: problems}, 4},
 	} {
 		n.Work = &c.work
 		was := c.work
+		if was.CI != nil {
+			ci := *was.CI
+			was.CI = &ci
+		}
 		raw, err := n.Encode()
 		if !reflect.DeepEqual(c.work, was) {
 			t.Errorf("%s: the note it was made from lost a list", name)
 		}
-		if c.left == 4 {
+		if c.left == 5 {
 			if err == nil {
 				t.Errorf("%s: %d bytes and no error", name, len(raw))
 			}
@@ -190,6 +210,7 @@ func TestANoteOverItsBoundLeavesOutAListAndSaysSo(t *testing.T) {
 		}{
 			{len(was.PassedOver), w.PassedOver == nil, w.PassedOverNotKnown, reflect.DeepEqual(w.PassedOver, was.PassedOver)},
 			{len(was.Runs), w.Runs == nil, w.RunsNotKnown, reflect.DeepEqual(w.Runs, was.Runs)},
+			{len(ciOf(&was).Jobs), ciOf(w).Jobs == nil, ciOf(w).JobsNotKnown, reflect.DeepEqual(ciOf(w).Jobs, ciOf(&was).Jobs)},
 			{len(was.Holds), w.Holds == nil, w.HoldsNotKnown, reflect.DeepEqual(w.Holds, was.Holds)},
 		} {
 			if out := i < c.left && l.had > 0; l.none != out || (l.notKnown == TooLong) != out || l.whole == out {
@@ -199,14 +220,31 @@ func TestANoteOverItsBoundLeavesOutAListAndSaysSo(t *testing.T) {
 		if !reflect.DeepEqual(w.Problems, was.Problems) || (c.left > 1 && w.RunsMayLack != "") {
 			t.Errorf("%s: %+v", name, w)
 		}
+		if w.CI != nil {
+			w.CI.Jobs, w.CI.JobsNotKnown = ciOf(&was).Jobs, ""
+		}
+		if !reflect.DeepEqual(w.CI, was.CI) {
+			t.Errorf("%s: the CI lanes' part lost more than its list: %+v", name, w.CI)
+		}
 	}
-	n.Work = &Work{Runs: runs, Holds: holds, PassedOver: many(2), Problems: problems}
-	raw, err := n.Encode()
-	if err != nil {
-		t.Fatal(err)
+	for _, ci := range []*CILanes{nil, jobs(2)} {
+		n.Work = &Work{Runs: runs, CI: ci, Holds: holds, PassedOver: many(2), Problems: problems}
+		raw, err := n.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := DecodeNote(raw); err != nil || !reflect.DeepEqual(*got, n) {
+			t.Errorf("a note within the bound reads back as %+v, %v", got, err)
+		}
 	}
-	if got, err := DecodeNote(raw); err != nil || !reflect.DeepEqual(*got, n) {
-		t.Errorf("a note within the bound reads back as %+v, %v", got, err)
+}
+
+// A note of an older saasy, which has nothing of the CI lanes, is read as one that
+// lacks them, and not as one where nobody has any.
+func TestANoteThatHasNothingOfTheCILanesIsReadAsLackingThem(t *testing.T) {
+	older := `{"schema_version":1,"written_at":"2026-10-07T12:00:00Z","machine":"host-a","pid":7,"state":"at_work","work":{"runs":[],"builder_lanes_per_machine":{"number":5,"held":0}}}`
+	if n, err := DecodeNote([]byte(older)); err != nil || n.Work == nil || n.Work.CI != nil {
+		t.Errorf("an older saasy's note: %+v, %v", n, err)
 	}
 }
 

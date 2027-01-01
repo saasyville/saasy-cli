@@ -50,9 +50,11 @@ type statusNote struct {
 	landed *entries.Note
 	owed   bool
 	// waits is since when starts wait for after-hours work, zero where they do
-	// not. said and lanesSaid are the last failures as they were said.
-	waits           time.Time
-	said, lanesSaid string
+	// not. said, lanesSaid, and ciSaid are the last failures as they were said, of
+	// a write and of the looks at the machine Builder lanes and at the CI lanes, and
+	// ciLinesSaid those of the lines that a look at the CI lanes could not read.
+	waits                                time.Time
+	said, lanesSaid, ciSaid, ciLinesSaid string
 }
 
 // sayWork writes what the daemon does as of this tick, where the last note that
@@ -117,6 +119,7 @@ func (s *server) workNow(ctx context.Context) *entries.Work {
 		w.Problems = append(w.Problems, entries.Problem{Kind: entries.KindOf[entries.ProblemKind](p.Kind), Since: entries.At(p.Since)})
 	}
 	s.seeRuns(w, registered)
+	s.seeCILanes(w)
 	return w
 }
 
@@ -183,13 +186,13 @@ func (s *server) seeRuns(w *entries.Work, registered func(string) *string) {
 		others, unknown := 0, 0
 		var own []lanes.PlaceHolder
 		for _, h := range held {
-			switch {
-			case h.Err != nil || h.Ticket == "":
+			switch s.whose(h) {
+			case ofNobody:
 				unknown++
 				rest = entries.Unknown
-			case h.Project != s.o.Project:
+			case ofAnother:
 				others++
-			default:
+			case ofOurs:
 				own = append(own, h)
 			}
 		}

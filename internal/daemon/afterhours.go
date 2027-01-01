@@ -111,6 +111,7 @@ const (
 	holdUntold      afterHoursHold = "a failed machine test waits to be told"
 	holdLocked      afterHoursHold = "the machine's lock of the check is not free"
 	holdGate        afterHoursHold = "a gate runs its commands on this machine, or waits for a CI lane"
+	holdOtherCheck  afterHoursHold = "another check of merged tests has every CI lane of this machine"
 	holdCharter     afterHoursHold = "the charter could not be opened"
 	holdUnlisted    afterHoursHold = "the charter does not list the job"
 
@@ -132,7 +133,7 @@ const (
 const lookZone afterHoursHold = "the machine's time zone could not be read"
 
 // startAfterHours starts one piece of the project's after-hours work where
-// nothing stands in the way. It is a tick's last step, so that every run that
+// nothing stands in the way. It is a dispatch's last step, so that every run that
 // waits is started and what is untold told before it, and is only taken at a
 // tick whose pull of the records reached origin.
 func (s *server) startAfterHours(ctx context.Context) {
@@ -301,10 +302,19 @@ func (s *server) heldHere(ctx context.Context) (night config.Night, held afterHo
 	case nights != nil && len(nights.UntoldGroups()) > 0:
 		return night, holdUntold
 	}
-	if held = s.lockHold(ctx); held == "" {
-		held = s.lanesHold(ctx)
+	return night, s.sharedHold(ctx)
+}
+
+// sharedHold is what the machine's lock of the check and its CI lanes hold back,
+// "" for nothing. A check that works has both, and is said as the one that has
+// every lane. Both are looked at whatever either says, so that each look that
+// failed is said.
+func (s *server) sharedHold(ctx context.Context) afterHoursHold {
+	lock, ci := s.lockHold(ctx), s.lanesHold(ctx)
+	if lock == "" || ci == holdOtherCheck {
+		return ci
 	}
-	return night, held
+	return lock
 }
 
 // lockHold is what the machine's lock of the check holds back, "" where nobody
@@ -325,19 +335,20 @@ func (s *server) lockHold(ctx context.Context) afterHoursHold {
 }
 
 // lanesHold is what the machine's CI lanes hold back, "" where a piece would get
-// them all: a gate of any project's run that goes or waits. Another check that has
-// them has the machine's lock an instant later.
+// them all: a gate of any project's run that goes or waits, or another check that
+// has them, which it has from before it takes the machine's lock. It looks for
+// itself, and never goes by the status note's look.
 func (s *server) lanesHold(ctx context.Context) afterHoursHold {
-	standing, err := lanes.SeeCILanes(s.o.Paths, lanes.PlacesWait)
+	look, err := lanes.SeeCILanes(s.o.Paths, lanes.PlacesWait)
 	if err != nil {
 		s.unseen(ctx, holdLanesUnread, "the machine's CI lanes could not be looked at; no after-hours work starts until they can", err)
 		return holdLanesUnread
 	}
 	s.lookedAt(holdLanesUnread, "", nil)
 	switch {
-	case standing.Every != nil:
-		return holdLocked
-	case !standing.Free():
+	case look.Every != nil:
+		return holdOtherCheck
+	case !look.Free():
 		return holdGate
 	}
 	return ""

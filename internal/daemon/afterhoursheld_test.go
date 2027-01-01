@@ -47,6 +47,7 @@ func TestWhatComesUpWhileTheCharterIsReadHoldsTheStartBack(t *testing.T) {
 		"a run of the daemon's", "a run whose lock cannot be judged", "run locks that cannot be listed",
 		"nights that do not read", "a failure not told", "the lock held", "a lock that cannot be looked at",
 		"a gate that goes, of another project", "a gate that waits while a CI lane is free", "another check with every CI lane", "CI lanes that cannot be looked at",
+		"the lock held while a gate goes", "another check with every CI lane and the lock", "another check beside a lock that cannot be looked at",
 	} {
 		hold, known := holds[name]
 		if !known {

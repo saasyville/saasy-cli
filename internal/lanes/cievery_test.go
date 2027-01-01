@@ -17,11 +17,11 @@ import (
 // All the CI lanes at once: when the check of merged tests gets them, whom that
 // keeps waiting, what ends it, and the look of one that takes none.
 
-func takeEvery(t *testing.T, p config.Paths) (*EveryCILane, CIStanding) {
+func takeEvery(t *testing.T, p config.Paths) (*EveryCILane, CILook) {
 	t.Helper()
-	every, standing, err := TakeEveryCILane(p, holderOf("", os.Getpid()))
+	every, found, err := TakeEveryCILane(p, holderOf("", os.Getpid()))
 	noError(t, err)
-	return every, standing
+	return every, found
 }
 
 // queueDead puts an entry in the queue whose process has ended.
@@ -37,7 +37,7 @@ func queueDead(t *testing.T, p config.Paths) {
 func TestTheCheckTakesEveryCILaneOrNone(t *testing.T) {
 	for name, c := range map[string]struct {
 		stands func(t *testing.T, p config.Paths) (done func())
-		found  func(CIStanding) bool
+		found  func(CILook) bool
 	}{
 		"no lane was ever taken": {func(*testing.T, config.Paths) func() { return func() {} }, nil},
 		"every job has ended": {func(t *testing.T, p config.Paths) func() {
@@ -50,8 +50,8 @@ func TestTheCheckTakesEveryCILaneOrNone(t *testing.T) {
 			lane, _ := take(t, ciTurn(p, CIShadow, "ex-1111111"), 2)
 			queueDead(t, p)
 			return func() { lane.Close() }
-		}, func(s CIStanding) bool {
-			return len(s.Held) == 1 && s.Held[0].Ticket == "ex-1111111" && s.Before == 0 && s.Every == nil
+		}, func(l CILook) bool {
+			return len(l.Held) == 1 && l.Held[0].Ticket == "ex-1111111" && len(l.Waiting) == 0 && l.Every == nil
 		}},
 		"a job waits while a lane is free": {func(t *testing.T, p config.Paths) func() {
 			going, _ := take(t, ciTurn(p, CIRealRun, "ex-1111111"), 1)
@@ -59,19 +59,19 @@ func TestTheCheckTakesEveryCILaneOrNone(t *testing.T) {
 			take(t, waits, 1)
 			going.Close()
 			return func() { noError(t, waits.Leave()) }
-		}, func(s CIStanding) bool { return len(s.Held) == 0 && s.Before == 1 && s.Every == nil }},
+		}, func(l CILook) bool { return len(l.Held) == 0 && len(l.Waiting) == 1 && l.Every == nil }},
 		"another check has them": {func(t *testing.T, p config.Paths) func() {
 			every, _ := takeEvery(t, p)
 			return func() { noError(t, every.Close()) }
-		}, func(s CIStanding) bool { return s.Every != nil && s.Every.Project == "proj" }},
+		}, func(l CILook) bool { return l.Every != nil && l.Every.Project == "proj" }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := config.Paths{Root: t.TempDir()}
 			done := c.stands(t, p)
 			before := filesUnder(t, p.Root)
-			every, standing := takeEvery(t, p)
-			if (every != nil) != (c.found == nil) || standing.Free() != (c.found == nil) || c.found != nil && !c.found(standing) {
-				t.Errorf("the check has the lanes: %v; it found %+v", every != nil, standing)
+			every, found := takeEvery(t, p)
+			if (every != nil) != (c.found == nil) || found.Free() != (c.found == nil) || c.found != nil && !c.found(found) {
+				t.Errorf("the check has the lanes: %v; it found %+v", every != nil, found)
 			}
 			if c.found != nil {
 				if changed := changedFiles(before, filesUnder(t, p.Root)); len(changed) != 0 {
@@ -118,10 +118,13 @@ func TestNoJobGetsACILaneWhileTheCheckHasThemAllWhateverTheirNumber(t *testing.T
 }
 
 // Of a check and several jobs that ask for two lanes at the same moment, now the
-// one and now the other first by a hair, the check never goes beside a job.
+// one and now the other first by a hair, the check never goes beside a job. In the
+// first round the jobs ask once the check has the lanes, so that one round at least
+// has a check that goes while they ask.
 func TestOfACheckAndJobsThatAskAtOnceTheCheckNeverGoesBesideOne(t *testing.T) {
 	const jobs = 3
 	for round := range 5 * (jobs + 1) {
+		sure := round == 0
 		p := config.Paths{Root: t.TempDir()}
 		var going, checking atomic.Int32
 		goes := func(mine *atomic.Int32) {
@@ -137,10 +140,12 @@ func TestOfACheckAndJobsThatAskAtOnceTheCheckNeverGoesBesideOne(t *testing.T) {
 		start := make(chan struct{})
 		asks := func(who int, ask func() error) func() {
 			return func() {
-				if who == round%(jobs+1) {
+				if !sure && who == round%(jobs+1) {
 					close(start)
 				}
-				<-start
+				if !sure || who != 0 {
+					<-start
+				}
 				if err := ask(); err != nil {
 					t.Error(err)
 				}
@@ -149,6 +154,12 @@ func TestOfACheckAndJobsThatAskAtOnceTheCheckNeverGoesBesideOne(t *testing.T) {
 		var all sync.WaitGroup
 		all.Go(asks(0, func() error {
 			every, _, err := TakeEveryCILane(p, holderOf("", os.Getpid()))
+			if sure {
+				close(start)
+				if every == nil {
+					t.Error("the check, which asked before any job, got no lanes")
+				}
+			}
 			if every == nil {
 				return err
 			}
@@ -173,18 +184,11 @@ func TestOfACheckAndJobsThatAskAtOnceTheCheckNeverGoesBesideOne(t *testing.T) {
 	}
 }
 
-// A look at free lanes, and a check and a job that give theirs back, leave them free
-// at once, though the process is starting programs all the while, each of which has a
-// copy of every open file for a moment.
-func TestTheCILanesAreFreeAtOnceBesideProgramsThatJustStart(t *testing.T) {
-	p := config.Paths{Root: t.TempDir()}
-	for n := range 3 {
-		noError(t, errors.Join(os.MkdirAll(p.CILanes(), 0o755), os.WriteFile(p.CILane(n+1), nil, 0o600)))
-	}
+// startsPrograms has the process start programs all the while, until the returned
+// call, each of which has a copy of every open file for a moment.
+func startsPrograms(t *testing.T) (stop func()) {
 	var starting sync.WaitGroup
 	var over atomic.Bool
-	defer starting.Wait()
-	defer over.Store(true)
 	for range 4 {
 		starting.Go(func() {
 			for !over.Load() {
@@ -195,13 +199,27 @@ func TestTheCILanesAreFreeAtOnceBesideProgramsThatJustStart(t *testing.T) {
 			}
 		})
 	}
+	return func() {
+		over.Store(true)
+		starting.Wait()
+	}
+}
+
+// A look at free lanes, and a check and a job that give theirs back, leave them free
+// at once, though the process is starting programs all the while.
+func TestTheCILanesAreFreeAtOnceBesideProgramsThatJustStart(t *testing.T) {
+	p := config.Paths{Root: t.TempDir()}
+	for n := range 3 {
+		noError(t, errors.Join(os.MkdirAll(p.CILanes(), 0o755), os.WriteFile(p.CILane(n+1), nil, 0o600)))
+	}
+	defer startsPrograms(t)()
 	for i := range 300 {
-		if standing, err := SeeCILanes(p, PlacesWait); err != nil || !standing.Free() {
-			t.Fatalf("look %d finds the free lanes held: %+v, %v", i, standing, err)
+		if look, err := SeeCILanes(p, PlacesWait); err != nil || !look.Free() {
+			t.Fatalf("look %d finds the free lanes held: %+v, %v", i, look, err)
 		}
-		every, standing, err := TakeEveryCILane(p, holderOf("", os.Getpid()))
+		every, found, err := TakeEveryCILane(p, holderOf("", os.Getpid()))
 		if every == nil {
-			t.Fatalf("after look %d the check gets no lanes: %+v, %v", i, standing, err)
+			t.Fatalf("after look %d the check gets no lanes: %+v, %v", i, found, err)
 		}
 		noError(t, every.Close())
 		lane, standing := take(t, ciTurn(p, CIRealRun, "ex-1111111"), 1)
@@ -262,17 +280,17 @@ func TestTheLineOfEveryCILaneIsForAPersonAlone(t *testing.T) {
 func TestALookAtTheCILanesMakesWritesAndRemovesNothing(t *testing.T) {
 	asNoRoot(t)
 	p := config.Paths{Root: t.TempDir()}
-	sees := func(when string, free bool) CIStanding {
+	sees := func(when string, free bool) CILook {
 		t.Helper()
 		before := filesUnder(t, p.Root)
-		standing, err := SeeCILanes(p, PlacesWait)
-		if err != nil || standing.Free() != free {
-			t.Errorf("%s: %+v, %v; want them free: %v", when, standing, err, free)
+		look, err := SeeCILanes(p, PlacesWait)
+		if err != nil || look.Free() != free {
+			t.Errorf("%s: %+v, %v; want them free: %v", when, look, err, free)
 		}
 		if changed := changedFiles(before, filesUnder(t, p.Root)); len(changed) != 0 {
 			t.Errorf("%s: the look changed %v", when, changed)
 		}
-		return standing
+		return look
 	}
 	sees("no folder", true)
 	noError(t, os.MkdirAll(p.CILanes(), 0o755))
@@ -292,12 +310,12 @@ func TestALookAtTheCILanesMakesWritesAndRemovesNothing(t *testing.T) {
 	modes(t, 0o400, files...)
 	modes(t, 0o500, p.CIQueue(), p.CILanes())
 	t.Cleanup(func() { modes(t, 0o700, p.CILanes(), p.CIQueue()) })
-	if standing := sees("files that can only be read", false); len(standing.Held) != 1 || standing.Held[0].Ticket != "ex-1111111" || standing.Before != 1 || standing.Every != nil {
-		t.Errorf("one goes and one waits: %+v", standing)
+	if look := sees("files that can only be read", false); len(look.Held) != 1 || look.Held[0].Ticket != "ex-1111111" || len(look.Waiting) != 1 || look.Waiting[0].Ticket != "ex-2222222" || look.Every != nil {
+		t.Errorf("one goes and one waits: %+v", look)
 	}
 	going.Close()
-	if standing := sees("one waits while the lane is free", false); len(standing.Held) != 0 || standing.Before != 1 {
-		t.Errorf("one waits while the lane is free: %+v", standing)
+	if look := sees("one waits while the lane is free", false); len(look.Held) != 0 || len(look.Waiting) != 1 {
+		t.Errorf("one waits while the lane is free: %+v", look)
 	}
 	if _, _, err := waits.Take(1); err == nil {
 		t.Error("the look of a job that takes one opened the files too, so nothing was shown")

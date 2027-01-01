@@ -18,7 +18,8 @@ import (
 
 const (
 	lanesCommand    = "saasy lanes"
-	sayFromNote     = "the runs of closed or parked tickets and the holders of a machine Builder lane"
+	sayFromNote     = "the runs of closed or parked tickets, the holders of a machine Builder lane, the gates that have a CI lane or wait for one, and whether the night's check has every one"
+	sayFromNoteNoCI = "the runs of closed or parked tickets and the holders of a machine Builder lane"
 	sayByRecords    = " by the records"
 	sayStillGoes    = "its run still goes on this machine"
 	sayStillWent    = "its run still went on this machine then"
@@ -69,14 +70,15 @@ type machineNoteReport struct {
 	RunsMayLack  entries.WhyNot `json:"runs_may_lack,omitempty"`
 }
 
-// seeNote gives the report what the note read tells. svc may be nil where the
-// repositories were not read.
-func (r *report) seeNote(read entries.Reading, svc *ticket.Service) {
+// seeNote gives the report what the note read at now tells. svc may be nil where
+// the repositories were not read.
+func (r *report) seeNote(read entries.Reading, svc *ticket.Service, now time.Time) {
 	r.StatusNote = read.Source()
 	if read.Note == nil {
 		return
 	}
 	w := read.Note.Work
+	r.CI.foundInNote(w, now)
 	if w == nil {
 		w = &entries.Work{RunsNotKnown: entries.StateAlone, Machine: entries.MachineLanes{LanesHeld: entries.LanesHeld{NotKnown: entries.StateAlone}}}
 	}
@@ -198,4 +200,13 @@ func (m *machineNoteReport) print(w io.Writer, c cli.Palette, of string, now boo
 	case m.Runs != nil && m.RunsMayLack != "":
 		line(w, c, "", sayOtherHolders+m.RunsMayLack.Words())
 	}
+}
+
+// fromNote names the CI lanes only where the note has a part on them, which an
+// older saasy's has not, nor one that gives the daemon's state alone.
+func (r report) fromNote() string {
+	if n := r.CI.ByNote; n != nil && (n.NotKnown == entries.NoSuchPart || n.NotKnown == entries.StateAlone) {
+		return sayFromNoteNoCI
+	}
+	return sayFromNote
 }

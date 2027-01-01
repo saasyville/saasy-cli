@@ -42,6 +42,7 @@ type report struct {
 	// that nothing else keeps out of a queue.
 	OnNoRepo []leftOutReport `json:"on_no_repo"`
 	Machine  machineReport   `json:"builder_lanes_per_machine"`
+	CI       ciReport        `json:"ci_lanes_per_machine"`
 
 	// errs are why something was not known, each once.
 	errs []error
@@ -105,13 +106,15 @@ type machineReport struct {
 	ByNote      *machineNoteReport `json:"by_status_note,omitempty"`
 }
 
+// machineLaneReport is who holds one of this machine's lanes, of either kind, or
+// waits for one.
 type machineLaneReport struct {
 	Project string    `json:"project,omitempty"`
 	Ticket  string    `json:"ticket,omitempty"`
 	Process int       `json:"process,omitempty"`
 	Since   time.Time `json:"since,omitzero"`
-	// UnknownRun is set where the line of a lane that is held names nobody, and
-	// Unread where that is because it could not be read.
+	// UnknownRun is set where the holder's line names nobody, and Unread where that
+	// is because it could not be read.
 	UnknownRun bool             `json:"unknown_run,omitempty"`
 	Unread     *cli.ErrorValues `json:"unread,omitempty"`
 }
@@ -265,10 +268,14 @@ func (r *report) seeMachine(p config.Paths, number int, wait time.Duration) {
 	}
 	r.Machine.Held = []machineLaneReport{}
 	for _, h := range held {
-		x := machineLaneReport{Project: h.Project, Ticket: h.Ticket, Process: h.PID, Since: h.Since, UnknownRun: h.Ticket == ""}
-		if h.Err != nil {
-			x.Unread = valuesOf(h.Err)
-		}
-		r.Machine.Held = append(r.Machine.Held, x)
+		r.Machine.Held = append(r.Machine.Held, reportOfHolder(h))
 	}
+}
+
+func reportOfHolder(h PlaceHolder) machineLaneReport {
+	x := machineLaneReport{Project: h.Project, Ticket: h.Ticket, Process: h.PID, Since: h.Since, UnknownRun: h.Ticket == ""}
+	if h.Err != nil {
+		x.Unread = valuesOf(h.Err)
+	}
+	return x
 }

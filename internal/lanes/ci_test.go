@@ -383,8 +383,8 @@ func TestNoLaneIsTakenWhereTheLanesOrTheQueueCannotBeRead(t *testing.T) {
 		}
 		going.Close()
 		lane, before, err := turn.Take(1)
-		if lane == nil {
-			t.Fatalf("%s, mended: no lane; %+v, %v", name, before, err)
+		if lane == nil || err != nil {
+			t.Fatalf("%s, mended: a lane %v; %+v, %v", name, lane != nil, before, err)
 		}
 		lane.Close()
 	}

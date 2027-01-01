@@ -28,6 +28,8 @@ const (
 	sayMayNotGo     = "; whether it still goes could not be told"
 	sayOfKind       = "a run of kind "
 	sayStartedByOne = ", started by one of kind "
+
+	sayOfProjectKind = "a project of kind "
 )
 
 var (
@@ -38,8 +40,16 @@ var (
 		TooLong:       "the note with it was too long",
 		LocksUnread:   "the daemon could not look at every run's lock",
 		MachineUnread: "the daemon could not look at the machine Builder lanes",
+		CIUnread:      "the daemon could not look at the CI lanes and what waits for one",
 		StateAlone:    "the note gives the daemon's state alone",
+		NoSuchPart:    "the note has nothing of it, as an older saasy's has not",
 		TicketUnread:  "the ticket of a run going here is not known or could not be read",
+	}
+	checkOfSaid = map[CheckOf]string{
+		CheckOfNobody:         "no project",
+		CheckOfThisProject:    "this project",
+		CheckOfAnotherProject: "another project",
+		CheckOfUnknown:        "a project that is not known",
 	}
 )
 
@@ -154,4 +164,12 @@ func (w WhyNot) Words() string {
 		words = cli.WrittenOut(string(w))
 	}
 	return sayNotKnown + ": " + words
+}
+
+func (c CheckOf) Words() string {
+	words, ok := checkOfSaid[c]
+	if !ok {
+		return sayOfProjectKind + cli.WrittenOut(string(c))
+	}
+	return words
 }

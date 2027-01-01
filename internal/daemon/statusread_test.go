@@ -15,6 +15,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/daemon/entries"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
@@ -66,6 +67,10 @@ func TestServeStatusTellsTheSessionTheHoldsAndTheRestFromTheNote(t *testing.T) {
 	w.s.children.add(&child{Ticket: "ex-1000001", Builder: "e", PID: 101, Started: at, Bound: madeUpBound})
 	w.tick()
 	takeLockAt(t, w.s.o.Paths.FailToPassLock(), "")
+	// The CI lanes are in --json alone: no line below is of them.
+	seesCI(t, func() (lanes.CILook, error) {
+		return lanes.CILook{Held: []lanes.PlaceHolder{{Project: "p", Ticket: "ex-1000001", PID: 101, Since: at}}}, nil
+	})
 	w.s.sayWork(t.Context(), false)
 
 	text, raw := w.sessionSees(w.held(), shelf.read())
@@ -97,7 +102,8 @@ func TestServeStatusTellsTheSessionTheHoldsAndTheRestFromTheNote(t *testing.T) {
 			t.Errorf("serve status from the session says %q", never)
 		}
 	}
-	testutil.SaysEach(t, "--json", raw, `"holds":null`, `"passed_over":null`, `"problems":null`, `"holds_unread":"`, `"status_note":{"written_at":"`+stamp, `"now":true`, `"kind":"usage_window"`)
+	testutil.SaysEach(t, "--json", raw, `"holds":null`, `"passed_over":null`, `"problems":null`, `"holds_unread":"`, `"status_note":{"written_at":"`+stamp, `"now":true`, `"kind":"usage_window"`,
+		`"ci_lanes_per_machine":{`, `"jobs":[{"ticket":"ex-1000001","has_ci_lane":true,"since":"`+stamp+`"}]`)
 }
 
 // A note that does not count as now is shown as the last written, with why. A

@@ -62,10 +62,14 @@ func TestACallHasEveryCILaneFromBeforeTheLockUntilItReturns(t *testing.T) {
 // or another call with them all, gets none. It tries them once, and touches neither
 // the machine's lock, though that is held too, nor a file of the check's, nor the
 // lanes and the queue. Once they are free the next call works. It runs alone: it
-// replaces how the lock is waited for.
+// replaces how the lock is waited for, and how the lanes are asked for.
 func TestACallThatGetsNoCILanesTouchesNothing(t *testing.T) {
-	wait := lockWait
-	t.Cleanup(func() { lockWait = wait })
+	wait, tries := lockWait, 0
+	t.Cleanup(func() { lockWait, takeEveryCILane = wait, lanes.TakeEveryCILane })
+	takeEveryCILane = func(p config.Paths, says lanes.PlaceHolder) (*lanes.EveryCILane, lanes.CILook, error) {
+		tries++
+		return lanes.TakeEveryCILane(p, says)
+	}
 	for name, stands := range map[string]func(t *testing.T, p config.Paths) (done func()){
 		"a gate goes": func(t *testing.T, p config.Paths) func() {
 			lane := laneHeld(t, p)
@@ -97,8 +101,9 @@ func TestACallThatGetsNoCILanesTouchesNothing(t *testing.T) {
 			}
 			lockWait = func() { t.Errorf("%s: the call asked for the lock", name) }
 			before := m.tree()
-			if got := m.work(t.Context(), 1); !reflect.DeepEqual(got, FailToPassWorked{Did: DidYield}) {
-				t.Errorf("%s: the call did %+v, want %q", name, got, DidYield)
+			tries = 0
+			if got := m.work(t.Context(), 1); !reflect.DeepEqual(got, FailToPassWorked{Did: DidYield}) || tries != 1 {
+				t.Errorf("%s: the call did %+v after %d tries for the lanes, want %q after one", name, got, tries, DidYield)
 			}
 			if after := m.tree(); !reflect.DeepEqual(before, after) || len(m.specs) != 0 {
 				t.Errorf("%s: it ran %d commands, and of %d paths left %d", name, len(m.specs), len(before), len(after))

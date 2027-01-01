@@ -285,7 +285,8 @@ starts none while max_builder_lanes_per_machine of them are held (the [daemon]
 table of the machine's config). A run that a person starts takes one too, and is
 never refused for how many are held; it is refused, exit 75, where the machine
 Builder lanes cannot be looked at, or its own cannot be made or written.
-` + "`saasy lanes`" + ` shows who holds each repo and each machine Builder lane.`,
+` + "`saasy lanes`" + ` shows who holds each repo and each machine Builder lane, and which
+gates have a CI lane or wait for one.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The run's bound is counted from here.

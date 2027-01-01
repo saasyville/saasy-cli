@@ -366,7 +366,8 @@ func TestAStopEndsTheWriteOfANoteAndWritesItsOwnTwo(t *testing.T) {
 // Every kind that the daemon writes of a hold, a wait, a start, and a problem
 // goes into the note unchanged and has words of its own for serve status, a hold
 // and a wait of one name each; and so has a refused start's, whether a code or
-// the one kind of those with none.
+// the one kind of those with none. So have whose check it is that has every CI
+// lane, and why a part of the note is not known, for the commands that read it.
 func TestEveryKindThatTheDaemonWritesPassesUnchangedAndHasItsOwnWords(t *testing.T) {
 	type said struct{ what, kind, words string }
 	var all []said
@@ -387,9 +388,15 @@ func TestEveryKindThatTheDaemonWritesPassesUnchangedAndHasItsOwnWords(t *testing
 	for _, kind := range []string{problemStale, problemRecords, problemCharter, problemArchitect} {
 		all = append(all, said{"a problem", kind, problemWords(kind)})
 	}
+	for _, of := range []entries.CheckOf{entries.CheckOfNobody, entries.CheckOfThisProject, entries.CheckOfAnotherProject, entries.CheckOfUnknown} {
+		all = append(all, said{"a check", string(of), of.Words()})
+	}
+	for _, why := range []entries.WhyNot{entries.TooLong, entries.LocksUnread, entries.MachineUnread, entries.CIUnread, entries.StateAlone, entries.NoSuchPart, entries.TicketUnread} {
+		all = append(all, said{"a part not known", string(why), why.Words()})
+	}
 	had := map[string]string{}
 	for _, s := range all {
-		if got := entries.KindOf[string](s.kind); got != s.kind || s.words == "" || strings.Contains(s.words, "of kind "+s.kind) {
+		if got := entries.KindOf[string](s.kind); got != s.kind || s.words == "" || strings.Contains(s.words, "of kind "+s.kind) || strings.HasSuffix(s.words, ": "+s.kind) {
 			t.Errorf("%s's kind %s is %s in the note, and in words %q", s.what, s.kind, got, s.words)
 		}
 		if other, is := had[s.what+s.words]; is {
@@ -541,8 +548,18 @@ func TestNoTextThatTheDaemonHoldsIsInItsNote(t *testing.T) {
 	lookForNote = func(config.Paths) ([]lanes.PlaceHolder, error) {
 		return []lanes.PlaceHolder{{Project: "another-project", Ticket: poison, PID: 1}, {Project: "p", Ticket: poison, PID: 2}, {Err: errors.New(poison)}}, nil
 	}
+	poisoned := []lanes.PlaceHolder{{Project: "another-project", Ticket: poison, PID: 1}, {Project: "p", Ticket: poison, PID: 2}, {Err: errors.New(poison)}}
+	look := lanes.CILook{Held: poisoned, Every: &lanes.PlaceHolder{Project: "another-project", Err: errors.New(poison)}}
+	for _, h := range poisoned {
+		look.Waiting = append(look.Waiting, lanes.CIWaiting{PlaceHolder: h, Kind: lanes.CIShadow})
+	}
+	var fault error
+	seesCI(t, func() (lanes.CILook, error) { return look, fault })
 	w.s.sayWork(t.Context(), false)
-	lookForNote = func(config.Paths) ([]lanes.PlaceHolder, error) { return nil, errors.New(poison) }
+	if ci := shelf.newest(t).Work.CI; *ci.Held != 3 || *ci.Waiting != 3 || len(ci.Jobs) != 2 || ci.Jobs[0].Ticket != nil || *ci.Check != entries.CheckOfUnknown {
+		t.Errorf("the note leaves out what the CI lanes' lines were of: %+v", ci)
+	}
+	lookForNote, fault = func(config.Paths) ([]lanes.PlaceHolder, error) { return nil, errors.New(poison) }, errors.New(poison)
 	w.s.sayWork(t.Context(), false)
 	if len(shelf.landed) != 2 {
 		t.Fatalf("%d notes landed\n%s", len(shelf.landed), w.logged.String())

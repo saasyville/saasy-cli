@@ -42,7 +42,7 @@ func (w *world) inSession(read entries.Reading) report {
 	w.t.Helper()
 	w.t.Setenv(config.EnvSession, config.SessionArchitect)
 	r := w.seen()
-	r.seeNote(read, w.svc)
+	r.seeNote(read, w.svc, written.Add(5*time.Minute))
 	if len(r.errs) != 0 {
 		w.t.Errorf("it fails from the session: %v", r.errs)
 	}
@@ -61,13 +61,16 @@ func TestTheNoteTellsTheSessionWhichRunsHoldALane(t *testing.T) {
 	w := newBusyWorld(t)
 	shadow, unclaimed, older := noteRun(w.closed.ID, "api"), noteRun(w.urgent.ID, "web"), noteRun(w.review.ID, "web")
 	shadow.Kind, unclaimed.Claimed, unclaimed.StartedBy, older.HoldsMachineLane = entries.RunShadow, entries.No, entries.ByPerson, entries.No
-	work := &entries.Work{Runs: []entries.Run{noteRun(w.closed.ID, "web"), shadow, unclaimed, older}, Machine: counts(6, 2, 1)}
+	work := &entries.Work{Runs: []entries.Run{noteRun(w.closed.ID, "web"), shadow, unclaimed, older}, Machine: counts(6, 2, 1), CI: ciCounts(entries.CheckOfNobody, ciCount{held: 1}, ciCount{waiting: 1}, ciCount{})}
+	work.CI.Jobs = []entries.CIJob{{Ticket: &w.review.ID, HasLane: true, Since: written}}
 	r := w.inSession(entries.Reading{Note: noteWith(entries.AtWork, work)})
 	text := said(r)
-	if strings.Count(text, "2026-10-07T12:00:00Z; `saasy lanes` in your own terminal says more") != 1 || strings.Contains(text, "is not looked at") {
+	if strings.Count(text, "2026-10-07T12:00:00Z; `saasy lanes` in your own terminal says more") != 1 || strings.Contains(text, "is not looked at") || lineWith(text, "are from the status note", "gates", "CI lane", "the night's check") == "" {
 		t.Errorf("where the rest comes from is not said once:\n%s", text)
 	}
 	repos, machine, _ := strings.Cut(text, "Builder lanes per machine\n")
+	machine, ci, _ := strings.Cut(machine, "CI lanes per machine\n")
+	testutil.SaysEach(t, "the CI lanes' part", ci, "1 CI lane, 1 held, 1 waiting\n", "held      ticket "+w.review.ID+", since 2026-10-07T12:00:00Z\n", "1 gate of other projects\n")
 	if strings.Count(repos, w.closed.ID) != 1 {
 		t.Errorf("the closed ticket is not shown once:\n%s", repos)
 	}
@@ -106,7 +109,7 @@ func TestTheNoteTellsTheSessionWhichRunsHoldALane(t *testing.T) {
 	if m := v.Machine; m.Held != nil || m.NotLookedAt == "" || m.ByNote.Held != 6 || m.ByNote.Others != 2 || len(m.ByNote.Runs) != 3 {
 		t.Errorf("--json, the machine: %s", raw)
 	}
-	of := regexp.MustCompile(`Builder lanes per (repo|machine)|(repo|machine) Builder lane|saasy lanes|builder_lanes_per_(repo|machine)|(repo|machine)_builder_lane`)
+	of := regexp.MustCompile(`Builder lanes per (repo|machine)|(repo|machine) Builder lane|saasy lanes|builder_lanes_per_(repo|machine)|(repo|machine)_builder_lane|CI lane|(every_)?ci_lane`)
 	for name, text := range map[string]string{"text": text, "--json": raw} {
 		if rest := of.ReplaceAllString(strings.ReplaceAll(text, w.p.Root, ""), ""); strings.Contains(strings.ToLower(rest), "lane") {
 			t.Errorf("%s says lanes and not which:\n%s", name, rest)
@@ -163,7 +166,8 @@ func TestANoteThatIsNotNowOrDoesNotKnowSaysSo(t *testing.T) {
 // note may be, and that nothing goes by it.
 func TestTheHelpOfSaasyLanesSaysWhatItReadsInTheSession(t *testing.T) {
 	help := strings.Join(strings.Fields(lanesHelp), " ")
-	testutil.SaysEach(t, "the help", help, "In the Architect's session", "by the status note that this machine's daemon keeps in the project's records here and never pushes", "at most 13 minutes ago", "Nothing starts or waits by the note")
+	testutil.SaysEach(t, "the help", help, "In the Architect's session", "by the status note that this machine's daemon keeps in the project's records here and never pushes", "at most 13 minutes ago", "Nothing starts or waits by the note",
+		"each gate of the project", "at which place of all that wait", "how many gates of other projects", "this project's or another's", "has nothing of the CI lanes", "they are not known")
 }
 
 // With no note, and with one that cannot be read, the session is told what it is

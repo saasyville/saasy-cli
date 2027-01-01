@@ -100,6 +100,21 @@ func TestTheDaemonsNoteStandsInItsRecordsFromItsStartToItsStop(t *testing.T) {
 	}
 }
 
+// Where the config does not read at the first tick, its note has the number of CI
+// lanes that the daemon was handed at its start.
+func TestTheFirstTicksNoteHasTheNumberOfCILanesTheDaemonWasHanded(t *testing.T) {
+	t.Setenv(config.EnvSession, "")
+	d := newDispatcher(t, []string{"b"}, 1)
+	d.opts.CILanes = 3
+	must(t, os.WriteFile(d.p.Config(), []byte("not a config"), 0o600))
+	d.start()
+	r := entries.ReadHere(t.Context(), entries.Records(d.p, "p", d.opts.Proj), d.clock.Now())
+	must(t, d.stop())
+	if r.Note == nil || r.Note.Work == nil || r.Note.Work.CI == nil || r.Note.Work.CI.Number != 3 {
+		t.Errorf("the note after the first tick: %+v\n%s", r, d.logged.String())
+	}
+}
+
 // Through the command: from the Architect's session `saasy serve status` gives
 // the note, and exits 0 with the holds' file closed; from a terminal it prints
 // with a note what it prints with none.

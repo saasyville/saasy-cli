@@ -20,6 +20,8 @@ var errorCodes = []codeRow{
 	{Code: "answer-too-long"},
 	{Code: "answer-with-gate-again"},
 	{Code: "builder-paused"},
+	{Code: "ci-lanes-not-counted"},
+	{Code: "ci-lanes-unreadable"},
 	{Code: "continuation-author-refused"},
 	{Code: "continuation-way-unknown"},
 	{Code: "daemon-max-runs-retired"},

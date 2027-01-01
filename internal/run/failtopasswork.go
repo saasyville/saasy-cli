@@ -117,6 +117,9 @@ func (f *FailToPass) hindered(why FailToPassHindrance, err error) FailToPassWork
 // of them.
 const nightLimit = 10 * time.Minute
 
+// takeEveryCILane is a call's one try for the CI lanes. A test counts the tries.
+var takeEveryCILane = lanes.TakeEveryCILane
+
 // Work does at most one piece of the work of the night that starts at start, a
 // machine test or a check, and returns what it did. While a failed machine test
 // waits to be told it does nothing (DidSettle). It looks at the merged
@@ -140,7 +143,7 @@ func (f *FailToPass) Work(ctx context.Context, start time.Time) FailToPassWorked
 	if ctx.Err() != nil {
 		return FailToPassWorked{Did: DidStop}
 	}
-	every, _, err := lanes.TakeEveryCILane(f.Paths, lanes.PlaceHolder{Project: f.Charter.Project, PID: os.Getpid(), Since: time.Now()})
+	every, _, err := takeEveryCILane(f.Paths, lanes.PlaceHolder{Project: f.Charter.Project, PID: os.Getpid(), Since: time.Now()})
 	switch {
 	case err != nil:
 		return f.hindered(HinderedLanes, err)

@@ -1,8 +1,9 @@
-// Package lanes says which tickets may run: who holds each lane of a repository
-// and of this machine, whether one is free, and which tickets wait, in what order.
+// Package lanes says which tickets may run, and which gates and checks of merged
+// tests may run their commands: who holds each lane of a repository and of this
+// machine, whether one is free, and what waits for one, in what order.
 package lanes
 
-// What the errors of both kinds of lane say to do. Each is whole for one that
+// What the errors of every kind of lane say to do. Each is whole for one that
 // only looks at the lanes; a run refused for it adds thenRun.
 const (
 	mendRead = "mend what keeps saasy from reading it"

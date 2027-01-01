@@ -1,0 +1,29 @@
+== no CI lane ever taken
+  1 CI lane, 0 held, 0 waiting
+{"number":1,"held":[],"waiting":[]}
+== one held while jobs of two projects wait
+  1 CI lane, 1 held, 2 waiting
+    held      project shop, ticket ex-1111111, process 4242, since TAKEN
+    waits 1   project other, ticket ex-3333333, process 4444, since 2026-10-11T09:30:00Z, for 5m0s
+    waits 2   project shop, ticket ex-2222222, process 4343, since 2026-10-11T09:30:00Z, for 5m0s, as a shadow's
+{"number":1,"held":[{"project":"shop","ticket":"ex-1111111","process":4242,"since":"TAKEN"}],"waiting":[{"project":"other","ticket":"ex-3333333","process":4444,"since":"2026-10-11T09:30:00Z","kind":"real"},{"project":"shop","ticket":"ex-2222222","process":4343,"since":"2026-10-11T09:30:00Z","kind":"shadow"}]}
+== two of three held
+  3 CI lanes, 2 held, 0 waiting
+    held      project shop, ticket ex-1111111, process 4242, since TAKEN
+    held      project other, ticket ex-2222222, process 4343, since TAKEN
+{"number":3,"held":[{"project":"shop","ticket":"ex-1111111","process":4242,"since":"TAKEN"},{"project":"other","ticket":"ex-2222222","process":4343,"since":"TAKEN"}],"waiting":[]}
+== the check with every one while a job waits
+  1 CI lane, every one held, 1 waiting
+    held      every one, by the night's check of merged tests: project other, process 4545, since 2026-10-11T09:30:00Z
+    waits 1   project shop, ticket ex-1111111, process 4242, since 2026-10-11T09:30:00Z, for 5m0s
+{"number":1,"held":[],"waiting":[{"project":"shop","ticket":"ex-1111111","process":4242,"since":"2026-10-11T09:30:00Z","kind":"real"}],"check_with_every_ci_lane":{"project":"other","process":4545,"since":"2026-10-11T09:30:00Z"}}
+== lines that name nobody
+  1 CI lane, 1 held, 2 waiting
+    held      by an unknown run, since its line names nobody
+    waits 1   the gate of an unknown run, since its line names nobody
+    waits 2   the gate of an unknown run, since its line names nobody, as a shadow's
+{"number":1,"held":[{"unknown_run":true}],"waiting":[{"unknown_run":true,"kind":"real"},{"unknown_run":true,"kind":"shadow"}]}
+== a check whose line names nobody
+  1 CI lane, every one held, 0 waiting
+    held      every one, by the night's check of merged tests of a project that is not known, since its line names none
+{"number":1,"held":[],"waiting":[],"check_with_every_ci_lane":{"unknown_project":true}}

@@ -12,11 +12,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/daemon/entries"
 	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -25,11 +27,12 @@ import (
 // What `saasy lanes` says, over records with no git.
 
 // seen is the report over the world's records and its machine, with two machine
-// Builder lanes.
+// Builder lanes and one CI lane.
 func (w *world) seen() report {
 	r := report{Project: "proj"}
 	r.seeRepos(w.t.Context(), w.p, w.svc, w.ch, nil)
 	r.seeMachine(w.p, 2, 50*time.Millisecond)
+	r.seeCILanes(w.p, 1, 50*time.Millisecond)
 	return r
 }
 
@@ -203,7 +206,7 @@ func TestTheReportShowsTheMachinesLanesWithNothingATerminalActsOn(t *testing.T) 
 	testutil.SaysEach(t, "the report", text, "2 machine Builder lanes, 3 held", "project shop, ticket ex-1111111, process 4242, since 2026-10-11T09:30:00Z", "cleared", "ex-2222222", "process 4343", "by an unknown run")
 }
 
-// The two kinds each have a heading, and no text or key says "lanes" for one of
+// The three kinds each have a heading, and no text or key says "lanes" for one of
 // them alone, whether they are known or not, nor does the help.
 func TestNothingTheReportPrintsSaysLanesOfOneKindAlone(t *testing.T) {
 	asNoRoot(t)
@@ -211,23 +214,32 @@ func TestNothingTheReportPrintsSaysLanesOfOneKindAlone(t *testing.T) {
 	place, err := TakePlace(w.p, PlacesWait, holderOf("ex-1111111", 4242), nil)
 	w.must(err)
 	defer place.Close()
+	lane, _ := take(t, ciTurn(w.p, CIRealRun, "ex-1111111"), 1)
+	defer lane.Close()
+	waits := ciTurn(w.p, CIShadow, "ex-2222222")
+	take(t, waits, 1)
 	known := w.seen()
 	w.must(w.svc.Index.Close())
-	modes(t, 0, w.p.RunPlacesLock())
+	modes(t, 0, w.p.RunPlacesLock(), w.p.CILanesLock())
 	unknown := w.seen()
+	modes(t, 0o600, w.p.CILanesLock())
+	w.must(errors.Join(waits.Leave(), lane.Close()))
+	every, _ := takeEvery(t, w.p)
+	defer every.Close()
 	noCharter := report{Project: "proj"}
 	noCharter.seeRepos(t.Context(), w.p, nil, nil, errors.New("the charter does not read"))
-	if len(known.errs) != 0 || len(unknown.errs) != 2 || len(noCharter.errs) != 1 {
-		t.Fatalf("the reports' errors: %v; %v; %v", known.errs, unknown.errs, noCharter.errs)
+	noCharter.seeCILanes(w.p, 2, PlacesWait)
+	if len(known.errs) != 0 || len(unknown.errs) != 3 || len(noCharter.errs) != 1 || len(known.CI.Waiting) != 1 || noCharter.CI.Check == nil {
+		t.Fatalf("the reports' errors: %v; %v; %v; the CI lanes %+v; %+v", known.errs, unknown.errs, noCharter.errs, known.CI, noCharter.CI)
 	}
 	t.Setenv(config.EnvSession, config.SessionArchitect)
 	inSession := w.seen()
-	of := regexp.MustCompile(`Builder lanes per (repo|machine)|(repo|machine) Builder lane|max_builder_lanes_per_(repo|machine)|each Builder lane|saasy lanes|builder_lanes_per_(repo|machine)|repo_builder_lane|repo-builder-lanes-unreadable`)
+	of := regexp.MustCompile(`Builder lanes per (repo|machine)|(repo|machine) Builder lane|max_builder_lanes_per_(repo|machine)|each Builder lane|saasy lanes|builder_lanes_per_(repo|machine)|repo_builder_lane|repo-builder-lanes-unreadable|CI lane|(max_|every_)?ci_lane|ci-lanes`)
 	texts := map[string]string{"the help": lanesHelp}
 	for name, r := range map[string]report{"known": known, "not known": unknown, "with no charter": noCharter, "from the Architect's session": inSession} {
 		text := said(r)
-		if repo, machine := strings.Index(text, "Builder lanes per repo\n"), strings.Index(text, "Builder lanes per machine\n"); repo < 0 || machine < repo {
-			t.Errorf("%s: the two headings are not there in their order:\n%s", name, text)
+		if repo, machine, ci := strings.Index(text, "Builder lanes per repo\n"), strings.Index(text, "Builder lanes per machine\n"), strings.Index(text, "\nCI lanes per machine\n"); repo < 0 || machine < repo || ci < machine {
+			t.Errorf("%s: the three headings are not there in their order:\n%s", name, text)
 		}
 		texts[name], texts[name+", --json"] = text, inJSON(t, r)
 	}
@@ -353,14 +365,16 @@ func TestAFailedReadIsMendedOnlyWhereSomethingIsBroken(t *testing.T) {
 
 // From the Architect's session no ticket's lock and none of the machine's files
 // is looked at, whether they would open or not: the holders are by the records
-// alone, both forms say so once for each of the two, and nothing fails.
+// alone, both forms say so once for each of the three, and nothing fails.
 func TestFromTheArchitectsSessionNoLockIsLookedAtAndNothingFails(t *testing.T) {
 	asNoRoot(t)
 	w := newBusyWorld(t)
 	place, err := TakePlace(w.p, PlacesWait, holderOf("ex-1111111", 4242), nil)
 	w.must(err)
 	defer place.Close()
-	if raw := inJSON(t, w.seen()); strings.Contains(raw, "not_looked_at") || !strings.Contains(raw, "ex-1111111") {
+	lane, _ := take(t, ciTurn(w.p, CIRealRun, "ex-2222222"), 1)
+	defer lane.Close()
+	if raw := inJSON(t, w.seen()); strings.Contains(raw, "not_looked_at") || !strings.Contains(raw, "ex-1111111") || !strings.Contains(raw, "ex-2222222") {
 		t.Errorf("from a terminal: %s", raw)
 	}
 	t.Setenv(config.EnvSession, config.SessionArchitect)
@@ -381,28 +395,100 @@ func TestFromTheArchitectsSessionNoLockIsLookedAtAndNothingFails(t *testing.T) {
 		if !slices.Equal(held, want) || r.Machine.Held != nil || r.Machine.Unread != nil || r.Machine.Number != 2 {
 			t.Errorf("%s: the holders %v, want %v; the machine's %+v", name, held, want, r.Machine)
 		}
+		if r.CI.Held != nil || r.CI.Waiting != nil || r.CI.Unread != nil || r.CI.Check != nil || r.CI.Number != 1 {
+			t.Errorf("%s: the CI lanes %+v", name, r.CI)
+		}
 		var v struct {
 			NotLookedAt string `json:"not_looked_at"`
 			Machine     struct {
 				Held        []json.RawMessage
 				NotLookedAt string `json:"not_looked_at"`
 			} `json:"builder_lanes_per_machine"`
+			CI struct {
+				NotLookedAt string `json:"not_looked_at"`
+			} `json:"ci_lanes_per_machine"`
 		}
 		raw, text := inJSON(t, r), said(r)
 		w.must(json.Unmarshal([]byte(raw), &v))
 		repos, machine, _ := strings.Cut(text, "Builder lanes per machine\n")
+		machine, ci, _ := strings.Cut(machine, "CI lanes per machine\n")
 		for of, x := range map[string]struct{ said, part, what string }{
 			"the tickets' locks": {v.NotLookedAt, repos, "whether a run of a closed or parked ticket still goes"},
 			"the machine's":      {v.Machine.NotLookedAt, machine, "who holds a machine Builder lane"},
+			"the CI lanes'":      {v.CI.NotLookedAt, ci, "who has a CI lane or waits for one"},
 		} {
 			testutil.SaysEach(t, name+", "+of, x.said, x.what, "is not looked at from the Architect's session", "`saasy lanes` in your own terminal says")
 			if strings.Count(text, x.said) != 1 || !strings.Contains(x.part, x.said) {
 				t.Errorf("%s, %s: not said once under its heading:\n%s", name, of, text)
 			}
 		}
-		if strings.Contains(text, w.closed.ID) || !strings.Contains(machine, "2 machine Builder lanes\n") {
-			t.Errorf("%s: a closed ticket is shown, or the machine's number is not:\n%s", name, text)
+		if strings.Contains(text, w.closed.ID) || !strings.Contains(machine, "2 machine Builder lanes\n") || !strings.Contains(ci, "1 CI lane\n") {
+			t.Errorf("%s: a closed ticket is shown, or a number of the machine's is not:\n%s", name, text)
 		}
+	}
+}
+
+// A look whose answer is thrown away is a look still: from the Architect's session
+// no lock's file is so much as opened, with a note and without one, where the same
+// report from a terminal opens each. A pipe stands at the lock's path, since one
+// that waits to write to it goes on only once somebody opens it to read.
+func TestFromTheArchitectsSessionNoLocksFileIsOpened(t *testing.T) {
+	w := newBusyWorld(t)
+	place, err := TakePlace(w.p, PlacesWait, holderOf("ex-1111111", 4242), nil)
+	w.must(err)
+	place.Close()
+	lane, _ := take(t, ciTurn(w.p, CIRealRun, "ex-1111111"), 1)
+	noError(t, lane.Close())
+	queueDead(t, w.p)
+	every, _ := takeEvery(t, w.p)
+	noError(t, every.Close())
+	note := entries.Reading{Note: noteWith(entries.AtWork, &entries.Work{Runs: []entries.Run{noteRun(w.closed.ID, "web")}, Machine: counts(1, 0, 0), CI: ciCounts(entries.CheckOfNobody, ciCount{}, ciCount{}, ciCount{})})}
+	for name, path := range map[string]string{
+		"a closed ticket's lock":                   w.p.TicketLock("proj", w.closed.ID),
+		"the count of the machine Builder lanes":   w.p.RunPlacesLock(),
+		"a machine Builder lane":                   w.p.RunPlace(1),
+		"the count of the CI lanes":                w.p.CILanesLock(),
+		"a CI lane":                                w.p.CILane(1),
+		"the lock of every CI lane":                w.p.CIEveryLane(),
+		"an entry in the queue of those that wait": w.p.CIQueueEntry(int(CIRealRun), 7),
+	} {
+		away := path + ".away"
+		w.must(errors.Join(os.Rename(path, away), syscall.Mkfifo(path, 0o600)))
+		opened := make(chan error, 1)
+		waits := func() {
+			go func() {
+				f, err := os.OpenFile(path, os.O_WRONLY, 0)
+				if err == nil {
+					err = f.Close()
+				}
+				opened <- err
+			}()
+		}
+		// The report is made again and again, since the one that waits to write may
+		// not wait yet at the first.
+		opens := func(within time.Duration, looks func()) bool {
+			for start := time.Now(); time.Since(start) < within; time.Sleep(time.Millisecond) {
+				looks()
+				select {
+				case err := <-opened:
+					w.must(err)
+					return true
+				default:
+				}
+			}
+			return false
+		}
+		waits()
+		t.Setenv(config.EnvSession, config.SessionArchitect)
+		if opens(50*time.Millisecond, func() { w.seen(); w.inSession(note) }) {
+			t.Errorf("%s was opened from the session", name)
+			waits()
+		}
+		t.Setenv(config.EnvSession, "")
+		if !opens(10*time.Second, func() { w.seen() }) {
+			t.Fatalf("%s was not opened from a terminal, so nothing is shown", name)
+		}
+		w.must(os.Rename(away, path))
 	}
 }
 
@@ -498,14 +584,24 @@ func TestTheReportMakesNoFileOfALanes(t *testing.T) {
 			t.Errorf("%s: the look changed %v", when, changed)
 		}
 	}
-	looks("no machine Builder lane ever taken")
+	looks("no machine Builder lane and no CI lane ever taken")
 	if _, err := os.Lstat(filepath.Dir(w.p.RunPlacesLock())); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the folder was there, so nothing was shown: %v", err)
 	}
 	place, err := TakePlace(w.p, PlacesWait, holderOf("ex-1111111", 4242), nil)
 	w.must(err)
 	defer place.Close()
-	looks("one taken")
+	looks("a machine Builder lane taken, and no CI lane")
+	if _, err := os.Lstat(w.p.CILanes()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the CI lanes' folder was there, so nothing was shown: %v", err)
+	}
+	lane, _ := take(t, ciTurn(w.p, CIRealRun, "ex-1111111"), 1)
+	defer lane.Close()
+	waits := ciTurn(w.p, CIShadow, "ex-2222222")
+	take(t, waits, 1)
+	queueDead(t, w.p)
+	looks("a CI lane held, one that waits for it, and one that ended")
+	noError(t, waits.Leave())
 }
 
 func TestTheHelpSaysWhatTheCommandCannotShow(t *testing.T) {
@@ -515,6 +611,10 @@ func TestTheHelpSaysWhatTheCommandCannotShow(t *testing.T) {
 		"its machine Builder lane is shown, and its ticket among those that wait",
 		"a run of an older saasy, which holds no machine Builder lane",
 		"since when a ticket holds its repo Builder lane, which no record says",
-		"In the Architect's session the tickets' locks and those files are closed, and it looks at neither",
-		"exits 1")
+		"takes no CI lane", "place in the queue could not be written",
+		"the tickets' locks and those files are closed", "looks at none of them",
+		"CI lanes cannot be looked at", "exits 1",
+		`"CI lanes per machine"`, "max_ci_lanes_per_machine",
+		"a real run's before a shadow's", "the first to come first", "since when it waits", "for how long",
+		"the night's check of merged tests has every one")
 }

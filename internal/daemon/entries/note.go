@@ -80,6 +80,16 @@ const (
 	ByUnknown Starter = "unknown"
 )
 
+type CheckOf string
+
+const (
+	CheckOfNobody         CheckOf = "none"
+	CheckOfThisProject    CheckOf = "this_project"
+	CheckOfAnotherProject CheckOf = "another_project"
+	// CheckOfUnknown is a check that has the lanes and does not say whose it is.
+	CheckOfUnknown CheckOf = "unknown_project"
+)
+
 // kindMax bounds a kind's length, and unknownKind stands for what is none.
 const (
 	kindMax     = 64
@@ -97,8 +107,11 @@ const (
 	// MachineUnread is of the machine Builder lanes where they could not be
 	// looked at.
 	MachineUnread WhyNot = "machine_builder_lanes_unread"
+	CIUnread      WhyNot = "ci_lanes_unread"
 	// StateAlone is a reader's, of a note that says the daemon's state alone.
 	StateAlone WhyNot = "state_alone"
+	// NoSuchPart is a reader's, of a part that the note does not have.
+	NoSuchPart WhyNot = "no_such_part"
 	// TicketUnread is a reader's, of a run whose ticket it could not read.
 	TicketUnread WhyNot = "ticket_unread"
 )
@@ -122,6 +135,8 @@ type Work struct {
 	RunsMayLack WhyNot `json:"runs_may_lack,omitempty"`
 
 	Machine MachineLanes `json:"builder_lanes_per_machine"`
+	// CI is nil where the note has no such part, as an older saasy's has none.
+	CI *CILanes `json:"ci_lanes_per_machine"`
 
 	Holds         []Hold `json:"holds"`
 	HoldsNotKnown WhyNot `json:"holds_not_known,omitempty"`
@@ -165,6 +180,36 @@ type LanesHeld struct {
 	OtherProjects *int   `json:"held_by_other_projects"`
 	UnknownRuns   *int   `json:"held_by_unknown_runs"`
 	NotKnown      WhyNot `json:"not_known,omitempty"`
+}
+
+type CILanes struct {
+	Number int `json:"number"`
+	CIJobs
+}
+
+// CIJobs counts the jobs of every project, and Jobs has the project's own alone.
+// All of it is null where the lanes could not be looked at, which NotKnown says.
+type CIJobs struct {
+	LanesHeld
+	Waiting        *int     `json:"waiting"`
+	WaitingOfOther *int     `json:"waiting_of_other_projects"`
+	WaitingUnknown *int     `json:"waiting_of_unknown_runs"`
+	Check          *CheckOf `json:"whose_check_has_every_ci_lane"`
+	Jobs           []CIJob  `json:"jobs"`
+	JobsNotKnown   WhyNot   `json:"jobs_not_known,omitempty"`
+}
+
+type CIJob struct {
+	// Ticket is null where the job's line names none that is formed as one.
+	Ticket  *string `json:"ticket"`
+	HasLane bool    `json:"has_ci_lane"`
+	// Since is when the job took its lane, or when its wait began.
+	Since time.Time `json:"since"`
+	// Place is the job's among all that wait, every project's, from 1, and Kind
+	// whose gate it is, a round's and a gate-again's being a real run's. Only a job
+	// that waits has the two.
+	Place int     `json:"place,omitempty"`
+	Kind  RunKind `json:"kind,omitempty"`
 }
 
 type Hold struct {
@@ -234,6 +279,10 @@ func KindOf[K ~string](s string) K {
 func (n Note) Encode() ([]byte, error) {
 	if n.Work != nil {
 		work := *n.Work
+		if work.CI != nil {
+			ci := *work.CI
+			work.CI = &ci
+		}
 		n.Work = &work
 	}
 	leaveOut := []func(*Work){
@@ -241,6 +290,11 @@ func (n Note) Encode() ([]byte, error) {
 		func(w *Work) {
 			if leaveList(&w.Runs, &w.RunsNotKnown) {
 				w.RunsMayLack = ""
+			}
+		},
+		func(w *Work) {
+			if w.CI != nil {
+				leaveList(&w.CI.Jobs, &w.CI.JobsNotKnown)
 			}
 		},
 		func(w *Work) { leaveList(&w.Holds, &w.HoldsNotKnown) },

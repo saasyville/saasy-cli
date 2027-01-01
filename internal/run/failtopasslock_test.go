@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -181,8 +182,9 @@ func TestACallThatFindsTheLockHeldWritesNothingAndNamesTheHolder(t *testing.T) {
 		m.merge(2, 20, headAt("e"))
 		release := heldLock(t, m.f.Paths, c.text)
 		unlaned := func() []string {
+			folder := m.f.Paths.CILanes()
 			return slices.DeleteFunc(m.tree(), func(path string) bool {
-				return path == m.f.Paths.RunPlaces() || strings.HasPrefix(path, m.f.Paths.CILanes())
+				return path == m.f.Paths.RunPlaces() || path == folder || strings.HasPrefix(path, folder+string(filepath.Separator))
 			})
 		}
 		before := unlaned()

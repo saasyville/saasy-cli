@@ -89,7 +89,8 @@ type Place struct{ f *os.File }
 func (pl *Place) File() *os.File { return pl.f }
 
 // Close lets go of this process's copy. The place stays held while the run it
-// was handed to has its own.
+// was handed to has its own, so this never frees the lock itself (locks.LetGo):
+// that would take the place from the run.
 func (pl *Place) Close() { _ = pl.f.Close() }
 
 // HeldPlaces looks at the machine's places and returns the holders of those
@@ -118,14 +119,14 @@ func SeePlaces(p config.Paths, wait time.Duration) (held []PlaceHolder, err erro
 	case err != nil:
 		return nil, placeUnreadable(err)
 	}
-	defer f.Close()
+	defer locks.LetGo(f)
 	return placesHeld(p, os.O_RDONLY)
 }
 
 func placesHeld(p config.Paths, flag int) ([]PlaceHolder, error) {
 	held, free, _, err := lookAtPlaces(p, flag)
 	if free != nil {
-		free.Close()
+		locks.LetGo(free)
 	}
 	return held, err
 }
@@ -151,7 +152,7 @@ func TakePlace(p config.Paths, wait time.Duration, says PlaceHolder, room func(h
 		}
 		if err != nil {
 			if f != nil {
-				f.Close()
+				locks.LetGo(f)
 			}
 			return err
 		}
@@ -231,7 +232,7 @@ func underPlacesLock(p config.Paths, wait time.Duration, do func() error) error 
 	if err != nil {
 		return placeUnusable(err)
 	}
-	defer f.Close()
+	defer locks.LetGo(f)
 	return do()
 }
 

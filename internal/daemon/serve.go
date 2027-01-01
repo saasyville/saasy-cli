@@ -94,8 +94,9 @@ type Options struct {
 	// host's own and nothing calls yet.
 	ReviewerFor func(name string, h config.Host) (codehost.Reviewer, error)
 	// Cap is how many runs may go at once on the machine, as the command read
-	// it; the config's default when zero. Each tick reads it again (readCap).
-	Cap int
+	// it, and CILanes how many CI lanes the machine has; the config's defaults
+	// when zero. Each tick reads both again (readCap).
+	Cap, CILanes int
 	// AfterHours are the machine's after hours as the command read them, for
 	// a daemon that cannot read the config again; none when zero.
 	AfterHours config.Hours
@@ -196,9 +197,12 @@ func Serve(ctx context.Context, o Options) error {
 	if o.leaseSet != nil {
 		o.leaseSet(lease)
 	}
-	cap := o.Cap
+	cap, ciLanes := o.Cap, o.CILanes
 	if cap <= 0 {
 		cap = config.DefaultMaxBuilderLanesPerMachine
+	}
+	if ciLanes <= 0 {
+		ciLanes = config.DefaultMaxCILanesPerMachine
 	}
 	children := o.Children
 	if children == nil {
@@ -209,7 +213,7 @@ func Serve(ctx context.Context, o Options) error {
 	sayHosts(log, o.Hosts, apps)
 	sayReviewers(log, o.Hosts, reviewers)
 
-	s := &server{o: o, log: log, lease: lease, program: program, svc: svc, children: children, cap: cap, locks: map[string]heldLock{}, polls: poller{hosts: o.Hosts}, note: statusNote{store: repo}}
+	s := &server{o: o, log: log, lease: lease, program: program, svc: svc, children: children, cap: cap, ciLanes: ciLanes, locks: map[string]heldLock{}, polls: poller{hosts: o.Hosts}, note: statusNote{store: repo}}
 	svc.Repository = func(ctx context.Context, builder string) (string, error) {
 		ch, err := s.openCharter(ctx)
 		if err != nil {
@@ -498,13 +502,15 @@ type server struct {
 	// svc is the project's records as the daemon reads them.
 	svc *ticket.Service
 	// children are this project's runs going. cap is how many runs of every
-	// project may go on the machine, as the config last read says (readCap),
-	// and capSaid what was said of a config that does not read; placesSaid,
-	// holdersSaid, and takeSaid are what was said of places that could not be
-	// looked at, whose lines could not be read, or of which none could be taken
-	// (places.go). The tick's goroutine alone reads and writes the five.
+	// project may go on the machine, and ciLanes how many CI lanes it has, as the
+	// config last read says (readCap), and capSaid what was said of a config that
+	// does not read; placesSaid, holdersSaid, and takeSaid are what was said of
+	// places that could not be looked at, whose lines could not be read, or of
+	// which none could be taken (places.go). The tick's goroutine alone reads and
+	// writes the six.
 	children    *Children
 	cap         int
+	ciLanes     int
 	capSaid     string
 	placesSaid  string
 	holdersSaid string

@@ -24,8 +24,12 @@ import (
 // count opens a few files and takes an instant.
 const filesPoll = 10 * time.Millisecond
 
-// writeLock writes the line of a lock file. Tests replace it.
-var writeLock = locks.Write
+// writeLock writes the line of a lock file, and lookAtLock looks at one by its
+// path. Tests replace them.
+var (
+	writeLock  = locks.Write
+	lookAtLock = locks.LookAt
+)
 
 // PlaceHolder is whose run holds a place or a CI lane, or waits for one, by the
 // line of its file, which a person reads. What counts is the lock and not the
@@ -66,6 +70,12 @@ func holderOn(line, what string) PlaceHolder {
 		return PlaceHolder{}
 	}
 	return PlaceHolder{Project: m[1], Ticket: m[2], PID: pid, Since: since}
+}
+
+func holderBy(look locks.Look, what string) PlaceHolder {
+	h := holderOn(look.Line, what)
+	h.Err = look.Err
+	return h
 }
 
 type laneFiles struct {
@@ -113,9 +123,7 @@ func (l laneFiles) look(flag int) (held []PlaceHolder, free *os.File, next int, 
 					continue
 				}
 			case locks.Held:
-				holder := holderOn(look.Line, l.line)
-				holder.Err = look.Err
-				held = append(held, holder)
+				held = append(held, holderBy(look, l.line))
 			case locks.NotKnown:
 				err = look.Err
 			}

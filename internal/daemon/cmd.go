@@ -85,7 +85,8 @@ refused for their number. The number is read again each minute, with no restart:
 a higher one lets waiting tasks start, and a lower one stops no run that goes.
 Machine Builder lanes that cannot be looked at or taken stop every start of the
 daemon until they can be, and the log says why. ` + "`saasy lanes`" + ` shows who holds
-each repo and each machine Builder lane, and each repository's queue.
+each repo and each machine Builder lane, each repository's queue, and which gates
+have a CI lane or wait for one.
 
 max_ci_lanes_per_machine, in the same table, is how many gates may run their
 commands at once on this machine, 1 by default, of all its projects and of the
@@ -536,7 +537,7 @@ command reads either shape until then.`,
 				VerifyPin: func() error { return pin.Verify(p, pinned) },
 				Secrets:   secrets, Credentials: folder, Hosts: hosts, AskApp: run.AskApp(version, secrets), HostFor: run.HostFor(version, secrets),
 				AskReviewer: run.AskReviewer(version, secrets), ReviewerFor: run.ReviewerFor(version, secrets),
-				Cap: cfg.Daemon.Cap(), AfterHours: cfg.Hours(), Children: children, Wake: wake,
+				Cap: cfg.Daemon.Cap(), CILanes: cfg.Daemon.CILanes(), AfterHours: cfg.Hours(), Children: children, Wake: wake,
 				Log: log,
 			})
 			if err != nil {

@@ -19,11 +19,12 @@ import (
 // The command `saasy lanes`: its help and its words, and its report as a person
 // reads it.
 
-// The headings, one for each kind of lane. Another kind may join them, so no
-// line says "lanes" for one of the two alone.
+// The headings, one for each kind of lane. No line says "lanes" for one of the
+// three alone.
 const (
 	repoHeading    = "Builder lanes per repo"
 	machineHeading = "Builder lanes per machine"
+	ciHeading      = "CI lanes per machine"
 )
 
 // What the report says where something is not known or not looked at.
@@ -34,13 +35,38 @@ const (
 
 	sayLocksNotLookedAt   = "whether a run of a closed or parked ticket still goes, which holds a repo Builder lane until it ends, is not looked at from the Architect's session, to which the tickets' locks are closed; `saasy lanes` in your own terminal says"
 	sayMachineNotLookedAt = "who holds a machine Builder lane is not looked at from the Architect's session, to which the files that tell it are closed; `saasy lanes` in your own terminal says"
+	sayCINotLookedAt      = "who has a CI lane or waits for one is not looked at from the Architect's session, to which the files that tell it are closed; `saasy lanes` in your own terminal says"
+)
+
+// What the report says of the CI lanes, by its own look and by the status note.
+const (
+	sayEveryHeld     = "every one held"
+	sayEveryCILane   = "every one, by the night's check of merged tests"
+	sayCheckUnnamed  = " of a project that is not known, since its line names none"
+	sayCheckUnread   = " of a project that is not known, since its line could not be read: "
+	sayCIUse         = "who has a CI lane and what waits for one is "
+	sayCIOwn         = "which of them are of this project is "
+	sayCICheck       = "whether the night's check of merged tests has every one is "
+	sayGateOf        = "the gate of "
+	sayJobNoTicket   = "a ticket that is not known"
+	sayShadowsGate   = ", as a shadow's"
+	sayUnknownsGate  = ", as one of a kind that is not known"
+	sayGateOfKind    = ", as one of kind "
+	sayOtherProjects = " of other projects"
+	sayUnknownRuns   = " of unknown runs"
+
+	// What labels a gate that waits, and one that did where the note does not count
+	// as now.
+	waitsNow  = "waits"
+	waitsThen = "waited"
 )
 
 // labelWidth is of the widest label, "left out".
 const labelWidth = 8
 
 const lanesHelp = `Show who holds each Builder lane and what waits for one, for each repository of
-the project and for this machine. It changes no ticket and starts nothing.
+the project and for this machine, and who has each CI lane of this machine and
+what waits for one. It changes no ticket and starts nothing.
 
 Under "` + repoHeading + `" is each repository of the project's charter: how
 many repo Builder lanes it has (max_builder_lanes_per_repo in the charter), each
@@ -61,37 +87,58 @@ process, and since when. One that names nobody is held by an unknown run. A run
 that a person starts is never refused for their number, so more may be held than
 there are.
 
+Under "` + ciHeading + `" is how many CI lanes this machine has
+(max_ci_lanes_per_machine in its config), each of which one gate has while it
+runs its commands, for the gates of all its projects together. For each one held
+it shows the project, the ticket, the process, and since when. Then come the
+gates that wait for one, of every project, in the order in which they take it: a
+real run's before a shadow's, and of each kind the first to come first. Each
+has the same beside it, since when it waits and for how long, and whether it is
+a shadow's. One whose line names nobody is an unknown run's, and keeps its
+place. While the night's check of merged tests has every one, it says so, with
+the check's project, its process, and since when.
+
 What it cannot show: that a run which the daemon has started and that has not
 claimed its ticket yet is about to take its repository's repo Builder lane,
 which no record says: its machine Builder lane is shown, and its ticket among
 those that wait; a run of an older saasy, which holds no machine Builder lane;
-and since when a ticket holds its repo Builder lane, which no record says.
+since when a ticket holds its repo Builder lane, which no record says; the gate
+of a run of an older saasy, which takes no CI lane and runs its commands beside
+any other's; and a gate that waits for a CI lane and whose place in the queue
+could not be written, which that run's own output says.
 
 The tickets are read as saasy ticket list reads them. The machine Builder lanes
-are looked at through files that are only read, and none is made. In the
-Architect's session the tickets' locks and those files are closed, and it looks
-at neither, and does not fail for it: it gives the holders of the repo Builder
-lanes by the records, and the rest by the status note that this machine's daemon
-keeps in the project's records here and never pushes. By the note it shows each
-closed or parked ticket whose run still goes, beside the holders that the
-records count, each run of the project that holds a machine Builder lane, and
-how many runs of other projects hold one. It says once that the rest comes from
-the note, and when the note was written. A note counts as now while the daemon
-that wrote it is at work, holds the project's lease, and wrote it at most 13
-minutes ago, and while its time is no more than a minute ahead of this
-machine's clock; any other is shown as the last that was written, and what goes
-on since is said to be not known. Where there is no note, or it cannot be read, it
-says so, and names no holder that the records do not. Nothing starts or waits by
-the note. In your own terminal it looks for itself, and reads no note.
+and the CI lanes are looked at through files that are only read, and none is
+made or removed. In the Architect's session the tickets' locks and those files
+are closed, and it looks at none of them, and does not fail for it: it gives the
+holders of the repo Builder lanes by the records, and the rest by the status
+note that this machine's daemon keeps in the project's records here and never
+pushes. By the note it shows each closed or parked ticket whose run still goes,
+beside the holders that the records count, each run of the project that holds a
+machine Builder lane, and how many runs of other projects hold one. Of the CI
+lanes it shows by the note each gate of the project that has one or waits for
+one, by its ticket, since when, and at which place of all that wait, how many
+gates of other projects have one and how many wait, and whether the night's
+check has every one, this project's or another's. A note of an older saasy has
+nothing of the CI lanes, and it says that they are not known. It says once that
+the rest comes from the note, and when the note was written. A note counts as
+now while the daemon that wrote it is at work, holds the project's lease, and
+wrote it at most 13 minutes ago, and while its time is no more than a minute
+ahead of this machine's clock; any other is shown as the last that was written,
+and what goes on since is said to be not known. Where there is no note, or it
+cannot be read, it says so, and names no holder that the records do not. Nothing
+starts or waits by the note. In your own terminal it looks for itself, and reads
+no note.
 
-Where a repository's repo Builder lanes or this machine's machine Builder lanes
-cannot be looked at, it says why in their place, shows the rest, and exits 1.`
+Where the project's tickets, a repository's repo Builder lanes, this machine's
+machine Builder lanes, or its CI lanes cannot be looked at, it says why in their
+place, shows the rest, and exits 1.`
 
 func RegisterCommands(root *cobra.Command, out *cli.Output) {
 	var project string
 	cmd := &cobra.Command{
 		Use:   "lanes",
-		Short: "Show who holds each Builder lane per repo and per machine, and what waits",
+		Short: "Show who holds each Builder lane per repo and per machine and each CI lane, and what waits",
 		Long:  lanesHelp,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -116,8 +163,10 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 			}
 			r.seeRepos(cmd.Context(), p, svc, ch, err)
 			r.seeMachine(p, cfg.Daemon.Cap(), PlacesWait)
+			r.seeCILanes(p, cfg.Daemon.CILanes(), PlacesWait)
 			if config.ArchitectSession() {
-				r.seeNote(entries.ReadHere(cmd.Context(), entries.Records(p, name, proj), time.Now()), svc)
+				now := time.Now()
+				r.seeNote(entries.ReadHere(cmd.Context(), entries.Records(p, name, proj), now), svc, now)
 			}
 			if err := out.Emit(r, func(w io.Writer) { r.print(w, out.Color) }); err != nil {
 				return err
@@ -132,11 +181,11 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 // What the report takes from a file, such as a lane's line, may hold any
 // character, so all of it is written out.
 func (r report) print(w io.Writer, c cli.Palette) {
-	// The one line on the note stands in place of the two on what is not looked
+	// The one line on the note stands in place of the three on what is not looked
 	// at, where the note has that.
 	noted := r.StatusNote != nil && r.StatusNote.UnreadKind == ""
 	if r.StatusNote != nil {
-		fmt.Fprintf(w, "%s\n\n", r.StatusNote.Said(sayFromNote, lanesCommand))
+		fmt.Fprintf(w, "%s\n\n", r.StatusNote.Said(r.fromNote(), lanesCommand))
 	}
 	now := noted && r.StatusNote.Now
 	fmt.Fprintln(w, c.Bold(repoHeading))
@@ -157,23 +206,34 @@ func (r report) print(w io.Writer, c cli.Palette) {
 			row(w, c, "left out", t.ticketReport, t.why(c))
 		}
 	}
-	of := counted(r.Machine.Number, "machine Builder lane")
 	fmt.Fprintf(w, "\n%s\n\n", c.Bold(machineHeading))
+	r.Machine.print(w, c, now)
+	fmt.Fprintf(w, "\n%s\n\n", c.Bold(ciHeading))
+	r.CI.print(w, c, now)
+}
+
+func (r machineReport) print(w io.Writer, c cli.Palette, now bool) {
+	of := counted(r.Number, "machine Builder lane")
 	switch {
-	case r.Machine.ByNote != nil:
-		r.Machine.ByNote.print(w, c, of, now)
+	case r.ByNote != nil:
+		r.ByNote.print(w, c, of, now)
 		return
-	case r.Machine.NotLookedAt != "":
-		fmt.Fprintf(w, "  %s\n    %s  %s\n", of, label(c, "held"), r.Machine.NotLookedAt)
+	case r.NotLookedAt != "":
+		inItsPlace(w, c, of, r.NotLookedAt)
 		return
-	case r.Machine.Unread != nil:
-		fmt.Fprintf(w, "  %s\n    %s  %s\n", of, label(c, "held"), unreadLines(c, *r.Machine.Unread))
+	case r.Unread != nil:
+		inItsPlace(w, c, of, unreadLines(c, *r.Unread))
 		return
 	}
-	fmt.Fprintf(w, "  %s, %d held\n", of, len(r.Machine.Held))
-	for _, h := range r.Machine.Held {
-		fmt.Fprintf(w, "    %s  %s\n", label(c, "held"), h.line(c))
+	fmt.Fprintf(w, "  %s, %d held\n", of, len(r.Held))
+	for _, h := range r.Held {
+		line(w, c, heldNow, h.line(c))
 	}
+}
+
+func inItsPlace(w io.Writer, c cli.Palette, of, why string) {
+	fmt.Fprintf(w, "  %s\n", of)
+	line(w, c, heldNow, why)
 }
 
 // print shows one repository; now is whether the status note counts as now.
@@ -246,12 +306,16 @@ func (t leftOutReport) why(c cli.Palette) string {
 	return ""
 }
 
+func (h machineLaneReport) unknown() string {
+	if h.Unread != nil {
+		return "an unknown run, since its line could not be read: " + cli.WrittenOut(h.Unread.Message)
+	}
+	return "an unknown run, since its line names nobody"
+}
+
 func (h machineLaneReport) line(c cli.Palette) string {
-	switch {
-	case h.Unread != nil:
-		return "by an unknown run, since its line could not be read: " + cli.WrittenOut(h.Unread.Message)
-	case h.UnknownRun:
-		return "by an unknown run, since its line names nobody"
+	if h.UnknownRun || h.Unread != nil {
+		return "by " + h.unknown()
 	}
 	return fmt.Sprintf("project %s, ticket %s, process %d, since %s", cli.WrittenOut(h.Project), c.Bold(cli.WrittenOut(h.Ticket)), h.Process, h.Since.UTC().Format(time.RFC3339))
 }

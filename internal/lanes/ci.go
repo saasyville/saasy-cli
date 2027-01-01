@@ -1,11 +1,13 @@
 package lanes
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/config"
@@ -43,7 +45,8 @@ type CILane struct{ f *os.File }
 func (l *CILane) Close() error { return locks.LetGo(l.f) }
 
 // CIStanding is what a job that must wait found: how many jobs wait before it,
-// and whose hold the lanes.
+// and whose hold the lanes. Whether everything is free it does not say, since it
+// counts no job behind its own (CILook.Free).
 type CIStanding struct {
 	Before int
 	Held   []PlaceHolder
@@ -51,9 +54,6 @@ type CIStanding struct {
 	// has. It names no ticket.
 	Every *PlaceHolder
 }
-
-// Free reports whether no job has a lane or waits for one, and no check has them.
-func (s CIStanding) Free() bool { return s.Before == 0 && len(s.Held) == 0 && s.Every == nil }
 
 // CITurn is one job's asking for a lane, by one goroutine alone.
 type CITurn struct {
@@ -147,6 +147,8 @@ func ciCounted(p config.Paths, do func() error) error {
 // ciEntry is an entry in the CI queue, by its file's name.
 type ciEntry struct{ rank, n int }
 
+// ciEntries are the queue's entries in the order of their turns: by kind and then
+// by number, which is not the order of their names.
 func ciEntries(p config.Paths) (entries []ciEntry, err error) {
 	files, err := os.ReadDir(p.CIQueue())
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -157,6 +159,7 @@ func ciEntries(p config.Paths) (entries []ciEntry, err error) {
 			entries = append(entries, ciEntry{rank, n})
 		}
 	}
+	slices.SortFunc(entries, func(a, b ciEntry) int { return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.n, b.n)) })
 	return entries, nil
 }
 

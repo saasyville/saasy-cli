@@ -16,7 +16,6 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/config"
-	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -249,11 +248,16 @@ func nightHolds() map[string]nightHold {
 			w.gateWaits()
 			must(w.t, lane.Close())
 		}, holdGate, 0},
-		"another check with every CI lane": {func(w *nightWorld) {
-			every, _, err := lanes.TakeEveryCILane(w.p, lanes.PlaceHolder{Project: "other", PID: os.Getpid(), Since: w.clk.Now()})
-			must(w.t, err)
-			w.t.Cleanup(func() { every.Close() })
-		}, holdLocked, 0},
+		"the lock held while a gate goes":  {func(w *nightWorld) { holdCheckLock(w.t, w.p, ""); w.gateGoes() }, holdLocked, 0},
+		"another check with every CI lane": {func(w *nightWorld) { w.checkGoes() }, holdOtherCheck, 0},
+		"another check with every CI lane and the lock": {func(w *nightWorld) {
+			w.checkGoes()
+			holdCheckLock(w.t, w.p, "")
+		}, holdOtherCheck, 0},
+		"another check beside a lock that cannot be looked at": {func(w *nightWorld) {
+			w.checkGoes()
+			must(w.t, os.Mkdir(w.p.FailToPassLock(), 0o700))
+		}, holdOtherCheck, 0},
 		"CI lanes that cannot be looked at": {func(w *nightWorld) { must(w.t, os.MkdirAll(w.p.CILanesLock(), 0o700)) }, holdLanesUnread, 0},
 		"a charter that does not open": {func(w *nightWorld) {
 			w.opens = func() (*charter.Charter, error) { return nil, errors.New("no network") }
