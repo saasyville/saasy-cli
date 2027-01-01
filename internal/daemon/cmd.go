@@ -332,6 +332,22 @@ sends and the review after; a post cut short between the two is looked for
 among the pull request's reviews read whole, and, where they cannot be read
 whole, left to a person, never posted twice.
 
+On the same answer, after that post, it asks the person whose approval counts
+for their review, where the Architect has said that the pull request is ready
+to merge (saasy ticket ready-to-merge): the approver of the charter's
+[merge_queue], once for each time it is said, and again where the charter
+names another. It asks only while the ticket is in review, neither the project
+nor its Builder paused, in the round it was said in, on the commit it was said
+of as both the latest run's verified commit, which its gate passed, and the
+pull request's head, with no request for changes on that commit still to be
+posted, on a host whose identity is app in the config. It then says on the
+ticket whom it asked; else the ticket says, once until the kind of the reason
+changes, why nobody is asked. A host that refuses the ask or gives no answer
+is asked again at the next ask of the pull request. Said in the log alone are a
+pull request or reviews it cannot read or judge, a review under a minute old,
+and a request for changes it has just posted, since the next ask looks again.
+Nothing merges by it: the person merges by hand.
+
 It takes the secrets a run takes, by name, from its environment, and one the
 environment lacks from the credentials folder's secrets/<NAME>, and is
 refused at start, naming the host, the mode, and the variable, when a host of

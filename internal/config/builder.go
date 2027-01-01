@@ -66,6 +66,12 @@ var (
 	reviewerRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,98}[A-Za-z0-9])?(_[A-Za-z0-9]{1,100})?$`)
 )
 
+// PersonsLoginForm is the form IsPersonsLogin holds a login to, for a refusal.
+const PersonsLoginForm = "letters, digits, and dashes, as GitHub names its users, or an Enterprise Managed User's name with its _<shortcode>"
+
+// IsPersonsLogin is false for an App's bot's login too.
+func IsPersonsLogin(login string) bool { return reviewerRe.MatchString(login) }
+
 // CheckTicketPrefix holds a project's ticket ID prefix to its form.
 func CheckTicketPrefix(prefix string) error {
 	if !ticketPrefixRe.MatchString(prefix) {
@@ -418,8 +424,8 @@ func (bs Builders) CheckAccounts() error {
 func checkReviewers(reviewers []string) error {
 	seen := map[string]bool{}
 	for _, login := range reviewers {
-		if !reviewerRe.MatchString(login) {
-			return fmt.Errorf("reviewers entry %q is not a user's login on a code host: letters, digits, and dashes, as GitHub names its users, or an Enterprise Managed User's name with its _<shortcode>; an App's bot is never a reviewer", login)
+		if !IsPersonsLogin(login) {
+			return fmt.Errorf("reviewers entry %q is not a user's login on a code host: %s; an App's bot is never a reviewer", login, PersonsLoginForm)
 		}
 		if seen[strings.ToLower(login)] {
 			return fmt.Errorf("reviewers names %q twice; a host takes a login whatever its case", login)

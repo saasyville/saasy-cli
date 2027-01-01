@@ -24,7 +24,7 @@ import (
 
 // daemonsOwn are the fields only the daemon's side writes: never replayed,
 // and held by the take as a ticket's run is (sessionsWords).
-var daemonsOwn = []string{"run", "retries", "rounds", "returned_by", "round_runs", fieldLane, fieldOwed, "last_review", "review_post", "request", "author"}
+var daemonsOwn = []string{"run", "retries", "rounds", "returned_by", "round_runs", fieldLane, fieldOwed, "last_review", "review_post", "merge_ask", "request", "author"}
 
 // personsOwn are the fields a person alone sets: that the ticket's tests are
 // for code that exists, which nothing before the merge goes by; which

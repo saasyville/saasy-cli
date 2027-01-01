@@ -328,12 +328,12 @@ func (g *GitHub) Reviews(ctx context.Context, repo Repo, number int, after strin
 	if err != nil {
 		return out, err
 	}
-	reviews, found := afterMark(all, after, read.Add(-reviewAge))
+	reviews, young, found := afterMark(all, after, read.Add(-reviewAge))
 	if more || !found {
-		return ReviewList{Reviews: reviews, ForAPerson: true, MarkGone: !more && !found}, nil
+		return ReviewList{Reviews: reviews, ForAPerson: true, MarkGone: !more && !found, Young: young}, nil
 	}
 	if len(reviews) == 0 {
-		return ReviewList{Reviews: reviews}, nil
+		return ReviewList{Reviews: reviews, Young: young}, nil
 	}
 
 	asked := map[string]int{}
@@ -389,7 +389,7 @@ func (g *GitHub) Reviews(ctx context.Context, repo Repo, number int, after strin
 	if err != nil {
 		return out, err
 	}
-	return ReviewList{Reviews: reviews, ForAPerson: more}, nil
+	return ReviewList{Reviews: reviews, ForAPerson: more, Young: young}, nil
 }
 
 // listed is a review as GitHub's list gave it, with its ID as a number.
@@ -403,10 +403,11 @@ type listed struct {
 // it is drafted, and GitHub's list is not said to be in the order reviews were
 // submitted, so a review drafted before the mark's and submitted after it can
 // stand before it in the list. Every review of all is a submitted one (Reviews
-// drops the rest). after "" is every review. found is false when no review of
-// all is the mark's, a review later than ripe included: which come after it is
-// not then guessed from the IDs, and none is returned.
-func afterMark(all []listed, after string, ripe time.Time) (reviews []Review, found bool) {
+// drops the rest). after "" is every review. young is true when one after the
+// mark was submitted later than ripe and is left out. found is false when no
+// review of all is the mark's, a review later than ripe included: which come
+// after it is not then guessed from the IDs, and none is returned.
+func afterMark(all []listed, after string, ripe time.Time) (reviews []Review, young, found bool) {
 	order := func(a, b listed) int {
 		if c := a.review.SubmittedAt.Compare(b.review.SubmittedAt); c != 0 {
 			return c
@@ -419,16 +420,20 @@ func afterMark(all []listed, after string, ripe time.Time) (reviews []Review, fo
 	if after != "" {
 		i := slices.IndexFunc(sorted, func(l listed) bool { return l.review.ID == after })
 		if i < 0 {
-			return reviews, false
+			return reviews, false, false
 		}
 		mark = &sorted[i]
 	}
 	for _, l := range sorted {
-		if (mark == nil || order(l, *mark) > 0) && !l.review.SubmittedAt.After(ripe) {
+		switch {
+		case mark != nil && order(l, *mark) <= 0:
+		case l.review.SubmittedAt.After(ripe):
+			young = true
+		default:
 			reviews = append(reviews, l.review)
 		}
 	}
-	return reviews, true
+	return reviews, young, true
 }
 
 // hostTime is the host's clock as an answer's Date header gives it, or this
@@ -552,24 +557,25 @@ func (g *GitHub) pages(ctx context.Context, path string, query url.Values, most 
 	return true, nil
 }
 
-// unanswered says that a read of a pull request was not answered as wanted,
-// by its status alone.
+// unanswered says that a call about a pull request was not answered as
+// wanted, by its status alone.
 func (g *GitHub) unanswered(what string, res *Response) error {
 	who := "GH_TOKEN"
 	if g.App != nil {
 		who = "the App's installation"
 	}
+	said := fmt.Sprintf("GitHub answered %d", res.Status)
 	switch {
 	case res.Cut:
-		return fmt.Errorf("%s: GitHub answered %d: %s, so it was not read", what, res.Status, res.Note())
+		said = fmt.Sprintf("GitHub answered %d: %s, so it was not read", res.Status, res.Note())
 	case res.Status == http.StatusUnauthorized && g.App != nil:
-		return fmt.Errorf("%s: GitHub did not accept %s (401): it is dropped, and the next call mints another", what, g.tokenName())
+		said = fmt.Sprintf("GitHub did not accept %s (401): it is dropped, and the next call mints another", g.tokenName())
 	case res.Status == http.StatusUnauthorized:
-		return fmt.Errorf("%s: GitHub did not accept the token (401); GH_TOKEN is wrong, expired, or revoked", what)
+		said = "GitHub did not accept the token (401); GH_TOKEN is wrong, expired, or revoked"
 	case res.Status == http.StatusNotFound:
-		return fmt.Errorf("%s: GitHub answered 404: the pull request is not there, or %s may not see it", what, who)
+		said = fmt.Sprintf("GitHub answered 404: the pull request is not there, or %s may not see it", who)
 	}
-	return fmt.Errorf("%s: GitHub answered %d", what, res.Status)
+	return &AnswerError{Status: res.Status, text: what + ": " + said}
 }
 
 // account is an account as GitHub's answers carry one. Its ID is kept as

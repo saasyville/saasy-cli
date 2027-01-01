@@ -163,6 +163,9 @@ file of an account's times or lock, with how to clear it. From the
 Architect's session, whose floor closes both folders, it says it does not
 look at either login. It warns where the commit's [reviewer] sets
 unseen_requests = true, naming what the opt-in allows, as sync and apply do.
+It names the approver of the commit's [merge_queue], the person whose approval
+of a pull request counts, and says nothing of one where the charter names
+nobody.
 
 It says which instructions the Architect's session is given: saasy's
 built-in ones, at this saasy's version, or the charter's own
@@ -320,6 +323,9 @@ func printStatus(w io.Writer, c cli.Palette, st Status) {
 			}
 			fmt.Fprintf(w, "  %s %s: account %s, %s\n", c.Dim("account "), a.Builder, config.AccountKey{Server: a.Server, Name: a.Account}, kind)
 		}
+	}
+	if st.Approver != "" {
+		fmt.Fprintf(w, "  %s %s %s\n", c.Dim("approver"), c.Bold(st.Approver), c.Dim("(the person whose approval of a pull request counts, asked for their review once the Architect says it is ready to merge)"))
 	}
 	fmt.Fprintf(w, "  %s %s\n", c.Dim("launch  "), c.Bold("saasy architect"))
 	fmt.Fprintf(w, "    %s\n", c.Dim(fmt.Sprintf("starts the Architect's session in the workspace with the %d folder(s) it works in, which come from its launch alone (--json lists them), and the charter's model, effort, and mode", len(st.AddDirs))))

@@ -21,6 +21,8 @@ func TestWhoBuildsATicketAndWhatWasApprovedAreNoneOfItsText(t *testing.T) {
 		{"the round approved", func(x *Ticket) { x.Approved = 3 }, false},
 		{"the Architect's request for changes", func(x *Ticket) { x.ReviewRequest = &ReviewRequest{ID: "r", Text: "Rename it."} }, false},
 		{"the reviewer's post of it", func(x *Ticket) { x.ReviewPost = &ReviewPost{Request: "r"} }, false},
+		{"the word that it is ready to merge", func(x *Ticket) { x.MergeReady = &MergeReady{ID: wordA} }, false},
+		{"whom the daemon asked by it", func(x *Ticket) { x.MergeAsk = &MergeAsk{ID: wordA, Login: "mayor"} }, false},
 		{"its status", func(x *Ticket) { x.Status = StatusReady }, false},
 		{"its title", func(x *Ticket) { x.Title = "another" }, true},
 		{"its body", func(x *Ticket) { x.Body += "\nOne more line.\n" }, true},

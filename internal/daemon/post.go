@@ -41,8 +41,11 @@ const requestOf = "request of ticket "
 // whose answer is pr, or says why it waits, as the lines above say: the
 // ticket read again from its file, as the judgement of the reviews may have
 // moved it, and each write made only while it stands as read
-// (ticket.Service.RequestPost).
-func (s *server) postRequest(ctx context.Context, w watch, pr codehost.PullState, repo codehost.Repo, number int, tick *pollTick, attrs []any) {
+// (ticket.Service.RequestPost). It returns answerPosted where a review that
+// posts the request is on the pull request, written down or not, and else
+// answerClear.
+func (s *server) postRequest(ctx context.Context, w watch, pr codehost.PullState, repo codehost.Repo, number int, tick *pollTick, attrs []any) (came onAnswer) {
+	came = answerClear
 	t, err := s.svc.Store.ReadTicket(w.t.ID)
 	if err != nil || tick.charter == nil {
 		return
@@ -79,7 +82,7 @@ func (s *server) postRequest(ctx context.Context, w watch, pr codehost.PullState
 		for _, r := range whole.Reviews {
 			if ticket.PostedByApp(r.Author, r.AuthorID, r.Body, app, req.ID) {
 				s.posted(ctx, w, req, was, strconv.FormatInt(r.ID, 10), r.Author, attrs)
-				return
+				return answerPosted
 			}
 		}
 		stays = nil
@@ -99,6 +102,7 @@ func (s *server) postRequest(ctx context.Context, w watch, pr codehost.PullState
 		return
 	}
 	s.posted(ctx, w, req, posting, strconv.FormatInt(id, 10), bot.Login, attrs)
+	return answerPosted
 }
 
 // waits is the comment of a request that waits for why.

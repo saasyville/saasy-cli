@@ -129,6 +129,9 @@ type Status struct {
 	// UnseenRequests is the warning of the commit's [reviewer]
 	// unseen_requests, where it is set (Reviewer.Warning).
 	UnseenRequests string `json:"unseen_requests,omitempty"`
+	// Approver is the login the commit's [merge_queue] names, whose approval
+	// of a pull request counts, left out where it names nobody.
+	Approver string `json:"approver,omitempty"`
 	// Clean is true when the clone checks, its folder is its commit, its
 	// workspace is what the commit gives as far as it could be read, and it
 	// is on the commit origin is on, or has no origin.
@@ -222,6 +225,7 @@ func (c Clone) Status(ctx context.Context) Status {
 			st.Accounts = append(st.Accounts, accountsSaid(p, held.contents.Builders)...)
 			st.BuilderAccounts = append(st.BuilderAccounts, accountsOf(p, held.contents.Builders)...)
 			st.UnseenRequests = held.contents.Reviewer.Warning(c.Project)
+			st.Approver = held.contents.MergeQueue.Approver
 			_, own := held.entries[ArchitectInstructions]
 			standing, err := standingOf(own, held.contents.Architect)
 			if err != nil {

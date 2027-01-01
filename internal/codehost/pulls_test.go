@@ -268,7 +268,7 @@ func TestAPullRequestsBaseIsReadByItsID(t *testing.T) {
 	}
 }
 
-// RequestReview asks the reviewer again, POST
+// RequestReview asks the reviewer, for the first time or again, POST
 // /repos/{o}/{r}/pulls/{n}/requested_reviewers with {"reviewers": [login]},
 // with the credential of the moment, and takes a 201; a 422 (a login that is
 // not a collaborator), a 403, and a 503 are errors that name the pull request
@@ -278,9 +278,9 @@ func TestTheReviewIsRequestedAgain(t *testing.T) {
 	const text = "TEXT-FROM-THE-HOST"
 	for answer, want := range map[string]string{
 		"HTTP/2.0 201 Created\r\n\r\n" + `{"number": 7}`:                            "",
-		"HTTP/2.0 422 Unprocessable Entity\r\n\r\n" + `{"message": "` + text + `"}`: "asking again for a review of pull request 7 of saasyville/example: GitHub answered 422",
-		"HTTP/2.0 403 Forbidden\r\n\r\n" + `{"message": "` + text + `"}`:            "asking again for a review of pull request 7 of saasyville/example: GitHub answered 403",
-		"HTTP/2.0 503 Service Unavailable\r\n\r\n" + text:                           "asking again for a review of pull request 7 of saasyville/example: GitHub answered 503",
+		"HTTP/2.0 422 Unprocessable Entity\r\n\r\n" + `{"message": "` + text + `"}`: "asking for a review of pull request 7 of saasyville/example: GitHub answered 422",
+		"HTTP/2.0 403 Forbidden\r\n\r\n" + `{"message": "` + text + `"}`:            "asking for a review of pull request 7 of saasyville/example: GitHub answered 403",
+		"HTTP/2.0 503 Service Unavailable\r\n\r\n" + text:                           "asking for a review of pull request 7 of saasyville/example: GitHub answered 503",
 	} {
 		g, h := onHost(t, "tok-123", func(w http.ResponseWriter, _ *http.Request) { replay(t, w, answer) })
 		err := g.RequestReview(t.Context(), hall, 7, "mayor")
@@ -295,12 +295,39 @@ func TestTheReviewIsRequestedAgain(t *testing.T) {
 	}
 	g, h := onHost(t, "tok-123", func(w http.ResponseWriter, _ *http.Request) { replay(t, w, "HTTP/2.0 201 Created\r\n\r\n{}") })
 	for _, login := range []string{"", "may or", "mayor\n" + text, "../mayor", "-mayor", "mayor[bot]x"} {
-		if err := g.RequestReview(t.Context(), hall, 7, login); err == nil || err.Error() != "asking again for a review of pull request 7 of saasyville/example: the reviewer's login is not one" {
+		if err := g.RequestReview(t.Context(), hall, 7, login); err == nil || err.Error() != "asking for a review of pull request 7 of saasyville/example: the reviewer's login is not one" {
 			t.Errorf("%q: %v", login, err)
 		}
 	}
 	if asked := h.asked(); len(asked) != 0 {
 		t.Errorf("a login that is not one was asked for: %+v", asked)
+	}
+}
+
+// A caller that says an ask for a review was refused tells the status by the
+// error's type, a rate limit apart from any other answer.
+func TestARefusedAskForAReviewGivesItsStatusByType(t *testing.T) {
+	t.Parallel()
+	for answer, want := range map[string]struct {
+		throttled bool
+		status    int
+	}{
+		"HTTP/2.0 422 Unprocessable Entity\r\n\r\n{}":                  {false, 422},
+		"HTTP/2.0 403 Forbidden\r\n\r\n{}":                             {false, 403},
+		"HTTP/2.0 503 Service Unavailable\r\n\r\n":                     {false, 503},
+		"HTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\n\r\n{}": {true, 403},
+		"HTTP/2.0 429 Too Many Requests\r\nRetry-After: 60\r\n\r\n{}":  {true, 429},
+	} {
+		g, _ := onHost(t, "tok-123", func(w http.ResponseWriter, _ *http.Request) { replay(t, w, answer) })
+		err := g.RequestReview(t.Context(), hall, 7, "mayor")
+		var throttled *ThrottledError
+		var other *AnswerError
+		switch {
+		case want.throttled && (!errors.As(err, &throttled) || throttled.Status != want.status):
+			t.Errorf("answered %q: %#v, want a rate limit's %d", answer, err, want.status)
+		case !want.throttled && (errors.As(err, &throttled) || !errors.As(err, &other) || other.Status != want.status):
+			t.Errorf("answered %q: %#v, want an answer's %d", answer, err, want.status)
+		}
 	}
 }
 
@@ -605,6 +632,34 @@ func (h *agedHost) answer(t *testing.T) http.HandlerFunc {
 			io.WriteString(w, "[]")
 		default:
 			replay(t, w, "HTTP/2.0 404 Not Found\r\n\r\n")
+		}
+	}
+}
+
+// A list says when it leaves out a review under a minute old that comes after
+// the mark, beside older ones it returns too. The mark's own review and one
+// before it are not left out, however young.
+func TestAListSaysThatItLeavesAYoungReviewOut(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 12, 10, 0, 0, 0, time.UTC)
+	review := func(id int, age time.Duration) string {
+		return fmt.Sprintf(`{"id":%d,"user":{"login":"mayor"},"state":"APPROVED","submitted_at":%q}`, id, now.Add(-age).Format(time.RFC3339))
+	}
+	for _, c := range []struct {
+		name, mark string
+		reviews    []string
+		returned   int
+		young      bool
+	}{
+		{"one of 59 seconds", "", []string{review(600, 59*time.Second)}, 0, true},
+		{"one of a minute", "", []string{review(600, time.Minute)}, 1, false},
+		{"a young one beside an older", "", []string{review(600, time.Hour), review(601, 0)}, 1, true},
+		{"a young one after the mark", "600", []string{review(600, time.Hour), review(601, 0)}, 0, true},
+		{"a young mark and one before it", "601", []string{review(600, 30*time.Second), review(601, 0)}, 0, false},
+	} {
+		g, _ := onHost(t, "tok-123", (&agedHost{pages: []string{"[" + strings.Join(c.reviews, ",") + "]"}, dates: []string{now.Format(http.TimeFormat)}}).answer(t))
+		if got, err := g.Reviews(t.Context(), hall, 7, c.mark); err != nil || len(got.Reviews) != c.returned || got.Young != c.young || got.ForAPerson {
+			t.Errorf("%s: %+v, %v; want %d returned, young %v", c.name, got, err, c.returned, c.young)
 		}
 	}
 }

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://saasyville.dev/schema/ticket.v8.schema.json",
   "title": "saasy ticket, version 8",
-  "description": "One ticket in a project's records repo; saasy owns this schema. Version 7's shape, with the repo Builder lane a task holds (holds_lane) and the gate-again it is owed (gate_again_owed). A version 7 task is read as version 8 holding a lane where a run took it and it is neither done nor parked: at claimed, in_progress, verifying, in_review, changes_requested, blocked, and failed, and at ready where a run sent it back (returned_by); and owed no gate-again.",
+  "description": "One ticket in a project's records repo; saasy owns this schema. Version 7's shape, with the repo Builder lane a task holds (holds_lane) and the gate-again it is owed (gate_again_owed). A version 7 task is read as version 8 holding a lane where a run took it and it is neither done nor parked: at claimed, in_progress, verifying, in_review, changes_requested, blocked, and failed, and at ready where a run sent it back (returned_by); and owed no gate-again. A task's merge_ready and merge_ask are added at version 8 in place: a version 8 ticket without them holds no word that it is ready to merge, and no ask for a review by one.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -73,6 +73,30 @@
     "last_review": { "$ref": "ticket.v6.schema.json#/properties/last_review" },
     "review_request": { "$ref": "ticket.v6.schema.json#/properties/review_request" },
     "review_post": { "$ref": "ticket.v6.schema.json#/properties/review_post" },
+    "merge_ready": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "commit", "round"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^mr-[0-9a-f]{16}$" },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "round": { "type": "integer", "minimum": 1 }
+      },
+      "description": "The Architect's word that a task's pull request is ready to merge, added at version 8 in place, absent for none: its ID, the verified commit it was said of, and the task's round then. Written by saasy ticket ready-to-merge, and taken away by its --take-back and by a request for changes that is filed. A word said of another round or another commit is stale, and stays as it was written."
+    },
+    "merge_ask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "commit"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^mr-[0-9a-f]{16}$" },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "login": { "type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,98}[A-Za-z0-9])?(_[A-Za-z0-9]{1,100})?$" },
+        "asked_at": { "type": "string", "format": "date-time" },
+        "waits": { "enum": ["another-round", "another-verified-commit", "another-head", "project-paused", "builder-paused", "gate-not-passed", "request-not-posted", "no-approver", "token-mode", "host-refused", "host-rate-limit", "host-no-answer"] }
+      },
+      "description": "What the daemon made of the word that a task's pull request is ready to merge, added at version 8 in place, absent where it has said nothing of one: the word's ID and commit; the login on the code host of the person it last asked for their review, and when, both or neither; and, while the word waits, the kind of the reason that the ticket said last. Written by the daemon alone."
+    },
     "request": { "$ref": "ticket.v6.schema.json#/properties/request" },
     "comments": { "$ref": "ticket.v6.schema.json#/properties/comments" },
     "version": { "$ref": "ticket.v6.schema.json#/properties/version" },

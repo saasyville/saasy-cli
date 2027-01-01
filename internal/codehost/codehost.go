@@ -55,12 +55,15 @@ type Host interface {
 	// of the moment, as a run says on the pull request it opened that the
 	// host answered its head as a commit the gate did not judge.
 	Comment(ctx context.Context, repo Repo, number int, text string) error
-	// RequestReview asks login to review pull request number of repo again,
-	// with the credential of the moment, after a round that answered login's
-	// request for changes: the host keeps a request for changes in force
-	// across pushes and tells the reviewer nothing. A login that is not one is
-	// refused before the host is asked; the caller takes any refusal as a
-	// warning, never a failure.
+	// RequestReview asks login to review pull request number of repo, with the
+	// credential of the moment: a run, again, after a round that answered
+	// login's request for changes, since the host keeps a request for changes
+	// in force across pushes and tells the reviewer nothing; and the daemon,
+	// once the pull request is said to be ready to merge. A second ask for one
+	// login does no harm, but the host may notify them again. A login that is
+	// not one is refused before the host is asked, and an answer that refuses
+	// is an *AnswerError; the caller takes any refusal as a warning, never a
+	// failure.
 	RequestReview(ctx context.Context, repo Repo, number int, login string) error
 	// CheckRule says whether the host will stop the run's identity from
 	// merging into base: held, not held, or not confirmed, read where the
@@ -164,6 +167,9 @@ type ReviewList struct {
 	// the pull request and the mark is none of them: a mark left by another
 	// pull request, which the daemon's poll clears.
 	MarkGone bool `json:"mark_gone,omitempty"`
+	// Young is true when the host listed a review after the mark that is under
+	// a minute old and so not in Reviews: the next call gives it.
+	Young bool `json:"young,omitempty"`
 }
 
 // Review is one review on a pull request. Its author, its text, and its
@@ -230,6 +236,16 @@ type ThrottledError struct {
 func (e *ThrottledError) Error() string {
 	return fmt.Sprintf("the host answered %d for its rate limit, and may be asked again at %s", e.Status, e.At.UTC().Format(time.RFC3339))
 }
+
+// AnswerError is an answer that is not the one a call wants, of a call that
+// gives this type. Its text is a person's, and repeats nothing the host said
+// but the status.
+type AnswerError struct {
+	Status int
+	text   string
+}
+
+func (e *AnswerError) Error() string { return e.text }
 
 // PullExistsError is OpenPR's refusal of a pull request whose head has one
 // open already (GitHub's 422 whose errors say so): two writers raced, and the

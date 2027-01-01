@@ -259,6 +259,15 @@ type Ticket struct {
 	// poll alone, and held by the take as the run is; nil where no post has
 	// begun. A task only.
 	ReviewPost *ReviewPost `json:"review_post,omitempty"`
+	// MergeReady is the Architect's word that the pull request is ready to
+	// merge. It is stale, and never acted on, once the round, the verified
+	// commit, or the pull request's head is another, and is not cleared then.
+	// A task only.
+	MergeReady *MergeReady `json:"merge_ready,omitempty"`
+	// MergeAsk is written by the daemon alone. It stays when its word is
+	// replaced or taken away, until the daemon says something of a new word
+	// (AskOfWord). A task only.
+	MergeAsk *MergeAsk `json:"merge_ask,omitempty"`
 	// Request is set on a note that asks for a policy change, filed by a
 	// Builder's run through the bridge (`request_access`). Every field is
 	// required when it is present.
@@ -1310,6 +1319,12 @@ type GateResult struct {
 	OutputPath string `json:"output_path,omitempty"`
 }
 
+// GatePassed is false where the gate judged nothing too. A record names its
+// verified commit from before its gate, so that commit alone says nothing.
+func (r *RunRecord) GatePassed() bool {
+	return len(r.Gate) > 0 && !slices.ContainsFunc(r.Gate, func(g GateResult) bool { return !g.Passed })
+}
+
 // Who can mend a failed gate check (GateResult.Mend): the work, by a round on
 // its branch; the Chief alone, by a limit, an allowance, the charter, or the
 // base branch; the machine, by the gate run again.
@@ -1431,6 +1446,9 @@ func (t *Ticket) Validate() error {
 		return fmt.Errorf("ticket %s: last_review %q is not a review's ID as a host gives one", t.ID, t.LastReview)
 	}
 	if err := t.checkReview(); err != nil {
+		return err
+	}
+	if err := t.checkMergeReady(); err != nil {
 		return err
 	}
 	if t.TestsForExistingCode && t.Type != TypeTask {

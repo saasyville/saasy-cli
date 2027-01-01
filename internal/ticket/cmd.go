@@ -38,6 +38,7 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 		newUpdateCmd(out, &project),
 		newApproveCmd(out, &project),
 		newRequestChangesCmd(out, &project),
+		newReadyToMergeCmd(out, &project),
 		newCloseCmd(out, &project),
 		newContinueShadowCmd(out, &project),
 		newSearchCmd(out, &project),
@@ -396,6 +397,7 @@ func printTicket(w io.Writer, c cli.Palette, t *Ticket, conflict *ErrConflict, c
 		}
 	}
 	printRequest(w, c, field, t.ReviewRequest, t.ReviewPost)
+	printMergeReady(w, c, field, t)
 	if len(t.Comments) > 0 {
 		fmt.Fprintf(w, "\n  %s\n", c.Bold("comments"))
 		for _, cm := range t.Comments {
@@ -1211,9 +1213,10 @@ func newRequestChangesCmd(out *cli.Output, project *string) *cobra.Command {
 		Short: "File a request for changes on a task's pull request, which the daemon posts as saasy's reviewer App",
 		Long: `File a request for changes on the pull request of a task at in_review: a
 new request, its text, the commit the ticket's latest run verified, and the
-ticket's round, in place of any earlier request on the ticket. From the
-Architect's session it writes the session's records clone, as every ticket
-command there does.
+ticket's round, in place of any earlier request on the ticket. It takes away
+the word that the pull request is ready to merge, where the ticket holds one
+(saasy ticket ready-to-merge). From the Architect's session it writes the
+session's records clone, as every ticket command there does.
 
 The daemon posts it as saasy's reviewer App, once, within a few minutes, where
 the project's charter allows it ([reviewer] with unseen_requests = true), on a

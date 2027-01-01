@@ -320,7 +320,7 @@ func (g *GitHub) Comment(ctx context.Context, repo Repo, number int, text string
 	return nil
 }
 
-// RequestReview asks login to review pull request number of repo again, POST
+// RequestReview asks login to review pull request number of repo, POST
 // /repos/{o}/{r}/pulls/{n}/requested_reviewers with {"reviewers": [login]},
 // under the App's Pull requests write. A login that is not one (loginRe) is
 // refused before anything is asked, and not repeated. It asks the credential
@@ -330,9 +330,9 @@ func (g *GitHub) Comment(ctx context.Context, repo Repo, number int, text string
 // said (unanswered).
 func (g *GitHub) RequestReview(ctx context.Context, repo Repo, number int, login string) error {
 	if !loginRe.MatchString(login) {
-		return fmt.Errorf("asking again for a review of pull request %d of %s: the reviewer's login is not one", number, repo)
+		return fmt.Errorf("asking for a review of pull request %d of %s: the reviewer's login is not one", number, repo)
 	}
-	path, what, cred, err := g.pull(ctx, repo, number, "asking again for a review of")
+	path, what, cred, err := g.pull(ctx, repo, number, "asking for a review of")
 	if err != nil {
 		return err
 	}

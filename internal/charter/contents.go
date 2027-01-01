@@ -87,6 +87,9 @@ type Contents struct {
 	// post the Architect's requests with no person's look; a charter without
 	// it names none.
 	Reviewer Reviewer `toml:"reviewer,omitempty"`
+	// MergeQueue names the person whose approval of a pull request counts; a
+	// charter without it names nobody.
+	MergeQueue MergeQueue `toml:"merge_queue,omitempty"`
 
 	// perWindowWritten is set where the file writes shadows_per_window, 0
 	// among the values, which only the file tells from one left out (Parse).
@@ -600,6 +603,11 @@ func Parse(raw []byte) (*Contents, error) {
 	if c.Reviewer.UserID == 0 && md.IsDefined("reviewer", "user_id") {
 		return nil, fmt.Errorf("%s: %w", File, userIDRefused(0))
 	}
+	if md.IsDefined("merge_queue") {
+		if err := c.MergeQueue.check(md.IsDefined("merge_queue", "approver")); err != nil {
+			return nil, fmt.Errorf("%s: %w", File, err)
+		}
+	}
 	c.perWindowWritten = md.IsDefined("shadows_per_window")
 	if err := c.check(); err != nil {
 		return nil, err
@@ -776,6 +784,16 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #                                # private repository, in rounds 1 and 2;
 #                                # charter status, sync, and apply, saasy
 #                                # architect, and serve status say so
+#
+# [merge_queue]                  # optional: whose approval of a pull request
+#                                # counts. Once the Architect says that one is
+#                                # ready to merge, the daemon asks that person
+#                                # for their review, on a host where saasy
+#                                # works as its own App. Nothing merges by this
+#                                # table yet: the person merges by hand
+#   approver = "octocat"         # required in the table: one login on the code
+#                                # host for the whole project, a person's and
+#                                # never an App's bot's
 #
 # threat_level = 5               # required, 1 to 5: the highest level the
 #                                # project's riskiest code reaches:

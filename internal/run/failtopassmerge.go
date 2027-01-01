@@ -108,13 +108,8 @@ type ticketRun struct {
 	gone, elsewhere bool
 }
 
-// gatePassed tells whether the run's gate passed, whatever machine made it.
-func (r ticketRun) gatePassed() bool {
-	return len(r.rec.Gate) > 0 && !slices.ContainsFunc(r.rec.Gate, func(g ticket.GateResult) bool { return !g.Passed })
-}
-
 // passed tells whether the run is this machine's and its gate passed.
-func (r ticketRun) passed() bool { return !r.elsewhere && r.gatePassed() }
+func (r ticketRun) passed() bool { return !r.elsewhere && r.rec.GatePassed() }
 
 // made tells whether the run made commit: collected it as its verified one, or
 // as one it refused, which origin may hold all the same.
@@ -181,7 +176,7 @@ func madeMerged(head string, runs []ticketRun) (*ticketRun, FailToPassCannot) {
 		return last
 	}
 	if head == "" {
-		return last(ticketRun.gatePassed), CannotMergedUnknown
+		return last(func(r ticketRun) bool { return r.rec.GatePassed() }), CannotMergedUnknown
 	}
 	if passed := last(ticketRun.passed); passed != nil && passed.made(head) {
 		return passed, ""

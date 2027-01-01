@@ -56,7 +56,10 @@ import (
 // reviews read whole, a blocked ticket's too. No answer whose reviews could
 // not be read, are for a person, or have lost the mark reaches the post. The
 // App's post of the ticket's request starts a round as a person's review
-// would.
+// would. After the request, and never on a blocked ticket's answer, the
+// charter's approver is asked for their review where the Architect has said
+// that the pull request is ready to merge, but only on an answer whose reviews
+// were all judged and that nothing came of (onAnswer, mergeask.go).
 // Each write is made only while the ticket stands where the poll read it,
 // that run still its latest by its comments, and the whole poll, its writes
 // with it, is held to pollBound. A ticket at changes_requested waits there
@@ -410,6 +413,7 @@ func (s *server) watched(ctx context.Context, tick *pollTick) (out []watch, live
 			delete(p.said, "repository of ticket "+id)
 			delete(p.said, "head of ticket "+id)
 			delete(p.said, requestOf+id)
+			delete(p.said, mergeAskOf+id)
 			delete(p.waiting, id)
 		}
 	}
@@ -607,7 +611,10 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 		s.pollSay(subject, "the reviews on the pull request cannot all be read in one call, or the ticket's mark is not among them; the ticket is left as it stands, for a person", fmt.Sprintf("after the mark %q", w.t.LastReview), attrs...)
 		return
 	}
-	s.judgeReviews(ctx, w, list.Reviews, repo, host, tick, b, attrs)
+	came := s.judgeReviews(ctx, w, list.Reviews, repo, host, tick, b, attrs)
+	if came == answerClear && list.Young {
+		came = answerYoung
+	}
 	// The Architect's request for changes, posted on this answer of the open
 	// pull request where every condition holds, or said to wait (post.go):
 	// after judgeReviews, so that no request is posted on a ticket a review
@@ -615,7 +622,10 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 	// left the reviews unjudged, the run's own login not read, the post
 	// comes all the same, as on an answer whose new review is under a minute
 	// old and unseen.
-	s.postRequest(ctx, w, pr, repo, number, tick, attrs)
+	if did := s.postRequest(ctx, w, pr, repo, number, tick, attrs); came == answerClear {
+		came = did
+	}
+	s.askApprover(ctx, w, pr, repo, number, host, tick, came, attrs)
 }
 
 // runGoes reports whether a run of ticket id goes here, one that has not claimed
@@ -870,8 +880,10 @@ func (s *server) clearMark(ctx context.Context, w watch, attrs []any) {
 // empty mark sends the ticket to a person; and the post's, after this
 // (post.go): the comment that its request waits, a posting mark the reviews
 // read whole show never went out cleared with it, the record of a post found
-// among them, or the request left to a person.
-func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.Review, repo codehost.Repo, host codehost.Host, tick *pollTick, b config.Builder, attrs []any) {
+// among them, or the request left to a person. It returns answerClear only
+// where every review was judged, none moved the ticket, and the mark is
+// written.
+func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.Review, repo codehost.Repo, host codehost.Host, tick *pollTick, b config.Builder, attrs []any) onAnswer {
 	allowed := b.Reviewers
 	inReview := w.t.Status == ticket.StatusInReview
 	// The reviewer App's post of the request the ticket's review_post names,
@@ -893,7 +905,7 @@ func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.R
 	if inReview && slices.ContainsFunc(reviews, func(r codehost.Review) bool { return r.Verdict == codehost.VerdictChangesRequested && r.Standing }) {
 		var ok bool
 		if own, ok = s.ownLogin(ctx, repo, host, tick, w.rec.PRURL, attrs); !ok {
-			return
+			return answerUnjudged
 		}
 	}
 	// The pull request was read whole: what was said of it is said again
@@ -901,7 +913,7 @@ func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.R
 	delete(s.polls.said, "pull request "+w.rec.PRURL)
 	if !inReview {
 		s.saidWaiting(w.t.ID, reviews, "the ticket is at changes_requested already", attrs)
-		return
+		return answerUnjudged
 	}
 	delete(s.polls.waiting, w.t.ID)
 	acted, mark := -1, w.t.LastReview
@@ -929,7 +941,7 @@ func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.R
 		s.log.Info("review read", append(reviewSaid(r, attrs), "done", "passed over", "why", why)...)
 	}
 	if acted < 0 && mark == w.t.LastReview {
-		return
+		return answerClear
 	}
 	to, comment, waiting := "", "", ""
 	threshold := b.Threshold()
@@ -947,8 +959,11 @@ func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.R
 		moved, err = s.svc.As(config.ActorSaasy, w.rec.RunID).MarkReviews(ctx, w.t.ID, w.t.Status, w.t.LastReview, mark, to, threshold, comment, waiting)
 		return err
 	})
-	if !written || acted < 0 {
-		return
+	switch {
+	case !written:
+		return answerUnwritten
+	case acted < 0:
+		return answerClear
 	}
 	said := append(attrs, "review", reviews[acted].ID, "mark", mark, "round", moved.Round())
 	if moved.Status == ticket.StatusBlocked {
@@ -957,6 +972,7 @@ func (s *server) judgeReviews(ctx context.Context, w watch, reviews []codehost.R
 		s.log.Info("a review requests changes and starts the ticket's next round; the ticket waits at changes_requested for it, which claims it from there, or, with the runs of its round at their limit (runs_per_round), writes blocked in place of its claim; where the round is refused before its claim, the ticket says why and the round is tried again by itself, until a person's --status in_review or a close ends that", said...)
 	}
 	s.saidWaiting(w.t.ID, reviews[acted+1:], "an earlier review moved the ticket to "+moved.Status, attrs)
+	return answerMoved
 }
 
 // saidWaiting says each of reviews, those read after the mark of ticket id,

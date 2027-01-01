@@ -1037,7 +1037,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		runDir: runDir, cache: cache, home: home,
 		session: runID, model: ran, effort: effort,
 		turns: session.Turns, costUSD: session.CostUSD, equivalent: rec.CostEquivalent(), denials: len(session.Denials),
-		warn: warn, rule: rule, change: changeIDs(t, rows), scanList: list, apple: apple, app: ch.Reviewer,
+		warn: warn, rule: rule, change: changeIDs(t, rows), scanList: list, apple: apple, app: ch.Reviewer, queue: ch.MergeQueue,
 	}
 	if round != nil {
 		j.round, j.review = rec.Round, round.review
@@ -1689,8 +1689,8 @@ type judged struct {
 	// statements report lacks them.
 	change []string
 	// round is the ticket's round as a round's claim named it, and review
-	// the review it answered, which is requested again of its author. A
-	// gate-again and a new run have neither.
+	// the review it answered, which is requested again of its author
+	// (askAgain). A gate-again and a new run have neither.
 	round  int
 	review *codehost.Review
 	// reask is set for a gate-again of a round its claim took from
@@ -1704,6 +1704,9 @@ type judged struct {
 	// round as the charter and its request vouch for it, and is asked again
 	// of no one (askAgain).
 	app charter.Reviewer
+	// queue is the charter's [merge_queue], whose approver is asked for no
+	// review again after a round (askAgain).
+	queue charter.MergeQueue
 	// open is the pull request the host answers open for the branch into its
 	// base, asked after the push and before the gate (openPull), which the run
 	// keeps in place of opening one; nil where none is. After a gate that
@@ -2424,10 +2427,16 @@ func baseNamed(base string, secrets []held) string {
 // the line the kept pull request's comment ends with: that it is requested
 // again, or why not, said as a warning too. A review is asked again of a
 // person alone: one by saasy's reviewer App, the bot the charter's [reviewer]
-// names, is asked of no one, and the line says so.
+// names, is asked of no one, and the line says so. Nor is one by the charter's
+// approver, whom the daemon asks once the pull request is said to be ready to
+// merge; but the daemon asks nobody on a host in token mode, so there the run
+// asks them as it asks anyone.
 func (a *attempt) askAgain(j judged, number int, r codehost.Review) string {
 	if j.app.Is(r.Author, r.AuthorID) {
 		return "\n" + printable(fmt.Sprintf("Review %s by %s is saasy's reviewer App's, and no review is asked again of it: a review is asked again of a person alone.", r.ID, r.Author))
+	}
+	if j.queue.IsApprover(r.Author) && j.rule.mode == config.IdentityApp {
+		return "\n" + printable(fmt.Sprintf("Review %s by %s is the approver's whom the charter names, and no review is asked of them now: an approver is asked only once the pull request is said to be ready to merge.", r.ID, r.Author))
 	}
 	if err := j.host.RequestReview(a.ctx, j.hostRepo, number, r.Author); err != nil {
 		note := redact(printable(fmt.Sprintf("Review %s by %s was not requested again: %v", r.ID, r.Author, err)), a.secrets)
@@ -3498,9 +3507,9 @@ func (d *Driver) askHost(ctx context.Context, runID string, host codehost.Host, 
 	lines := printable(strings.Join(rule.Lines(), "; "))
 	if rule.State == codehost.RuleHeld {
 		d.say("run %s: %s holds the rule that keeps %s from merging into %s: %s", runID, repo.Host, who.Login, baseBranch, lines)
-		return cred, ruled{rule: rule}, who.Login, nil
+		return cred, ruled{rule: rule, mode: who.Mode}, who.Login, nil
 	}
-	r := ruled{rule: rule, lines: lines, weaker: fmt.Sprintf("%s did not enforce, against the run's identity in %s mode, a rule that keeps it from merging into %s (%s)", repo.Host, who.Mode, baseBranch, strings.ReplaceAll(rule.State, "_", " "))}
+	r := ruled{rule: rule, mode: who.Mode, lines: lines, weaker: fmt.Sprintf("%s did not enforce, against the run's identity in %s mode, a rule that keeps it from merging into %s (%s)", repo.Host, who.Mode, baseBranch, strings.ReplaceAll(rule.State, "_", " "))}
 	said := fmt.Sprintf("the weaker mode: %s: %s", r.weaker, lines)
 	if d.Unattended && !allowed {
 		return codehost.Credential{}, ruled{}, "", fmt.Errorf("%s. The daemon starts a run of builder %s in the weaker mode only when its entry in the charter says so: unattended_in_weaker_mode = true under [builders.%s] in charter.toml, then `saasy charter sync`. A run started by hand goes on with this warning", said, builder, builder)
@@ -3512,6 +3521,9 @@ func (d *Driver) askHost(ctx context.Context, runID string, host codehost.Host, 
 // ruled is the code host's rule as the run read it before its claim.
 type ruled struct {
 	rule codehost.Rule
+	// mode is the run's identity on the host (codehost.Identity.Mode), which
+	// the rule was read for.
+	mode string
 	// weaker is the one line the pull request's body carries in the weaker
 	// mode, naming the host, the mode, and the state; "" when the rule is
 	// held. The ticket's comment at in_review carries it with lines, what

@@ -113,6 +113,9 @@ type Charter struct {
 	// Reviewer is charter.toml's [reviewer], empty for a charter that names
 	// no reviewer App.
 	Reviewer Reviewer
+	// MergeQueue is charter.toml's [merge_queue], empty for a charter that
+	// names nobody whose approval counts.
+	MergeQueue MergeQueue
 	// Roster is roster.toml at the commit, every table's entry in it, and
 	// Warnings what the load warned of, the roster's and charter.toml's own
 	// (Contents.warnings), each said once at the read too.
@@ -262,7 +265,7 @@ func (c Clone) read(ctx context.Context) (*Charter, error) {
 		sayOnce(warnings)
 	}
 	return &Charter{
-		ShadowUsageMax: got.contents.ShadowUsage(), ShadowBatches: got.contents.ShadowBatches, AfterHours: got.contents.Jobs(), PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror, Reviewer: got.contents.Reviewer,
+		ShadowUsageMax: got.contents.ShadowUsage(), ShadowBatches: got.contents.ShadowBatches, AfterHours: got.contents.Jobs(), PrivateWords: got.contents.PrivateWords, OldIDForms: got.contents.OldIDForms, Mirror: got.contents.Mirror, Reviewer: got.contents.Reviewer, MergeQueue: got.contents.MergeQueue,
 		Project: c.Project, Dir: c.Dir, Commit: head,
 		TicketPrefix: got.contents.TicketPrefix, Builders: got.contents.Builders, Architect: got.contents.Architect, Rules: got.contents.Rules,
 		ThreatLevel: got.contents.ThreatLevel, Tags: got.contents.Tags, Roster: got.roster, Warnings: warnings,

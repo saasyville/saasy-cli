@@ -30,12 +30,14 @@ const RequestLead = "A request for changes from this project's Architect, filed 
 
 // NewRequestID returns a fresh request's ID: rq- and 16 lowercase hex digits
 // of 64 random bits.
-func NewRequestID() (string, error) {
+func NewRequestID() (string, error) { return randomID("rq-") }
+
+func randomID(lead string) (string, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("making a request's ID: %w", err)
+		return "", fmt.Errorf("making an ID for %s: %w", lead, err)
 	}
-	return "rq-" + hex.EncodeToString(b[:]), nil
+	return lead + hex.EncodeToString(b[:]), nil
 }
 
 // RequestLine is the last line of the body posted for request id, by which
@@ -115,7 +117,8 @@ func (t *Ticket) AppsReview(author string, authorID int64, body string, app char
 // in_review whose latest record names a pull request and a verified commit;
 // for a text CheckRequest refuses; and while the request the ticket holds is
 // posting (ReviewPost.Posting), which the daemon posts once or leaves to a
-// person. Its name is not the reviewer App's RequestChanges, the one sender
+// person. The same write takes away the word that the pull request is ready
+// to merge. Its name is not the reviewer App's RequestChanges, the one sender
 // of a review, so that a reading of the code tells the two apart.
 func (s *Service) FileRequest(ctx context.Context, ref, text string) (*Ticket, error) {
 	return s.Update(ctx, ref, "request for changes", func(t *Ticket) error {
@@ -137,6 +140,7 @@ func (s *Service) FileRequest(ctx context.Context, ref, text string) (*Ticket, e
 			return err
 		}
 		t.ReviewRequest = &ReviewRequest{ID: id, Text: text, Commit: rec.VerifiedCommit, Round: t.Round()}
+		t.MergeReady = nil
 		return nil
 	})
 }

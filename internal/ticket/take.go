@@ -1309,6 +1309,7 @@ var whyOwn = map[string]string{
 	fieldOwed:     "a ticket's gate_again_owed is the run whose commit the daemon is to have judged again, written and settled by the daemon's side alone, and ended by any move out of failed",
 	"last_review": "a ticket's last_review is the daemon's poll's mark, which belongs to the pull request and is cleared by the run that opens one alone",
 	"review_post": "a ticket's review_post is the daemon's post of its request for changes, written by the daemon alone before and after it posts, so that no request is posted twice",
+	"merge_ask":   "a ticket's merge_ask is the daemon's record of whom it asked for their review, or why nobody is asked, once the pull request was said to be ready to merge, written by the daemon alone",
 	"request":     "a ticket's access request is a Builder's run's, filed through the bridge alone",
 	"author":      "a ticket's author is who filed it",
 }
