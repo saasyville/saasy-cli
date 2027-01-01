@@ -68,6 +68,15 @@ func setCap(t *testing.T, p config.Paths, n int) {
 	must(t, config.Save(p, cfg))
 }
 
+// setCILanes writes how many CI lanes the machine has into its config.
+func setCILanes(t *testing.T, p config.Paths, n int) {
+	t.Helper()
+	cfg, err := config.Read(p)
+	must(t, err)
+	cfg.Daemon.MaxCILanesPerMachine = n
+	must(t, config.Save(p, cfg))
+}
+
 // Where every place is held, by whatever project's runs, no form of a start
 // starts anything, has a next one wait, or says a thing of it, on the ticket or in
 // the log; its gate-again stays owed; and it starts once a place is free.
@@ -369,6 +378,41 @@ func TestTheNumberOfRunsIsTheConfigsAsItIsNow(t *testing.T) {
 	must(t, os.WriteFile(p.Config(), raw, 0o600))
 	setCap(t, p, 1)
 	read("lowered", 1, 3, 2)
+}
+
+// A changed number of CI lanes is said once, with the one before it and that it
+// stops no gate that goes, and one not made is not said; a config that does not
+// read changes none.
+func TestAChangedNumberOfCILanesIsSaidOnce(t *testing.T) {
+	w := newWaitWorld(t)
+	p := w.s.o.Paths
+	w.s.ciLanes = config.DefaultMaxCILanesPerMachine
+	said := func(facts ...string) int {
+		return countLines(w.logged.String(), append(facts, "level=INFO", "changed", "max_ci_lanes_per_machine=")...)
+	}
+	read := func(what string, want, changes int) {
+		t.Helper()
+		w.s.readCap()
+		w.s.readCap()
+		if w.s.ciLanes != want || said() != changes {
+			t.Errorf("%s: %d CI lanes, want %d; said %d changes, want %d\n%s", what, w.s.ciLanes, want, said(), changes, w.logged.String())
+		}
+	}
+	read("as it was", 1, 0)
+	setCILanes(t, p, 3)
+	read("raised", 3, 1)
+	setCap(t, p, 4)
+	read("the other number changed", 3, 1)
+	raw, err := os.ReadFile(p.Config())
+	must(t, err)
+	must(t, os.WriteFile(p.Config(), []byte("not a config"), 0o600))
+	read("a config that is none", 3, 1)
+	must(t, os.WriteFile(p.Config(), raw, 0o600))
+	setCILanes(t, p, 2)
+	read("lowered", 2, 2)
+	if said("max_ci_lanes_per_machine=3", "was=1", "stops no gate that goes") != 1 || said("max_ci_lanes_per_machine=2", "was=3", "stops no gate that goes") != 1 {
+		t.Errorf("a change is not said with the number, the one before, and what it stops:\n%s", w.logged.String())
+	}
 }
 
 // At one tick one shadow at most starts for an account, whichever of its Builders

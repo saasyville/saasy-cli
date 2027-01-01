@@ -574,6 +574,16 @@ func TestServesHelpNamesTheKeyOfTheMachinesBuilderLanes(t *testing.T) {
 	}
 }
 
+// Serve's help names the command that changes each of the machine's two numbers of
+// lanes, beside what the number counts.
+func TestServesHelpNamesTheCommandThatChangesTheMachinesNumbersOfLanes(t *testing.T) {
+	help := strings.Join(strings.Fields(newServeCmd(nil, "test").Long), " ")
+	_, builders, _ := strings.Cut(help, "max_builder_lanes_per_machine, in the [daemon] table of the config")
+	builders, ci, _ := strings.Cut(builders, "max_ci_lanes_per_machine, in the same table")
+	testutil.SaysEach(t, "serve's help of the machine Builder lanes", builders, "`saasy lanes set` changes the number", "with no restart", "stops no run that goes")
+	testutil.SaysEach(t, "serve's help of the CI lanes", ci, "`saasy lanes set` changes this number too", "with no restart", "stops no gate that goes")
+}
+
 // Serve's help says that the check of merged tests and the gates keep out of
 // each other's way: which of them waits, and for how long.
 func TestServesHelpSaysThatTheCheckTakesEveryCILane(t *testing.T) {

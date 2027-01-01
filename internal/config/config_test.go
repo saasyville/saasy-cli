@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/saasyville/saasy-cli/internal/cli"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -333,6 +334,20 @@ func TestTheNumberOfCILanesIsTheMachines(t *testing.T) {
 	}
 	if !strings.Contains(configHeader, "#   max_ci_lanes_per_machine = 1\n") {
 		t.Error("the starter config does not show the setting with its default")
+	}
+}
+
+// The config's header names, beside each of the machine's two numbers of lanes,
+// the command that changes it.
+func TestTheHeaderNamesTheCommandThatChangesTheNumbersOfLanes(t *testing.T) {
+	_, builders, _ := strings.Cut(configHeader, "#   max_builder_lanes_per_machine = 2\n")
+	builders, ci, found := strings.Cut(builders, "#   max_ci_lanes_per_machine = 1\n")
+	ci, _, ends := strings.Cut(ci, "# [after_hours]")
+	if !found || !ends {
+		t.Fatalf("the header does not show the two numbers in their order:\n%s", configHeader)
+	}
+	for what, about := range map[string]string{"the machine Builder lanes": builders, "the CI lanes": ci} {
+		testutil.SaysEach(t, "the header on "+what, about, "`saasy lanes set` changes it")
 	}
 }
 

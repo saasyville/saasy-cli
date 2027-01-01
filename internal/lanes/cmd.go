@@ -66,7 +66,8 @@ const labelWidth = 8
 
 const lanesHelp = `Show who holds each Builder lane and what waits for one, for each repository of
 the project and for this machine, and who has each CI lane of this machine and
-what waits for one. It changes no ticket and starts nothing.
+what waits for one. It changes no ticket and starts nothing. ` + "`saasy lanes set`" + `
+changes how many machine Builder lanes or CI lanes this machine has.
 
 Under "` + repoHeading + `" is each repository of the project's charter: how
 many repo Builder lanes it has (max_builder_lanes_per_repo in the charter), each
@@ -175,6 +176,7 @@ func RegisterCommands(root *cobra.Command, out *cli.Output) {
 		},
 	}
 	cmd.Flags().StringVar(&project, "project", "", "project name (optional when only one project is registered)")
+	cmd.AddCommand(newSetCmd(out))
 	root.AddCommand(cmd)
 }
 

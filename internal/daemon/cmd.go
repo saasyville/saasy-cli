@@ -81,8 +81,9 @@ together, gate-agains and shadows among them. Each run holds a machine Builder
 lane, a lock in run-places in the config root, from its start until its process
 ends, and a daemon takes one right before it starts a run, and starts none while
 that many are held. A run that a person starts takes one too, and is never
-refused for their number. The number is read again each minute, with no restart:
-a higher one lets waiting tasks start, and a lower one stops no run that goes.
+refused for their number. ` + "`saasy lanes set`" + ` changes the number, which is read
+again each minute, with no restart: a higher one lets waiting tasks start, and a
+lower one stops no run that goes.
 Machine Builder lanes that cannot be looked at or taken stop every start of the
 daemon until they can be, and the log says why. ` + "`saasy lanes`" + ` shows who holds
 each repo and each machine Builder lane, each repository's queue, and which gates
@@ -95,13 +96,13 @@ queue for the machine, a shadow's after every other run's, and keeps its machine
 Builder lane while it waits. The wait is none of the run's own time, here or on
 another machine. Once the ci_wait_timeout limit has passed, twelve hours by
 default, and the next look finds no lane either, the run ends failed at its gate,
-and the gate is judged again by itself, within the ticket's retries. A waiting run
-reads the number again at each look, every few seconds but while it tries to bring
-the wait's start to the records at origin, with no restart; a lower one stops no
-gate that goes. The fail-to-pass check of merged tests, below, takes every CI lane
-for each piece of its work, however many there are: it starts one only where no
-gate goes or waits, of any project, and a gate that comes while a piece goes waits
-for that piece.
+and the gate is judged again by itself, within the ticket's retries.
+` + "`saasy lanes set`" + ` changes this number too. A waiting run reads it again at each
+look, every few seconds but while it tries to bring the wait's start to the
+records at origin, with no restart; a lower one stops no gate that goes. The
+fail-to-pass check of merged tests, below, takes every CI lane for each piece of
+its work, however many there are: it starts one only where no gate goes or waits,
+of any project, and a gate that comes while a piece goes waits for that piece.
 
 A run is a child
 ` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started

@@ -1,6 +1,7 @@
 // Package lanes says which tickets may run, and which gates and checks of merged
 // tests may run their commands: who holds each lane of a repository and of this
-// machine, whether one is free, and what waits for one, in what order.
+// machine, whether one is free, and what waits for one, in what order. Its command
+// shows that, and changes how many lanes of each kind this machine has.
 package lanes
 
 // What the errors of every kind of lane say to do. Each is whole for one that

@@ -268,6 +268,16 @@ func TestRunsHelpSaysThatAGateWaitsForTheCheckOfMergedTests(t *testing.T) {
 		"the gate of a run you start too, though the check holds back nothing else of that run")
 }
 
+// Run's help names the command that changes each of the machine's two numbers of
+// lanes, where it names the number's key.
+func TestRunsHelpNamesTheCommandThatChangesTheMachinesNumbersOfLanes(t *testing.T) {
+	t.Parallel()
+	help := strings.Join(strings.Fields(newRunCmd(&cli.Output{}, "test").Long), " ")
+	testutil.SaysEach(t, "run's help", help,
+		"max_ci_lanes_per_machine in the [daemon] table of its config names, 1 when left out: so the gates of two runs never run their commands at once on a machine unless you say so, with `saasy lanes set`",
+		"while max_builder_lanes_per_machine of them are held (the [daemon] table of the machine's config, where `saasy lanes set` changes it)")
+}
+
 // Run's help names no gh, and says saasy sends the token itself.
 func TestRunsHelpSaysSaasySendsTheTokenItself(t *testing.T) {
 	t.Parallel()

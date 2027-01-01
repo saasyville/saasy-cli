@@ -207,7 +207,8 @@ func TestTheReportShowsTheMachinesLanesWithNothingATerminalActsOn(t *testing.T) 
 }
 
 // The three kinds each have a heading, and no text or key says "lanes" for one of
-// them alone, whether they are known or not, nor does the help.
+// them alone, whether they are known or not, nor does the help, nor what
+// `saasy lanes set` says.
 func TestNothingTheReportPrintsSaysLanesOfOneKindAlone(t *testing.T) {
 	asNoRoot(t)
 	w := newBusyWorld(t)
@@ -235,7 +236,24 @@ func TestNothingTheReportPrintsSaysLanesOfOneKindAlone(t *testing.T) {
 	t.Setenv(config.EnvSession, config.SessionArchitect)
 	inSession := w.seen()
 	of := regexp.MustCompile(`Builder lanes per (repo|machine)|(repo|machine) Builder lane|max_builder_lanes_per_(repo|machine)|each Builder lane|saasy lanes|builder_lanes_per_(repo|machine)|repo_builder_lane|repo-builder-lanes-unreadable|CI lane|(max_|every_)?ci_lane|ci-lanes`)
-	texts := map[string]string{"the help": lanesHelp}
+	texts := map[string]string{"the help": lanesHelp, "the help of set": lanesSetHelp, "the summary of set": newSetCmd(nil).Short}
+	for _, s := range laneSettings {
+		for _, written := range []bool{true, false} {
+			texts[fmt.Sprintf("set of %s, written %v", s.key, written)] = s.said(cli.Palette{}, setResult{Setting: s.key, Was: 1, Now: 2, Written: written})
+		}
+	}
+	_, _, fromSession := askedFor("max_ci_lanes_per_machine", "2")
+	t.Setenv(config.EnvSession, "")
+	refusals := map[string]error{"from a session": fromSession}
+	for name, args := range map[string][2]string{"an unknown setting": {"of_none", "2"}, "the repository's": {"max_builder_lanes_per_repo", "2"}, "no number": {"max_ci_lanes_per_machine", "two"}, "too large": {"max_builder_lanes_per_machine", "99999999999999999999"}} {
+		_, _, refusals[name] = askedFor(args[0], args[1])
+	}
+	for name, refused := range refusals {
+		if refused == nil {
+			t.Fatalf("set is not refused: %s", name)
+		}
+		texts["the refusal of set, "+name] = refused.Error()
+	}
 	for name, r := range map[string]report{"known": known, "not known": unknown, "with no charter": noCharter, "from the Architect's session": inSession} {
 		text := said(r)
 		if repo, machine, ci := strings.Index(text, "Builder lanes per repo\n"), strings.Index(text, "Builder lanes per machine\n"), strings.Index(text, "\nCI lanes per machine\n"); repo < 0 || machine < repo || ci < machine {

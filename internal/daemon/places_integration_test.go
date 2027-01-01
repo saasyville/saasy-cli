@@ -3,14 +3,44 @@
 package daemon
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
-// The machine's limit on its runs as a whole daemon goes by it, tick by tick.
+// The machine's limit on its runs, and its number of CI lanes, as a whole daemon
+// goes by them, tick by tick.
+
+// A daemon that has just started says no change of the number of CI lanes, the
+// config's or the default, and says one made since at the next tick, once.
+func TestADaemonSaysAChangeOfTheCILanesAndNoneAtItsStart(t *testing.T) {
+	for name, number := range map[string]int{"two named": 2, "none named": 0} {
+		t.Run(name, func(t *testing.T) {
+			d := newDispatcher(t, []string{"b"}, 1)
+			was := config.Daemon{MaxCILanesPerMachine: number}.CILanes()
+			setCILanes(t, d.p, number)
+			d.opts.CILanes = was
+			d.start()
+			d.tick()
+			if log := d.logged.String(); said(log, "changed", "max_ci_lanes_per_machine=") != 0 {
+				t.Errorf("a daemon that has just started says a change:\n%s", log)
+			}
+			setCILanes(t, d.p, 5)
+			d.tick()
+			d.tick()
+			if log := d.logged.String(); said(log, "changed", "max_ci_lanes_per_machine=5", fmt.Sprintf("was=%d", was)) != 1 || said(log, "changed", "max_ci_lanes_per_machine=") != 1 {
+				t.Errorf("the change is not said once:\n%s", log)
+			}
+			if err := d.stop(); err != nil {
+				t.Errorf("serve ended with: %v", err)
+			}
+		})
+	}
+}
 
 // The number is read again at each tick of a daemon that goes: with room for
 // one of two tickets, a raised one starts the other at the next tick, and a

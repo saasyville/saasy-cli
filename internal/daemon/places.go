@@ -49,10 +49,14 @@ func (s *server) readCap() {
 		s.sayOnce(&s.capSaid, "the machine's config could not be read; the numbers of machine Builder lanes and of CI lanes stay as they were read last", err.Error(), "max_builder_lanes_per_machine", s.cap, "max_ci_lanes_per_machine", s.ciLanes)
 		return
 	}
-	s.capSaid, s.ciLanes = "", cfg.Daemon.CILanes()
+	s.capSaid = ""
 	if now := cfg.Daemon.Cap(); now != s.cap {
 		s.log.Info("the number of machine Builder lanes changed; it holds from this tick, and stops no run that goes", "max_builder_lanes_per_machine", now, "was", s.cap)
 		s.cap = now
+	}
+	if now := cfg.Daemon.CILanes(); now != s.ciLanes {
+		s.log.Info("the number of CI lanes changed; each gate that waits goes by it from its own next look, and it stops no gate that goes", "max_ci_lanes_per_machine", now, "was", s.ciLanes)
+		s.ciLanes = now
 	}
 }
 

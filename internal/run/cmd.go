@@ -142,7 +142,7 @@ above the timeout and check_timeout limits together, or the run is refused.
 The gate's commands take a CI lane, of which the machine has as many as
 max_ci_lanes_per_machine in the [daemon] table of its config names, 1 when left
 out: so the gates of two runs never run their commands at once on a machine
-unless you say so. A gate that finds no lane free waits its turn, a shadow's
+unless you say so, with ` + "`saasy lanes set`" + `. A gate that finds no lane free waits its turn, a shadow's
 after every other run's, and says how many wait before it and whose hold the
 lanes. Its wait is none of the run's own time, and the run's record says from
 when to when it was. Once the ci_wait_timeout limit has passed, twelve hours
@@ -282,9 +282,10 @@ looked for before its first write.
 
 Every run holds a machine Builder lane until its process ends, and ` + "`saasy serve`" + `
 starts none while max_builder_lanes_per_machine of them are held (the [daemon]
-table of the machine's config). A run that a person starts takes one too, and is
-never refused for how many are held; it is refused, exit 75, where the machine
-Builder lanes cannot be looked at, or its own cannot be made or written.
+table of the machine's config, where ` + "`saasy lanes set`" + ` changes it). A run that a
+person starts takes one too, and is never refused for how many are held; it is
+refused, exit 75, where the machine Builder lanes cannot be looked at, or its own
+cannot be made or written.
 ` + "`saasy lanes`" + ` shows who holds each repo and each machine Builder lane, and which
 gates have a CI lane or wait for one.`,
 		Args: cobra.ExactArgs(1),
