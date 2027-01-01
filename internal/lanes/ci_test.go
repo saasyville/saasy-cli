@@ -21,17 +21,29 @@ import (
 // what ends a hold of one and a wait for one.
 
 // ciRole, set in its environment, has the test binary stand in for a run whose
-// gate asks for a CI lane (asCIJob).
+// gate asks for a CI lane, or for the check that asks for every one (asCIJob).
 const ciRole = "SAASY_TEST_CI_JOB"
 
-// asCIJob asks for a CI lane once, starts a program that outlives it, as a gate's
-// command may, says whether it got one, and goes on until it is killed. The
-// program says again what comes on the test's pipe, and ends with that pipe.
+const (
+	gateRole  = "gate"
+	checkRole = "check"
+)
+
+// asCIJob asks for a CI lane once, or for every one, starts a program that
+// outlives it, as a gate's command may, says whether it got what it asked for, and
+// goes on until it is killed. The program says again what comes on the test's
+// pipe, and ends with that pipe.
 func asCIJob() int {
 	root, err := config.Root()
+	p := config.Paths{Root: root}
 	var lane *CILane
-	turn := NewCITurn(config.Paths{Root: root}, CIRealRun, holderOf("ex-1234567", os.Getpid()))
-	if err == nil {
+	var every *EveryCILane
+	turn := NewCITurn(p, CIRealRun, holderOf("ex-1234567", os.Getpid()))
+	switch {
+	case err != nil:
+	case os.Getenv(ciRole) == checkRole:
+		every, _, err = TakeEveryCILane(p, holderOf("", os.Getpid()))
+	default:
 		lane, _, err = turn.Take(1)
 	}
 	left := exec.Command("/bin/cat")
@@ -43,16 +55,17 @@ func asCIJob() int {
 		os.Stderr.WriteString(err.Error() + "\n")
 		return 1
 	}
-	os.Stdout.WriteString(strconv.FormatBool(lane != nil) + "\n")
+	os.Stdout.WriteString(strconv.FormatBool(lane != nil || every != nil) + "\n")
 	_ = left.Wait()
 	runtime.KeepAlive(lane)
+	runtime.KeepAlive(every)
 	runtime.KeepAlive(turn)
 	return 0
 }
 
-// startCIJob starts another process that asks for a lane (asCIJob), and returns
-// what kills it, with whether it got one.
-func startCIJob(t *testing.T, p config.Paths) (kill func(), got bool) {
+// startCIJob starts another process that asks for a lane, or for every one, by its
+// role (asCIJob), and returns what kills it, with whether it got what it asked for.
+func startCIJob(t *testing.T, p config.Paths, role string) (kill func(), got bool) {
 	t.Helper()
 	self, err := os.Executable()
 	noError(t, err)
@@ -64,7 +77,7 @@ func startCIJob(t *testing.T, p config.Paths) (kill func(), got bool) {
 	noError(t, err)
 	t.Cleanup(func() { said.Close() })
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), ciRole+"=1", config.EnvHome+"="+p.Root)
+	cmd.Env = append(os.Environ(), ciRole+"="+role, config.EnvHome+"="+p.Root)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, os.Stderr
 	err = cmd.Start()
 	in.Close()
@@ -226,7 +239,7 @@ func TestOfManyThatAskAtOnceNoMoreHoldALaneThanThereAre(t *testing.T) {
 // open.
 func TestARunKilledWhileItsCommandsGoHoldsNoCILane(t *testing.T) {
 	p := config.Paths{Root: t.TempDir()}
-	kill, got := startCIJob(t, p)
+	kill, got := startCIJob(t, p, gateRole)
 	turn := ciTurn(p, CIRealRun, "ex-2222222")
 	if lane, before := take(t, turn, 1); !got || lane != nil || len(before.Held) != 1 || before.Held[0].Ticket != "ex-1234567" {
 		t.Fatalf("while the other goes, it has a lane %v and this one has %v; %+v", got, lane != nil, before)
@@ -244,7 +257,7 @@ func TestARunKilledWhileItsCommandsGoHoldsNoCILane(t *testing.T) {
 func TestARunKilledWhileItWaitsForACILaneStandsBeforeNobody(t *testing.T) {
 	p := config.Paths{Root: t.TempDir()}
 	going, _ := take(t, ciTurn(p, CIRealRun, "ex-1111111"), 1)
-	kill, got := startCIJob(t, p)
+	kill, got := startCIJob(t, p, gateRole)
 	turn := ciTurn(p, CIRealRun, "ex-2222222")
 	if lane, before := take(t, turn, 1); got || lane != nil || before.Before != 1 || len(queued(t, p)) != 2 {
 		t.Fatalf("behind a run that waits: a lane %v, %v; %+v; the queue %v", got, lane != nil, before, queued(t, p))
@@ -341,6 +354,9 @@ func TestNoLaneIsTakenWhereTheLanesOrTheQueueCannotBeRead(t *testing.T) {
 		"a folder at an entry's path": {breaks: func(p config.Paths) (func() error, error) {
 			return func() error { return os.RemoveAll(p.CIQueue()) }, os.MkdirAll(p.CIQueueEntry(int(CIRealRun), 1), 0o755)
 		}},
+		"a folder at the path of every lane's lock": {breaks: func(p config.Paths) (func() error, error) {
+			return func() error { return os.Remove(p.CIEveryLane()) }, os.Mkdir(p.CIEveryLane(), 0o755)
+		}},
 		"a lane's line that cannot be written": {breaks: func(config.Paths) (func() error, error) {
 			writeLock = func(*os.File, string) error { return unwritten }
 			return func() error { writeLock = write; return nil }, nil
@@ -355,16 +371,20 @@ func TestNoLaneIsTakenWhereTheLanesOrTheQueueCannotBeRead(t *testing.T) {
 			going.Close()
 		}
 		mend, err := c.breaks(p)
-		noError(t, err)
+		if err != nil {
+			t.Fatalf("%s could not be broken: %v", name, err)
+		}
 		turn := ciTurn(p, CIRealRun, "ex-2222222")
 		if lane, _, err := turn.Take(1); err == nil || lane != nil {
 			t.Errorf("%s: a lane %v, %v", name, lane != nil, err)
 		}
-		noError(t, mend())
+		if err := mend(); err != nil {
+			t.Fatalf("%s could not be mended: %v", name, err)
+		}
 		going.Close()
-		lane, before := take(t, turn, 1)
+		lane, before, err := turn.Take(1)
 		if lane == nil {
-			t.Fatalf("%s, mended: no lane; %+v", name, before)
+			t.Fatalf("%s, mended: no lane; %+v, %v", name, before, err)
 		}
 		lane.Close()
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/testutil"
@@ -438,6 +439,40 @@ func TestAProcessLetInBeforeAFailureWasKeptLeavesItToBeTold(t *testing.T) {
 	kept, err := run.ReadFailToPassNights(n.p, "p")
 	if err != nil || kept == nil || len(kept.UntoldGroups()) != 1 || kept.UntoldGroups()[0].Pending[0].Ticket != one.ID || kept.Night != "2026-10-08" {
 		t.Errorf("after the second process the nights hold %+v, %v", kept, err)
+	}
+}
+
+// A gate that comes while a piece goes waits for the check, though the machine has
+// more lanes than one, and has its lane once that piece has ended. No other starts
+// until the gate is done, and the night's work then goes on.
+func TestAGateThatComesWhileAPieceGoesHasItsLaneBeforeTheNextPieceStarts(t *testing.T) {
+	n := newNight(t)
+	n.merged("one", "a_test.sh")
+	n.put("hold-machine")
+	n.start()
+	n.through("the machine test", func() bool { return n.there("in-machine") })
+	turn := lanes.NewCITurn(n.p, lanes.CIRealRun, lanes.PlaceHolder{Project: "other", Ticket: "ex-0000001", PID: os.Getpid(), Since: time.Now()})
+	lane, standing, err := turn.Take(2)
+	if err != nil || lane != nil || standing.Every == nil || standing.Every.Project != "p" || standing.Every.PID != n.server.children.piece().pid {
+		t.Fatalf("while the piece goes a gate has a lane %v, and finds %+v, %v", lane != nil, standing, err)
+	}
+	n.forget("hold-machine")
+	n.await("the piece's end", n.server.children.piece().hasEnded)
+	if lane, standing, err = turn.Take(2); err != nil || lane == nil {
+		t.Fatalf("once the piece has ended the gate has no lane: %+v, %v", standing, err)
+	}
+	for range 3 {
+		n.clock.Advance(Tick)
+		n.tick()
+	}
+	if n.server.children.piece() != nil || n.server.after.held != holdGate {
+		t.Errorf("while the gate goes the next piece is held back by %q\n%s", n.server.after.held, n.logged.String())
+	}
+	must(t, lane.Close())
+	n.through("the check", func() bool { return n.there("in-check") })
+	n.through("nothing left", func() bool { return n.server.after.nothingLeft })
+	if err := n.stop(); err != nil {
+		t.Errorf("serve ended with: %v", err)
 	}
 }
 

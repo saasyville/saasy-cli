@@ -97,7 +97,10 @@ default, and the next look finds no lane either, the run ends failed at its gate
 and the gate is judged again by itself, within the ticket's retries. A waiting run
 reads the number again at each look, every few seconds but while it tries to bring
 the wait's start to the records at origin, with no restart; a lower one stops no
-gate that goes.
+gate that goes. The fail-to-pass check of merged tests, below, takes every CI lane
+for each piece of its work, however many there are: it starts one only where no
+gate goes or waits, of any project, and a gate that comes while a piece goes waits
+for that piece.
 
 A run is a child
 ` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started
@@ -250,11 +253,11 @@ tests merged tickets again and fills the machine for minutes, no daemon here
 starts a run, a gate-again, or a shadow, whatever project the check is of.
 It goes by the check's lock, fail-to-pass.lock in the config root, looked at
 each tick after the project's pause and again right before each start; all
-else the tick does goes on, a run a person starts is not held back, and
-serve status says what is waited for. A piece of that work still going five
-minutes past its time, whatever project it is of, is sent the stop signal,
-and is killed five minutes later; one whose process cannot be confirmed is
-left alone, and the log says how to find it.
+else the tick does goes on, a run a person starts is not held back, though its
+gate waits for the piece as any other does, and serve status says what is waited
+for. A piece of that work still going five minutes past its time, whatever
+project it is of, is sent the stop signal, and is killed five minutes later; one
+whose process cannot be confirmed is left alone, and the log says how to find it.
 
 The daemon starts such work itself where the project's charter lists it in an
 [[after_hours]] table: in the machine's after hours, which the config's
@@ -266,12 +269,13 @@ nothing is left, until that night's hours end, until after hours are paused,
 or until the charter lists no such work, and the log says which. It starts
 one piece at a time, as a tick's last step, in a process of its own that is
 no run and gets no secret, only while no run of the project goes on this
-machine, and leaves a whole tick after each. While one goes, no run of the
-project starts. Nothing starts while the project or the machine's after
-hours are paused (saasy after-hours pause, for one night with --tonight).
-Where a piece could do nothing, the log says why and the next waits ten
-minutes, twice as long each time that comes again in the night. Stopping the
-daemon stops the piece with it, and what it did not finish is done again.
+machine and no gate of any project runs its commands here or waits for a CI
+lane, and leaves a whole tick after each. While one goes, no run of the project
+starts. Nothing starts while the project or the machine's after hours are paused
+(saasy after-hours pause, for one night with --tonight). Where a piece could do
+nothing, the log says why and the next waits ten minutes, twice as long each
+time that comes again in the night. Stopping the daemon stops the piece with it,
+and what it did not finish is done again.
 
 What the check found in this project the daemon tells: in a comment on each
 merged ticket that had something to judge, one that could not be judged among

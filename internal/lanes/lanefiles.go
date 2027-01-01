@@ -32,6 +32,8 @@ var writeLock = locks.Write
 // line, but a daemon tells by its process whether a run it found by another lock
 // has a place among those held.
 type PlaceHolder struct {
+	// Ticket is "" for the check of merged tests, which has every CI lane before
+	// it looks for a ticket.
 	Project, Ticket string
 	PID             int
 	Since           time.Time
@@ -41,10 +43,14 @@ type PlaceHolder struct {
 
 // line is the holder's line in a file that the line itself calls what.
 func (h PlaceHolder) line(what string) string {
-	return fmt.Sprintf("%s of project %s, ticket %s, process %d, since %s\n", what, h.Project, h.Ticket, h.PID, h.Since.UTC().Format(time.RFC3339))
+	ticket := ""
+	if h.Ticket != "" {
+		ticket = ", ticket " + h.Ticket
+	}
+	return fmt.Sprintf("%s of project %s%s, process %d, since %s\n", what, h.Project, ticket, h.PID, h.Since.UTC().Format(time.RFC3339))
 }
 
-var holderRe = regexp.MustCompile(`^ of project (\S+), ticket (\S+), process ([0-9]{1,10}), since (\S+)\n?$`)
+var holderRe = regexp.MustCompile(`^ of project (\S+?)(?:, ticket (\S+))?, process ([0-9]{1,10}), since (\S+)\n?$`)
 
 // holderOn reads the line of a file that the line calls what. The zero holder is
 // one that names nobody: its file is held all the same.
@@ -113,11 +119,11 @@ func (l laneFiles) look(flag int) (held []PlaceHolder, free *os.File, next int, 
 			case locks.NotKnown:
 				err = look.Err
 			}
-			f.Close()
+			locks.LetGo(f)
 		}
 		if err != nil {
 			if free != nil {
-				free.Close()
+				locks.LetGo(free)
 			}
 			return nil, nil, 0, err
 		}

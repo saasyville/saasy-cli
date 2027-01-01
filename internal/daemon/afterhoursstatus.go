@@ -712,7 +712,7 @@ func (n AfterHoursNothing) last(at saysTime) string {
 // printPassedNight is what is kept of the night whose hours passed last. That
 // nothing is kept of it has causes that no file tells apart, so each is named.
 func printPassedNight(w io.Writer, c cli.Palette, st AfterHoursProject, at saysTime) {
-	const causes = "the machine may have slept or had no daemon, a pause may have stood, runs may have gone all night, the charter may not have listed the job then, another project's work may have held the machine's lock, or each piece may have failed before its night was kept, which the daemon's log says"
+	const causes = "the machine may have slept or had no daemon, a pause may have stood, runs may have gone all night, the charter may not have listed the job then, another project's work may have held the machine's lock, gates of any project may have run their commands or waited for a CI lane at each look, or each piece may have failed before its night was kept, which the daemon's log says"
 	switch p := st.PassedNight; p.Kept {
 	case nightEarly:
 		fmt.Fprintf(w, "the work of the night that passed last, that of %s, began before its hours, %s; whether more of it began in them is not kept\n", p.Date, at(p.BeganAt))

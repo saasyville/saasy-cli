@@ -46,6 +46,7 @@ func TestWhatComesUpWhileTheCharterIsReadHoldsTheStartBack(t *testing.T) {
 		"the day", "the last half hour", "the machine's pause", "a pause that does not read", "the project's pause", "a stale program", "a lease run out",
 		"a run of the daemon's", "a run whose lock cannot be judged", "run locks that cannot be listed",
 		"nights that do not read", "a failure not told", "the lock held", "a lock that cannot be looked at",
+		"a gate that goes, of another project", "a gate that waits while a CI lane is free", "another check with every CI lane", "CI lanes that cannot be looked at",
 	} {
 		hold, known := holds[name]
 		if !known {
@@ -367,6 +368,7 @@ func TestTheWarningOfATakenLockCountsOneNightWithNothingElseInTheWay(t *testing.
 			pullAtTick = localPull
 			w.tick()
 		}, 0},
+		"a piece that got no CI lanes": {func(w *nightWorld) { w.ended(&run.FailToPassWorked{Did: run.DidYield}, "") }, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newNightWorld(t)

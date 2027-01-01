@@ -16,6 +16,7 @@ import (
 
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
@@ -242,6 +243,18 @@ func nightHolds() map[string]nightHold {
 		"a lock that cannot be looked at": {func(w *nightWorld) {
 			must(w.t, os.Mkdir(w.p.FailToPassLock(), 0o700))
 		}, holdLockUnread, 0},
+		"a gate that goes, of another project": {func(w *nightWorld) { w.gateGoes() }, holdGate, 0},
+		"a gate that waits while a CI lane is free": {func(w *nightWorld) {
+			lane := w.gateGoes()
+			w.gateWaits()
+			must(w.t, lane.Close())
+		}, holdGate, 0},
+		"another check with every CI lane": {func(w *nightWorld) {
+			every, _, err := lanes.TakeEveryCILane(w.p, lanes.PlaceHolder{Project: "other", PID: os.Getpid(), Since: w.clk.Now()})
+			must(w.t, err)
+			w.t.Cleanup(func() { every.Close() })
+		}, holdLocked, 0},
+		"CI lanes that cannot be looked at": {func(w *nightWorld) { must(w.t, os.MkdirAll(w.p.CILanesLock(), 0o700)) }, holdLanesUnread, 0},
 		"a charter that does not open": {func(w *nightWorld) {
 			w.opens = func() (*charter.Charter, error) { return nil, errors.New("no network") }
 		}, holdCharter, 1},
@@ -357,15 +370,17 @@ func TestWhatFollowsEachAnswerOfAPieceOfAfterHoursWork(t *testing.T) {
 		answer any
 		want   afterHoursHold
 	}{
-		"a machine test": {run.FailToPassWorked{Did: run.DidMachineTest, Machine: &run.FailToPassMachineResult{End: run.MachineTestPassed}}, ""},
-		"a check":        {run.FailToPassWorked{Did: run.DidCheck, Ticket: "ex-1111111", Check: &run.FailToPassResult{End: run.FailToPassMet}}, ""},
-		"a settling":     {run.FailToPassWorked{Did: run.DidSettle}, ""},
-		"all":            {run.FailToPassWorked{Did: run.DidAll}, holdNothingLeft},
-		"a wait":         {run.FailToPassWorked{Did: run.DidWait}, ""},
-		"a stop":         {run.FailToPassWorked{Did: run.DidStop}, ""},
-		"a piece stuck":  {run.FailToPassWorked{Did: run.DidCutShort}, ""},
-		"a pause":        {run.FailToPassWorked{Did: run.DidPaused}, ""},
-		"a hindrance":    {run.FailToPassWorked{Did: run.DidNothing, Why: run.HinderedRecords, Reason: "disk full"}, holdNothingDone},
+		"a machine test":           {run.FailToPassWorked{Did: run.DidMachineTest, Machine: &run.FailToPassMachineResult{End: run.MachineTestPassed}}, ""},
+		"a check":                  {run.FailToPassWorked{Did: run.DidCheck, Ticket: "ex-1111111", Check: &run.FailToPassResult{End: run.FailToPassMet}}, ""},
+		"a settling":               {run.FailToPassWorked{Did: run.DidSettle}, ""},
+		"all":                      {run.FailToPassWorked{Did: run.DidAll}, holdNothingLeft},
+		"a wait":                   {run.FailToPassWorked{Did: run.DidWait}, ""},
+		"no CI lanes":              {run.FailToPassWorked{Did: run.DidYield}, ""},
+		"CI lanes not to be taken": {run.FailToPassWorked{Did: run.DidNothing, Why: run.HinderedLanes, Reason: "disk full"}, holdNothingDone},
+		"a stop":                   {run.FailToPassWorked{Did: run.DidStop}, ""},
+		"a piece stuck":            {run.FailToPassWorked{Did: run.DidCutShort}, ""},
+		"a pause":                  {run.FailToPassWorked{Did: run.DidPaused}, ""},
+		"a hindrance":              {run.FailToPassWorked{Did: run.DidNothing, Why: run.HinderedRecords, Reason: "disk full"}, holdNothingDone},
 		"a check whose end was not kept": {run.FailToPassWorked{
 			Did: run.DidNothing, Why: run.HinderedFiles, Ticket: "ex-1111111", Check: &run.FailToPassResult{End: run.FailToPassMet}}, holdNothingDone},
 		"no answer":        {"", holdNothingDone},

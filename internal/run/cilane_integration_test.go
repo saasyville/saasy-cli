@@ -14,6 +14,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/runner"
 	"github.com/saasyville/saasy-cli/internal/testutil"
 	"github.com/saasyville/saasy-cli/internal/ticket"
+	"github.com/saasyville/saasy-cli/internal/vcs"
 )
 
 // waitingForm is a run of row's form started while another project's job holds
@@ -40,6 +41,11 @@ func waitingForm(t *testing.T, ctx context.Context, row formRow) (s *scratch, tk
 		res, err = s.driver.Start(ctx, tk.ID, row.again, row.shadow())
 	}()
 	until(t, "the run waits for the CI lane", func() bool {
+		select {
+		case <-done:
+			t.Fatalf("the run ended before it waited for a CI lane: %+v, %v", res, err)
+		default:
+		}
 		for _, id := range s.runs() {
 			if r, err := s.svc.Store.ReadRun(id); err == nil && len(r.CIWaits) > 0 {
 				wait = r.CIWaits[0]
@@ -107,7 +113,9 @@ func TestAWaitForACILaneIsSeenFromAnotherCloneWhileItGoesOn(t *testing.T) {
 				s.session.work = func(spec runner.RunSpec) {
 					work(spec)
 					if away {
-						_ = os.Rename(remote, remote+".away") // else no failed fetch is told
+						if err := os.Rename(remote, remote+".away"); err != nil {
+							t.Error(err)
+						}
 						return
 					}
 					testutil.Git(t, other, "pull", "-q", "--ff-only", "origin", "main")
@@ -144,6 +152,123 @@ func TestAWaitForACILaneIsSeenFromAnotherCloneWhileItGoesOn(t *testing.T) {
 				t.Errorf("once it ended the other clone sees %+v", waits)
 			}
 		})
+	}
+}
+
+// laneTries is a run that waits for a CI lane, its records a real repository with
+// an origin, and what it warns of as it tries to bring the wait's start there.
+type laneTries struct {
+	*ciWait
+	svc          *ticket.Service
+	warned       *lines
+	remote, lock string
+}
+
+func newLaneTries(t *testing.T) laneTries {
+	t.Helper()
+	testutil.RequireGit(t)
+	svc, a, _ := blockedAt(t)
+	dir, remote := svc.Store.Dir, testutil.BareRemote(t)
+	noError(t, vcs.Init(t.Context(), dir))
+	testutil.Git(t, dir, "add", "-A")
+	testutil.Git(t, dir, "commit", "-q", "-m", "the records")
+	testutil.Git(t, dir, "remote", "add", "origin", remote)
+	testutil.Git(t, dir, "push", "-q", "origin", "HEAD:main")
+	a.own.Repo = &vcs.Repo{Dir: dir, Name: "tester", Email: "tester@host-a", Held: true, Origin: remote}
+	a.rec.CIWaits = []ticket.CIWait{{From: a.now()}}
+	warned := &lines{}
+	a.warn = warned.add
+	w := &ciWait{a: a, own: a.own, warned: map[string]bool{}, stuck: map[ticket.OriginStep]bool{}}
+	return laneTries{w, svc, warned, remote, filepath.Join(dir, ".git", "index.lock")}
+}
+
+// unreachable has every fetch from here on fail, and locked every commit until
+// unlocked.
+func (l laneTries) unreachable(t *testing.T) {
+	t.Helper()
+	noError(t, os.Rename(l.remote, l.remote+".away"))
+}
+
+func (l laneTries) locked(t *testing.T)   { t.Helper(); noError(t, os.WriteFile(l.lock, nil, 0o600)) }
+func (l laneTries) unlocked(t *testing.T) { t.Helper(); noError(t, os.Remove(l.lock)) }
+
+// sends makes a try, and holds what it warns of to one text that says each of says
+// and none of not, or to nothing where says is empty.
+func (l laneTries) sends(t *testing.T, try string, says []string, not ...string) {
+	t.Helper()
+	before := len(l.warned.with(""))
+	l.send()
+	said := l.warned.with("")[before:]
+	if len(said) != min(len(says), 1) {
+		t.Fatalf("%s: warned %q", try, said)
+	}
+	for _, line := range said {
+		testutil.SaysEach(t, try, line, says...)
+		for _, text := range not {
+			if strings.Contains(line, text) {
+				t.Errorf("%s: %q says %q", try, line, text)
+			}
+		}
+	}
+}
+
+// A try that finds that the run has ended says so, and apart from that the fetch
+// that failed in the same try. It is the last.
+func TestATryThatFindsTheRunEndedSaysTheFailedFetchToo(t *testing.T) {
+	t.Parallel()
+	l := newLaneTries(t)
+	ended, err := l.svc.Store.ReadRun(boundRun)
+	noError(t, err)
+	at := ended.StartedAt.Add(time.Minute)
+	ended.EndedAt, ended.Status, ended.Failure = &at, ticket.StatusFailed, &ticket.RunFailure{Stage: "run", Reason: "its machine was not heard of"}
+	noError(t, l.svc.Store.WriteRun(ended))
+	l.unreachable(t)
+	l.send()
+	over, fetch := l.warned.with("say that this run has ended"), l.warned.with("git fetch")
+	if len(l.warned.with("")) != 2 || len(over) != 1 || len(fetch) != 1 || strings.Contains(fetch[0], "has ended") || strings.Contains(fetch[0], "tries again") || !l.settled {
+		t.Errorf("the tries are over %v; warned %q", l.settled, l.warned.said)
+	}
+}
+
+// A commit that fails beside a pull whose failure was said before is said, alone,
+// and once.
+func TestACommitThatFailsBesideAPullSaidBeforeIsSaid(t *testing.T) {
+	t.Parallel()
+	l := newLaneTries(t)
+	l.unreachable(t)
+	l.sends(t, "the fetch fails", []string{"git fetch", "tries again"}, "index.lock")
+	l.locked(t)
+	l.sends(t, "the commit fails too", []string{"index.lock", "tries again"}, "git fetch")
+	l.sends(t, "both fail again", nil)
+}
+
+// A commit that fails again after a try that did commit is said again, though that
+// try's pull had failed, and the pull's failure, which no try got past, is not.
+func TestACommitThatFailsAgainAfterATryThatCommittedIsSaidAgain(t *testing.T) {
+	t.Parallel()
+	l := newLaneTries(t)
+	l.unreachable(t)
+	l.locked(t)
+	l.sends(t, "both fail", []string{"git fetch", "index.lock"})
+	l.unlocked(t)
+	l.sends(t, "the commit is made", nil)
+	l.locked(t)
+	l.sends(t, "the commit fails again", []string{"index.lock"}, "git fetch")
+}
+
+// A run that a person starts goes through to its end while a check of another
+// project's merged tests holds the machine's lock: a daemon's runs alone wait for
+// that.
+func TestARunThatAPersonStartsIsNotHeldBackByTheLockOfTheCheck(t *testing.T) {
+	t.Parallel()
+	row := formRows()[0]
+	s, tk := row.ready(t)
+	heldLock(t, s.p, anotherCall().line())
+	if res, err := row.start(t, s.driver, tk.ID); err != nil || res.Status != row.ends {
+		t.Errorf("beside the check the run ended with %+v, %v", res, err)
+	}
+	if look := ReadFailToPassLock(s.p); look.State != LockHeld {
+		t.Errorf("the lock was let go of while the run went, so nothing is shown: %+v", look)
 	}
 }
 

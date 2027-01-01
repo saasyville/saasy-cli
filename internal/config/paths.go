@@ -26,8 +26,11 @@ const (
 	// placesCount is the name, before lockSuffix, of the lock of RunPlaces that
 	// is no place, and of the one of CILanes that is no lane.
 	placesCount = "count"
-	ciLanesDir  = "ci-lanes"
-	ciQueueDir  = "queue"
+	// ciEvery is the name, before lockSuffix, of the one other lock of CILanes
+	// that is no lane.
+	ciEvery    = "every"
+	ciLanesDir = "ci-lanes"
+	ciQueueDir = "queue"
 )
 
 // RootOverride is set by the global --root flag and wins over $SAASY_HOME.
@@ -587,14 +590,19 @@ func PlaceNumber(name string) (n int, ok bool) {
 func (p Paths) RunPlacesLock() string { return filepath.Join(p.RunPlaces(), placesCount+lockSuffix) }
 
 // CILanes is the folder of the machine's CI lanes, the same for every project:
-// a lock file for each gate that may run its commands at once (CILane), the lock
-// under which they are counted and taken (CILanesLock), and the queue for them
-// (CIQueue). It stands inside RunPlaces, so that what closes that folder to a
-// session closes this one. Of its files the queue's alone are ever removed.
+// a lock file for each gate that may run its commands at once (CILane), one that
+// stands for all of them together (CIEveryLane), the lock under which they are
+// counted and taken (CILanesLock), and the queue for them (CIQueue). It stands
+// inside RunPlaces, so that what closes that folder to a session closes this one.
+// Of its files the queue's alone are ever removed.
 func (p Paths) CILanes() string { return filepath.Join(p.RunPlaces(), ciLanesDir) }
 
 // CILane is the lock file of the machine's CI lane number n, from 1.
 func (p Paths) CILane(n int) string { return filepath.Join(p.CILanes(), strconv.Itoa(n)+lockSuffix) }
+
+// CIEveryLane is the lock file of all the machine's CI lanes at once: while it is
+// held no lane is free, however many the config gives the machine.
+func (p Paths) CIEveryLane() string { return filepath.Join(p.CILanes(), ciEvery+lockSuffix) }
 
 // CILanesLock is held for as long as a look at the CI lanes and their queue
 // takes, with what is taken, made, or removed at it.

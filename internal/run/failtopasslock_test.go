@@ -162,8 +162,9 @@ func TestASecondMachineTryChangesOnlyTheLocksTicketAndKeepsTheFirstFailure(t *te
 }
 
 // A call that finds the lock held, by whatever project, tries it three times
-// in all, writes nothing, and names the holder. One held for the instant of a
-// look is taken at the next try.
+// in all, writes nothing but the files of the CI lanes, which it has given back
+// once it returns, and names the holder. One held for the instant of a look is
+// taken at the next try.
 func TestACallThatFindsTheLockHeldWritesNothingAndNamesTheHolder(t *testing.T) {
 	waits, wait := 0, lockWait
 	t.Cleanup(func() { lockWait = wait })
@@ -179,14 +180,22 @@ func TestACallThatFindsTheLockHeldWritesNothingAndNamesTheHolder(t *testing.T) {
 		m.merge(1, 10, nil)
 		m.merge(2, 20, headAt("e"))
 		release := heldLock(t, m.f.Paths, c.text)
-		before := m.tree()
+		unlaned := func() []string {
+			return slices.DeleteFunc(m.tree(), func(path string) bool {
+				return path == m.f.Paths.RunPlaces() || strings.HasPrefix(path, m.f.Paths.CILanes())
+			})
+		}
+		before := unlaned()
 		waits = 0
 		if got := m.work(t.Context(), 1); got.Did != DidWait || !reflect.DeepEqual(got.Holder, c.want) || waits != 2 {
 			t.Errorf("%s: the call did %+v after %d waits, want it to name %+v after 2", name, got, waits, c.want)
 		}
 		raw, err := os.ReadFile(m.f.Paths.FailToPassLock())
-		if after := m.tree(); !slices.Equal(before, after) || err != nil || string(raw) != c.text {
+		if after := unlaned(); !slices.Equal(before, after) || err != nil || string(raw) != c.text {
 			t.Errorf("%s: the call wrote something: %d paths, then %d, and the lock's file holds %q, %v", name, len(before), len(after), raw, err)
+		}
+		if !laneFree(t, m.f.Paths) {
+			t.Errorf("%s: the call kept the CI lanes", name)
 		}
 		waits, lockWait = 0, func() { waits++; release() }
 		if got := m.work(t.Context(), 1); got.Did != DidMachineTest || waits != 1 {

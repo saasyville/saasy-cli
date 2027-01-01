@@ -367,6 +367,8 @@ func TestACallThatCannotWorkSaysWhy(t *testing.T) {
 			m.plant(m.f.Records.Runs(), "no folder")
 		}, HinderedRecords},
 		"the file of the nights cannot be read": {func(m *merged) { m.plant(m.f.Paths.FailToPassNights("proj"), "{") }, HinderedFiles},
+		"the CI lanes cannot be made":           {func(m *merged) { m.plant(m.f.Paths.CILanes(), "no folder") }, HinderedLanes},
+		"a CI lane cannot be looked at":         {func(m *merged) { m.plant(filepath.Join(m.f.Paths.CILane(1), "in the way"), "") }, HinderedLanes},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

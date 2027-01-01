@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"slices"
 	"syscall"
 	"time"
+
+	"github.com/saasyville/saasy-cli/internal/lanes"
 )
 
 // A night's work on the fail-to-pass check, one piece a call. Each call looks
@@ -42,6 +45,9 @@ const (
 	// DidWait is a call that found the machine's lock held, and wrote nothing,
 	// for FailToPassWorked.Holder.
 	DidWait FailToPassDid = "another call holds the lock"
+	// DidYield is a call that got no CI lanes, since a gate has one or waits for
+	// one, or another call has them all. It looked at nothing else.
+	DidYield FailToPassDid = "the CI lanes are not all free, so nothing was begun"
 	// DidStop is a stop by the caller, which counts for nothing: the piece of
 	// work it ended may be taken up again the same night.
 	DidStop FailToPassDid = "stopped by the caller"
@@ -59,12 +65,14 @@ const (
 
 // FailToPassDids are all of them, for a reader of an answer that another saasy
 // may have given.
-var FailToPassDids = []FailToPassDid{DidMachineTest, DidCheck, DidSettle, DidAll, DidWait, DidStop, DidCutShort, DidPaused, DidNothing}
+var FailToPassDids = []FailToPassDid{DidMachineTest, DidCheck, DidSettle, DidAll, DidWait, DidYield, DidStop, DidCutShort, DidPaused, DidNothing}
 
 // FailToPassHindrance is why a call of Work could not do its work.
 type FailToPassHindrance string
 
 const (
+	// HinderedLanes is CI lanes that could not be looked at, made, or written.
+	HinderedLanes FailToPassHindrance = "the CI lanes cannot be taken"
 	// HinderedLock is the machine's lock not to be taken or written, for
 	// another cause than its being held.
 	HinderedLock FailToPassHindrance = "the machine's lock cannot be taken"
@@ -124,12 +132,26 @@ const nightLimit = 10 * time.Minute
 // A ticket was tried this night where the night is counted for it
 // (CountEnd).
 //
-// The call holds the machine's lock (config.Paths.FailToPassLock) until it
-// returns, and does nothing where another holds it.
+// The call holds every CI lane of the machine, and the machine's lock
+// (config.Paths.FailToPassLock), until it returns. It tries the lanes first and
+// once, so that it stands in no gate's way, and does nothing where a gate has one
+// or waits for one (DidYield), or where another holds the lock (DidWait).
 func (f *FailToPass) Work(ctx context.Context, start time.Time) FailToPassWorked {
 	if ctx.Err() != nil {
 		return FailToPassWorked{Did: DidStop}
 	}
+	every, _, err := lanes.TakeEveryCILane(f.Paths, lanes.PlaceHolder{Project: f.Charter.Project, PID: os.Getpid(), Since: time.Now()})
+	switch {
+	case err != nil:
+		return f.hindered(HinderedLanes, err)
+	case every == nil:
+		return FailToPassWorked{Did: DidYield}
+	}
+	defer func() {
+		if err := every.Close(); err != nil {
+			f.warn("the CI lanes were not given back, and are free once this process has ended: %s", f.Redact.line(err.Error()))
+		}
+	}()
 	lock, holder, err := f.takeWorkLock()
 	switch {
 	case errors.Is(err, syscall.EWOULDBLOCK):

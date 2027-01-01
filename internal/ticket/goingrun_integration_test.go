@@ -46,13 +46,15 @@ func (w goingRun) move(from, to string) {
 	must(w.t, err)
 }
 
-// try is a try to bring the record to origin, and the step it failed at, or -1.
-func (w goingRun) try() (OriginStep, error) {
-	err := w.here.WriteRunToOrigin(context.Background(), w.rec)
-	if failed := new(NotAtOriginError); errors.As(err, &failed) {
-		return failed.Step, err
+// try is a try to bring the record to origin, and the steps it failed at.
+func (w goingRun) try() (steps []OriginStep, err error) {
+	err = w.here.WriteRunToOrigin(context.Background(), w.rec)
+	if got := new(NotAtOriginError); errors.As(err, &got) {
+		for _, f := range got.Failed {
+			steps = append(steps, f.Step)
+		}
 	}
-	return -1, err
+	return steps, err
 }
 
 // waits is how many waits the run's record has as svc pulls it, and whether it
@@ -72,17 +74,21 @@ func (w goingRun) hook(script string) (mend func() error) {
 	return func() error { return os.Remove(hook) }
 }
 
-// A try whose record is not known to be at origin says the step it failed at and
-// each failure, and the next brings there what is missing. It runs alone: git's
-// calls are seen through vcs.Observe, and one row shortens a try's bound.
+// A try whose record is not known to be at origin says each step it failed at and
+// why, and which it did, and the next brings there what is missing. It runs alone:
+// git's calls are seen through vcs.Observe, and one row shortens the pull's bound.
 func TestATryIsDoneOnlyWhereItsRecordIsKnownToBeAtOrigin(t *testing.T) {
-	bound := sayWrite
-	t.Cleanup(func() { vcs.Observe, sayWrite = nil, bound })
+	bound := sayPull
+	t.Cleanup(func() { vcs.Observe, sayPull = nil, bound })
 	for name, c := range map[string]struct {
-		breaks    func(w goingRun) (mend func() error)
-		step      OriginStep
-		says      []string
-		committed int
+		breaks func(w goingRun) (mend func() error)
+		failed []OriginStep
+		last   OriginStep
+		says   []string
+		// written is how many waits the record here has after the try, and left
+		// whether that is in no commit yet.
+		written int
+		left    bool
 	}{
 		"a count that cannot be read after the commit": {func(w goingRun) func() error {
 			head, committed := filepath.Join(w.here.Store.Dir, ".git", "HEAD"), false
@@ -94,35 +100,48 @@ func TestATryIsDoneOnlyWhereItsRecordIsKnownToBeAtOrigin(t *testing.T) {
 				}
 			}
 			return func() error { return os.Rename(head+".away", head) }
-		}, StepCount, []string{"not known to be at origin"}, 1},
-		"a push refused after a pull that went through": {func(w goingRun) func() error { return w.hook("exit 1") }, StepPush, []string{"git push"}, 1},
+		}, []OriginStep{StepCount}, StepCount, []string{"not known to be at origin"}, 1, false},
+		"a push refused after a pull that went through": {func(w goingRun) func() error { return w.hook("exit 1") }, []OriginStep{StepPush}, StepPush, []string{"git push"}, 1, false},
 		"a pull and a write that both fail": {func(w goingRun) func() error {
 			file := w.here.Store.RunPath(thisRun)
 			must(t, errors.Join(os.Rename(w.remote, w.remote+".away"), os.Rename(file, file+".away"), os.Mkdir(file, 0o755)))
 			return func() error {
 				return errors.Join(os.Rename(w.remote+".away", w.remote), os.Remove(file), os.Rename(file+".away", file))
 			}
-		}, StepPull, []string{"git fetch", "reading whether the run has ended", "is a directory"}, 0},
+		}, []OriginStep{StepPull, StepWrite}, StepWrite, []string{"git fetch", "reading whether the run has ended", "is a directory"}, 0, false},
+		"a pull and a commit that both fail": {func(w goingRun) func() error {
+			lock := filepath.Join(w.here.Store.Dir, ".git", "index.lock")
+			must(t, errors.Join(os.Rename(w.remote, w.remote+".away"), os.WriteFile(lock, nil, 0o600)))
+			return func() error { return errors.Join(os.Rename(w.remote+".away", w.remote), os.Remove(lock)) }
+		}, []OriginStep{StepPull, StepCommit}, StepCommit, []string{"git fetch", "git add", "index.lock"}, 1, true},
 		"a pull that hangs": {func(goingRun) func() error {
-			sayWrite = 12 * time.Second
+			// The try's own bound stays long, so that a machine that stalls still has
+			// time for the commit.
+			sayPull = 8 * time.Second
 			vcs.Observe = func(cmd *exec.Cmd) {
 				if slices.Contains(cmd.Args, "fetch") {
-					time.Sleep(sayWrite * 3 / 4)
+					time.Sleep(sayPull)
 				}
 			}
-			return func() error { vcs.Observe, sayWrite = nil, bound; return nil }
-		}, StepPull, []string{"git fetch", "deadline exceeded"}, 1},
+			return func() error { vcs.Observe, sayPull = nil, bound; return nil }
+		}, []OriginStep{StepPull}, StepCommit, []string{"git fetch", "deadline exceeded"}, 1, false},
 	} {
 		w := newGoingRun(t)
 		mend := c.breaks(w)
-		step, err := w.try()
+		failed, err := w.try()
 		must(t, mend())
-		if step != c.step || errors.As(err, new(*RunEndedError)) {
-			t.Fatalf("%s: failed at step %d, want %d: %v", name, step, c.step, err)
+		got := new(NotAtOriginError)
+		if !errors.As(err, &got) || !slices.Equal(failed, c.failed) || errors.As(err, new(*RunEndedError)) {
+			t.Fatalf("%s: failed at the steps %d, want %d: %v", name, failed, c.failed, err)
+		}
+		for step := StepLock; step <= StepPush; step++ {
+			if did := step <= c.last && !slices.Contains(c.failed, step); got.Did(step) != did {
+				t.Errorf("%s: it says of step %d that it did it: %v", name, step, !did)
+			}
 		}
 		testutil.SaysEach(t, name, err.Error(), c.says...)
 		here, err := w.here.Store.ReadRun(thisRun)
-		if status := testutil.GitOut(t, w.here.Store.Dir, "status", "--porcelain"); err != nil || status != "" || len(here.CIWaits) != c.committed {
+		if status := testutil.GitOut(t, w.here.Store.Dir, "status", "--porcelain"); err != nil || (status != "") != c.left || len(here.CIWaits) != c.written {
 			t.Errorf("%s: the record here %+v, %v; not committed %q", name, here, err, status)
 		}
 		before, _ := w.waits(w.other)
@@ -143,22 +162,27 @@ func TestATryWhosePushHangsLetsARunsMoveHaveTheRecords(t *testing.T) {
 	}
 	write, wait := sayWrite, lockWait
 	t.Cleanup(func() { sayWrite, lockWait = write, wait })
-	sayWrite, lockWait = 8*time.Second, 45*time.Second
+	// Long enough that a machine that stalls for some seconds reaches the push.
+	sayWrite, lockWait = 15*time.Second, 45*time.Second
 	w := newGoingRun(t)
-	hung := filepath.Join(w.remote, "hung")
+	hung := filepath.Join(w.remote, "it hung")
 	// It hangs past the try's bound, and no longer than the test needs.
-	w.hook("[ -e " + hung + " ] && exit 0\ntouch " + hung + "\nexec sleep 9")
-	tried := make(chan OriginStep, 1)
+	w.hook("[ -e '" + hung + "' ] && exit 0\ntouch '" + hung + "'\nexec sleep 16")
+	tried := make(chan []OriginStep, 1)
 	go func() {
-		step, _ := w.try()
-		tried <- step
+		failed, _ := w.try()
+		tried <- failed
 	}()
-	for _, err := os.Stat(hung); err != nil && len(tried) == 0; _, err = os.Stat(hung) {
-		time.Sleep(10 * time.Millisecond)
+	for _, err := os.Stat(hung); err != nil; _, err = os.Stat(hung) {
+		select {
+		case failed := <-tried:
+			t.Fatalf("the try ended at the steps %d, and its push never hung", failed)
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	w.move(StatusClaimed, StatusInProgress)
-	if step := <-tried; step != StepPush {
-		t.Errorf("a try whose push hung ended at step %d, want %d", step, StepPush)
+	if failed := <-tried; !slices.Equal(failed, []OriginStep{StepPush}) {
+		t.Errorf("a try whose push hung ended at the steps %d, want %d alone", failed, StepPush)
 	}
 	if n, _ := w.waits(w.other); n != 1 {
 		t.Error("the run's move did not carry the wait to origin")
@@ -175,7 +199,7 @@ func TestNoWaitIsWrittenOverARunThatAnotherMachineEnded(t *testing.T) {
 		w := newGoingRun(t)
 		if merged {
 			mend := w.hook("exit 1")
-			if step, err := w.try(); step != StepPush {
+			if failed, err := w.try(); !slices.Equal(failed, []OriginStep{StepPush}) {
 				t.Fatalf("%s: the start that was to stay here: %v", name, err)
 			}
 			must(t, mend())
@@ -190,6 +214,8 @@ func TestNoWaitIsWrittenOverARunThatAnotherMachineEnded(t *testing.T) {
 		if _, err := w.try(); !errors.As(err, new(*RunEndedError)) {
 			t.Errorf("%s: the try: %v", name, err)
 		}
+		to := w.here.now()
+		w.rec.CIWaits[0].To = &to
 		if err := w.here.WriteGoingRun(t.Context(), w.rec); !errors.As(err, new(*RunEndedError)) {
 			t.Errorf("%s: the write of the wait's end: %v", name, err)
 		}

@@ -258,6 +258,16 @@ func TestRunsHelpSaysWhichRulesARunIsGiven(t *testing.T) {
 		"no commit it synced the studio at", "refuses the studio's git folder", "the rules its first real run was", "whatever has been synced since")
 }
 
+// Run's help says that a gate waits for the check of merged tests, a run by
+// hand's too, and that the check waits for no gate but starts beside none.
+func TestRunsHelpSaysThatAGateWaitsForTheCheckOfMergedTests(t *testing.T) {
+	t.Parallel()
+	help := strings.Join(strings.Fields(newRunCmd(&cli.Output{}, "test").Long), " ")
+	testutil.SaysEach(t, "run's help", help, "takes every CI lane for each piece of its work, however many there are",
+		"starts one only where no gate goes or waits, of any project", "A gate that comes while a piece goes waits for that piece and says so",
+		"the gate of a run you start too, though the check holds back nothing else of that run")
+}
+
 // Run's help names no gh, and says saasy sends the token itself.
 func TestRunsHelpSaysSaasySendsTheTokenItself(t *testing.T) {
 	t.Parallel()

@@ -95,7 +95,7 @@ type ciWait struct {
 	warned       map[string]bool
 	// tried is when the last try to bring the wait's start to origin began, and
 	// settled whether none is left to make. stuck are the steps that tries failed
-	// at and none has got past since, each said once.
+	// at and none has done since, each said once.
 	tried   time.Time
 	settled bool
 	stuck   map[ticket.OriginStep]bool
@@ -189,14 +189,27 @@ func (w *ciWait) look() (lane *lanes.CILane, line string, unseen bool) {
 	case err != nil:
 		return nil, fmt.Sprintf("the gate waits, since the CI lanes could not be looked at: %v", err), true
 	}
-	return nil, fmt.Sprintf("the gate waits for a CI lane. CI jobs that wait before it: %d. Lanes held: %s", before.Before, w.holders(before.Held)), false
+	return nil, fmt.Sprintf("the gate waits for a CI lane. CI jobs that wait before it: %d. Lanes held: %s", before.Before, w.holders(before)), false
 }
 
-// holders says whose jobs hold the lanes: a ticket of the run's own project by
-// its ID, and another project's by the project's name alone.
-func (w *ciWait) holders(held []lanes.PlaceHolder) string {
+// holders says who has the lanes: a ticket of the run's own project by its ID,
+// another project's by the project's name alone, and the check of merged tests,
+// which has every lane, by its project.
+func (w *ciWait) holders(s lanes.CIStanding) string {
 	var whose []string
-	for _, h := range held {
+	if c := s.Every; c != nil {
+		of := "project " + c.Project
+		switch {
+		case c.Err != nil:
+			of = fmt.Sprintf("a project not known, since its file could not be read (%v)", c.Err)
+		case c.Project == "":
+			of = "a project that its file does not name"
+		case c.Project == w.d.Project:
+			of = "this project"
+		}
+		whose = append(whose, "every one, by the check of merged tests of "+of)
+	}
+	for _, h := range s.Held {
 		switch {
 		case h.Err != nil:
 			whose = append(whose, fmt.Sprintf("one whose file could not be read (%v)", h.Err))
@@ -215,24 +228,34 @@ func (w *ciWait) holders(held []lanes.PlaceHolder) string {
 }
 
 // send brings the start of the wait to the records and to origin. One that
-// fails stops nothing, and is tried again.
+// fails stops nothing, and is tried again, but where the run has ended.
 func (w *ciWait) send() {
 	ctx, cancel := w.a.records()
 	defer cancel()
 	w.tried = w.a.now()
 	err := w.own.WriteRunToOrigin(ctx, w.a.rec)
-	if w.settled = err == nil || w.over(err); w.settled {
+	if err == nil {
+		w.settled = true
 		return
 	}
-	var failed *ticket.NotAtOriginError
-	if errors.As(err, &failed) {
-		maps.DeleteFunc(w.stuck, func(step ticket.OriginStep, _ bool) bool { return step < failed.Step })
-		if w.stuck[failed.Step] {
+	w.settled = w.over(err)
+	var got *ticket.NotAtOriginError
+	if errors.As(err, &got) {
+		maps.DeleteFunc(w.stuck, func(step ticket.OriginStep, _ bool) bool { return got.Did(step) })
+		var unsaid []error
+		for _, f := range got.Failed {
+			if !w.stuck[f.Step] && !errors.As(f.Err, new(*ticket.RunEndedError)) {
+				w.stuck[f.Step], unsaid = true, append(unsaid, f.Err)
+			}
+		}
+		if err = errors.Join(unsaid...); err == nil {
 			return
 		}
-		w.stuck[failed.Step], err = true, failed.Err
 	}
 	said := fmt.Sprintf("the start of the run's wait for a CI lane is not known to be in the records at origin (%v): the run goes on, and tries again every %s while it waits", err, ciSendAgain)
+	if w.settled {
+		said = fmt.Sprintf("the same try to bring the start of the run's wait for a CI lane to origin failed at more than that (%v): the run goes on, and tries no more", err)
+	}
 	w.a.warn("%s", redactFlat(said, printable, w.a.secrets))
 }
 

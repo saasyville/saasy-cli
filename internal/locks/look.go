@@ -54,7 +54,7 @@ func LookAt(path, what string) Look {
 	if err != nil {
 		return Look{State: NotKnown, Err: err}
 	}
-	defer f.Close()
+	defer LetGo(f)
 	return Try(f)
 }
 

@@ -72,6 +72,14 @@ func taken(f *os.File, what string, again func(who string) bool) (_ *os.File, wh
 	return f, "", nil
 }
 
+// LetGo closes f and frees its lock at once. Closing it alone would leave the lock
+// held for as long as a program that this process is just starting still has its
+// copy of every open file. A lock handed to another process is closed and never let
+// go of so, since that would free it under that process too.
+func LetGo(f *os.File) error {
+	return errors.Join(syscall.Flock(int(f.Fd()), syscall.LOCK_UN), f.Close())
+}
+
 // orReadOnly is err, of an opening of path for writing, and ErrReadOnly beside
 // it where the file opens for reading.
 func orReadOnly(path string, err error) error {

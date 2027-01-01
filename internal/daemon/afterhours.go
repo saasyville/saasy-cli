@@ -14,6 +14,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/charter"
 	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/run"
 )
 
@@ -109,6 +110,7 @@ const (
 	holdNights      afterHoursHold = "the check's file of the nights could not be read"
 	holdUntold      afterHoursHold = "a failed machine test waits to be told"
 	holdLocked      afterHoursHold = "the machine's lock of the check is not free"
+	holdGate        afterHoursHold = "a gate runs its commands on this machine, or waits for a CI lane"
 	holdCharter     afterHoursHold = "the charter could not be opened"
 	holdUnlisted    afterHoursHold = "the charter does not list the job"
 
@@ -118,6 +120,7 @@ const (
 	holdProjectUnread afterHoursHold = "whether the project is paused is not known"
 	holdRunUnread     afterHoursHold = "whether a run of the project goes on this machine is not known"
 	holdLockUnread    afterHoursHold = "whether the machine's lock of the check is free is not known"
+	holdLanesUnread   afterHoursHold = "whether the CI lanes are free is not known"
 
 	// holdEnded stands for holdGoing in what a status says, once the piece that
 	// the daemon wrote of has ended. No daemon writes it.
@@ -298,21 +301,20 @@ func (s *server) heldHere(ctx context.Context) (night config.Night, held afterHo
 	case nights != nil && len(nights.UntoldGroups()) > 0:
 		return night, holdUntold
 	}
-	return night, s.lockHold(ctx)
+	if held = s.lockHold(ctx); held == "" {
+		held = s.lanesHold(ctx)
+	}
+	return night, held
 }
 
 // lockHold is what the machine's lock of the check holds back, "" where nobody
 // holds it. One that cannot be looked at is said to hold this work back: the
 // line on it for the runs says that none of them waits, though every night would
-// pass with nothing done. It is looked at before the charter is read at its
-// origin, so the charter as this machine holds it says whether the project lists
-// the job.
+// pass with nothing done.
 func (s *server) lockHold(ctx context.Context) afterHoursHold {
 	look := run.ReadFailToPassLock(s.o.Paths)
 	if look.State == run.LockNotKnown {
-		if ch, err := s.charterHere(ctx); err != nil || slices.Contains(ch.AfterHours, charter.JobFailToPass) {
-			s.lookedAt(holdLockUnread, "the machine's lock of the fail-to-pass check could not be looked at; no after-hours work starts until it can", look.Err)
-		}
+		s.unseen(ctx, holdLockUnread, "the machine's lock of the fail-to-pass check could not be looked at; no after-hours work starts until it can", look.Err)
 		return holdLockUnread
 	}
 	s.lookedAt(holdLockUnread, "", nil)
@@ -320,6 +322,34 @@ func (s *server) lockHold(ctx context.Context) afterHoursHold {
 		return holdLocked
 	}
 	return ""
+}
+
+// lanesHold is what the machine's CI lanes hold back, "" where a piece would get
+// them all: a gate of any project's run that goes or waits. Another check that has
+// them has the machine's lock an instant later.
+func (s *server) lanesHold(ctx context.Context) afterHoursHold {
+	standing, err := lanes.SeeCILanes(s.o.Paths, lanes.PlacesWait)
+	if err != nil {
+		s.unseen(ctx, holdLanesUnread, "the machine's CI lanes could not be looked at; no after-hours work starts until they can", err)
+		return holdLanesUnread
+	}
+	s.lookedAt(holdLanesUnread, "", nil)
+	switch {
+	case standing.Every != nil:
+		return holdLocked
+	case !standing.Free():
+		return holdGate
+	}
+	return ""
+}
+
+// unseen says that a look at what every project of the machine shares failed
+// (lookedAt), where this project lists the job. The look comes before the charter
+// is read at its origin, so the charter as this machine holds it says that.
+func (s *server) unseen(ctx context.Context, what afterHoursHold, msg string, err error) {
+	if ch, cerr := s.charterHere(ctx); cerr != nil || slices.Contains(ch.AfterHours, charter.JobFailToPass) {
+		s.lookedAt(what, msg, err)
+	}
 }
 
 // charterHere is the project's charter as this machine holds it, read with no

@@ -237,8 +237,8 @@ func TestAPauseWithAnEndHoldsTheWorkBackUntilThenAlone(t *testing.T) {
 // alone, leaves the request where it is.
 func TestARequestStandsThroughEveryAnswerThatLeavesWorkToDo(t *testing.T) {
 	for _, worked := range []run.FailToPassWorked{
-		{Did: run.DidMachineTest}, {Did: run.DidCheck}, {Did: run.DidSettle}, {Did: run.DidWait}, {Did: run.DidStop}, {Did: run.DidCutShort}, {Did: run.DidPaused},
-		{Did: run.DidNothing, Why: run.HinderedFiles}, {Did: run.DidNothing, Why: run.HinderedLate}, {Did: run.DidNothing, Why: run.HinderedRecords},
+		{Did: run.DidMachineTest}, {Did: run.DidCheck}, {Did: run.DidSettle}, {Did: run.DidWait}, {Did: run.DidYield}, {Did: run.DidStop}, {Did: run.DidCutShort}, {Did: run.DidPaused},
+		{Did: run.DidNothing, Why: run.HinderedLanes}, {Did: run.DidNothing, Why: run.HinderedFiles}, {Did: run.DidNothing, Why: run.HinderedLate}, {Did: run.DidNothing, Why: run.HinderedRecords},
 	} {
 		w := newNightWorld(t)
 		w.clk.Advance(9 * time.Hour)

@@ -20,6 +20,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/run"
+	"github.com/saasyville/saasy-cli/internal/testutil"
 )
 
 // `saasy serve` moves the machine's config into its own folder at its start,
@@ -542,6 +543,17 @@ func TestServesHelpNamesTheKeyOfTheMachinesBuilderLanes(t *testing.T) {
 	if strings.Contains(help, "max_runs") {
 		t.Errorf("serve's help names the old key:\n%s", help)
 	}
+}
+
+// Serve's help says that the check of merged tests and the gates keep out of
+// each other's way: which of them waits, and for how long.
+func TestServesHelpSaysThatTheCheckTakesEveryCILane(t *testing.T) {
+	help := strings.Join(strings.Fields(newServeCmd(nil, "test").Long), " ")
+	testutil.SaysEach(t, "serve's help", help,
+		"check of merged tests, below, takes every CI lane for each piece of its work, however many there are",
+		"starts one only where no gate goes or waits, of any project", "a gate that comes while a piece goes waits for that piece",
+		"a run a person starts is not held back, though its gate waits for the piece",
+		"only while no run of the project goes on this machine and no gate of any project runs its commands here or waits for a CI lane")
 }
 
 // Serve's help says what a second Ctrl-C leaves: the runs and their sessions

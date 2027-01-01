@@ -254,7 +254,7 @@ func TestTheStatusFollowsANightToTheMorningAfterOneInWhichNothingBegan(t *testin
 	if p = st.Projects[0]; kept(p) != (AfterHoursPassed{Date: "2026-10-10", Kept: nightNothing}) || p.LastNight == nil || p.LastNight.Night != "2026-10-09" {
 		t.Errorf("after a night in which nothing began the status is %+v", p)
 	}
-	testutil.SaysEach(t, "the hours that passed last", logLine(text, "those of 2026-10-10"), "slept", "no daemon", "a pause", "gone all night", "not have listed", "the job", "failed before", "night was kept", "the daemon's log", "another project's work")
+	testutil.SaysEach(t, "the hours that passed last", logLine(text, "those of 2026-10-10"), "slept", "no daemon", "a pause", "gone all night", "not have listed", "the job", "failed before", "night was kept", "the daemon's log", "another project's work", "gates of any project", "waited for a CI lane")
 	testutil.SaysEach(t, "the night that began last", logLine(text, "began last"), "that of 2026-10-09")
 }
 

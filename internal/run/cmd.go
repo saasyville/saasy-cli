@@ -150,7 +150,14 @@ unless the charter or the ticket sets it, and the next look finds no lane either
 the run ends failed at its gate, its commands not run, and a gate-again judges
 the same commit: the daemon's by itself for as long as the ticket has retries
 left, or yours after a run by hand.
-Once it has a lane, the gate's commands have a time limit of their own, by how
+
+The fail-to-pass check of merged tests, which saasy serve makes after hours, takes
+every CI lane for each piece of its work, however many there are, and starts one
+only where no gate goes or waits, of any project. A gate that comes while a piece
+goes waits for that piece and says so, the gate of a run you start too, though the
+check holds back nothing else of that run.
+
+Once a gate has a lane, its commands have a time limit of their own, by how
 many they are and check_timeout, which the run says as they start. A gate that
 the change alone fails before any command takes no lane; one whose commands
 still run after that, as after a hit of the leak scan or a contract schema that

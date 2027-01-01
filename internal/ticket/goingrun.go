@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -23,18 +24,47 @@ const (
 	StepPush
 )
 
-// NotAtOriginError is a run's record that is not known to be at origin, where it
-// may be all the same: a push whose answer was lost has landed. Step is the first
-// step that failed, and Err holds a later one's failure too.
-type NotAtOriginError struct {
+// sayPull bounds the pull of a going run's record, inside sayWrite. Tests shorten
+// it.
+var sayPull = 45 * time.Second
+
+// StepError is a step's failure.
+type StepError struct {
 	Step OriginStep
 	Err  error
 }
 
-func (e *NotAtOriginError) Error() string {
-	return "the run's record is not known to be at origin: " + e.Err.Error()
+// NotAtOriginError is a run's record that is not known to be at origin, where it
+// may be all the same: a push whose answer was lost has landed.
+type NotAtOriginError struct {
+	// Failed are the steps that failed, in their order, and Last is the last that
+	// was tried. A pull that fails stops neither the write nor the commit.
+	Failed []StepError
+	Last   OriginStep
 }
-func (e *NotAtOriginError) Unwrap() error { return e.Err }
+
+func (e *NotAtOriginError) Error() string {
+	return "the run's record is not known to be at origin: " + errors.Join(e.Unwrap()...).Error()
+}
+
+func (e *NotAtOriginError) Unwrap() (errs []error) {
+	for _, f := range e.Failed {
+		errs = append(errs, f.Err)
+	}
+	return errs
+}
+
+// Did reports whether the step was taken and did not fail.
+func (e *NotAtOriginError) Did(step OriginStep) bool {
+	return step <= e.Last && !slices.ContainsFunc(e.Failed, func(f StepError) bool { return f.Step == step })
+}
+
+// tried adds the end of a step, the last yet.
+func (e *NotAtOriginError) tried(step OriginStep, err error) {
+	if e.Last = step; err != nil {
+		e.Failed = append(e.Failed, StepError{step, err})
+	}
+}
 
 // RunEndedError is a write of a going run's record that was not made, since the
 // records say that the run has ended.
@@ -68,32 +98,30 @@ func (s *Service) putGoing(r *RunRecord) error {
 // brings there what is still missing, and what it committed here stays for that.
 //
 // It ends within sayWrite of the lock's taking. A pull that hangs is stopped at
-// three quarters of that, so that the record is committed here all the same.
+// sayPull, so that the record is committed here all the same.
 func (s *Service) WriteRunToOrigin(ctx context.Context, r *RunRecord) error {
+	got := new(NotAtOriginError)
 	release, err := s.lock(ctx)
-	if err != nil {
-		return &NotAtOriginError{StepLock, err}
+	if got.tried(StepLock, err); err != nil {
+		return got
 	}
 	defer release()
 	taken := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, taken.Add(sayWrite))
 	defer cancel()
-	pulling, stop := context.WithDeadline(ctx, taken.Add(sayWrite*3/4))
+	pulling, stop := context.WithDeadline(ctx, taken.Add(sayPull))
 	defer stop()
 	pulled, err := s.pullSaying(pulling, func(string) {})
-	unpulled := errors.Join(pulled.FetchErr, err)
-	step, err := s.bringGoing(ctx, r, unpulled == nil)
-	if unpulled != nil {
-		step, err = StepPull, errors.Join(unpulled, err)
+	got.tried(StepPull, errors.Join(pulled.FetchErr, err))
+	got.tried(s.bringGoing(ctx, r, len(got.Failed) == 0))
+	if len(got.Failed) == 0 {
+		return nil
 	}
-	if err != nil {
-		return &NotAtOriginError{step, err}
-	}
-	return nil
+	return got
 }
 
 // bringGoing takes the steps after the pull, those from the count on only where
-// the pull went through. The step it gives is of its error alone.
+// the pull went through, and gives the last it took.
 func (s *Service) bringGoing(ctx context.Context, r *RunRecord, pulled bool) (OriginStep, error) {
 	if err := s.putGoing(r); err != nil || s.Repo == nil {
 		return StepWrite, err

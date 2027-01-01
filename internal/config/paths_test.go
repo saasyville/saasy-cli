@@ -248,13 +248,15 @@ func TestTheRootsLayoutNamesItsToolsSocketsCredentialsAndDaemonFiles(t *testing.
 }
 
 // The CI lanes and their queue have a folder of their own inside the machine
-// Builder lanes' folder, no file of which is read as a place, and a queue
-// entry's name alone says its rank and its number.
+// Builder lanes' folder, no file of which is read as a place, nor one of its own
+// that is no lane's as a lane, and a queue entry's name alone says its rank and
+// its number.
 func TestTheCILanesHaveAFolderOfTheirOwnInTheMachinesBuilderLanes(t *testing.T) {
 	p := Paths{Root: "/r"}
 	for name, c := range map[string]struct{ got, want string }{
 		"CILanes":      {p.CILanes(), "/r/run-places/ci-lanes"},
 		"CILane":       {p.CILane(2), "/r/run-places/ci-lanes/2.lock"},
+		"CIEveryLane":  {p.CIEveryLane(), "/r/run-places/ci-lanes/every.lock"},
 		"CILanesLock":  {p.CILanesLock(), "/r/run-places/ci-lanes/count.lock"},
 		"CIQueue":      {p.CIQueue(), "/r/run-places/ci-lanes/queue"},
 		"CIQueueEntry": {p.CIQueueEntry(30, 7), "/r/run-places/ci-lanes/queue/30-7.lock"},
@@ -265,6 +267,11 @@ func TestTheCILanesHaveAFolderOfTheirOwnInTheMachinesBuilderLanes(t *testing.T) 
 	}
 	if n, ok := PlaceNumber(filepath.Base(p.CILanes())); ok {
 		t.Errorf("the CI lanes' folder is read as place %d", n)
+	}
+	for _, path := range []string{p.CIEveryLane(), p.CILanesLock()} {
+		if n, ok := PlaceNumber(filepath.Base(path)); ok {
+			t.Errorf("%s is read as CI lane %d", path, n)
+		}
 	}
 	if rank, n, ok := CIQueueNumbers(filepath.Base(p.CIQueueEntry(30, 7))); !ok || rank != 30 || n != 7 {
 		t.Errorf("an entry's name reads back as %d, %d, %v", rank, n, ok)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -427,13 +428,24 @@ func TestAWaitingRunGoesByTheNumberOfCILanesTheConfigNamesNow(t *testing.T) {
 }
 
 // A run says whose jobs hold the lanes: another project's by its name alone, and
-// of a lane whose file could not be read, that it could not and why.
+// of a lane whose file could not be read, that it could not and why. Of the check
+// of merged tests, which has every lane, it says so, and of which project.
 func TestARunSaysWhoseJobsHoldTheCILanes(t *testing.T) {
 	t.Parallel()
 	w := &ciWait{d: &Driver{Project: "proj"}}
-	got := w.holders([]lanes.PlaceHolder{{Err: errors.New("the disk is gone")}, {}, {Project: "proj", Ticket: "ex-0000001"}, {Project: "other", Ticket: "ex-0000002"}})
+	got := w.holders(lanes.CIStanding{Held: []lanes.PlaceHolder{{Err: errors.New("the disk is gone")}, {}, {Project: "proj", Ticket: "ex-0000001"}, {Project: "other", Ticket: "ex-0000002"}}})
 	if want := "one whose file could not be read (the disk is gone), one whose file does not say whose it is, ticket ex-0000001 of this project, project other"; got != want {
 		t.Errorf("said %q, want %q", got, want)
+	}
+	for whose, every := range map[string]lanes.PlaceHolder{
+		"this project":                     {Project: "proj"},
+		"project other":                    {Project: "other"},
+		"a project that its file does not": {},
+		"(the disk is gone)":               {Err: errors.New("the disk is gone")},
+	} {
+		if got := w.holders(lanes.CIStanding{Every: &every}); !strings.HasPrefix(got, "every one, by the check of merged tests of ") || !strings.Contains(got, whose) {
+			t.Errorf("said %q of a check of %s", got, whose)
+		}
 	}
 }
 
@@ -482,7 +494,7 @@ func TestAGateWaitsWhereTheCILanesCannotBeLookedAt(t *testing.T) {
 func TestNoWaitIsWrittenOverARunThatHasEnded(t *testing.T) {
 	t.Parallel()
 	p := machine(t, 1)
-	held := laneHeld(t, p)
+	defer laneHeld(t, p).Close()
 	r := newLaneRun(t, p, "proj", config.Limits{})
 	going, err := r.svc.Store.ReadRun(boundRun)
 	noError(t, err)
@@ -490,19 +502,50 @@ func TestNoWaitIsWrittenOverARunThatHasEnded(t *testing.T) {
 	ended.EndedAt, ended.Status, ended.Failure = &at, ticket.StatusFailed, &ticket.RunFailure{Stage: "run", Reason: "its machine was not heard of"}
 	noError(t, r.svc.Store.WriteRun(&ended))
 	answer := r.ask()
-	r.tryEnds(t)
-	// A further try would write the wait now.
-	noError(t, r.svc.Store.WriteRun(going))
+	until(t, "the run says that it has ended", func() bool { return len(r.warned.with("say that this run has ended")) == 1 })
+	// A further try would wait for the records, and the run look at no lane until it
+	// had them. The look that finds no config is one after the next try was due, and
+	// the lane the next look's.
+	written := recordsHeld(t, r.svc)
+	defer written()
 	r.pass(ciSendAgain)
-	r.tryEnds(t)
-	tried := r.recorded(t)
-	noError(t, r.svc.Store.WriteRun(&ended))
-	held.Close()
+	configBroken(t, p)
+	until(t, "a look after the next try was due", func() bool { return len(r.said.with("does not read")) == 1 })
+	nameLanes(t, p, 2)
+	until(t, "the run has a lane, with no further try made", func() bool { return len(r.said.with("a CI lane came free")) == 1 })
+	written()
 	got := <-answer
 	noError(t, got.err)
 	got.free()
-	if waits := r.recorded(t); len(tried)+len(waits) != 0 || len(r.warned.with("say that this run has ended")) != 1 || len(r.warned.with("")) != 1 {
-		t.Errorf("the records have the waits %+v after a further try, and %+v after the wait's end; warned %q", tried, waits, r.warned.said)
+	if waits := r.recorded(t); len(waits) != 0 || len(r.warned.with("say that this run has ended")) != 1 || len(r.warned.with("")) != 1 {
+		t.Errorf("the records have the waits %+v after the wait's end; warned %q", waits, r.warned.said)
+	}
+}
+
+// A run stopped as it gets its lane gives it back before it ends. It runs alone,
+// with the collector off, which would close the file of a lane that was lost.
+func TestARunStoppedAsItGetsItsCILaneGivesItBack(t *testing.T) {
+	collects := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(collects)
+	p := machine(t, 1)
+	held := laneHeld(t, p)
+	r := newLaneRun(t, p, "proj", config.Limits{})
+	answer := r.ask()
+	r.waits(t)
+	written := recordsHeld(t, r.svc)
+	held.Close()
+	until(t, "the run has a lane", func() bool { return len(r.said.with("a CI lane came free")) == 1 })
+	if laneFree(t, p) {
+		t.Error("the lane is free before the run was stopped, so nothing is shown")
+	}
+	r.a.stop(nil)
+	written()
+	got := <-answer
+	if none := new(noLaneError); got.free != nil || !errors.As(got.err, &none) || !none.Stopped {
+		t.Errorf("the run that was stopped has a lane %v, %v", got.free != nil, got.err)
+	}
+	if !laneFree(t, p) {
+		t.Error("the run that was stopped kept its lane")
 	}
 }
 
@@ -531,10 +574,17 @@ func newLaneWorld(t *testing.T, wait time.Duration, g laneGate) laneWorld {
 	return laneWorld{&Driver{Paths: p, Project: "proj", Config: config.Default(), Gate: g, Say: said.add}, svc, a, j, host, said, held}
 }
 
-func queueLeft(t *testing.T, p config.Paths) []string {
+// queueLeft is what is in the queue, which no run has made yet where its folder is
+// not there.
+func queueLeft(t *testing.T, p config.Paths) (left []string) {
 	t.Helper()
-	left, err := filepath.Glob(filepath.Join(p.CIQueue(), "*"))
-	noError(t, err)
+	entries, err := os.ReadDir(p.CIQueue())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
 	return left
 }
 
@@ -619,9 +669,10 @@ func TestARunThatGetsNoCILaneInTimeFailsAtItsGateToBeJudgedAgain(t *testing.T) {
 
 // A run stopped before its gate's commands ends as one stopped between its push
 // and its gate, its lane or its place in the queue given up: while it waits,
-// while the records take the end of its wait and it has its lane already, or
-// during a look that finds none, though its limit has passed too, its wait ended;
-// and before its first look, which gives it a lane or not, no wait written.
+// while the records take the end of its wait and it has its lane already, during a
+// try to write the wait's start with no lane free, or during a look that finds
+// none, though its limit has passed too, its wait ended; and before its first look,
+// which gives it a lane or not, no wait written.
 func TestARunStoppedWhileItWaitsForACILaneEndsAsOneStoppedBeforeItsGate(t *testing.T) {
 	t.Parallel()
 	type act func(t *testing.T, w laneWorld, stop func())
@@ -645,6 +696,19 @@ func TestARunStoppedWhileItWaitsForACILaneEndsAsOneStoppedBeforeItsGate(t *testi
 				}
 			}
 		}, func(t *testing.T, w laneWorld, _ func()) { configBroken(t, w.d.Paths) }},
+		"during a try, no lane free": {func(t *testing.T, w laneWorld, stop func()) {
+			// The first reading of the clock with the wait in the record is the try's,
+			// as it begins, and the try waits for the records until the stop has come.
+			written, now, tries := recordsHeld(t, w.svc), w.a.now, false
+			w.a.now = func() time.Time {
+				if len(w.a.rec.CIWaits) == 1 && !tries {
+					tries = true
+					stop()
+					time.AfterFunc(20*time.Millisecond, written)
+				}
+				return now()
+			}
+		}, nothing},
 		"before its first look, no lane free": {stops, nil},
 		"before its first look, a lane free":  {func(_ *testing.T, w laneWorld, stop func()) { w.held.Close(); stop() }, nil},
 	} {

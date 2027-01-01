@@ -15,14 +15,15 @@ import (
 // The machine's CI lanes (config.Paths.CILanes) and the one queue for them. A CI
 // job, which is one gate's commands, holds a lane for as long as they go, and one
 // that finds none free waits in the queue. A lane and a queue entry are each a
-// lock that the job's own process holds, so both end with it however it ends.
+// lock that the job's own process holds, so both end with it however it ends. The
+// night's check of merged tests takes every lane at once (TakeEveryCILane).
 
 // CIJobKind is what a CI job is of, by its place in the queue: a job of a lower
 // kind goes before one of a higher, whenever each came.
 type CIJobKind int
 
 // The numbers leave room, before a real run, for a check of the main branch and
-// for work that a person approved, and, after a shadow, for the night's work.
+// for work that a person approved.
 const (
 	CIRealRun CIJobKind = 30
 	CIShadow  CIJobKind = 40
@@ -39,14 +40,20 @@ const (
 
 type CILane struct{ f *os.File }
 
-func (l *CILane) Close() error { return l.f.Close() }
+func (l *CILane) Close() error { return locks.LetGo(l.f) }
 
 // CIStanding is what a job that must wait found: how many jobs wait before it,
 // and whose hold the lanes.
 type CIStanding struct {
 	Before int
 	Held   []PlaceHolder
+	// Every is the check of merged tests that has all the lanes, nil where none
+	// has. It names no ticket.
+	Every *PlaceHolder
 }
+
+// Free reports whether no job has a lane or waits for one, and no check has them.
+func (s CIStanding) Free() bool { return s.Before == 0 && len(s.Held) == 0 && s.Every == nil }
 
 // CITurn is one job's asking for a lane, by one goroutine alone.
 type CITurn struct {
@@ -62,25 +69,29 @@ func NewCITurn(p config.Paths, kind CIJobKind, says PlaceHolder) *CITurn {
 	return &CITurn{p: p, kind: kind, says: says}
 }
 
-// Take takes a lane where fewer than lanes are held, one is free for the job, and
-// no job that still waits stands before it. Else lane is nil, and the job stands
-// in the queue from then on, until a later call gives it a lane or Leave takes it
-// out. An error is of lanes or a queue that could not be looked at, made, or
-// written: the job has no lane, keeps the place it had, and asks again. All a
-// call does is one step beside any other process's.
+// Take takes a lane where fewer than lanes are held, no check of merged tests has
+// them all, and no job that still waits stands before it. Else lane is nil, and
+// the job stands in the queue from then on, until a later call gives it a lane or
+// Leave takes it out. An error is of lanes or a queue that could not be looked at,
+// made, or written: the job has no lane, keeps the place it had, and asks again.
+// All a call does is one step beside any other process's.
 func (t *CITurn) Take(lanes int) (lane *CILane, before CIStanding, err error) {
-	err = t.counted(func() error {
+	err = ciCounted(t.p, func() error {
 		waiting, next, err := t.waiting()
 		if err != nil {
 			return err
 		}
-		held, f, number, err := t.files().look(os.O_RDWR)
+		every, err := everyCILane(t.p)
 		if err != nil {
 			return err
 		}
-		if before = (CIStanding{Before: waiting, Held: held}); waiting > 0 || len(held) >= lanes {
+		held, f, number, err := ciLaneFiles(t.p).look(os.O_RDWR)
+		if err != nil {
+			return err
+		}
+		if before = (CIStanding{Before: waiting, Held: held, Every: every}); waiting > 0 || len(held) >= lanes || every != nil {
 			if f != nil {
-				f.Close()
+				locks.LetGo(f)
 			}
 			return t.enter(next)
 		}
@@ -112,7 +123,7 @@ func (t *CITurn) Leave() error {
 	if t.entry == nil {
 		return nil
 	}
-	err := t.counted(t.leave)
+	err := ciCounted(t.p, t.leave)
 	if t.entry != nil {
 		t.entry.Close()
 		t.entry = nil
@@ -120,17 +131,33 @@ func (t *CITurn) Leave() error {
 	return err
 }
 
-func (t *CITurn) files() laneFiles {
-	return laneFiles{folder: t.p.CILanes(), file: t.p.CILane, what: ciLaneFile, line: ciLaneLine}
+func ciLaneFiles(p config.Paths) laneFiles {
+	return laneFiles{folder: p.CILanes(), file: p.CILane, what: ciLaneFile, line: ciLaneLine}
 }
 
-func (t *CITurn) counted(do func() error) error {
-	f, err := takeCount(t.p.CILanesLock(), ciCountLock, PlacesWait)
+func ciCounted(p config.Paths, do func() error) error {
+	f, err := takeCount(p.CILanesLock(), ciCountLock, PlacesWait)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer locks.LetGo(f)
 	return do()
+}
+
+// ciEntry is an entry in the CI queue, by its file's name.
+type ciEntry struct{ rank, n int }
+
+func ciEntries(p config.Paths) (entries []ciEntry, err error) {
+	files, err := os.ReadDir(p.CIQueue())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("reading the folder of the CI queue: %w", err)
+	}
+	for _, f := range files {
+		if rank, n, ok := config.CIQueueNumbers(f.Name()); ok {
+			entries = append(entries, ciEntry{rank, n})
+		}
+	}
+	return entries, nil
 }
 
 // waiting looks at the queue: how many jobs wait before this one, or would once
@@ -138,26 +165,22 @@ func (t *CITurn) counted(do func() error) error {
 // holds is of a job whose process has ended, and is removed. An entry of its own
 // that somebody removed is let go of, so that enter makes another.
 func (t *CITurn) waiting() (before, next int, err error) {
-	entries, err := os.ReadDir(t.p.CIQueue())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, 0, fmt.Errorf("reading the folder of the CI queue: %w", err)
+	entries, err := ciEntries(t.p)
+	if err != nil {
+		return 0, 0, err
 	}
 	next, stands := 1, false
 	for _, e := range entries {
-		rank, n, ok := config.CIQueueNumbers(e.Name())
-		if !ok {
-			continue
-		}
-		next = max(next, n+1)
-		if t.entry != nil && n == t.n && rank == int(t.kind) {
+		next = max(next, e.n+1)
+		if t.entry != nil && e.n == t.n && e.rank == int(t.kind) {
 			stands = true
 			continue
 		}
-		going, err := t.goes(rank, n)
+		going, err := t.goes(e)
 		if err != nil {
 			return 0, 0, err
 		}
-		if going && (rank < int(t.kind) || rank == int(t.kind) && (t.entry == nil || n < t.n)) {
+		if going && (e.rank < int(t.kind) || e.rank == int(t.kind) && (t.entry == nil || e.n < t.n)) {
 			before++
 		}
 	}
@@ -170,22 +193,13 @@ func (t *CITurn) waiting() (before, next int, err error) {
 
 // goes tells whether the job of another entry still waits, and removes the entry
 // where it does not.
-func (t *CITurn) goes(rank, n int) (bool, error) {
-	path := t.p.CIQueueEntry(rank, n)
-	f, err := locks.Open(path, os.O_RDONLY, ciEntryFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	defer f.Close()
-	switch look := locks.Try(f); look.State {
-	case locks.Held:
-		return true, nil
-	case locks.NotKnown:
+func (t *CITurn) goes(e ciEntry) (bool, error) {
+	path := t.p.CIQueueEntry(e.rank, e.n)
+	switch look := locks.LookAt(path, ciEntryFile); {
+	case look.State == locks.NotKnown:
 		return false, look.Err
-	case locks.Free:
+	case look.State == locks.Held || look.NoFile:
+		return look.State == locks.Held, nil
 	}
 	if err := os.Remove(path); err != nil {
 		return false, fmt.Errorf("removing %s of a run that ended: %w", ciEntryFile, err)
