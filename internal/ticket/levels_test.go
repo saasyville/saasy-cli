@@ -80,8 +80,8 @@ func TestPreflightsLevelAndTierRule(t *testing.T) {
 // claim is run's test of this name.
 func TestTheClaimCopiesLevelTierAndTags(t *testing.T) {
 	t.Parallel()
-	if IndexVersion != 14 {
-		t.Errorf("the index's version is %d, and its columns for the levels made it 4, the views 5, the views changed again 6, their results by the retry table 7, their no_result 8, each run's written version 9, their costs summed apart 10, a continued shadow's view 11, that view's chosen end and graded Builder 12, the views' gate returns 13, and the lane a ticket of an older version is read as holding 14", IndexVersion)
+	if IndexVersion != 15 {
+		t.Errorf("the index's version is %d, and its columns for the levels made it 4, the views 5, the views changed again 6, their results by the retry table 7, their no_result 8, each run's written version 9, their costs summed apart 10, a continued shadow's view 11, that view's chosen end and graded Builder 12, the views' gate returns 13, the lane a ticket of an older version is read as holding 14, and the views' minutes without a run's waits 15", IndexVersion)
 	}
 	svc := newTestService(t, "p")
 	rec := &RunRecord{RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e11", Ticket: "ex-3f9a1c2", Project: "p", RunEntry: claude, Attempt: AttemptFirst,

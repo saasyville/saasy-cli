@@ -13,6 +13,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/safefs"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
@@ -340,8 +341,8 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 	a.at(pointRecorded)
 
 	// Past its bound before the search and the push it fails at the push, as
-	// a real gate-again does, nothing pushed, by the wall clock or by its
-	// context's own deadline, which may have passed during the records' write,
+	// a real gate-again does, nothing pushed, by the wall clock or by its own
+	// clock, which may have ended its context during the records' write,
 	// told from an interrupt by the stop's cause on its failure; the push is
 	// the run's own, on its context.
 	switch {
@@ -378,10 +379,13 @@ func (d *Driver) ShadowGateAgain(ctx context.Context, ref, name string) (Result,
 		Limits: gate.LimitsFrom(limits), Allowance: t.TestAllowance,
 		Contract: gate.ContractFrom(builder), ContractAllowance: t.ContractAllowance, OutsideTests: builder.OutsideTestPaths,
 		TicketPrefix: ch.TicketPrefix, PrivateWords: ch.PrivateWords, OldIDForms: ch.OldIDForms, ScanList: list,
-		Progress: d.gateSays(),
+		Progress: d.gateSays(), Lane: d.ciLane(a, lanes.CIShadow),
 	})
 	rec.Gate, rec.GateNotes, rec.DiffLines, rec.BehaviourLines = report.Records(), report.Notes, report.DiffLines, report.BehaviourLines
+	var none *noLaneError
 	switch {
+	case errors.As(err, &none):
+		return a.shadowUnlaned(none, report.Failed())
 	case err != nil:
 		return a.shadowFail(StageGate, err.Error())
 	case !report.Passed:

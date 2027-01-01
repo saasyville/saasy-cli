@@ -28,10 +28,14 @@ import (
 const placeRole = "SAASY_TEST_RUN_PLACE"
 
 // TestMain lets the test binary be a run handed a place when placeRole is set,
-// before the testing package writes anything.
+// or one whose gate asks for a CI lane when ciRole is, before the testing package
+// writes anything.
 func TestMain(m *testing.M) {
 	if os.Getenv(placeRole) != "" {
 		os.Exit(asPlacedRun())
+	}
+	if os.Getenv(ciRole) != "" {
+		os.Exit(asCIJob())
 	}
 	os.Exit(m.Run())
 }

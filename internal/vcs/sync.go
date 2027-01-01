@@ -414,7 +414,7 @@ func (r Repo) OriginCommit(ctx context.Context) (string, error) {
 }
 
 // Unpushed returns how many local commits origin does not have; 0 with no
-// remote or no remote branch.
+// remote or no commit here, and an error where that could not be read.
 func (r Repo) Unpushed(ctx context.Context) (int, error) { return r.unpushed(ctx, "HEAD") }
 
 // UnpushedAt is Unpushed counted at commit, one the caller read or made
@@ -432,20 +432,20 @@ func (r Repo) unpushed(ctx context.Context, tip string) (int, error) {
 		return 0, err
 	}
 	if !r.HasRemote(ctx) {
-		return 0, nil
+		return 0, ctx.Err()
 	}
-	if _, err := r.git(ctx, "rev-parse", "--verify", "--quiet", r.originRef()); err != nil {
-		head, herr := r.Head(ctx)
-		if herr != nil || head == "" {
-			return 0, nil
-		}
-		out, err := r.git(ctx, "rev-list", "--count", tip)
-		if err != nil {
+	origin, err := r.localRef(ctx, r.originRef())
+	if err != nil {
+		return 0, err
+	}
+	span := origin + ".." + tip
+	if origin == "" {
+		if head, err := r.Head(ctx); err != nil || head == "" {
 			return 0, err
 		}
-		return strconv.Atoi(strings.TrimSpace(out))
+		span = tip
 	}
-	out, err := r.git(ctx, "rev-list", "--count", r.originRef()+".."+tip)
+	out, err := r.git(ctx, "rev-list", "--count", span)
 	if err != nil {
 		return 0, err
 	}

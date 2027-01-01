@@ -19,6 +19,7 @@ import (
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/gate"
+	"github.com/saasyville/saasy-cli/internal/lanes"
 	"github.com/saasyville/saasy-cli/internal/pin"
 	"github.com/saasyville/saasy-cli/internal/policy"
 	"github.com/saasyville/saasy-cli/internal/runner"
@@ -650,10 +651,13 @@ func (d *Driver) Shadow(ctx context.Context, ref, name string) (Result, error) {
 		Limits: gate.LimitsFrom(limits), Allowance: t.TestAllowance,
 		Contract: gate.ContractFrom(builder), ContractAllowance: t.ContractAllowance, OutsideTests: builder.OutsideTestPaths,
 		TicketPrefix: ch.TicketPrefix, PrivateWords: ch.PrivateWords, OldIDForms: ch.OldIDForms, ScanList: list,
-		Progress: d.gateSays(),
+		Progress: d.gateSays(), Lane: d.ciLane(a, lanes.CIShadow),
 	})
 	rec.Gate, rec.GateNotes, rec.DiffLines, rec.BehaviourLines = report.Records(), report.Notes, report.DiffLines, report.BehaviourLines
+	var none *noLaneError
 	switch {
+	case errors.As(err, &none):
+		return a.shadowUnlaned(none, report.Failed())
 	case err != nil:
 		return a.shadowFail(StageGate, err.Error())
 	case !report.Passed:

@@ -60,8 +60,8 @@ func keptForShadow(t *ticket.Ticket, runs []*ticket.RunRecord, now time.Time, ow
 			continue
 		}
 		shadowed = true
-		if r.Status == ticket.StatusInProgress && now.Before(r.StartedAt.Add(boundOf(r)+keptPastShadowBound)) {
-			return fmt.Sprintf("its shadow, run %s, is in_progress within its bound of %s and %s", r.RunID, boundOf(r), keptPastShadowBound)
+		if r.Status == ticket.StatusInProgress && now.Before(r.LatestEnd().Add(keptPastShadowBound)) {
+			return fmt.Sprintf("its shadow, run %s, is in_progress within its bound of %s%s, and %s", r.RunID, boundOf(r), waitsSaid(r), keptPastShadowBound)
 		}
 	}
 	var ended time.Time

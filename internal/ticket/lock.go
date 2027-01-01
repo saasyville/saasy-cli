@@ -41,6 +41,11 @@ import (
 // on this machine alone. By those bounds the whole stays inside lockWait, so
 // that a run's write waiting for the lock is never refused for a comment.
 //
+// A try to bring a going run's record to origin (WriteRunToOrigin) holds it
+// across a pull, a commit, and a push, within sayWrite of the lock's taking
+// too. Only a failed pull's and a failed commit's cleanup, the end of a git that
+// was stopped (vcs's waitDelay), and the index's rebuild can take it past that.
+//
 // The take of the Architect's records (TakeJudging) holds it across the
 // search for and judgement of a merge an earlier take could not read the
 // commit after (judgeUnjudged), its question to the clone for its branch's

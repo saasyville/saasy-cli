@@ -505,7 +505,7 @@ func emitGot(out *cli.Output, t *Ticket, conflict *ErrConflict, costs RunCosts) 
 }
 
 // limitHelp is the help text of the --limit flag.
-const limitHelp = "a limit for this ticket's runs alone, as key=value (repeatable): max_turns, max_budget_usd, timeout, max_diff_lines, tasks_per_run, notes_per_run, calls_per_run, check_timeout, run_timeout, runs_per_round; a duration is written with its unit (2h). It wins over the builder's own, and a run refuses one past the cap the charter's [builders.<name>.caps] sets for its key; say why in the body. How many rounds start on their own is no ticket's: it is rounds_before_approval in the Builder's table of the charter, and a later round waits for `saasy ticket approve`"
+const limitHelp = "a limit for this ticket's runs alone, as key=value (repeatable): max_turns, max_budget_usd, timeout, max_diff_lines, tasks_per_run, notes_per_run, calls_per_run, check_timeout, run_timeout, ci_wait_timeout, runs_per_round; a duration is written with its unit (2h). It wins over the builder's own, and a run refuses one past the cap the charter's [builders.<name>.caps] sets for its key; say why in the body. How many rounds start on their own is no ticket's: it is rounds_before_approval in the Builder's table of the charter, and a later round waits for `saasy ticket approve`"
 
 // existingHelp is the help text of --tests-for-existing-code.
 const existingHelp = "say the task's tests are for code that exists, so they may pass without its change. Nothing before the merge goes by it: the gate judges the task as any other. A person's field, never the bridge's nor the Architect's session's; say why in the body"

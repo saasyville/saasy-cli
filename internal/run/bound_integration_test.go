@@ -164,7 +164,7 @@ func TestARoundPastACapIsRefusedBeforeItsClaim(t *testing.T) {
 	}
 }
 
-// The run's bound is its context's deadline, counted from the
+// The run's bound is when its clock ends its context, counted from the
 // command's start. A session still going when it passes is stopped as an
 // interrupt stops it, and the run fails at session with the bound's reason
 // and a whole record, written in full though the context had ended. A
@@ -220,7 +220,7 @@ func TestARunEndsAtItsBound(t *testing.T) {
 		var deadline time.Time
 		s.session.work = nil
 		s.session.result = func(spec runner.RunSpec) (runner.RunResult, error) {
-			deadline, _ = session.ctx.Deadline()
+			deadline = clockOf(session.ctx).end
 			session.sleep(t)
 			return runner.RunResult{Duration: time.Second, Stopped: true, ExitStatus: -1}, errors.New("claude code session " + spec.RunID + " was cancelled; its output so far is in " + spec.RunDir)
 		}

@@ -250,8 +250,8 @@ func (s *server) settleShadow(r *ticket.RunRecord) *ticket.RunRecord {
 		}
 		s.stopSession(r.RunID)
 		why, from = reasonGone, kept
-	case r.Machine != s.svc.Machine && s.now().After(r.StartedAt.Add(boundOf(r)+deadPast)):
-		why = fmt.Sprintf("the shadow had not ended %s after its time limit of %s from its start, so its process is gone", deadPast, boundOf(r))
+	case r.Machine != s.svc.Machine && s.now().After(r.LatestEnd().Add(deadPast)):
+		why = fmt.Sprintf("the shadow had not ended %s after its time limit of %s from its start%s, so its process is gone", deadPast, boundOf(r), waitsSaid(r))
 	default:
 		return r
 	}

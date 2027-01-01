@@ -852,6 +852,10 @@ type BuilderPart struct {
 	// VerifiedCommit: the sweep spares the clone that holds it, as it spares
 	// one whose verified commit was not pushed.
 	RefusedCommit string `json:"refused_commit,omitempty"`
+	// CIWaits are the run's waits for a CI lane, each written as it starts and
+	// as it ends, none where its gate got one at once. They are none of its
+	// time limit's time (LatestEnd).
+	CIWaits []CIWait `json:"ci_waits,omitempty"`
 	// Continues is the run whose verified commit this run judges again, with
 	// no session of its own (`saasy run --gate-again`): the session, its cost,
 	// and its refused calls are in that run's record.
@@ -971,6 +975,59 @@ type BuilderPart struct {
 	// person's act: the shadow waits, and no gate-again takes its commit up.
 	// Records version 7.
 	LeaseRefused bool `json:"lease_refused,omitempty"`
+}
+
+// CIWait is one wait of a run for a CI lane, by the wall clock. To is nil while
+// the run waits, and stays so on the record of one that ended without writing
+// it.
+type CIWait struct {
+	From time.Time  `json:"from"`
+	To   *time.Time `json:"to,omitempty"`
+}
+
+// LimitsHeld are the limits the run is held to: its record's, and the default
+// for each key the record leaves out.
+func (r *RunRecord) LimitsHeld() config.Limits {
+	if r.Limits == nil {
+		return config.DefaultLimits
+	}
+	return r.Limits.WithDefaults()
+}
+
+// Waited is what the run's waits for a CI lane add up to, which every clock
+// that counts from the run's start leaves out. A wait with no end counts as the
+// longest one the run's limits allow, ci_wait_timeout, since nothing but the
+// run can say how long it has waited; once the run has ended, no further than
+// that end.
+func (r *RunRecord) Waited() time.Duration {
+	var waited time.Duration
+	for _, w := range r.CIWaits {
+		if w.To != nil {
+			waited += w.To.Sub(w.From)
+			continue
+		}
+		open := r.LimitsHeld().CIWaitTimeout.Std()
+		if r.EndedAt != nil {
+			open = min(open, max(0, r.EndedAt.Sub(w.From)))
+		}
+		waited += open
+	}
+	return waited
+}
+
+// LatestEnd is when the run's time limit is over, by its record alone: its
+// start, run_timeout, and its waits for a CI lane.
+func (r *RunRecord) LatestEnd() time.Time {
+	return r.StartedAt.Add(r.LimitsHeld().RunTimeout.Std() + r.Waited())
+}
+
+// Minutes is how long the run took from its start to its end, its waits for a
+// CI lane left out, for the scores; false while its record has no end.
+func (r *RunRecord) Minutes() (float64, bool) {
+	if r.EndedAt == nil {
+		return 0, false
+	}
+	return max(0, r.EndedAt.Sub(r.StartedAt)-r.Waited()).Minutes(), true
 }
 
 // ShadowHeld is why a shadow's record was written in place of a run that
@@ -1169,8 +1226,9 @@ type RunFailure struct {
 	Reason string `json:"reason"`
 	// Cause is set on a failure the run's own stop caused: CauseTimeLimit
 	// when its bound passed, CauseInterrupt for a signal or the daemon's
-	// stop. It is absent on a failure of the stage's own, and the daemon
-	// judges by it, never by the reason's text.
+	// stop; and CauseCIWait on one whose gate got no CI lane in the time it
+	// may wait for one. It is absent on a failure of the stage's own, and the
+	// daemon judges by it, never by the reason's text.
 	Cause string `json:"cause,omitempty"`
 }
 
@@ -1182,10 +1240,11 @@ type RunRule struct {
 	Lines []string `json:"lines"`
 }
 
-// The causes of a failure the run's stop caused (RunFailure.Cause).
+// The causes of a failure that is not its stage's own (RunFailure.Cause).
 const (
 	CauseTimeLimit = "time_limit"
 	CauseInterrupt = "interrupt"
+	CauseCIWait    = "ci_wait"
 )
 
 // StageReview is the failure's stage the daemon's poll writes on a run whose
@@ -1604,6 +1663,11 @@ func (r *RunRecord) Validate() error {
 			return fmt.Errorf("run %s: %w", r.RunID, err)
 		}
 	}
+	for _, w := range r.CIWaits {
+		if w.From.IsZero() || w.To != nil && w.To.Before(w.From) {
+			return fmt.Errorf("run %s: a wait of ci_waits starts at a time (from), and ends no earlier (to)", r.RunID)
+		}
+	}
 	return nil
 }
 
@@ -1653,6 +1717,14 @@ func (r *RunRecord) Normalize() {
 	}
 	if r.Continuation != nil {
 		r.Continuation.At = r.Continuation.At.UTC()
+	}
+	for i := range r.CIWaits {
+		w := &r.CIWaits[i]
+		w.From = w.From.UTC()
+		if w.To != nil {
+			u := w.To.UTC()
+			w.To = &u
+		}
 	}
 }
 

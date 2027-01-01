@@ -104,8 +104,8 @@ closed, or into another base is named on the run's record, and the ticket
 goes to in_review for the poll to settle. Where none was open, one is opened
 after a gate that passed. A push that no gate verdict follows (a blocked end,
 a session's failure after its push, the run's time limit or a stop before the
-gate, the gate's own error) is said on the pull request open for the branch,
-where there is one.
+gate or while it waits for a CI lane, no CI lane in time, the gate's own error)
+is said on the pull request open for the branch, where there is one.
 
 Until the ticket is claimed, whatever stops the run is a refusal: nothing is
 recorded and the ticket stays where it was, ready or changes_requested, but
@@ -138,6 +138,23 @@ A run is bounded by the run_timeout limit, two hours unless the charter or
 the ticket sets it, counted from the command's start: past it the stage under
 way is stopped, as an interrupt stops it, and the run ends failed. It must be
 above the timeout and check_timeout limits together, or the run is refused.
+
+The gate's commands take a CI lane, of which the machine has as many as
+max_ci_lanes_per_machine in the [daemon] table of its config names, 1 when left
+out: so the gates of two runs never run their commands at once on a machine
+unless you say so. A gate that finds no lane free waits its turn, a shadow's
+after every other run's, and says how many wait before it and whose hold the
+lanes. Its wait is none of the run's own time, and the run's record says from
+when to when it was. Once the ci_wait_timeout limit has passed, twelve hours
+unless the charter or the ticket sets it, and the next look finds no lane either,
+the run ends failed at its gate, its commands not run, and a gate-again judges
+the same commit: the daemon's by itself for as long as the ticket has retries
+left, or yours after a run by hand.
+Once it has a lane, the gate's commands have a time limit of their own, by how
+many they are and check_timeout, which the run says as they start. A gate that
+the change alone fails before any command takes no lane; one whose commands
+still run after that, as after a hit of the leak scan or a contract schema that
+breaks its consumers, takes one as any other.
 
 The run takes its secrets from the environment it is started in, each by
 name, then from the credentials folder, and takes each out of its own

@@ -41,6 +41,9 @@ type Limits struct {
 	// RunTimeout bounds the whole run, from the command's start to its pull
 	// request. It must exceed Timeout and CheckTimeout together (CheckBound).
 	RunTimeout Duration `toml:"run_timeout,omitzero" json:"run_timeout,omitempty"`
+	// CIWaitTimeout is how long a run waits for a CI lane, by the wall clock,
+	// before a look that gets it none ends it. The wait is no part of RunTimeout.
+	CIWaitTimeout Duration `toml:"ci_wait_timeout,omitzero" json:"ci_wait_timeout,omitempty"`
 	// OldRounds is the key rounds as a ticket or a run's record written
 	// before the threshold moved to the Builder's table holds it
 	// (RoundsBeforeApproval): read and kept as written, it counts for nothing.
@@ -85,6 +88,9 @@ func (l Limits) Over(base Limits) Limits {
 	}
 	if l.RunTimeout != 0 {
 		base.RunTimeout = l.RunTimeout
+	}
+	if l.CIWaitTimeout != 0 {
+		base.CIWaitTimeout = l.CIWaitTimeout
 	}
 	if l.RunsPerRound != 0 {
 		base.RunsPerRound = l.RunsPerRound
@@ -136,6 +142,8 @@ func (l *Limits) Set(key, value string) error {
 		err = span(&l.CheckTimeout)
 	case "run_timeout":
 		err = span(&l.RunTimeout)
+	case "ci_wait_timeout":
+		err = span(&l.CIWaitTimeout)
 	case "max_budget_usd":
 		f, perr := strconv.ParseFloat(value, 64)
 		if perr != nil || f <= 0 {
@@ -143,7 +151,7 @@ func (l *Limits) Set(key, value string) error {
 		}
 		l.MaxBudgetUSD = f
 	default:
-		names := make([]string, 0, 10)
+		var names []string
 		for _, k := range l.keys() {
 			names = append(names, k.name)
 		}
@@ -169,6 +177,8 @@ func (l Limits) Describe() string {
 			parts = append(parts, k.name+" "+l.CheckTimeout.String())
 		case "run_timeout":
 			parts = append(parts, k.name+" "+l.RunTimeout.String())
+		case "ci_wait_timeout":
+			parts = append(parts, k.name+" "+l.CIWaitTimeout.String())
 		default:
 			parts = append(parts, k.name+" "+strconv.FormatFloat(k.value, 'f', -1, 64))
 		}
@@ -182,9 +192,10 @@ var DefaultLimits = Limits{
 	MaxTurns: 300, MaxBudgetUSD: 20, Timeout: Duration(60 * time.Minute),
 	MaxDiffLines: 2000,
 	TasksPerRun:  5, NotesPerRun: 10, CallsPerRun: 500,
-	CheckTimeout: Duration(15 * time.Minute),
-	RunTimeout:   Duration(2 * time.Hour),
-	RunsPerRound: 3,
+	CheckTimeout:  Duration(15 * time.Minute),
+	RunTimeout:    Duration(2 * time.Hour),
+	CIWaitTimeout: Duration(12 * time.Hour),
+	RunsPerRound:  3,
 }
 
 // OldRoundsKey is the limits' key that held the rounds' cap, which no table
@@ -219,6 +230,7 @@ func (l Limits) keys() []limitKey {
 		{"calls_per_run", float64(l.CallsPerRun)},
 		{"check_timeout", float64(l.CheckTimeout)},
 		{"run_timeout", float64(l.RunTimeout)},
+		{"ci_wait_timeout", float64(l.CIWaitTimeout)},
 		{"runs_per_round", float64(l.RunsPerRound)},
 	}
 }
@@ -286,7 +298,7 @@ func (l Limits) check(table, left string) error {
 	for _, k := range []struct {
 		name string
 		span Duration
-	}{{"timeout", l.Timeout}, {"check_timeout", l.CheckTimeout}, {"run_timeout", l.RunTimeout}} {
+	}{{"timeout", l.Timeout}, {"check_timeout", l.CheckTimeout}, {"run_timeout", l.RunTimeout}, {"ci_wait_timeout", l.CIWaitTimeout}} {
 		if k.span > maxSpan {
 			return fmt.Errorf("%s.%s is %s; a time limit is at most a year (%s), and a run is bounded in hours", table, k.name, k.span, maxSpan)
 		}
@@ -335,6 +347,7 @@ func (l Limits) CheckCaps(caps Limits) error {
 		{"calls_per_run", caps.CallsPerRun != 0 && laid.CallsPerRun > caps.CallsPerRun, l.CallsPerRun == 0, laid.CallsPerRun, caps.CallsPerRun},
 		{"check_timeout", caps.CheckTimeout != 0 && laid.CheckTimeout > caps.CheckTimeout, l.CheckTimeout == 0, laid.CheckTimeout, caps.CheckTimeout},
 		{"run_timeout", caps.RunTimeout != 0 && laid.RunTimeout > caps.RunTimeout, l.RunTimeout == 0, laid.RunTimeout, caps.RunTimeout},
+		{"ci_wait_timeout", caps.CIWaitTimeout != 0 && laid.CIWaitTimeout > caps.CIWaitTimeout, l.CIWaitTimeout == 0, laid.CIWaitTimeout, caps.CIWaitTimeout},
 		{"runs_per_round", caps.RunsPerRound != 0 && laid.RunsPerRound > caps.RunsPerRound, l.RunsPerRound == 0, laid.RunsPerRound, caps.RunsPerRound},
 	} {
 		if k.past {

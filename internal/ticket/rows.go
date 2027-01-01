@@ -122,7 +122,7 @@ func PullsOf(runs []*RunRecord) map[string]string {
 // run's behaviour lines, and says whether they are an earlier head's; a fix
 // is told from its ticket's fixes. A gate judged again is no row of its own,
 // its verdict, the last one judged, on the row of the run it continues, and
-// its minutes beside that run's. A row says whether the retry table says its
+// its minutes beside that run's (RunRecord.Minutes). A row says whether the retry table says its
 // run's end is not the work's, by the table main planted (SetNoResult), and
 // whether it marks the run or a gate judged again of it a gate return, by the
 // mark planted beside it (SetGateReturn), and the export is refused where
@@ -255,8 +255,8 @@ func exportRow(r *RunRecord, commit, fixes, pull string, agains []*RunRecord, m 
 		if x != r && len(x.Gate) > 0 {
 			gate = x.Gate
 		}
-		if x.EndedAt != nil {
-			spent, ended = spent+x.EndedAt.Sub(x.StartedAt).Minutes(), true
+		if took, over := x.Minutes(); over {
+			spent, ended = spent+took, true
 		}
 	}
 	passed := ""

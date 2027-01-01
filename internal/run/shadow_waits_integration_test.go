@@ -216,7 +216,7 @@ func TestADeclarationReachesTheNextRunWhateverItsPushDid(t *testing.T) {
 	}
 }
 
-// A shadow's gate-again whose context's deadline passes during its first
+// A shadow's gate-again whose own clock comes to its end during its first
 // records write, its wall clock still within its bound, fails at its push,
 // nothing pushed, its failure's cause the time limit, never at the scan.
 func TestAGateAgainPastItsDeadlineDuringItsRecordsWriteFailsAtItsPush(t *testing.T) {

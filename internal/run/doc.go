@@ -8,7 +8,8 @@
 // record naming the stage it failed at (launch, session, collect, gate,
 // secret-scan, push, pull-request, or run when the daemon records the failure
 // for it) and, for a run stopped by then, the stop's cause (failure.cause:
-// time_limit or interrupt). With --gate-again (GateAgain) no session is
+// time_limit or interrupt, and ci_wait for a gate that got no CI lane in time,
+// cilane.go). With --gate-again (GateAgain) no session is
 // started: the verified commit of the ticket's last run on this machine is
 // taken through the gate, the secret scan, the push, and the pull request
 // once more, when that run failed at the gate, the push, or the pull
@@ -17,9 +18,9 @@
 // verifying or has been failed since; in an unattended run the ticket's move
 // to verifying is pushed as a claim.
 //
-// A run is bounded by run_timeout from the command's start (bound.go): the
-// deadline of its context, and the wall clock at four stage
-// boundaries; limits whose run_timeout is not above timeout and check_timeout
+// A run is bounded by run_timeout from the command's start, its waits for a CI
+// lane left out (bound.go): a timer that ends its context, and the wall clock at
+// four stage boundaries; limits whose run_timeout is not above timeout and check_timeout
 // together are refused before the claim. --unattended is the form the daemon
 // starts (Driver.Unattended): the claim, or a gate-again's move of its ticket
 // to verifying, is a claim once its push has landed; the record says

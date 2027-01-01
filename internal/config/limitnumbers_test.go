@@ -14,9 +14,9 @@ func TestTheDiffAndTheBridgesDefaultsAreTheirNumbers(t *testing.T) {
 // takes a cent in a limits table and refuses less.
 func TestEveryLimitRefusesZeroAndTakesOne(t *testing.T) {
 	t.Parallel()
-	for _, key := range []string{"max_turns", "max_budget_usd", "timeout", "max_diff_lines", "tasks_per_run", "notes_per_run", "calls_per_run", "check_timeout", "run_timeout", "runs_per_round"} {
+	for _, key := range []string{"max_turns", "max_budget_usd", "timeout", "max_diff_lines", "tasks_per_run", "notes_per_run", "calls_per_run", "check_timeout", "run_timeout", "ci_wait_timeout", "runs_per_round"} {
 		zero, one := "0", "1"
-		if key == "timeout" || key == "check_timeout" || key == "run_timeout" {
+		if key == "timeout" || key == "check_timeout" || key == "run_timeout" || key == "ci_wait_timeout" {
 			zero, one = "0s", "1s"
 		}
 		var l Limits

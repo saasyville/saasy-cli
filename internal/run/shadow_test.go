@@ -368,7 +368,7 @@ func TestAShadowsSummaryIsItsLastCommentWhole(t *testing.T) {
 	}
 }
 
-// A shadow's copy runs on a context its time limit never ends, the deadline
+// A shadow's copy runs on a context its time limit never ends, the run's clock
 // or the wall clock's stop at it, and a stop does, whether the time limit has
 // passed or not: each row's stop comes once the time limit's end is certain,
 // and the copy's context, read once its own end is, ends with the stop's

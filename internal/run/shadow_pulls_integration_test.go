@@ -174,8 +174,8 @@ func TestAShadowsCopyLeavesOutATextHoldingASecret(t *testing.T) {
 	}
 }
 
-// deadlineGate is a gate whose report comes once the run's context has ended
-// at its deadline: the run's time limit passes as its gate ends.
+// deadlineGate is a gate whose report comes once the run's clock has ended its
+// context: the run's time limit passes as its gate ends.
 type deadlineGate struct{ inner Gater }
 
 func (g deadlineGate) Run(ctx context.Context, spec gate.Spec) (gate.Report, error) {

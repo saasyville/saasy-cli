@@ -219,11 +219,11 @@ func TestLimitsComeFromTheCharterWithDefaults(t *testing.T) {
 		}
 	})
 	t.Run("a written key wins and the others stay default", func(t *testing.T) {
-		got := parse(t, builderHead+"[builders.api.limits]\nmax_turns = 40\ntimeout = \"25m\"\nmax_diff_lines = 600\ncheck_timeout = \"90s\"\nmax_budget_usd = 2.5\ntasks_per_run = 1\nnotes_per_run = 2\ncalls_per_run = 50\nrun_timeout = \"3h\"\nruns_per_round = 2\n").Builders["api"].Limits.WithDefaults()
+		got := parse(t, builderHead+"[builders.api.limits]\nmax_turns = 40\ntimeout = \"25m\"\nmax_diff_lines = 600\ncheck_timeout = \"90s\"\nmax_budget_usd = 2.5\ntasks_per_run = 1\nnotes_per_run = 2\ncalls_per_run = 50\nrun_timeout = \"3h\"\nci_wait_timeout = \"6h\"\nruns_per_round = 2\n").Builders["api"].Limits.WithDefaults()
 		want := config.Limits{
 			MaxTurns: 40, MaxBudgetUSD: 2.5, Timeout: config.Duration(25 * time.Minute), MaxDiffLines: 600,
 			TasksPerRun: 1, NotesPerRun: 2, CallsPerRun: 50, CheckTimeout: config.Duration(90 * time.Second),
-			RunTimeout: config.Duration(3 * time.Hour), RunsPerRound: 2,
+			RunTimeout: config.Duration(3 * time.Hour), CIWaitTimeout: config.Duration(6 * time.Hour), RunsPerRound: 2,
 		}
 		if got != want {
 			t.Errorf("limits = %+v, want %+v", got, want)
@@ -343,12 +343,12 @@ func TestABuildersEntryTakesCaps(t *testing.T) {
 	if got := parse(t, builderHead).Builders["api"].Caps; got != (config.Limits{}) {
 		t.Errorf("an entry without the table has caps: %+v", got)
 	}
-	text := builderHead + "[builders.api.limits]\nmax_diff_lines = 3000\n[builders.api.caps]\nmax_turns = 400\nmax_budget_usd = 25\ntimeout = \"2h\"\nmax_diff_lines = 6000\ntasks_per_run = 9\nnotes_per_run = 20\ncalls_per_run = 900\ncheck_timeout = \"30m\"\nrun_timeout = \"6h\"\nruns_per_round = 4\n"
+	text := builderHead + "[builders.api.limits]\nmax_diff_lines = 3000\n[builders.api.caps]\nmax_turns = 400\nmax_budget_usd = 25\ntimeout = \"2h\"\nmax_diff_lines = 6000\ntasks_per_run = 9\nnotes_per_run = 20\ncalls_per_run = 900\ncheck_timeout = \"30m\"\nrun_timeout = \"6h\"\nci_wait_timeout = \"24h\"\nruns_per_round = 4\n"
 	capped := parse(t, text)
 	want := config.Limits{
 		MaxTurns: 400, MaxBudgetUSD: 25, Timeout: config.Duration(2 * time.Hour), MaxDiffLines: 6000,
 		TasksPerRun: 9, NotesPerRun: 20, CallsPerRun: 900, CheckTimeout: config.Duration(30 * time.Minute),
-		RunTimeout: config.Duration(6 * time.Hour), RunsPerRound: 4,
+		RunTimeout: config.Duration(6 * time.Hour), CIWaitTimeout: config.Duration(24 * time.Hour), RunsPerRound: 4,
 	}
 	if got := capped.Builders["api"].Caps; got != want {
 		t.Errorf("caps = %+v, want %+v", got, want)

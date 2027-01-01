@@ -114,6 +114,7 @@ func TestValidateRejects(t *testing.T) {
 		{"a denied folder with dot-dot", func(c *Config) { c.DenyRead = []string{"/data/../etc"} }, "deny_read"},
 		{"the whole disk as a denied folder", func(c *Config) { c.DenyRead = []string{"/"} }, "deny_read"},
 		{"a cap below zero", func(c *Config) { c.Daemon.MaxBuilderLanesPerMachine = -1 }, "max_builder_lanes_per_machine"},
+		{"CI lanes below zero", func(c *Config) { c.Daemon.MaxCILanesPerMachine = -1 }, "max_ci_lanes_per_machine"},
 		{"project name uppercase", func(c *Config) { c.Projects["Bad"] = Project{} }, "project name"},
 		{"project name leading dash", func(c *Config) { c.Projects["-bad"] = Project{} }, "project name"},
 	}
@@ -304,6 +305,34 @@ func TestTheDaemonsCapIsTheMachines(t *testing.T) {
 	}
 	if cfg, err = loadFile(path); err != nil || cfg.Daemon.Cap() != 3 {
 		t.Fatalf("after a rewrite: %+v, %v", cfg, err)
+	}
+}
+
+// The number of CI lanes is the machine's, under [daemon]: one when the file
+// does not say, refused at zero and below, kept by a rewrite, and shown in the
+// starter config.
+func TestTheNumberOfCILanesIsTheMachines(t *testing.T) {
+	cfg, err := loadFile(writeConfig(t, "schema_version = 1\n"))
+	if err != nil || cfg.Daemon.CILanes() != 1 {
+		t.Fatalf("with no [daemon] table: %+v, %v", cfg, err)
+	}
+	for _, text := range []string{"max_ci_lanes_per_machine = 0", "max_ci_lanes_per_machine = -1"} {
+		if _, err := loadFile(writeConfig(t, "schema_version = 1\n[daemon]\n"+text+"\n")); err == nil || !strings.Contains(err.Error(), "daemon.max_ci_lanes_per_machine is") || !strings.Contains(err.Error(), "above zero") {
+			t.Errorf("%s: %v", text, err)
+		}
+	}
+	path := writeConfig(t, "schema_version = 1\n[daemon]\nmax_ci_lanes_per_machine = 2\n")
+	if cfg, err = loadFile(path); err != nil || cfg.Daemon.CILanes() != 2 || cfg.Daemon.Cap() != DefaultMaxBuilderLanesPerMachine {
+		t.Fatalf("with max_ci_lanes_per_machine = 2: %+v, %v", cfg, err)
+	}
+	if err := Write(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = loadFile(path); err != nil || cfg.Daemon.CILanes() != 2 {
+		t.Fatalf("after a rewrite: %+v, %v", cfg, err)
+	}
+	if !strings.Contains(configHeader, "#   max_ci_lanes_per_machine = 1\n") {
+		t.Error("the starter config does not show the setting with its default")
 	}
 }
 

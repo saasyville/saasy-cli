@@ -108,9 +108,9 @@ says the run's end is not the work's, so that it is no result and no first
 try: a run it sends again, the vendor's failure or the machine's, and a run
 the vendor ended on a refused login or account; a shadow is of no pull
 request and shows its own; a gate judged again is no row, its verdict on the
-row of the run it continues and its minutes counted in that run's; a fix is
-told from its ticket's fixes. It writes no file: an export is never committed
-to the studio.`,
+row of the run it continues and its minutes counted in that run's; minutes
+leave out the time a run waited for a CI lane; a fix is told from its ticket's
+fixes. It writes no file: an export is never committed to the studio.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			_, svc, err := projectRecords(cmd.Context(), out, projectName)

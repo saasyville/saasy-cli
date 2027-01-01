@@ -67,6 +67,7 @@ func TestACapBelowALimitsDefaultIsRefusedNamingIt(t *testing.T) {
 		{"calls_per_run", "500", "499", "500"},
 		{"check_timeout", `"15m"`, `"14m"`, "15m0s"},
 		{"run_timeout", `"2h"`, `"1h59m"`, "2h0m0s"},
+		{"ci_wait_timeout", `"12h"`, `"11h59m"`, "12h0m0s"},
 		{"runs_per_round", "3", "2", "3"},
 	} {
 		capped := func(value string) error {

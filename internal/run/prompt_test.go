@@ -493,17 +493,18 @@ func TestAnOldValueIsReadAsTheNew(t *testing.T) {
 	}
 }
 
-// After the run's stop came between its push and its gate (the ungated end,
-// its gate list empty), the round's input says the gate was not run before
-// that stop, never that it failed none of its checks, nor that it could not
+// After the run's stop came between its push and its gate's commands (its gate
+// list empty), or its gate got no CI lane, the round's input says that the gate
+// did not run them, never that it failed none of its checks, nor that it could not
 // begin; and its line ends that no gate judged it, never that its gate judged
 // no check of it failed.
 func TestARoundAfterAGateNeverRunSaysItWasNotRun(t *testing.T) {
 	t.Parallel()
 	p := config.Paths{Root: t.TempDir()}
 	for cause, said := range map[string]string{
-		ticket.CauseTimeLimit: "was not run before the run's time limit passed",
-		ticket.CauseInterrupt: "was not run before the run was interrupted",
+		ticket.CauseTimeLimit: "did not run its commands before the run's time limit passed",
+		ticket.CauseInterrupt: "did not run its commands before the run was interrupted",
+		ticket.CauseCIWait:    "did not run its commands, since the run got no CI lane in time",
 	} {
 		rec := continuedRecord(ticket.StatusFailed)
 		rec.Failure = &ticket.RunFailure{Stage: StageGate, Reason: "the gate did not judge it", Cause: cause}

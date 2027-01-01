@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/locks"
 	"github.com/saasyville/saasy-cli/internal/run"
 	"github.com/saasyville/saasy-cli/internal/runner"
@@ -200,8 +199,8 @@ func (s *server) endGone(c *child, runID string, rec *ticket.RunRecord) bool {
 }
 
 // failOverdue is rule 3, at each tick after the pull while the daemon holds
-// the lease: a task mid-state whose latest run started more than its bound
-// and deadPast ago, by the records' started_at and limits, is dead on any
+// the lease: a task mid-state whose latest run is more than deadPast past its
+// bound, by the records alone (RunRecord.LatestEnd), is dead on any
 // machine, and is failed with no process looked for (failDead): a run of
 // this machine's from this machine's copy of its record, as the judgement
 // reads one, and another machine's from the records' copy. One within that
@@ -229,10 +228,10 @@ func (s *server) failOverdue() {
 			continue
 		}
 		bound := boundOf(rec)
-		if now.Before(rec.StartedAt.Add(bound + deadPast)) {
+		if now.Before(rec.LatestEnd().Add(deadPast)) {
 			continue
 		}
-		reason := fmt.Sprintf("the run had not ended %s after its time limit of %s (limits.run_timeout) from its start at %s, and a run ends itself at its bound, so its process is gone; no process was looked for", deadPast, bound, rec.StartedAt.Format(time.RFC3339))
+		reason := fmt.Sprintf("the run had not ended %s after its time limit of %s (limits.run_timeout) from its start at %s%s, and a run ends itself at its bound, so its process is gone; no process was looked for", deadPast, bound, rec.StartedAt.Format(time.RFC3339), waitsSaid(rec))
 		if rec.Machine == s.svc.Machine {
 			switch look := s.going(rec.Builder, rec.RunID); look.State {
 			case locks.Free:
@@ -249,6 +248,10 @@ func (s *server) failOverdue() {
 			}
 			if err != nil {
 				s.sayDead(t.ID, "a run of this machine's past its bound is not failed: this machine's record of the run could not be read, or is another run's, and the ticket is left for the Chief", "run", rec.RunID, "error", err.Error())
+				continue
+			}
+			// A wait whose write the records did not take is in the copy alone.
+			if now.Before(kept.LatestEnd().Add(deadPast)) {
 				continue
 			}
 			rec = kept
@@ -369,13 +372,17 @@ func (s *server) latestRun(t *ticket.Ticket) *ticket.RunRecord {
 	return latest
 }
 
-// boundOf is the run's bound, by its record's limits and the defaults.
-func boundOf(rec *ticket.RunRecord) time.Duration {
-	limits := config.Limits{}
-	if rec.Limits != nil {
-		limits = *rec.Limits
+// boundOf is the run's time limit, for what is said of it. Whether it has
+// passed is RunRecord.LatestEnd's to say, which leaves the run's waits for a CI
+// lane out.
+func boundOf(rec *ticket.RunRecord) time.Duration { return rec.LimitsHeld().RunTimeout.Std() }
+
+// waitsSaid follows a run's time limit in what is said of a run past it.
+func waitsSaid(rec *ticket.RunRecord) string {
+	if len(rec.CIWaits) == 0 {
+		return ""
 	}
-	return limits.WithDefaults().RunTimeout.Std()
+	return ", its waits for a CI lane left out"
 }
 
 // going looks whether the Builder's run runID is going here, held where a

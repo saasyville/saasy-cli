@@ -123,5 +123,79 @@ func TestTheSchemasTakeARunTimeout(t *testing.T) {
 	}
 }
 
+// ci_wait_timeout is in a ticket's limits and in the limits of a run's record,
+// which holds the run's waits for a CI lane beside them and the cause of a run
+// that got none in time; both schemas take them, a record of no wait says
+// nothing of it, and one whose wait names no start, or an end before its
+// start, is refused.
+func TestTheRecordTakesTheWaitsForACILaneAndTheirLimit(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	tk := &Ticket{
+		ID: "ex-3f9a1c2", SchemaVersion: SchemaVersion, Project: "p", To: "api", Type: TypeTask, Status: StatusReady,
+		Priority: PriorityNormal, Title: "one that waits", Version: 1, Author: "chief", Machine: "host-a", CreatedAt: now, UpdatedAt: now,
+		Limits: &config.Limits{CIWaitTimeout: config.Duration(5 * time.Hour)},
+	}
+	tk.Normalize()
+	raw, err := Encode(tk)
+	must(t, err)
+	if back, err := ValidateTicketJSON(raw); err != nil || back.Limits == nil || back.Limits.CIWaitTimeout != config.Duration(5*time.Hour) {
+		t.Fatalf("a ticket's ci_wait_timeout through the schema: %+v, %v\n%s", back, err, raw)
+	}
+	limits, ended := tk.LimitsOver(config.Limits{}), now.Add(time.Hour)
+	rec := &RunRecord{
+		RunID: "0b5c1c9e-6a53-4c5e-9a55-2f4c8a1d7e10", SchemaVersion: SchemaVersion, Project: "p", Ticket: tk.ID, BuilderPart: BuilderPart{Builder: "api"},
+		RunEntry: claude, Attempt: AttemptFirst, StartedAt: now, Limits: &limits, Machine: "host-a",
+	}
+	rec.Normalize()
+	if raw, err = Encode(rec); err != nil || strings.Contains(string(raw), "ci_waits") {
+		t.Fatalf("a record of a run that did not wait: %v\n%s", err, raw)
+	}
+	rec.Status, rec.Failure = StatusFailed, &RunFailure{Stage: "gate", Reason: "no lane", Cause: CauseCIWait}
+	rec.CIWaits = []CIWait{{From: now, To: &ended}, {From: ended}}
+	must(t, rec.Validate())
+	raw, err = Encode(rec)
+	must(t, err)
+	back, err := ValidateRunJSON(raw)
+	if err != nil || len(back.CIWaits) != 2 || !back.CIWaits[0].From.Equal(now) || !back.CIWaits[0].To.Equal(ended) || back.CIWaits[1].To != nil || back.Failure.Cause != CauseCIWait || *back.Limits != limits {
+		t.Errorf("the record through the schema: %+v, %v\n%s", back, err, raw)
+	}
+	for name, w := range map[string]CIWait{"a wait with no start": {To: &ended}, "a wait that ends before it starts": {From: ended, To: &now}} {
+		rec.CIWaits = []CIWait{w}
+		if rec.Validate() == nil {
+			t.Errorf("%s is taken", name)
+		}
+	}
+}
+
+// A run's latest end is its start and its time limit, and beyond them each of
+// its waits for a CI lane: an ended one for as long as it was, and one with no
+// end for the longest its limits allow; a record that says no limits is held
+// to the defaults.
+func TestTheLatestEndOfARunLeavesItsWaitsOut(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) *time.Time { to := start.Add(d); return &to }
+	limits := &config.Limits{RunTimeout: config.Duration(3 * time.Hour), CIWaitTimeout: config.Duration(5 * time.Hour)}
+	for name, c := range map[string]struct {
+		limits *config.Limits
+		waits  []CIWait
+		want   time.Duration
+	}{
+		"no wait":                    {limits, nil, 3 * time.Hour},
+		"an ended wait":              {limits, []CIWait{{From: *at(time.Hour), To: at(3 * time.Hour)}}, 5 * time.Hour},
+		"a wait with no end":         {limits, []CIWait{{From: *at(time.Hour)}}, 8 * time.Hour},
+		"one of each":                {limits, []CIWait{{From: *at(time.Hour), To: at(2 * time.Hour)}, {From: *at(150 * time.Minute)}}, 9 * time.Hour},
+		"no limits, no wait":         {nil, nil, 2 * time.Hour},
+		"no limits, no end to it":    {nil, []CIWait{{From: *at(time.Hour)}}, 14 * time.Hour},
+		"limits that leave both out": {&config.Limits{MaxTurns: 9}, []CIWait{{From: *at(time.Hour)}}, 14 * time.Hour},
+	} {
+		r := &RunRecord{StartedAt: start, Limits: c.limits, BuilderPart: BuilderPart{CIWaits: c.waits}}
+		if got := r.LatestEnd().Sub(start); got != c.want {
+			t.Errorf("%s: ends at the latest %s after its start, want %s", name, got, c.want)
+		}
+	}
+}
+
 // How limits are set on the command line is tested with the commands, which
 // need a charter to read (limits_cmd_test.go).

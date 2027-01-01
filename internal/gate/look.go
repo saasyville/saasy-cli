@@ -140,6 +140,11 @@ const (
 // time limit of one check. RunOnBase does not hold itself to it: a caller
 // gives it a context that ends there.
 func BaseBound(commands int, checkTimeout time.Duration) time.Duration {
-	stage := 2*checkTimeout + proofTimeout + toolLookup + stageWaits + unheld
-	return unheld + time.Duration(commands)*stage
+	return unheld + time.Duration(commands)*stageBound(checkTimeout)
+}
+
+// stageBound is a time that one command's stage ends inside where each of its
+// steps keeps its own limit.
+func stageBound(checkTimeout time.Duration) time.Duration {
+	return 2*checkTimeout + proofTimeout + toolLookup + stageWaits + unheld
 }

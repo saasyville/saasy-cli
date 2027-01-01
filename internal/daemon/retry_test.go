@@ -285,6 +285,8 @@ func TestTheGatesTwoRowsAreToldByAFailedCheck(t *testing.T) {
 		{"a failed check, not pushed", gate(checkFailed), verdictWait},
 		{"a failed check at the run's time limit", gate(checkFailed, pushed, causedBy(ticket.CauseTimeLimit)), verdictWait},
 		{"a failed check, interrupted", gate(checkFailed, pushed, causedBy(ticket.CauseInterrupt)), verdictGateAgain},
+		{"no CI lane in time", gate(pushed, causedBy(ticket.CauseCIWait)), verdictGateAgain},
+		{"no CI lane in time, a check of the change alone failed", gate(checkFailed, pushed, causedBy(ticket.CauseCIWait)), verdictGateAgain},
 		{"a failed check after the work's own end", gate(checkFailed, pushed, func(r *ticket.RunRecord) { r.SessionEnd, r.Outcome = ticket.SessionCap, "error_max_turns" }), verdictWait},
 		{"the gate's own error, its list empty", gate(pushed), verdictGateAgain},
 		{"the gate's own error, every check that ran passed", gate(pushed, passed), verdictGateAgain},

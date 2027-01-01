@@ -385,7 +385,10 @@ func (s *Service) pullLocked(ctx context.Context) error {
 // of a ticket both changed (replayPulled), and a conflict it kept follows the
 // folder (followConflicts); the machines' records keep their own version and
 // the other under conflicts/.
-func (s *Service) pull(ctx context.Context) (RecordsPull, error) {
+func (s *Service) pull(ctx context.Context) (RecordsPull, error) { return s.pullSaying(ctx, s.warn) }
+
+// pullSaying is pull with a failed fetch said through unfetched.
+func (s *Service) pullSaying(ctx context.Context, unfetched func(msg string)) (RecordsPull, error) {
 	var fetchErr error
 	if s.Repo != nil {
 		var onConflict vcs.OnConflict = vcs.SidesFunc(s.keepRemoteOnConflict)
@@ -404,7 +407,7 @@ func (s *Service) pull(ctx context.Context) (RecordsPull, error) {
 		}
 		if res.FetchErr != nil {
 			fetchErr = res.FetchErr
-			s.warn(res.Warning)
+			unfetched(res.Warning)
 		}
 		for _, p := range res.Conflicts {
 			if said, ok := kept[p]; ok {
@@ -532,8 +535,16 @@ func (s *Service) reindexIfStale(ctx context.Context) error {
 
 // keepRemoteOnConflict is the machines' records' callback for a file both
 // sides changed, a vcs.SidesFunc, which uses no merge base: the local ticket
-// stays, the remote version is kept under conflicts/ for resolve.
-func (s *Service) keepRemoteOnConflict(path string, _, theirs []byte) ([]byte, []string, error) {
+// stays, the remote version is kept under conflicts/ for resolve. A run's
+// record that says the run has ended wins over one that does not.
+func (s *Service) keepRemoteOnConflict(path string, ours, theirs []byte) ([]byte, []string, error) {
+	if strings.HasPrefix(path, takenRuns) {
+		here, herr := validateRunJSON(ours, s.Store.Kinds)
+		there, terr := validateRunJSON(theirs, s.Store.Kinds)
+		if herr == nil && terr == nil && here.RunID == there.RunID && here.EndedAt == nil && there.EndedAt != nil {
+			return theirs, nil, nil
+		}
+	}
 	if !strings.HasPrefix(path, "tickets/") || !strings.HasSuffix(path, ".json") {
 		return nil, nil, nil // runs and other files: ours wins, nothing kept
 	}
@@ -559,7 +570,8 @@ const (
 // (vcs.Repo.CommitAndPush), and readHead Service.head's read of the records'
 // commit (vcs.Repo.Head), which commitOrUndo and a run's move make on each
 // side of their commit, and the take after its merge. The claim's commit and
-// its reads (commitClaim), reindexIfStale, Doctor, and the take's other reads
+// its reads (commitClaim), a going run's record brought to origin
+// (WriteRunToOrigin), reindexIfStale, Doctor, and the take's other reads
 // call the repository themselves. Tests replace them, to stand in for a
 // commit that lands and still reports a failure, and for a commit after which
 // the records' commit cannot be read.
@@ -2826,11 +2838,26 @@ func (e *RecordUnseenError) Values() cli.ErrorValues { return e.coded().Values()
 
 // WriteRun persists a run record and indexes it.
 func (s *Service) WriteRun(ctx context.Context, r *RunRecord) error {
+	return s.writeRun(ctx, r, s.putRun)
+}
+
+func (s *Service) writeRun(ctx context.Context, r *RunRecord, put func(*RunRecord) error) error {
 	release, err := s.lock(ctx)
 	if err != nil {
 		return err
 	}
 	defer release()
+	if err := put(r); err != nil {
+		return err
+	}
+	return s.commit(ctx, runWrite(r), s.Store.RunPath(r.RunID))
+}
+
+func runWrite(r *RunRecord) string { return fmt.Sprintf("run %s: ticket %s", r.RunID, r.Ticket) }
+
+// putRun writes r to its file and its index's row, under the lock the caller
+// holds.
+func (s *Service) putRun(r *RunRecord) error {
 	if s.Unpaused != nil {
 		switch _, err := os.Lstat(s.Store.RunPath(r.RunID)); {
 		case errors.Is(err, os.ErrNotExist):
@@ -2849,10 +2876,7 @@ func (s *Service) WriteRun(ctx context.Context, r *RunRecord) error {
 	if err := s.Store.WriteRun(r); err != nil {
 		return err
 	}
-	if err := s.Index.UpsertRun(r); err != nil {
-		return err
-	}
-	return s.commit(ctx, fmt.Sprintf("run %s: ticket %s", r.RunID, r.Ticket), s.Store.RunPath(r.RunID))
+	return s.Index.UpsertRun(r)
 }
 
 // exportLine is one JSONL record: kind is "ticket", "run", or "publication".

@@ -28,7 +28,10 @@ import (
 // and the bridge's call; run's attempt.salvage says the rule), the ask that
 // tells the open pull request no gate judged the push (a minute,
 // run.unjudgedTimeout), and the records write of its failure or its block
-// (five minutes, run.recordTimeout). The signal at five minutes can land
+// (five minutes, run.recordTimeout). One whose bound passes as its wait for a
+// CI lane ends takes less: the records write that closes the wait (five
+// minutes, the same timeout), and then that ask and that write. The signal at
+// five minutes can land
 // inside that, and is harmless there: the run is already on its interrupt
 // path, and its salvage and its records write run on contexts of their own, so
 // the run takes the signal for the interrupt it is handling; the session is in
@@ -42,7 +45,8 @@ import (
 // (failKilled).
 const backstopGrace = 5 * time.Minute
 
-// backstop holds each child to its bound, judged at each tick by the
+// backstop holds each child to its bound, its run's waits for a CI lane left
+// out (latestEnd), judged at each tick by the
 // daemon's clock: a child still going backstopGrace past its bound gets the
 // stop signal to its process group, and one still going childStopBound after
 // that is killed with its session's group. Both are sent only to a child
@@ -58,7 +62,7 @@ func (s *server) backstop() {
 		switch {
 		case killed:
 		case stopped.IsZero():
-			if now.Before(c.Started.Add(c.Bound + backstopGrace)) {
+			if now.Before(c.Started.Add(c.Bound+backstopGrace)) || now.Before(s.latestEnd(c, runID).Add(backstopGrace)) {
 				continue
 			}
 			s.children.signalGroup(c, syscall.SIGTERM, func() {
@@ -78,6 +82,24 @@ func (s *server) backstop() {
 			})
 		}
 	}
+}
+
+// latestEnd is when the bound of child c is over: the one the daemon holds it to,
+// and beyond it the waits for a CI lane as this machine's copy of its record adds
+// them up, one with no end by the copy's own ci_wait_timeout. The copy is the
+// child's own word, so its run_timeout moves nothing here. A child with no copy
+// that can be read has waited for no lane that anything here knows of.
+func (s *server) latestEnd(c *child, runID string) time.Time {
+	end := c.Started.Add(c.Bound)
+	if runID == "" {
+		return end
+	}
+	rec, err := run.Kept(s.o.Paths, runID)
+	if err != nil {
+		s.log.Warn("this machine's record of a run past its bound could not be read, so no wait of its for a CI lane is counted", "ticket", c.Ticket, "run", runID, "error", err.Error())
+		return end
+	}
+	return end.Add(rec.Waited())
 }
 
 // goingStatuses are where a run that has not ended leaves its ticket, the
@@ -102,7 +124,7 @@ func (s *server) failKilled(c *child, runID string) *ticket.RunRecord {
 		s.log.Error("run killed past its bound; its failure is not recorded, since this machine's record of it could not be read, and its ticket is left for the Chief to return", append(attrs, "error", err.Error())...)
 		return nil
 	}
-	reason := fmt.Sprintf("the run was still going %s past its time limit of %s (limits.run_timeout), did not end within %s of the stop signal, and was killed with its session by the daemon", backstopGrace, c.Bound, childStopBound)
+	reason := fmt.Sprintf("the run was still going %s past its time limit of %s (limits.run_timeout)%s, did not end within %s of the stop signal, and was killed with its session by the daemon", backstopGrace, c.Bound, waitsSaid(rec), childStopBound)
 	_, failed, err := run.FailDead(context.Background(), s.svc, rec, reason, s.now())
 	if err != nil {
 		if t, rerr := s.svc.Store.ReadTicket(c.Ticket); rerr == nil && !slices.Contains(goingStatuses, t.Status) {

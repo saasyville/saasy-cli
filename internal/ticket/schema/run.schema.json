@@ -26,7 +26,7 @@
       "properties": {
         "stage": { "type": "string", "minLength": 1 },
         "reason": { "type": "string", "minLength": 1 },
-        "cause": { "enum": ["time_limit", "interrupt"] }
+        "cause": { "enum": ["time_limit", "interrupt", "ci_wait"] }
       }
     },
     "model": { "type": "string" },

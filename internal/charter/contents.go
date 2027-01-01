@@ -903,7 +903,7 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 # [builders.<name>.limits]       # optional; a key left out takes its default
 #   max_turns, max_budget_usd, timeout, max_diff_lines,
 #   tasks_per_run, notes_per_run, calls_per_run, check_timeout, run_timeout,
-#   runs_per_round
+#   ci_wait_timeout, runs_per_round
 #
 # [builders.<name>.caps]         # optional; the same keys, each the most a
 #                                # ticket's own limits may reach, a run past

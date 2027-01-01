@@ -49,7 +49,8 @@ import (
 // failure or its block (five minutes, run.recordTimeout), and the daemon's own
 // write at the child's end, the retry (retryTimeout; a killed child's failure,
 // failKilled, takes the place of the run's own write), with forty seconds'
-// slack: twenty-two minutes. What is left after the bound is killed, and a
+// slack: twenty-two minutes. A stop that lands on a write of the run's wait for
+// a CI lane (backstopGrace) takes less. What is left after the bound is killed, and a
 // kill lands on whatever the child is in, git included. The backstop kills a
 // child this long after its stop signal too, twenty-seven minutes past its
 // bound, within the thirty past it after which a run is dead on any machine

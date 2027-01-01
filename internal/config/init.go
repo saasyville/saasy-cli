@@ -96,6 +96,13 @@ const configHeader = `# saasy config (schema_version %d), created by ` + "`saasy
 #                         # real run a repository, and one shadow a ticket, at a
 #                         # time either way.) A change is taken up with no
 #                         # restart
+#   max_ci_lanes_per_machine = 1
+#                         # optional: how many gates may run their commands at
+#                         # once, of all of this machine's projects, a run
+#                         # started by hand among them. Another gate waits for
+#                         # its turn, a real run's before a shadow's, and the
+#                         # wait uses up none of its run's time. A change holds
+#                         # for the gates that wait, and stops none that goes
 #
 # [after_hours]           # optional: when ` + "`saasy serve`" + ` does the work a
 #   start = "02:00"       # project's charter lists for after hours, and none

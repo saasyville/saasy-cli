@@ -319,6 +319,10 @@ func (p Price) check(model string) error {
 // where its config does not say.
 const DefaultMaxBuilderLanesPerMachine = 2
 
+// DefaultMaxCILanesPerMachine is how many CI lanes a machine has where its
+// config does not say: one gate's test command may use every core.
+const DefaultMaxCILanesPerMachine = 1
+
 // CodeDaemonMaxRunsRetired is of a config that holds the daemon's old cap,
 // which counted each project's runs apart.
 const CodeDaemonMaxRunsRetired cli.ErrorCode = "daemon-max-runs-retired"
@@ -328,7 +332,10 @@ type Daemon struct {
 	// MaxBuilderLanesPerMachine is how many runs, of all the machine's projects
 	// together, may go before a daemon starts no other; 0 is the default. A
 	// repository's own lanes are the charter's (Builder.MaxBuilderLanesPerRepo).
-	MaxBuilderLanesPerMachine int `toml:"max_builder_lanes_per_machine,omitempty"`
+	MaxBuilderLanesPerMachine int `toml:"max_builder_lanes_per_machine,omitzero"`
+	// MaxCILanesPerMachine is how many gates, of all the machine's projects
+	// together, may run their commands at once; 0 is the default.
+	MaxCILanesPerMachine int `toml:"max_ci_lanes_per_machine,omitzero"`
 }
 
 // Cap is MaxBuilderLanesPerMachine, or the default where none is set.
@@ -337,6 +344,14 @@ func (d Daemon) Cap() int {
 		return DefaultMaxBuilderLanesPerMachine
 	}
 	return d.MaxBuilderLanesPerMachine
+}
+
+// CILanes is MaxCILanesPerMachine, or the default where none is set.
+func (d Daemon) CILanes() int {
+	if d.MaxCILanesPerMachine == 0 {
+		return DefaultMaxCILanesPerMachine
+	}
+	return d.MaxCILanesPerMachine
 }
 
 // The kinds of code host, and the identities a run takes on one.
@@ -686,6 +701,9 @@ func load(path, root string, legacy bool) (*Config, error) {
 	if md.IsDefined("daemon", "max_builder_lanes_per_machine") && cfg.Daemon.MaxBuilderLanesPerMachine < 1 {
 		return nil, fmt.Errorf("%s: daemon.max_builder_lanes_per_machine is %d; the cap is a number of Builder lanes of this machine above zero. Remove the line to get the default, %d", path, cfg.Daemon.MaxBuilderLanesPerMachine, DefaultMaxBuilderLanesPerMachine)
 	}
+	if md.IsDefined("daemon", "max_ci_lanes_per_machine") && cfg.Daemon.MaxCILanesPerMachine < 1 {
+		return nil, fmt.Errorf("%s: daemon.max_ci_lanes_per_machine is %d; the cap is a number of CI lanes of this machine above zero. Remove the line to get the default, %d", path, cfg.Daemon.MaxCILanesPerMachine, DefaultMaxCILanesPerMachine)
+	}
 	// Nor is an empty time one left out.
 	for key, text := range map[string]string{"start": cfg.AfterHours.Start, "end": cfg.AfterHours.End} {
 		if text == "" && md.IsDefined("after_hours", key) {
@@ -910,6 +928,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Daemon.MaxBuilderLanesPerMachine < 0 {
 		return fmt.Errorf("daemon.max_builder_lanes_per_machine is %d; the cap is a number of Builder lanes of this machine above zero", c.Daemon.MaxBuilderLanesPerMachine)
+	}
+	if c.Daemon.MaxCILanesPerMachine < 0 {
+		return fmt.Errorf("daemon.max_ci_lanes_per_machine is %d; the cap is a number of CI lanes of this machine above zero", c.Daemon.MaxCILanesPerMachine)
 	}
 	if _, err := c.AfterHours.Hours(); err != nil {
 		return err

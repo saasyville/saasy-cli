@@ -18,7 +18,8 @@ import (
 // that cannot be undone, which its error says.
 
 // sayWrite bounds a machine's comment's pull, commit, and push under the
-// records lock, from the moment the lock is taken, and saySettle the asks of
+// records lock, from the moment the lock is taken, and those of a going run's
+// record (WriteRunToOrigin), and saySettle the asks of
 // origin and the fetches that settle a push that did not report; the undo
 // after them is under vcs's own bound of fifteen seconds. The steps outside
 // these bounds, the reads of the records' commit each under headWait, a

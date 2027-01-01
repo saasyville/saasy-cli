@@ -1071,7 +1071,7 @@ func (d *Driver) Run(ctx context.Context, ref string) (Result, error) {
 		warn("the session had printed its result when the run stopped it (its time limit, the run's, or an interrupt); the run goes on with what it committed")
 	}
 	// The wall clock at the session's boundary: past the bound, the
-	// run's context is ended with the time limit's cause, as its deadline would
+	// run's context is ended with the time limit's cause, as its clock would
 	// have ended it, and the success goes on as that twin does, its commits
 	// salvaged below and the run failed at the gate.
 	walled := a.pastBound()
@@ -1848,8 +1848,13 @@ func (d *Driver) judge(a *attempt, j judged, filed *ticket.Ticket, summary strin
 		OldIDForms:        old,
 		ScanList:          j.scanList,
 		Progress:          d.gateSays(),
+		Lane:              d.ciLane(a, lanes.CIRealRun),
 	})
 	rec.Gate, rec.GateNotes, rec.DiffLines, rec.BehaviourLines = report.Records(), report.Notes, report.DiffLines, report.BehaviourLines
+	var none *noLaneError
+	if errors.As(err, &none) {
+		return d.unlaned(a, j, none, report.Failed())
+	}
 	if err != nil {
 		// The gate's own error names this machine's paths: the pull request is
 		// told the run's own words alone.
@@ -2564,7 +2569,7 @@ type attempt struct {
 	warn func(format string, args ...any)
 	// limit is the run's bound, and stop ends ctx with its cause when the
 	// wall clock is past it at a stage boundary (pastBound); a nil stop holds
-	// the run to its deadline alone.
+	// the run to its own clock alone.
 	limit config.Duration
 	stop  context.CancelCauseFunc
 	// back is, for a round, the status its claim took the ticket from, which a

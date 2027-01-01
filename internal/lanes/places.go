@@ -1,14 +1,10 @@
 package lanes
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"regexp"
-	"slices"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -66,56 +62,24 @@ func placeUnusable(err error) error {
 // it: a run started with none takes a place of its own.
 const PlaceFlag = "place-fd"
 
-// What errors call the file of a place, and that of the lock of their count.
+// What errors call the file of a place, what its line calls it, and what errors
+// call the lock of their count.
 const (
 	placeFile = "the machine Builder lane"
+	placeLine = "machine Builder lane"
 	countLock = "the lock under which the machine Builder lanes are counted"
 )
 
-// PlacesWait is how long a process waits for the lock under which the places
-// are counted, and placesPoll how often it tries it meanwhile: a count opens a
-// few files and takes an instant.
-const (
-	PlacesWait = 5 * time.Second
-	placesPoll = 10 * time.Millisecond
-)
-
-// writeLock writes a place's line. Tests replace it.
-var writeLock = locks.Write
+// PlacesWait is how long a process waits for the lock under which the places,
+// or the CI lanes, are counted.
+const PlacesWait = 5 * time.Second
 
 // ErrNoPlace is a place not taken since the machine's limit is reached.
 var ErrNoPlace = errors.New("no machine Builder lane is free")
 
-// PlaceHolder is whose run holds a place, by the place's line, which a person
-// reads. What counts is the lock and not the line, but a daemon tells by its
-// process whether a run it found by another lock has a place among those held.
-type PlaceHolder struct {
-	Project, Ticket string
-	PID             int
-	Since           time.Time
-	// Err is why the line of a place that is held could not be read.
-	Err error
-}
-
-func (h PlaceHolder) line() string {
-	return fmt.Sprintf("machine Builder lane of project %s, ticket %s, process %d, since %s\n", h.Project, h.Ticket, h.PID, h.Since.UTC().Format(time.RFC3339))
-}
-
-var placeLineRe = regexp.MustCompile(`^machine Builder lane of project (\S+), ticket (\S+), process ([0-9]{1,10}), since (\S+)\n?$`)
-
-// placeHolder reads a place's line. The zero holder is one that names nobody:
-// its place is held all the same.
-func placeHolder(line string) PlaceHolder {
-	m := placeLineRe.FindStringSubmatch(line)
-	if m == nil {
-		return PlaceHolder{}
-	}
-	pid, perr := strconv.Atoi(m[3])
-	since, terr := time.Parse(time.RFC3339, m[4])
-	if perr != nil || terr != nil {
-		return PlaceHolder{}
-	}
-	return PlaceHolder{Project: m[1], Ticket: m[2], PID: pid, Since: since}
+// machineLanes are the files of the machine's places.
+func machineLanes(p config.Paths) laneFiles {
+	return laneFiles{folder: p.RunPlaces(), file: p.RunPlace, what: placeFile, line: placeLine}
 }
 
 // Place is one of the machine's places, held for as long as any process has
@@ -150,7 +114,7 @@ func SeePlaces(p config.Paths, wait time.Duration) (held []PlaceHolder, err erro
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, nil
 	case errors.Is(err, syscall.EWOULDBLOCK):
-		return nil, notCounted(p, wait)
+		return nil, notCounted(&countHeldError{countLock, p.RunPlacesLock(), wait})
 	case err != nil:
 		return nil, placeUnreadable(err)
 	}
@@ -240,7 +204,7 @@ func HandedPlace(p config.Paths, fd int) (*Place, error) {
 // placeOf is the number of the place whose file st is of, told by the file and
 // not by a name, and 0 where it is no place's.
 func placeOf(p config.Paths, st *syscall.Stat_t) (int, error) {
-	numbers, err := placeNumbers(p)
+	numbers, err := machineLanes(p).numbers()
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
@@ -260,9 +224,9 @@ func placeOf(p config.Paths, st *syscall.Stat_t) (int, error) {
 }
 
 func underPlacesLock(p config.Paths, wait time.Duration, do func() error) error {
-	f, _, err := locks.Take(p.RunPlacesLock(), countLock, waitedOut(wait))
-	if errors.Is(err, syscall.EWOULDBLOCK) {
-		return notCounted(p, wait)
+	f, err := takeCount(p.RunPlacesLock(), countLock, wait)
+	if held := new(countHeldError); errors.As(err, &held) {
+		return notCounted(held)
 	}
 	if err != nil {
 		return placeUnusable(err)
@@ -271,95 +235,32 @@ func underPlacesLock(p config.Paths, wait time.Duration, do func() error) error 
 	return do()
 }
 
-// waitedOut has the lock of the places' count tried again until wait is over.
-func waitedOut(wait time.Duration) (again func(who string) bool) {
-	start := time.Now()
-	return func(string) bool {
-		if time.Since(start) >= wait {
-			return false
-		}
-		time.Sleep(placesPoll)
-		return true
-	}
+func notCounted(held *countHeldError) error {
+	return PlaceFault{held, CodeMachineLanesNotCounted, "", "start the run again"}
 }
 
-func notCounted(p config.Paths, wait time.Duration) error {
-	return PlaceFault{fmt.Errorf("%s, %s, was held by another process for all of %s", countLock, p.RunPlacesLock(), wait), CodeMachineLanesNotCounted, "", "start the run again"}
-}
-
-func placeNumbers(p config.Paths) ([]int, error) {
-	entries, err := os.ReadDir(p.RunPlaces())
-	if err != nil {
-		return nil, fmt.Errorf("reading the folder of the machine Builder lanes: %w", err)
-	}
-	var numbers []int
-	for _, e := range entries {
-		if n, ok := config.PlaceNumber(e.Name()); ok {
-			numbers = append(numbers, n)
-		}
-	}
-	slices.Sort(numbers)
-	return numbers, nil
-}
-
-// lookAtPlaces looks at every place there is, under the lock of their count:
-// the holders of those held, the first free one, which free holds from then on
-// and is nil where there is none, and the lowest number no place has. Each is
-// opened with flag. One that is not known leaves them all not known.
+// lookAtPlaces is laneFiles.look at the machine's places.
 func lookAtPlaces(p config.Paths, flag int) (held []PlaceHolder, free *os.File, next int, err error) {
-	numbers, err := placeNumbers(p)
-	if err != nil {
-		return nil, nil, 0, placeUnreadable(err)
+	held, free, next, err = machineLanes(p).look(flag)
+	switch {
+	case errors.Is(err, locks.ErrReadOnly):
+		err = placeUnusable(err)
+	case err != nil:
+		err = placeUnreadable(err)
 	}
-	next = 1
-	for _, n := range numbers {
-		if n == next {
-			next++
-		}
-		f, err := locks.Open(p.RunPlace(n), flag, placeFile)
-		if err == nil {
-			switch look := locks.Try(f); look.State {
-			case locks.Free:
-				if free == nil {
-					free = f
-					continue
-				}
-			case locks.Held:
-				holder := placeHolder(look.Line)
-				holder.Err = look.Err
-				held = append(held, holder)
-			case locks.NotKnown:
-				err = look.Err
-			}
-			f.Close()
-		}
-		if err != nil {
-			if free != nil {
-				free.Close()
-			}
-			if errors.Is(err, locks.ErrReadOnly) {
-				return nil, nil, 0, placeUnusable(err)
-			}
-			return nil, nil, 0, placeUnreadable(err)
-		}
-	}
-	return held, free, next, nil
+	return held, free, next, err
 }
 
 func newPlace(path string) (*os.File, error) {
-	f, err := locks.Open(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, placeFile)
+	f, err := newLock(path, placeFile)
 	if err != nil {
 		return nil, placeUnusable(err)
-	}
-	if look := locks.Try(f); look.State != locks.Free {
-		f.Close()
-		return nil, placeUnusable(cmp.Or(look.Err, fmt.Errorf("%s %s, made just now, is held by another process", placeFile, path)))
 	}
 	return f, nil
 }
 
 func writePlace(f *os.File, says PlaceHolder) error {
-	if err := writeLock(f, says.line()); err != nil {
+	if err := writeLock(f, says.line(placeLine)); err != nil {
 		return placeUnusable(fmt.Errorf("writing whose run holds %s %s: %w", placeFile, f.Name(), err))
 	}
 	return nil

@@ -24,8 +24,10 @@ const (
 	ticketLocksDir = "tickets"
 	runPlacesDir   = "run-places"
 	// placesCount is the name, before lockSuffix, of the lock of RunPlaces that
-	// is no place.
+	// is no place, and of the one of CILanes that is no lane.
 	placesCount = "count"
+	ciLanesDir  = "ci-lanes"
+	ciQueueDir  = "queue"
 )
 
 // RootOverride is set by the global --root flag and wins over $SAASY_HOME.
@@ -562,8 +564,8 @@ func (p Paths) FailToPassLock() string { return filepath.Join(p.Root, "fail-to-p
 // a lock file for each run that may go at once (RunPlace), and the lock under
 // which they are counted and taken (RunPlacesLock). It is made by the first
 // run or daemon that takes or counts them, and by no command that only shows
-// them. No file in it is ever removed, since a new file at a held one's path
-// would be a second lock.
+// them. No lock of a place or of their count is ever removed, since a new file
+// at a held one's path would be a second lock. CILanes stands in it too.
 func (p Paths) RunPlaces() string { return filepath.Join(p.Root, runPlacesDir) }
 
 // RunPlace is the lock file of the machine's place number n, from 1. A run
@@ -583,6 +585,40 @@ func PlaceNumber(name string) (n int, ok bool) {
 // RunPlacesLock is held for as long as a count of the places, or the taking of
 // one, takes: two processes never count them at once.
 func (p Paths) RunPlacesLock() string { return filepath.Join(p.RunPlaces(), placesCount+lockSuffix) }
+
+// CILanes is the folder of the machine's CI lanes, the same for every project:
+// a lock file for each gate that may run its commands at once (CILane), the lock
+// under which they are counted and taken (CILanesLock), and the queue for them
+// (CIQueue). It stands inside RunPlaces, so that what closes that folder to a
+// session closes this one. Of its files the queue's alone are ever removed.
+func (p Paths) CILanes() string { return filepath.Join(p.RunPlaces(), ciLanesDir) }
+
+// CILane is the lock file of the machine's CI lane number n, from 1.
+func (p Paths) CILane(n int) string { return filepath.Join(p.CILanes(), strconv.Itoa(n)+lockSuffix) }
+
+// CILanesLock is held for as long as a look at the CI lanes and their queue
+// takes, with what is taken, made, or removed at it.
+func (p Paths) CILanesLock() string { return filepath.Join(p.CILanes(), placesCount+lockSuffix) }
+
+// CIQueue is the folder of the gates that wait for a CI lane, a lock file for
+// each (CIQueueEntry).
+func (p Paths) CIQueue() string { return filepath.Join(p.CILanes(), ciQueueDir) }
+
+// CIQueueEntry is the lock file of the gate that waits for a CI lane with
+// number n, from 1, among those of rank. The name alone says both, so that no
+// line in a file decides whose turn it is.
+func (p Paths) CIQueueEntry(rank, n int) string {
+	return filepath.Join(p.CIQueue(), strconv.Itoa(rank)+"-"+strconv.Itoa(n)+lockSuffix)
+}
+
+// CIQueueNumbers is the rank and the number that a file of CIQueue, by its
+// name, is the entry of.
+func CIQueueNumbers(name string) (rank, n int, ok bool) {
+	first, rest, _ := strings.Cut(name, "-")
+	rank, isRank := PlaceNumber(first + lockSuffix)
+	n, isNumber := PlaceNumber(rest)
+	return rank, n, isRank && isNumber
+}
 
 // AfterHoursPause is the machine's one pause flag for the work saasy does
 // after hours, the same for every project: while it is there, none of that work

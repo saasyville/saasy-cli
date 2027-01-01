@@ -280,8 +280,9 @@ func (s RoundSources) GateAndReview(p config.Paths, r codehost.Review) (*Round, 
 // ticket.MendChief where any failed check is the Chief's, or names no mend (a
 // record from before the gate marked them), whatever the others are; else
 // ticket.MendMachine where any is the machine's; else ticket.MendWork, every
-// failed check the work's; and "" where none failed, the gate's own error,
-// which could not begin or judged nothing it failed. It is the one rule the
+// failed check the work's; and "" where none failed: the gate's own error,
+// which could not begin or judged nothing it failed, the run's stop, or no CI
+// lane for the gate's commands in time. It is the one rule the
 // daemon's judgement and a round's input share: only a failure the work can
 // mend in every failed check goes back as a round; a round's input calls the
 // failure the branch's own where any failed check is the work's
@@ -319,8 +320,7 @@ func CheckMend(g ticket.GateResult) string {
 }
 
 // gateNotBegun reports whether rec, failed at its gate, names no failed check
-// in its gate list: the gate's own error, which could not begin or judged
-// nothing it failed, or a gate the run's stop came before (GateMend's "").
+// in its gate list (GateMend's "").
 func gateNotBegun(rec *ticket.RunRecord) bool { return GateMend(rec) == "" }
 
 // gateNotTheWorks reports whether rec, failed at its gate, failed checks none
@@ -339,11 +339,12 @@ const notTheWorks = "failed on checks that are not the work's to mend"
 // it with no failed check (gateNotBegun), failed it on none: by the stop the
 // record's failure names (failure.cause), the run's time limit or an
 // interrupt, which a gate that passed every check it ran meets after it, and
-// which a gate never run meets before it (the run's ungated end: the stop
-// between the push and the gate, the gate list empty); or else, the gate's own
-// error, that it could not begin. So a gate that passed and then met the
-// run's time limit is not said not to have begun, and a gate never run is not
-// said to have failed none of its checks.
+// which any other meets before its commands (the gate list empty: the stop
+// came between the push and the gate, or before the gate had its CI lane); by
+// no CI lane for them in time; or else, the gate's own error, that it could not
+// begin. So a gate that passed and then met the run's time limit is not said
+// not to have begun, and a gate whose commands never ran is not said to have
+// failed none of its checks.
 func gateUnjudged(rec *ticket.RunRecord) string {
 	cause := ""
 	if rec.Failure != nil {
@@ -351,14 +352,16 @@ func gateUnjudged(rec *ticket.RunRecord) string {
 	}
 	ran := len(rec.Gate) > 0
 	switch {
+	case cause == ticket.CauseCIWait:
+		return "did not run its commands, since the run got no CI lane in time"
 	case cause == ticket.CauseTimeLimit && ran:
 		return "failed none of its checks and met the run's time limit"
 	case cause == ticket.CauseTimeLimit:
-		return "was not run before the run's time limit passed"
+		return "did not run its commands before the run's time limit passed"
 	case cause == ticket.CauseInterrupt && ran:
 		return "failed none of its checks and was interrupted"
 	case cause == ticket.CauseInterrupt:
-		return "was not run before the run was interrupted"
+		return "did not run its commands before the run was interrupted"
 	}
 	return couldNotBegin
 }
@@ -432,10 +435,10 @@ var mendSaid = map[string]string{
 // line: each failed check with who can mend it, and that the branch failed its
 // own gate only where one of them is the work's (gateNotTheWorks: where none
 // is, that the gate failed on checks that are not the work's to mend); for a
-// record whose gate failed no check (gateNotBegun), that it could not begin or
-// met the run's stop (gateUnjudged), and not that its gate failed it, with the
-// reason as for a failure; and where the run's stop came before the gate ran
-// at all (its gate list empty, with a cause), that no gate judged it.
+// record whose gate failed no check (gateNotBegun), why (gateUnjudged), and not
+// that its gate failed it, with the reason as for a failure; and where the
+// gate's commands never ran for a cause the record names (its gate list empty),
+// that no gate judged it.
 func (s RoundSources) report(w *roundWriter, p config.Paths) {
 	rec := s.Continued
 	run := w.span(rec.RunID)

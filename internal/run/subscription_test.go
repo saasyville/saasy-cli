@@ -178,11 +178,20 @@ func TestATokenBrokenOverLinesIsTakenOutOfTextMadeOneLine(t *testing.T) {
 	if err := os.WriteFile(stderr, []byte("error: "+broken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var lane lines
+	wait := &ciWait{d: &Driver{Say: lane.add}, a: &attempt{rec: &ticket.RunRecord{}, warn: lane.add}, warned: map[string]bool{}}
+	wait.say("%s", broken)
+	wait.warn("%s", broken)
+	if len(lane.said) != 2 {
+		t.Fatalf("a wait for a CI lane said %q", lane.said)
+	}
 	for name, said := range map[string]string{
-		"an action":          actionLine(runner.Action{Tool: "Bash", What: "echo " + broken}, "", nil),
-		"the standard error": stderrTail(stderr, nil),
-		"a span of a round":  span(func(s string) string { return redact(s, nil) }, broken),
-		"the last message":   endedAs(runner.RunResult{Outcome: "success", Summary: broken}, nil),
+		"a CI lane's line":    lane.said[0],
+		"a CI lane's warning": lane.said[1],
+		"an action":           actionLine(runner.Action{Tool: "Bash", What: "echo " + broken}, "", nil),
+		"the standard error":  stderrTail(stderr, nil),
+		"a span of a round":   span(func(s string) string { return redact(s, nil) }, broken),
+		"the last message":    endedAs(runner.RunResult{Outcome: "success", Summary: broken}, nil),
 	} {
 		if strings.Contains(said, testToken[20:32]) || strings.Contains(said, testToken[13:20]) {
 			t.Errorf("%s holds the token: %q", name, said)

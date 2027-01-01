@@ -61,6 +61,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	lockWait = func() { time.Sleep(time.Second) }
+	ciPoll = 20 * time.Millisecond
 	os.Exit(m.Run())
 }
 

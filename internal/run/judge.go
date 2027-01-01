@@ -83,7 +83,8 @@ var sessionWaits = map[string]string{
 // A stage the table does not name waits; at collect and the scan, so does the
 // work's own failure, and at either and the gate one the run's time limit
 // caused, each said for what it is; a failure at collect with a verified
-// commit and no cause is not the work's, since collect had verified it. At
+// commit and no cause is not the work's, since collect had verified it. A gate
+// that got no CI lane is gated again, whatever the change alone had failed. At
 // the gate, a cause judged first, the failed checks of the record's gate list
 // say who can mend them, by the one rule GateMend: any the Chief's, or one
 // that names no mend,
@@ -126,6 +127,8 @@ func Judge(rec *ticket.RunRecord) Judgement {
 		return Judgement{Verdict: VerdictAgain, Why: "the run was ended from outside before a commit was verified"}
 	case StageCollect, StageGate:
 		switch gateOwn := stage == StageGate && cause == "" && rec.VerifiedCommit != ""; {
+		case cause == ticket.CauseCIWait:
+			return Judgement{Verdict: VerdictGateAgain, Why: "the gate got no CI lane in the time a run waits for one, and nothing has judged the commit"}
 		case cause == ticket.CauseInterrupt && rec.VerifiedCommit != "":
 			return Judgement{Verdict: VerdictGateAgain, Why: "the run was interrupted at " + stage + " after its commit was verified"}
 		case cause == ticket.CauseInterrupt:

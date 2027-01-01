@@ -51,7 +51,7 @@ func claimedRun(t *testing.T, p config.Paths, limits config.Limits) (*ticket.Ser
 	return svc, rec
 }
 
-// run_timeout after the command's start is the run context's deadline, a table
+// run_timeout after the command's start is when the run's clock ends its context, a table
 // that breaks the rule is refused naming the three numbers, and the end the
 // bound causes is told from an interrupt by the context's cause.
 //
@@ -68,8 +68,8 @@ func TestTheBoundIsTheRunsDeadlineAndItsOwnCause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(started.Add(90*time.Minute)) {
-		t.Errorf("the run's deadline is %s, %v; want run_timeout after the start", deadline, ok)
+	if deadline := clockOf(ctx).end; !deadline.Equal(started.Add(90*time.Minute)) || ctx.Err() != nil {
+		t.Errorf("the run's deadline is %s; want run_timeout after the start", deadline)
 	}
 	cancel()
 

@@ -55,6 +55,21 @@ func TestTicketLimitsOnTheCommandLine(t *testing.T) {
 	}
 }
 
+// The longest wait for a CI lane is a limit a person sets on a ticket, at its
+// create and at an update.
+func TestTheWaitForACILaneIsSetOnTheCommandLine(t *testing.T) {
+	charterHome(t, strings.Replace(doctorCharter, "{check}", "", 1))
+	var made, updated Entry
+	out, _, err := command(t, true, "ticket", "create", "--to", "api", "--title", "one that waits", "--limit", "ci_wait_timeout=3h", "--level", "2")
+	if err != nil || json.Unmarshal([]byte(out), &made) != nil || *made.Ticket.Limits != (config.Limits{CIWaitTimeout: config.Duration(3 * time.Hour)}) {
+		t.Fatalf("create: %s, %v", out, err)
+	}
+	out, _, err = command(t, true, "ticket", "update", made.Ticket.ID, "--limit", "ci_wait_timeout=90m")
+	if err != nil || json.Unmarshal([]byte(out), &updated) != nil || updated.Ticket.Limits.CIWaitTimeout != config.Duration(90*time.Minute) {
+		t.Errorf("update: %s, %v", out, err)
+	}
+}
+
 // A person says on the command line that a task's tests are for code that
 // exists, at create or by update, and takes it back; a note takes no such
 // word, and the two flags together are refused.

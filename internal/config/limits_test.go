@@ -136,6 +136,34 @@ func TestRunsPerRoundIsALimitWithTheOthersRules(t *testing.T) {
 	}
 }
 
+// ci_wait_timeout is a key of the limits table with the other times' rules:
+// twelve hours when left out, a ticket's over its Builder's, held to its cap,
+// and no part of what run_timeout must be above.
+func TestTheWaitForACILaneIsALimitWithTheOthersRules(t *testing.T) {
+	var set Limits
+	if err := set.Set("ci_wait_timeout", "3h30m"); err != nil || set.CIWaitTimeout != Duration(3*time.Hour+30*time.Minute) || set.Describe() != "ci_wait_timeout 3h30m0s" {
+		t.Fatalf("--limit ci_wait_timeout=3h30m: %+v, %v", set, err)
+	}
+	for _, value := range []string{"0s", "-1h", "120"} {
+		if err := (&Limits{}).Set("ci_wait_timeout", value); err == nil || !strings.Contains(err.Error(), "limit ci_wait_timeout") {
+			t.Errorf("ci_wait_timeout=%s: %v", value, err)
+		}
+	}
+	if got := (Limits{}).WithDefaults().CIWaitTimeout; got != Duration(12*time.Hour) {
+		t.Errorf("the default wait: %s, want twelve hours", got)
+	}
+	builder := Limits{CIWaitTimeout: Duration(3 * time.Hour)}
+	if got := (Limits{CIWaitTimeout: Duration(5 * time.Hour)}).Over(builder).CIWaitTimeout; got != Duration(5*time.Hour) {
+		t.Errorf("a ticket's wait over its builder's: %s", got)
+	}
+	if got := (Limits{MaxTurns: 9}).Over(builder).CIWaitTimeout; got != Duration(3*time.Hour) {
+		t.Errorf("a ticket that sets no wait keeps its builder's: %s", got)
+	}
+	if err := (Limits{RunTimeout: Duration(76 * time.Minute), CIWaitTimeout: Duration(100 * time.Hour)}).CheckBound(); err != nil {
+		t.Errorf("a long wait counted against the run's bound: %v", err)
+	}
+}
+
 // A run's bound must be above its session's time limit and one gate command's
 // together, judged with the defaults laid in, and the refusal names the three
 // numbers.
@@ -268,7 +296,7 @@ func TestACapsTableHasTheLimitsRules(t *testing.T) {
 // that no sum the run or the daemon makes of the limits wraps a duration or a
 // clock. A year itself is a limit.
 func TestATimeLimitAboveAYearIsRefused(t *testing.T) {
-	for _, key := range []string{"timeout", "check_timeout", "run_timeout"} {
+	for _, key := range []string{"timeout", "check_timeout", "run_timeout", "ci_wait_timeout"} {
 		var l Limits
 		if err := l.Set(key, "8760h"); err != nil {
 			t.Errorf("%s of a year: %v", key, err)
@@ -283,6 +311,8 @@ func TestATimeLimitAboveAYearIsRefused(t *testing.T) {
 			table.Timeout = Duration(math.MaxInt64)
 		case "check_timeout":
 			table.CheckTimeout = Duration(math.MaxInt64)
+		case "ci_wait_timeout":
+			table.CIWaitTimeout = Duration(math.MaxInt64)
 		default:
 			table.RunTimeout = Duration(math.MaxInt64)
 		}

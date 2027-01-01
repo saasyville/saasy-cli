@@ -182,6 +182,8 @@ func (c *CommandCheck) exec(ctx context.Context, dir, file string) (Result, outc
 		// a slow machine.
 		late, _ := failed(MendChief, "did not finish in %s, the limit for one check (limits.check_timeout), and was stopped", st.timeout)
 		return late, outcome{kind: endedLimit}
+	case pastJobLimit(ctx) != nil:
+		return failed(MendMachine, "was stopped: %v", pastJobLimit(ctx))
 	case runCtx.Err() != nil:
 		// Cancelled with the run: its cause, an interrupt or the run's time
 		// limit, is on the record's failure, which the judgement reads first.

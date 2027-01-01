@@ -51,8 +51,9 @@ type Index struct {
 // (gate_return) with its failed checks' names, whether every failed check
 // names who mends it, and a pull request's returns before its gate first
 // passed, a write in place of a claim no try of it. Version 14 is each
-// ticket's lane, which a row that an older saasy wrote does not say.
-const IndexVersion = 14
+// ticket's lane, which a row that an older saasy wrote does not say. Version
+// 15 is both views' minutes with a run's waits for a CI lane left out.
+const IndexVersion = 15
 
 // What the retry table says of a run whose end is not the work's, so that it
 // is no result and no first try (run.NoResult): NoResultAgain, one it sends
@@ -148,6 +149,16 @@ func init() {
 		raw, err := json.Marshal(checks)
 		return string(raw), err
 	})
+	sqlite.MustRegisterScalarFunction("run_minutes", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		r, err := recordArg("run_minutes", args[0])
+		if err != nil {
+			return nil, err
+		}
+		if minutes, ended := r.Minutes(); ended {
+			return minutes, nil
+		}
+		return nil, nil
+	})
 	// The views' plan_kind(kind): 1 where an account of the kind spends the
 	// person's plan, its runs' cost an API-rate equivalent (equivalentKinds),
 	// 0 for any other kind and for none.
@@ -196,7 +207,8 @@ func init() {
 // close), else open. Its behaviour lines are the merged run's, else its last
 // run's, earlier_head marking a merged head that is not the commit the merged
 // run's gate verified, unknown where either is absent or nothing merged. Its
-// cost and minutes are every run's sums, the cost apart by what it is:
+// cost and minutes are every run's sums, a run's waits for a CI lane no part
+// of its minutes (run_minutes, as in the shadows' view), the cost apart by what it is:
 // cost_usd money, a record that names no account among it, and
 // cost_equivalent_usd the API-rate equivalent of the runs on a person's plan,
 // a subscription account's or one of the plan kinds since removed
@@ -319,7 +331,7 @@ WITH r AS (
     json_extract(json, '$.builder.verified_commit') AS verified_commit,
     json_extract(json, '$.failure.stage') AS failed_stage,
     coalesce(json_extract(json, '$.swapped'), 0) AS swapped,
-    plan_kind(json_extract(json, '$.account.kind')) AS equivalent,
+    plan_kind(json_extract(json, '$.account.kind')) AS equivalent, run_minutes(json) AS spent,
     json_extract(json, '$.builder.continues') AS continues,
     json_extract(json, '$.builder.continues') IS NOT NULL AND json_extract(json, '$.builder.verified_commit') IS NOT NULL
       AND json_extract(json, '$.session_end') IS NULL AND json_extract(json, '$.session_id') IS NULL AS again,
@@ -371,7 +383,7 @@ SELECT project, pull AS pr_url,
   max(CASE WHEN merged_commit IS NOT NULL AND merged_head IS NOT NULL AND verified_commit IS NOT NULL THEN merged_head != verified_commit END) AS earlier_head,
   sum(CASE WHEN NOT equivalent THEN cost_usd END) AS cost_usd,
   sum(CASE WHEN equivalent THEN cost_usd END) AS cost_equivalent_usd,
-  round(coalesce(sum(CASE WHEN ended_at IS NOT NULL THEN (julianday(ended_at) - julianday(started_at)) * 1440 END), 0), 2) AS minutes,
+  round(coalesce(sum(spent), 0), 2) AS minutes,
   max(swapped) AS swapped, min(started_at) AS started_at, max(ended_at) AS ended_at,
   sum(returned IS NOT NULL) AS gate_returns,
   json_group_array(json(returned)) FILTER (WHERE returned IS NOT NULL) AS returned_checks,
@@ -407,8 +419,7 @@ s AS (
     (SELECT CASE WHEN count(*) > 0 THEN min(json_extract(g.value, '$.passed')) END FROM json_each(r0.json, '$.builder.gate') AS g) AS gate_passed,
     no_result(json) AS no_result,
     gate_return(json) AS returned, ` + mendsNamedSQL("r0") + ` AS mends_named,
-    plan_kind(json_extract(json, '$.account.kind')) AS equivalent,
-    CASE WHEN ended_at IS NOT NULL THEN (julianday(ended_at) - julianday(started_at)) * 1440 END AS spent
+    plan_kind(json_extract(json, '$.account.kind')) AS equivalent, run_minutes(json) AS spent
   FROM r0
 ),
 k AS (

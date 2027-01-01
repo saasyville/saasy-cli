@@ -87,6 +87,18 @@ Machine Builder lanes that cannot be looked at or taken stop every start of the
 daemon until they can be, and the log says why. ` + "`saasy lanes`" + ` shows who holds
 each repo and each machine Builder lane, and each repository's queue.
 
+max_ci_lanes_per_machine, in the same table, is how many gates may run their
+commands at once on this machine, 1 by default, of all its projects and of the
+runs a person starts too. A run whose gate finds no CI lane free waits in one
+queue for the machine, a shadow's after every other run's, and keeps its machine
+Builder lane while it waits. The wait is none of the run's own time, here or on
+another machine. Once the ci_wait_timeout limit has passed, twelve hours by
+default, and the next look finds no lane either, the run ends failed at its gate,
+and the gate is judged again by itself, within the ticket's retries. A waiting run
+reads the number again at each look, every few seconds but while it tries to bring
+the wait's start to the records at origin, with no restart; a lower one stops no
+gate that goes.
+
 A run is a child
 ` + "`saasy run <ticket> --unattended`" + ` in a process group of its own, started
 from the program file this daemon started from: after a make install, no run
@@ -391,7 +403,8 @@ claimed, in progress, or verifying with no process going is failed, once what
 is left of the run's session is stopped (its process group, after the group's
 command lines are found to name the run), and is tried again as a failed run
 of the daemon's is. On every tick, a ticket whose run started more than its
-run_timeout and thirty minutes ago, on any machine, is failed.
+run_timeout and thirty minutes ago, its waits for a CI lane left out, on any
+machine, is failed.
 
 At its start it moves the machine's config from its old place, config.toml
 under the config root, into its own folder, config/, once every project's

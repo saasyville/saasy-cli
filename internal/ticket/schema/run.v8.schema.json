@@ -75,6 +75,19 @@
         "pushed": { "$ref": "run.v6.schema.json#/properties/builder/properties/pushed" },
         "uncommitted": { "$ref": "run.v6.schema.json#/properties/builder/properties/uncommitted" },
         "refused_commit": { "$ref": "run.v6.schema.json#/properties/builder/properties/refused_commit" },
+        "ci_waits": {
+          "type": "array",
+          "description": "The run's waits for a CI lane, each from when to when, written as it starts and as it ends: a wait with no to is going, or its run ended without writing its end. No wait counts against run_timeout, and one with no to counts for no more than ci_wait_timeout. Added at version 8 in place: a record without it is of a run that did not wait.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from"],
+            "properties": {
+              "from": { "type": "string", "format": "date-time" },
+              "to": { "type": "string", "format": "date-time" }
+            }
+          }
+        },
         "continues": { "$ref": "run.v6.schema.json#/properties/builder/properties/continues" },
         "round": { "$ref": "run.v6.schema.json#/properties/builder/properties/round" },
         "continued_commit": { "$ref": "run.v6.schema.json#/properties/builder/properties/continued_commit" },

@@ -708,7 +708,7 @@ func ending(outcome string) func(runner.RunSpec) (runner.RunResult, error) {
 }
 
 // pastItsBound is a session the run's bound ended: the run's context ended
-// with the time limit's cause, as its deadline ends it, and the session
+// with the time limit's cause, as its clock ends it, and the session
 // cancelled by it.
 func pastItsBound(stop context.CancelCauseFunc) func(runner.RunSpec) (runner.RunResult, error) {
 	return func(spec runner.RunSpec) (runner.RunResult, error) {

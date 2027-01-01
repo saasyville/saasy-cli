@@ -86,7 +86,8 @@ const (
 // there, a contract schema at the base that does not compile, a command
 // stopped at check_timeout); the machine, by the gate run again (a stage or a
 // boundary not set up or not proven, a read that failed, a command that could
-// not start, reported no status, or whose output was not written in full). A
+// not start, reported no status, or whose output was not written in full, or
+// that the limit of all the commands together stopped or left unstarted). A
 // run on the base marks its failures the same way, and its tests passing there
 // are the work's.
 const (
@@ -212,6 +213,11 @@ type Spec struct {
 	// Progress, when set, is told as a command starts and as each check ends,
 	// for whoever watches the run. It decides nothing.
 	Progress func(Progress)
+	// Lane, when set, is asked for a CI lane once the change alone is judged and
+	// commands are left to run, and may wait for one. free gives the lane back,
+	// once the last command has ended. Where it errs no command runs, and Run
+	// gives its error as it is. Nil waits for nothing.
+	Lane func(ctx context.Context, job Job) (free func(), err error)
 }
 
 // Progress is one step of a gate run as it happens: a command that is
@@ -347,6 +353,8 @@ type Gate struct {
 	// tmpRoot is where a stage's temp directory is made, the machine's /tmp
 	// when empty. A test sets it.
 	tmpRoot string
+	// jobLimit is JobLimit when nil. A test sets it.
+	jobLimit func(commands int, checkTimeout time.Duration) time.Duration
 }
 
 // OutputFolder is where, in the gate's folder of the run directory, each
@@ -376,7 +384,9 @@ const OutputFolder = "output"
 //     verified commit in the run directory, with a boundary around it that
 //     is proven before the command runs inside. Every command runs, whatever
 //     the one before it did, and none sees what another left behind: each
-//     judges the commit as it was committed.
+//     judges the commit as it was committed. Together they are one CI job, for
+//     which Spec.Lane is asked right before the first, and which is held to a
+//     limit (JobLimit): past it those left do not run, and fail.
 //
 // It runs nothing on the base commit, so a new or changed test that passes
 // without the branch's change passes the gate: the readers and the Chief
@@ -384,7 +394,8 @@ const OutputFolder = "output"
 //
 // It fails closed: what cannot be read, started, or judged is a failed check.
 // The error is non-nil only when the gate could not begin, for a spec that is
-// wrong or a run directory it cannot write.
+// wrong or a run directory it cannot write, or when Spec.Lane gave no lane: the
+// report then holds what the change alone showed, and is not passed.
 func (g *Gate) Run(ctx context.Context, spec Spec) (Report, error) {
 	rep := Report{Results: []Result{}, Notes: []string{}, TestFiles: []vcs.Change{}, ProtectedAdded: []string{}, ContractFiles: []string{}}
 	r, err := g.begin(spec, &rep)
@@ -395,7 +406,9 @@ func (g *Gate) Run(ctx context.Context, spec Spec) (Report, error) {
 
 	if r.static(ctx) {
 		r.contractSchemas(ctx)
-		r.commands(ctx)
+		if err := r.commands(ctx); err != nil {
+			return rep, err
+		}
 	}
 	rep.Passed = len(rep.Failed()) == 0 && len(rep.Results) > 0
 	return rep, nil
@@ -1042,8 +1055,8 @@ func (r *run) contractFiles() bool {
 }
 
 // commands is the last part: the commands, at the branch's commit. Each
-// one runs whatever the one before it did, so a failed run names everything
-// that is wrong with the branch, not the first thing.
+// one runs whatever the one before it did, up to the limit of them all, so a
+// failed run names everything that is wrong with the branch, not the first thing.
 //
 // Each has a stage of its own: a fresh checkout, caches, and a boundary that
 // no other command has run in. What a command runs is the Builder's code,
@@ -1052,12 +1065,35 @@ func (r *run) contractFiles() bool {
 // decide a verdict that is not its own. A command that runs no code of the
 // repo's (a linter, a schema comparison) therefore judges exactly what was
 // committed.
-func (r *run) commands(ctx context.Context) {
+//
+// The error is of a lane that Spec.Lane did not give, and no command has run.
+func (r *run) commands(ctx context.Context) error {
 	cmds := r.testing.Commands()
 	if r.spec.Contract.Check != "" && !r.spec.Contract.builtIn() {
 		cmds = append(cmds, Command{CheckContract, r.spec.Contract.Check})
 	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	limit := r.gate.jobLimit
+	if limit == nil {
+		limit = JobLimit
+	}
+	job := Job{Commands: len(cmds), Limit: limit(len(cmds), r.spec.Limits.CheckTimeout)}
+	if r.spec.Lane != nil {
+		free, err := r.spec.Lane(ctx, job)
+		if err != nil {
+			return err
+		}
+		defer free()
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, job.Limit, &jobLimitError{job})
+	defer cancel()
 	for _, cmd := range cmds {
+		if late := pastJobLimit(ctx); late != nil {
+			r.fail(cmd.Check, MendMachine, "the %s check failed: `%s` was not started: %v", cmd.Check, printable(cmd.Line), late)
+			continue
+		}
 		st, ok := r.stage(ctx, cmd.Check, r.spec.Collected.Tip, nil)
 		if !ok {
 			continue
@@ -1067,6 +1103,7 @@ func (r *run) commands(ctx context.Context) {
 		r.add(check.Run(ctx, st.checkout), "")
 		r.remove(st)
 	}
+	return nil
 }
 
 // change is a changed path as a message shows it.
