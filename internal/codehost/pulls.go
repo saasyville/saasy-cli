@@ -74,6 +74,8 @@ func (g *GitHub) PullRequest(ctx context.Context, repo Repo, number int) (PullSt
 	var pr struct {
 		Number int    `json:"number"`
 		State  string `json:"state"`
+		Title  string `json:"title"`
+		Draft  bool   `json:"draft"`
 		Merged bool   `json:"merged"`
 		Head   struct {
 			SHA  string `json:"sha"`
@@ -102,7 +104,7 @@ func (g *GitHub) PullRequest(ctx context.Context, repo Repo, number int) (PullSt
 	if pr.Base.Repo == nil || pr.Base.Repo.ID <= 0 {
 		return PullState{}, fmt.Errorf("%s: GitHub answered 200 with a pull request whose base names no repository", what)
 	}
-	out := PullState{Number: number, Head: pr.Head.SHA, HeadBranch: pr.Head.Ref, BaseBranch: pr.Base.Ref, BaseRepoID: pr.Base.Repo.ID}
+	out := PullState{Number: number, Title: pr.Title, Draft: pr.Draft, Head: pr.Head.SHA, HeadBranch: pr.Head.Ref, BaseBranch: pr.Base.Ref, BaseRepoID: pr.Base.Repo.ID}
 	if pr.Head.Repo != nil {
 		if pr.Head.Repo.FullName == "" || pr.Head.Repo.ID <= 0 {
 			return PullState{}, fmt.Errorf("%s: GitHub answered 200 with a pull request whose head's repository names none", what)
@@ -290,41 +292,7 @@ func (g *GitHub) Reviews(ctx context.Context, repo Repo, number int, after strin
 	if err != nil {
 		return out, err
 	}
-	all := []listed{}
-	var read time.Time
-	more, err := g.pages(ctx, path+"/reviews", nil, maxReviewPages, cred.Token, what, func(res *Response) (int, bool) {
-		var page []struct {
-			ID          int64      `json:"id"`
-			User        *account   `json:"user"`
-			Body        string     `json:"body"`
-			State       string     `json:"state"`
-			SubmittedAt *time.Time `json:"submitted_at"`
-			Commit      string     `json:"commit_id"`
-		}
-		if json.Unmarshal(res.Body, &page) != nil {
-			return 0, false
-		}
-		if at := g.hostTime(res.Header); read.IsZero() || at.Before(read) {
-			read = at
-		}
-		for _, r := range page {
-			if r.ID <= 0 {
-				return 0, false
-			}
-			if r.SubmittedAt == nil {
-				continue
-			}
-			review := Review{ID: strconv.FormatInt(r.ID, 10), Author: r.User.login(), AuthorID: r.User.id(), Verdict: VerdictOther, Body: r.Body, SubmittedAt: *r.SubmittedAt, Comments: []InlineComment{}}
-			if v, ok := verdicts[r.State]; ok {
-				review.Verdict = v
-			}
-			if shaRe.MatchString(r.Commit) {
-				review.Commit = r.Commit
-			}
-			all = append(all, listed{id: r.ID, review: review})
-		}
-		return len(page), true
-	})
+	all, read, more, err := g.listReviews(ctx, path, cred.Token, what)
 	if err != nil {
 		return out, err
 	}
@@ -392,6 +360,46 @@ func (g *GitHub) Reviews(ctx context.Context, repo Repo, number int, after strin
 	return ReviewList{Reviews: reviews, ForAPerson: more, Young: young}, nil
 }
 
+// listReviews is every submitted review that GitHub lists at path, a pull
+// request's, two pages of a hundred at most, with the host's clock at the
+// earliest page and whether the list is longer than was read.
+func (g *GitHub) listReviews(ctx context.Context, path string, token runner.Secret, what string) (all []listed, read time.Time, more bool, err error) {
+	more, err = g.pages(ctx, path+"/reviews", nil, maxReviewPages, token, what, func(res *Response) (int, bool) {
+		var page []struct {
+			ID          int64      `json:"id"`
+			User        *account   `json:"user"`
+			Body        string     `json:"body"`
+			State       string     `json:"state"`
+			SubmittedAt *time.Time `json:"submitted_at"`
+			Commit      string     `json:"commit_id"`
+		}
+		if json.Unmarshal(res.Body, &page) != nil {
+			return 0, false
+		}
+		if at := g.hostTime(res.Header); read.IsZero() || at.Before(read) {
+			read = at
+		}
+		for _, r := range page {
+			if r.ID <= 0 {
+				return 0, false
+			}
+			if r.SubmittedAt == nil {
+				continue
+			}
+			review := Review{ID: strconv.FormatInt(r.ID, 10), Author: r.User.login(), AuthorID: r.User.id(), Verdict: VerdictOther, Body: r.Body, SubmittedAt: *r.SubmittedAt, Comments: []InlineComment{}}
+			if v, ok := verdicts[r.State]; ok {
+				review.Verdict = v
+			}
+			if shaRe.MatchString(r.Commit) {
+				review.Commit = r.Commit
+			}
+			all = append(all, listed{id: r.ID, review: review})
+		}
+		return len(page), true
+	})
+	return all, read, more, err
+}
+
 // listed is a review as GitHub's list gave it, with its ID as a number.
 type listed struct {
 	id     int64
@@ -439,10 +447,20 @@ func afterMark(all []listed, after string, ripe time.Time) (reviews []Review, yo
 // hostTime is the host's clock as an answer's Date header gives it, or this
 // machine's (clock) when the header is missing or does not read as a time.
 func (g *GitHub) hostTime(h http.Header) time.Time {
-	if at, err := http.ParseTime(h.Get("Date")); err == nil {
+	if at, ok := dateOf(h); ok {
 		return at
 	}
 	return g.clock()
+}
+
+// dateOf is an answer's Date header, and the zero time and false where it is
+// missing or does not read as a time.
+func dateOf(h http.Header) (time.Time, bool) {
+	at, err := http.ParseTime(h.Get("Date"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return at, true
 }
 
 // standing is whether login holds write or more on repo, as GET
@@ -560,6 +578,11 @@ func (g *GitHub) pages(ctx context.Context, path string, query url.Values, most 
 // unanswered says that a call about a pull request was not answered as
 // wanted, by its status alone.
 func (g *GitHub) unanswered(what string, res *Response) error {
+	return g.unansweredOf(what, "the pull request", res)
+}
+
+// unansweredOf is unanswered for a call about thing.
+func (g *GitHub) unansweredOf(what, thing string, res *Response) error {
 	who := "GH_TOKEN"
 	if g.App != nil {
 		who = "the App's installation"
@@ -573,7 +596,7 @@ func (g *GitHub) unanswered(what string, res *Response) error {
 	case res.Status == http.StatusUnauthorized:
 		said = "GitHub did not accept the token (401); GH_TOKEN is wrong, expired, or revoked"
 	case res.Status == http.StatusNotFound:
-		said = fmt.Sprintf("GitHub answered 404: the pull request is not there, or %s may not see it", who)
+		said = fmt.Sprintf("GitHub answered 404: %s is not there, or %s may not see it", thing, who)
 	}
 	return &AnswerError{Status: res.Status, text: what + ": " + said}
 }

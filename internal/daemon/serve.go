@@ -605,6 +605,12 @@ type server struct {
 	polls     poller
 	charterOf func(context.Context) (*charter.Charter, error)
 	latestOf  func(ids ...string) map[string]*ticket.RunRecord
+	// architectNotTaken is set while the last tick's take of the Architect's
+	// clone was refused or failed (takeArchitectRecords), and mergeWrite is the
+	// write of what is about to be merged, Service.WriteMerge when nil. The
+	// tick's goroutine's alone.
+	architectNotTaken bool
+	mergeWrite        func(*ticket.Service, context.Context, string, ticket.MergeTry) (*ticket.Ticket, error)
 	// tickAt is when the tick going began, zero between ticks; the tick's
 	// goroutine alone reads and writes it, as it does pullsSwept, when the
 	// project's pulls folder was last swept (sweepPulls).

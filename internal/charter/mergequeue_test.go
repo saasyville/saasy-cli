@@ -62,7 +62,7 @@ func TestTheHeaderSaysWhatTheMergeQueueTableIsFor(t *testing.T) {
 	t.Parallel()
 	said := strings.Join(strings.Fields(strings.ReplaceAll(header, "#", " ")), " ")
 	_, table, _ := strings.Cut(said, "[merge_queue] optional")
-	for _, fact := range []string{"whose approval", "ready to merge", "asks that person for their review", "merges by hand", `approver = "octocat" required`, "one login", "never an App's bot's"} {
+	for _, fact := range []string{"whose approval", "ready to merge", "asks that person for their review", "merges it once they have approved it", "a rule on main that asks for an approval", "Without the table a person merges by hand", `approver = "octocat" required`, "one login", "for the whole project", "never an App's bot's"} {
 		if !strings.Contains(table, fact) {
 			t.Errorf("the charter's header does not say %q of [merge_queue]:\n%s", fact, table)
 		}

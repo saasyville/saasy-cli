@@ -42,12 +42,18 @@ const requestOf = "request of ticket "
 // ticket read again from its file, as the judgement of the reviews may have
 // moved it, and each write made only while it stands as read
 // (ticket.Service.RequestPost). It returns answerPosted where a review that
-// posts the request is on the pull request, written down or not, and else
-// answerClear.
+// posts the request is on the pull request, written down or not; answerUnknown
+// where the ticket did not read, its mark was not written, or the post was not
+// answered, so that the request may be on the pull request or come there at
+// the next ask; and else answerClear.
 func (s *server) postRequest(ctx context.Context, w watch, pr codehost.PullState, repo codehost.Repo, number int, tick *pollTick, attrs []any) (came onAnswer) {
 	came = answerClear
 	t, err := s.svc.Store.ReadTicket(w.t.ID)
-	if err != nil || tick.charter == nil {
+	if err != nil {
+		s.pollSay(requestOf+w.t.ID, "the ticket could not be read, so whether it holds a request for changes to post is not known, and nobody is asked for their review and nothing is merged on this answer", err.Error(), attrs...)
+		return answerUnknown
+	}
+	if tick.charter == nil {
 		return
 	}
 	w.t = t
@@ -94,12 +100,12 @@ func (s *server) postRequest(ctx context.Context, w watch, pr codehost.PullState
 	}
 	posting := &ticket.ReviewPost{Request: req.ID, PostingAt: s.now().UTC()}
 	if w.t = s.requestWrite(ctx, w, req.ID, was, posting, "", attrs); w.t == nil {
-		return
+		return answerUnknown
 	}
 	id, err := reviewer.RequestChanges(ctx, repo, number, req.Commit, ticket.RequestBody(req.ID, req.Text))
 	if err != nil {
 		s.pollSay(requestOf+w.t.ID, "the request for changes was sent and no review of it was read back, or it was not sent; the pull request's reviews are read for it at the next ask, and it is never posted twice", err.Error(), attrs...)
-		return
+		return answerUnknown
 	}
 	s.posted(ctx, w, req, posting, strconv.FormatInt(id, 10), bot.Login, attrs)
 	return answerPosted

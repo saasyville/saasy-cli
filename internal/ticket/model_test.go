@@ -436,6 +436,7 @@ var taskOnly = map[string]func(*Ticket){
 	"allow_below_tier":        func(x *Ticket) { x.AllowBelowTier = true },
 	"merge_ready":             func(x *Ticket) { x.MergeReady = &MergeReady{ID: wordA, Commit: requestCommit, Round: 1} },
 	"merge_ask":               func(x *Ticket) { x.MergeAsk = &MergeAsk{ID: wordA, Commit: requestCommit, Waits: WaitTokenMode} },
+	"merge":                   func(x *Ticket) { x.Merge = &mergeA },
 }
 
 // encoded is x in its canonical form, as a record holds it.

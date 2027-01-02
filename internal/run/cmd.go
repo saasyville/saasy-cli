@@ -190,7 +190,8 @@ credential of the moment in a header that is on no command line and in no
 file; no SSH key, credential helper, or git login of yours is used for it.
 
 Before the claim the run asks the host whether it holds a rule that keeps the
-run's identity from merging into the base branch. Held, the run says so once.
+run's identity from merging into the base branch without a person's approval.
+Held, the run says so once.
 Not held or not confirmed is the weaker mode: the run warns, naming the host,
 the mode, and what was read, and says so in the ticket's comment and the pull
 request; started by the daemon, it is refused unless the Builder's entry in
@@ -793,8 +794,9 @@ var wakeDaemon = servelock.Wake
 // courtesy, which names a terminal before anything is written: what keeps a
 // session from the pause is the floor, which closes the machine's records to
 // it, and the daemon's take from the session's own clone, which refuses
-// pause.json. The pause holds every daemon of the project, and is the
-// Chief's, from a terminal.
+// pause.json. The pause holds every daemon of the project. A person sets it
+// from a terminal, and the daemon after a merge of its own that is not what it
+// asked for; only a person lifts it.
 func refuseFromSession(command, project string) error {
 	if config.InSession() {
 		name := "<name>"
@@ -845,7 +847,9 @@ hand goes on under it. --reason is required. A
 project that is paused already stays as it was. saasy unpause --project <name>
 lifts it.
 
-The project's pause is the Chief's, from a terminal. The floor closes the
+A person sets the project's pause, from a terminal, and saasy's daemon sets it
+too, after a merge of its own that is not what it asked for, with that as the
+reason. Only a person lifts it. The floor closes the
 machine's records to the Architect's session, and the daemon's take from the
 session's own clone refuses pause.json, so no session can write the pause or
 lift it. Started with SAASY_SESSION set, the command says so and names a
@@ -910,7 +914,9 @@ With no builder, lift the project's pause on every machine: pause.json is
 removed from the project's records, the removal committed and pushed, and the
 daemons dispatch again.
 
-The project's pause is the Chief's, from a terminal. The floor closes the
+Only a person lifts the project's pause, from a terminal, also one that
+saasy's daemon set after a merge of its own that is not what it asked for: look
+at main first, as the pause's reason says. The floor closes the
 machine's records to the Architect's session, and the daemon's take from the
 session's own clone refuses pause.json, so no session can lift the pause or
 write it. Started with SAASY_SESSION set, the command says so and names a

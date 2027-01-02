@@ -166,11 +166,11 @@ func (f *fakeHost) PullsFor(ctx context.Context, _ codehost.Repo, _, _ string) (
 	return f.all, ctx.Err()
 }
 
-func (f *fakeHost) RequestReview(_ context.Context, _ codehost.Repo, number int, login string) error {
+func (f *fakeHost) RequestReview(_ context.Context, _ codehost.Repo, number int, login string) (time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requested = append(f.requested, fmt.Sprintf("%d: %s", number, login))
-	return f.requestErr
+	return time.Time{}, f.requestErr
 }
 
 func (f *fakeHost) Identity(context.Context, codehost.Repo) (codehost.Identity, error) {

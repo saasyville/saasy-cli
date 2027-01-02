@@ -327,39 +327,42 @@ func (g *GitHub) Comment(ctx context.Context, repo Repo, number int, text string
 // of the moment itself, as Comment does, and takes a 201 alone; any other
 // answer, a 422 for a login that is not a collaborator among them, is an
 // error that says the pull request and the status and repeats nothing GitHub
-// said (unanswered).
-func (g *GitHub) RequestReview(ctx context.Context, repo Repo, number int, login string) error {
+// said (unanswered). Its time is the 201's Date, and zero where that is
+// missing or reads as no time: hostTime's fallback, this machine's clock, is
+// for a review's age alone.
+func (g *GitHub) RequestReview(ctx context.Context, repo Repo, number int, login string) (time.Time, error) {
 	if !loginRe.MatchString(login) {
-		return fmt.Errorf("asking for a review of pull request %d of %s: the reviewer's login is not one", number, repo)
+		return time.Time{}, fmt.Errorf("asking for a review of pull request %d of %s: the reviewer's login is not one", number, repo)
 	}
 	path, what, cred, err := g.pull(ctx, repo, number, "asking for a review of")
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	body, err := json.Marshal(map[string][]string{"reviewers": {login}})
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	res, err := g.request(ctx, "POST", path+"/requested_reviewers", nil, jsonAccept, cred.Token, body)
 	if err != nil {
-		return fmt.Errorf("%s: %w", what, err)
+		return time.Time{}, fmt.Errorf("%s: %w", what, err)
 	}
 	if res.Status != http.StatusCreated {
-		return g.unanswered(what, res)
+		return time.Time{}, g.unanswered(what, res)
 	}
-	return nil
+	at, _ := dateOf(res.Header)
+	return at, nil
 }
 
 // CheckRule says whether GitHub will stop the run's identity from merging into
-// branch. In token mode it never does: whatever the user may do, their token
-// may do. In app mode the branch's active rules alone say, which every App may
-// read: held when a pull_request rule requires one approving review or more,
-// since the App cannot approve its own pull request and the approval must be a
-// person's with write access; not held when none does, as on a private
-// repository of the free plan; not confirmed when GitHub would not say. A
-// not-held reason never says the App could merge: the classic protection,
-// which an App does not read, may require an approval, so what was read does
-// not confirm it.
+// branch without a person's approval. In token mode it never does: whatever
+// the user may do, their token may do. In app mode the branch's active rules
+// alone say, which every App may read: held when a pull_request rule requires
+// one approving review or more, since the App cannot approve its own pull
+// request and the approval must be a person's with write access; not held when
+// none does, as on a private repository of the free plan; not confirmed when
+// GitHub would not say. A not-held reason never says the App could merge: the
+// classic protection, which an App does not read, may require an approval, so
+// what was read does not confirm it.
 //
 // The two warnings of today are read in either mode: from the rulesets,
 // which anyone who can read the repository can list, and in token mode from

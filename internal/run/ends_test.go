@@ -284,8 +284,8 @@ func (h *movedHost) PullsFor(ctx context.Context, _ codehost.Repo, _, _ string) 
 
 // RequestReview answers as Comment does; judge asks no reviewer again, so
 // nothing of it is recorded.
-func (h *movedHost) RequestReview(context.Context, codehost.Repo, int, string) error {
-	return h.refused
+func (h *movedHost) RequestReview(context.Context, codehost.Repo, int, string) (time.Time, error) {
+	return time.Time{}, h.refused
 }
 
 // OpenPullFor answers no pull request open for any branch: judge opens one.

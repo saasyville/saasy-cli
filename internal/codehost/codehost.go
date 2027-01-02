@@ -59,25 +59,30 @@ type Host interface {
 	// credential of the moment: a run, again, after a round that answered
 	// login's request for changes, since the host keeps a request for changes
 	// in force across pushes and tells the reviewer nothing; and the daemon,
-	// once the pull request is said to be ready to merge. A second ask for one
-	// login does no harm, but the host may notify them again. A login that is
-	// not one is refused before the host is asked, and an answer that refuses
-	// is an *AnswerError; the caller takes any refusal as a warning, never a
-	// failure.
-	RequestReview(ctx context.Context, repo Repo, number int, login string) error
+	// once the pull request is said to be ready to merge. It answers when the
+	// host took the ask, by the host's own clock, as the times of its reviews
+	// are, and the zero time where the answer gives none that reads: this
+	// machine's clock never stands in for it, since a review is held to this
+	// time. A second ask for one login does no harm, but the host may notify
+	// them again. A login that is not one is refused before the host is asked.
+	// An answer that refuses is an *AnswerError, or a *ThrottledError for the
+	// host's rate limit, and no answer is neither; the caller takes any refusal
+	// as a warning, never a failure.
+	RequestReview(ctx context.Context, repo Repo, number int, login string) (time.Time, error)
 	// CheckRule says whether the host will stop the run's identity from
-	// merging into base: held, not held, or not confirmed, read where the
-	// host lets the identity read it, with the credential of the moment. A
-	// rule missing or unread is the answer, never an error; the run asks
-	// once, before its claim.
+	// merging into base without a person's approval: held, not held, or not
+	// confirmed, read where the host lets the identity read it, with the
+	// credential of the moment. A rule missing or unread is the answer, never
+	// an error. A run asks once, before its claim, and the daemon at each
+	// merge by an approval, which the same rule then lets through.
 	CheckRule(ctx context.Context, repo Repo, base string) (Rule, error)
 	// GitRemote is where git reaches repo on the host and the HTTP header that
 	// carries cred there: the URL is built from the parsed remote, never from
 	// the remote as written.
 	GitRemote(repo Repo, cred Credential) (url string, header runner.Secret, err error)
 	// PullRequest is pull request number of repo as the host has it: open,
-	// merged, or closed, its head commit and branch, its base branch, and its
-	// merge. Each read below asks the credential of the moment itself, and
+	// merged, or closed, its title, its head commit and branch, its base
+	// branch, whether it is a draft, and its merge. Each read below asks the credential of the moment itself, and
 	// none carries what the host's conditional request needs: the adapter
 	// keeps that.
 	PullRequest(ctx context.Context, repo Repo, number int) (PullState, error)
@@ -114,10 +119,16 @@ type PullState struct {
 	HeadBranch string `json:"head_branch"`
 	// BaseBranch is the branch the pull request is into as the host has it
 	// (base.ref), "" where the answer names none: the host's data, compared
-	// exactly by a run that keeps the pull request. It is not in
+	// exactly by a run that keeps the pull request and by the daemon before
+	// it merges one. It is not in
 	// `saasy review --json`, which says each text of the host's it carries
 	// through the one-line filter by name.
 	BaseBranch string `json:"-"`
+	// Title and Draft are set by PullRequest alone, for the daemon's merge,
+	// and are not in `saasy review --json` either. Title is the host's text,
+	// as anyone who may edit the pull request left it.
+	Title string `json:"-"`
+	Draft bool   `json:"-"`
 	// HeadRepo is the repository the branch lives in, owner/name as the host
 	// gives it (head.repo.full_name): the pull request's own, or a fork's. It
 	// is "" when the host gives none, as GitHub does once that repository is
@@ -269,8 +280,8 @@ type Identity struct {
 	// <slug>[bot], or the user a token belongs to.
 	Login string `json:"login"`
 	// Weaker is true when the mode is one the host cannot fence from merging
-	// its own work: a user's own token, always. An App is in the weaker mode
-	// too where its rule is not held (CheckRule).
+	// its own work without another's approval: a user's own token, always. An
+	// App is in the weaker mode too where its rule is not held (CheckRule).
 	Weaker bool `json:"weaker"`
 }
 
@@ -336,7 +347,8 @@ type Opened struct {
 }
 
 // Rule is whether the host will stop the run's identity from merging into a
-// base branch (CheckRule), and what the branch's rules were found to hold.
+// base branch without a person's approval (CheckRule), and what the branch's
+// rules were found to hold.
 type Rule struct {
 	// State is RuleHeld, RuleNotHeld, or RuleNotConfirmed; Reason the line
 	// that says why.
@@ -354,8 +366,9 @@ type Rule struct {
 	Warnings []string `json:"warnings"`
 }
 
-// The answers of CheckRule: a rule the host enforces against the identity;
-// none, or the identity could merge; the host would not say.
+// The answers of CheckRule: a rule by which the identity merges nothing
+// without a person's approval; none that the host showed it, or a user's own
+// token, which no rule stops for sure; the host would not say.
 const (
 	RuleHeld         = "held"
 	RuleNotHeld      = "not_held"

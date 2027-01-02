@@ -359,7 +359,8 @@ const (
 	HostGitHub = "github"
 	HostGitLab = "gitlab"
 	// IdentityApp is an App of the user's own, which the host will not let
-	// merge its own work; IdentityToken is a user's token, the weaker mode.
+	// merge its own work without a person's approval where its rule asks for
+	// one; IdentityToken is a user's token, the weaker mode.
 	IdentityApp   = "app"
 	IdentityToken = "token"
 )

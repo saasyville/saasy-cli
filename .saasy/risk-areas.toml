@@ -1,9 +1,9 @@
 # This repository's risk areas: the paths whose changes are read as boundary
 # or as core when a pull request's files are rated by the risk levels' table.
 # Every other path is elsewhere, and a file both lists name is boundary. Only
-# a pull request the Chief merges changes this file, and saasy's check of it,
-# once built, reads it from the base commit, as the gate reads gate.toml, so
-# a run cannot lower its own level. The judgement the lists cannot hold, when
+# a pull request whose merge the Chief decided changes this file, and saasy's
+# check of it, once built, reads it from the base commit, as the gate reads
+# gate.toml, so a run cannot lower its own level. The judgement the lists cannot hold, when
 # a change to a file under core rises to boundary and what each part decides,
 # is prose in .saasy/blueprints/knowledge/architecture.md, "Risk areas in this
 # repo".

@@ -54,6 +54,9 @@ const (
 // targets in v1.
 const baseBranch = "main"
 
+// BaseBranch is baseBranch for the daemon, which merges into it.
+const BaseBranch = baseBranch
+
 // riskLevelsFile is the risk levels a Builder rates its files by, as a
 // template and as the run directory's copy of it. A session reads neither:
 // the text is in its launch prompt.
@@ -2438,7 +2441,7 @@ func (a *attempt) askAgain(j judged, number int, r codehost.Review) string {
 	if j.queue.IsApprover(r.Author) && j.rule.mode == config.IdentityApp {
 		return "\n" + printable(fmt.Sprintf("Review %s by %s is the approver's whom the charter names, and no review is asked of them now: an approver is asked only once the pull request is said to be ready to merge.", r.ID, r.Author))
 	}
-	if err := j.host.RequestReview(a.ctx, j.hostRepo, number, r.Author); err != nil {
+	if _, err := j.host.RequestReview(a.ctx, j.hostRepo, number, r.Author); err != nil {
 		note := redact(printable(fmt.Sprintf("Review %s by %s was not requested again: %v", r.ID, r.Author, err)), a.secrets)
 		j.warn("%s", note)
 		return "\n" + note
@@ -3479,8 +3482,8 @@ func blueprintsOf(p config.Paths, project string) (string, error) {
 // is there (refused when the host will not have it at all), a credential for
 // this stage, whether that credential sees the repository, and whether the
 // host holds the rule that keeps the run's identity from merging into the
-// base branch. The credential is returned so that the run holds it
-// as a secret; the next stage asks for its own. So is the
+// base branch without a person's approval. The credential is returned so that
+// the run holds it as a secret; the next stage asks for its own. So is the
 // run's own login on the host, which a round's review is told from.
 //
 // A rule held is said once, in the progress. One not held or not confirmed is
@@ -3506,10 +3509,10 @@ func (d *Driver) askHost(ctx context.Context, runID string, host codehost.Host, 
 	}
 	lines := printable(strings.Join(rule.Lines(), "; "))
 	if rule.State == codehost.RuleHeld {
-		d.say("run %s: %s holds the rule that keeps %s from merging into %s: %s", runID, repo.Host, who.Login, baseBranch, lines)
+		d.say("run %s: %s holds the rule that keeps %s from merging into %s without a person's approval: %s", runID, repo.Host, who.Login, baseBranch, lines)
 		return cred, ruled{rule: rule, mode: who.Mode}, who.Login, nil
 	}
-	r := ruled{rule: rule, mode: who.Mode, lines: lines, weaker: fmt.Sprintf("%s did not enforce, against the run's identity in %s mode, a rule that keeps it from merging into %s (%s)", repo.Host, who.Mode, baseBranch, strings.ReplaceAll(rule.State, "_", " "))}
+	r := ruled{rule: rule, mode: who.Mode, lines: lines, weaker: fmt.Sprintf("%s did not enforce, against the run's identity in %s mode, a rule that keeps it from merging into %s without a person's approval (%s)", repo.Host, who.Mode, baseBranch, strings.ReplaceAll(rule.State, "_", " "))}
 	said := fmt.Sprintf("the weaker mode: %s: %s", r.weaker, lines)
 	if d.Unattended && !allowed {
 		return codehost.Credential{}, ruled{}, "", fmt.Errorf("%s. The daemon starts a run of builder %s in the weaker mode only when its entry in the charter says so: unattended_in_weaker_mode = true under [builders.%s] in charter.toml, then `saasy charter sync`. A run started by hand goes on with this warning", said, builder, builder)

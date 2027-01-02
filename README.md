@@ -15,7 +15,7 @@ In plain terms, Saasyville is a software factory where you hold the intent and s
 
 You work with one agent, the **Architect**. Together you decide what to build and how. Each body of work is a **track**, and its design is written down as **decisions** and **specs**, all kept in the project's **studio**. Once you agree the next piece of a track, the Architect breaks it into **tickets** and files them.
 
-Other agents, the **Builders**, take the tickets. Each Builder works in one repository. Its change must pass the **gate** before its pull request is opened. The pull request is then reviewed: by **readers**, review agents the Architect sends; by any people the project's **charter** names as reviewers; and by you. You merge it.
+Other agents, the **Builders**, take the tickets. Each Builder works in one repository. Its change must pass the **gate** before its pull request is opened. The pull request is then reviewed: by **readers**, review agents the Architect sends; by any people the project's **charter** names as reviewers; and by you. You merge it, or you approve it and Saasyville merges it, once you have [set that up](#merging-by-your-approval).
 
 Every ticket and every run is kept in the project's **records**. Each word in bold is in the [Glossary](#glossary).
 
@@ -132,7 +132,7 @@ The records are the project's truth: every ticket, every change to its state, an
 
 ## Why it works this way
 
-- **Agents are capable, and untrusted.** A smarter agent can still be turned by what it reads, so each works inside its role's limits ([Agent roles](#agent-roles)), and nothing an agent writes reaches your code without passing the gate and review. The limits are held in code, where a refusal holds every time; an instruction to an agent is only a request. Where the code host can hold the rule, the host itself stops an agent from merging its own pull request: [What each code host and plan can enforce](#what-each-code-host-and-plan-can-enforce) says where it can.
+- **Agents are capable, and untrusted.** A smarter agent can still be turned by what it reads, so each works inside its role's limits ([Agent roles](#agent-roles)), and nothing an agent writes reaches your code without passing the gate and review. The limits are held in code, where a refusal holds every time; an instruction to an agent is only a request. Where the code host can hold the rule, the host itself stops an agent's pull request from being merged with no person's approval: [What each code host and plan can enforce](#what-each-code-host-and-plan-can-enforce) says where it can.
 - **Your say is yours.** You hold the intent and the sign-off because the project is yours, not because an agent could not do more.
 - **The process is the product.** A ticket written from a spec, a gate every change passes, the reviews, and a record of every run are what make an agent's work safe to merge, whichever model wrote it.
 
@@ -166,9 +166,9 @@ The sandbox shares your machine's kernel and your user account, and it closes wh
 
 ### What each code host and plan can enforce
 
-Code hosts are different from model makers, since one of Saasyville's limits rests on the host. A run pushes its branch and opens its pull request under an identity on the code host. That identity must not be able to merge its own pull request, and Saasyville does not rest that on the run's good behaviour: the host's own rule stops it. On GitHub, whether that rule can be set depends on the repository and its plan:
+Code hosts are different from model makers, since one of Saasyville's limits rests on the host. A run pushes its branch and opens its pull request under an identity on the code host. That identity must not be able to merge its own pull request without a person's approval, and Saasyville does not rest that on the run's good behaviour: the host's own rule stops it. On GitHub, whether that rule can be set depends on the repository and its plan:
 
-| Repository on GitHub | What stops a run from merging its own pull request |
+| Repository on GitHub | What stops a run from merging its own pull request without an approval |
 |---|---|
 | Public, on any plan | A ruleset on `main` requiring an approval, which the run's App cannot give its own pull request |
 | Private, on a paid plan (Pro, Team, or Enterprise) | The same ruleset |
@@ -182,7 +182,21 @@ The reviewer App is a GitHub App of its own that you register yourself, apart fr
 
 With `unseen_requests = true` in that table, the daemon posts the Architect's requests for changes under the App with no one looking first, on a private repository and in a ticket's first two rounds, while the ticket waits for review, neither the project nor its Builder is paused, and the pull request's head is the commit the request was written on; until then the request waits, and its ticket says why. Without `unseen_requests`, on a public repository, and from a ticket's third round, the App posts nothing, and you post each request yourself: `saasy ticket get` shows its text, which anyone can read once it is posted on a public repository, so read it first. In token mode, post it from another login with write access, or use app mode: a review under your token's own login is read as the run's own and never acted on.
 
-Before it claims a ticket, a run in app mode reads the rules GitHub applies to `main`. It counts the rule as held only where an active ruleset requires at least one approving review. Two things it does not read. An App on the ruleset's bypass list can merge its own pull request, so keep the App off that list. And unless the ruleset requires approval of the most recent push, an approval given before the run pushes again still counts. A rule set only in GitHub's older branch protection is not seen, so the run is in the weaker mode.
+Before it claims a ticket, a run in app mode reads the rules GitHub applies to `main`. It counts the rule as held only where an active ruleset requires at least one approving review. It does not read the ruleset's bypass list, and an App on that list can merge with no approval, so keep the App off it. A rule set only in GitHub's older branch protection is not seen, so the run is in the weaker mode.
+
+### Merging by your approval
+
+What merges is yours to decide. You may merge a pull request by hand at any time. Or your approval on the code host is enough, and Saasyville merges by it, once three things are set up:
+
+1. **The charter names you.** Its `[merge_queue]` table takes `approver`, your login on the code host. One person's approval counts in a project.
+2. **Saasyville works as its own App there.** The host's entry in the machine's config has `identity = "app"`. In token mode, Saasyville merges nothing.
+3. **The host holds a rule on `main` that asks for an approval**, as in the table above. Let it allow a squash and drop an approval once the branch changes, and keep the App off its bypass list.
+
+`saasy charter status` says for each repository whether the first two are there, and the rule is asked for at each merge.
+
+The Architect then says when a pull request is ready. Saasyville asks you for your review, and once you have approved it, squashes it onto `main` within minutes, while `saasy serve` runs. Only an approval that you gave after you were asked, of the very commit that the gate passed, merges anything. The ticket says why a pull request waits, in `saasy ticket get`.
+
+Saasyville merges a pull request only while `main` stands where the gate judged the work. It cannot bring several pull requests up to date in order yet, so you merge any other by hand. After each merge it made, it checks that the commit on `main` is what it asked for, and where it is not, it pauses the project and says so on the ticket.
 
 ### The weaker mode
 
@@ -223,6 +237,7 @@ The main pieces, built and planned. The planned ones are in the order they are p
 - [x] A daemon that picks up ready tickets and starts their runs, on more than one repository at once
 - [x] Builders on Claude Code and Codex
 - [x] Risk levels and tiers that decide which Builder may take a ticket
+- [x] A pull request merged once you have approved it
 - [ ] Saasyville keeping all four of a project's parts itself, on your machine
 - [ ] The Architect on Codex
 - [ ] GitLab as a code host

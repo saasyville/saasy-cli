@@ -77,6 +77,7 @@ var keptDigests = map[int]string{
 	1: "054f91d0d40bf5950098161aefcd1558f8d9c07c99116313720267d3e73d88d3",
 	2: "7493f0ad44df946bb7a6ff4b2fe854e2084a315acfa756839ecbfd949f8a87f2",
 	3: "c40d9bf96b6fcc50f82219ca24ade08e1716d114ac97fdb629c69da0ee968816",
+	4: "d6382f0135d6af080b991a30477d5c1df2401e0b248de280de73879d42723eb5",
 }
 
 // The text kept of a version below the newest is the bytes it was when that
@@ -103,6 +104,18 @@ func TestAnOlderVersionsKeptTextNeverChanges(t *testing.T) {
 			t.Errorf("version %d's kept text has the digest %s, want %s: put its words back as they were", v, got, want)
 		}
 	}
+}
+
+// The Architect says that a pull request is ready, and what merges is the
+// Chief's to decide, by their own merge or by an approval.
+func TestTheInstructionsSayWhoDecidesWhatMergesAndWhoSaysItIsReady(t *testing.T) {
+	raw, err := Instructions("town", sampleLayout())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.SaysEach(t, "the instructions", string(raw),
+		"Only the Chief decides what merges, by merging it or by an approval that saasy then merges by", "Only the Chief applies a change to the charter and syncs the studio",
+		"say that it is ready, with `saasy ticket ready-to-merge <id>`", "the charter's `[merge_queue]` names whose approval counts", "once they have approved it, merges it", "Say it again after a new round", "`--take-back`")
 }
 
 func TestTheSessionStartsWithTheProjectHandoffThenItsActiveTracks(t *testing.T) {
@@ -189,7 +202,7 @@ func TestTheBuiltInInstructionsTakeTheProjectsNameAndTheLayoutAlone(t *testing.T
 	// A charter's text under the built-in's name, or a rules file's, is never
 	// taken: none is a template a project may override.
 	for _, name := range []string{InstructionsFile, SafetyFile, DefaultRulesFile, RolesFile, InstructionsVersionFile,
-		KeptInstructionsDir + "1.md", KeptInstructionsDir + "2.md", KeptInstructionsDir + "3.md", KeptInstructionsDir + "4.md"} {
+		KeptInstructionsDir + "1.md", KeptInstructionsDir + "2.md", KeptInstructionsDir + "3.md", KeptInstructionsDir + "4.md", KeptInstructionsDir + "5.md"} {
 		if Overridable(name) {
 			t.Errorf("%s is overridable", name)
 		}

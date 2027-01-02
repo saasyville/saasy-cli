@@ -120,8 +120,9 @@ type Builder struct {
 	OutsideTestPaths []string `toml:"outside_test_paths,omitempty"`
 	// UnattendedInWeakerMode lets the daemon start the Builder's runs where
 	// the code host does not hold the rule that keeps the run's identity from
-	// merging into the base branch: the project's decision, false when
-	// absent. A run started by hand goes on either way, with a warning.
+	// merging into the base branch without a person's approval: the project's
+	// decision, false when absent. A run started by hand goes on either way,
+	// with a warning.
 	UnattendedInWeakerMode bool `toml:"unattended_in_weaker_mode,omitempty"`
 	// AppleBuildTools opens to a Claude Builder's sessions and gate stages the
 	// folders of five patterns under the user's temp folder that Apple's build
@@ -198,7 +199,7 @@ func (b Builder) RepoLanes() int {
 
 // RepoLanesRefused refuses n, written as max_builder_lanes_per_repo, unless it
 // is the default: a second unmerged ticket of a repository would be built on a
-// base that the first is about to move, which a merge queue alone settles. A
+// base that the first is about to move, and nothing orders the two yet. A
 // table read already holds 0 for the key left out, so its reader asks of a zero
 // that is written.
 func RepoLanesRefused(n int) error {
@@ -211,7 +212,7 @@ func RepoLanesRefused(n int) error {
 	case n < 0:
 		why = fmt.Errorf("max_builder_lanes_per_repo is %d; it is a whole number of 1 or more, the tickets of the repository that may be unmerged at once", n)
 	default:
-		why = fmt.Errorf("max_builder_lanes_per_repo is %d, and this saasy takes %d alone: several unmerged tickets on one repository need its merge queue, which this saasy does not have", n, DefaultRepoLanes)
+		why = fmt.Errorf("max_builder_lanes_per_repo is %d, and this saasy takes %d alone: several unmerged tickets on one repository need their pull requests merged in order, which saasy cannot do yet", n, DefaultRepoLanes)
 	}
 	return cli.WithHint(CodeRepoLanesRefused, why, "; ", fmt.Sprintf("write %d, or remove the line, which gives the same", DefaultRepoLanes))
 }

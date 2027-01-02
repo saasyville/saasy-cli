@@ -789,8 +789,13 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #                                # counts. Once the Architect says that one is
 #                                # ready to merge, the daemon asks that person
 #                                # for their review, on a host where saasy
-#                                # works as its own App. Nothing merges by this
-#                                # table yet: the person merges by hand
+#                                # works as its own App, and merges it once
+#                                # they have approved it, where the host holds
+#                                # a rule on main that asks for an approval,
+#                                # which saasy asks it for at each merge;
+#                                # charter status says what else a repository
+#                                # lacks. Without the table a person merges by
+#                                # hand, as they may at any time with it
 #   approver = "octocat"         # required in the table: one login on the code
 #                                # host for the whole project, a person's and
 #                                # never an App's bot's
@@ -912,7 +917,8 @@ const header = `# The charter of a saasy project (schema_version %d): who its Bu
 #                                # its claim until it is merged, closed, or
 #                                # parked. 1 when left out, the same in every
 #                                # table on one repository; more than 1 is
-#                                # refused, since this saasy has no merge queue
+#                                # refused, since saasy cannot order several
+#                                # pull requests yet
 #   account = "plan"             # required: each machine's
 #                                # [accounts.<server>.<name>] says which login
 #                                # it is, on the harness's server (anthropic

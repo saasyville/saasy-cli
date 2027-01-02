@@ -195,7 +195,7 @@ func TestAFailedPullRequestSaysAHandMoveIsNotPolled(t *testing.T) {
 // progress alone.
 func TestTheWeakerModeIsSaidAndGatedByTheCharter(t *testing.T) {
 	t.Parallel()
-	const weaker = "github.com did not enforce, against the run's identity in token mode, a rule that keeps it from merging into main"
+	const weaker = "github.com did not enforce, against the run's identity in token mode, a rule that keeps it from merging into main without a person's approval"
 	for _, c := range []struct {
 		name, state string
 		unattended  bool
@@ -243,7 +243,7 @@ func TestTheWeakerModeIsSaidAndGatedByTheCharter(t *testing.T) {
 			body := s.host.opened[0].Body
 			progress := strings.Join(said, "\n")
 			if c.state == codehost.RuleHeld {
-				if len(res.Warnings) != 0 || strings.Contains(comment, "weaker") || strings.Contains(body, "weaker") || !strings.Contains(progress, "github.com holds the rule that keeps mayor from merging into main: "+lines) {
+				if len(res.Warnings) != 0 || strings.Contains(comment, "weaker") || strings.Contains(body, "weaker") || !strings.Contains(progress, "github.com holds the rule that keeps mayor from merging into main without a person's approval: "+lines) {
 					t.Errorf("a rule held is said in the progress alone: warnings %q, comment %q, progress %q", res.Warnings, comment, progress)
 				}
 				return

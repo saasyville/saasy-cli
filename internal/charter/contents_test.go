@@ -272,7 +272,7 @@ func TestTheThresholdIsACharterKeyAndTheRoundsLimitIsRefused(t *testing.T) {
 
 // A Builder's table takes max_builder_lanes_per_repo at 1, which is what a
 // table that leaves it out has; 0 and below are refused as a limit's are; more
-// than 1 for the merge queue it needs; and two tables of one repository that
+// than 1 for the order of pull requests it needs; and two tables of one repository that
 // name different numbers in the key's own words, one that leaves it out read
 // as 1.
 func TestTheRepositorysLanesAreACharterKeyOfOneForNow(t *testing.T) {
@@ -298,7 +298,7 @@ func TestTheRepositorysLanesAreACharterKeyOfOneForNow(t *testing.T) {
 		"zero":               {builderHead + "max_builder_lanes_per_repo = 0\n", `builder "api": max_builder_lanes_per_repo is zero`, config.CodeRepoLanesRefused, "write 1"},
 		"below zero":         {builderHead + "max_builder_lanes_per_repo = -1\n", "max_builder_lanes_per_repo is -1", config.CodeRepoLanesRefused, "write 1"},
 		"no whole number":    {builderHead + "max_builder_lanes_per_repo = 1.5\n", "max_builder_lanes_per_repo", "", ""},
-		"more than one":      {builderHead + "max_builder_lanes_per_repo = 2\n", "need its merge queue, which this saasy does not have", config.CodeRepoLanesRefused, "write 1"},
+		"more than one":      {builderHead + "max_builder_lanes_per_repo = 2\n", "need their pull requests merged in order, which saasy cannot do yet", config.CodeRepoLanesRefused, "write 1"},
 		"two numbers":        {builderHead + "max_builder_lanes_per_repo = 2\n" + second + "max_builder_lanes_per_repo = 3\n", "differ in max_builder_lanes_per_repo (2 and 3, 1 when left out)", CodeRepoLanesDiffer, "the same number"},
 		"one and one absent": {builderHead + second + "max_builder_lanes_per_repo = 2\n", "differ in max_builder_lanes_per_repo (1 and 2, 1 when left out)", CodeRepoLanesDiffer, "the same number"},
 	} {

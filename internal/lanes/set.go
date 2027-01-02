@@ -74,8 +74,8 @@ no daemon starts a run, and no gate that waits gets a CI lane, until fewer are
 held than the number.
 
 max_builder_lanes_per_repo, how many repo Builder lanes a repository has, is not
-changed here: it is in the project's charter, and is 1 until saasy has a merge
-queue.
+changed here: it is in the project's charter, and is 1 until saasy's merge queue
+can order several pull requests, which it cannot yet.
 
 The config is written again whole, so comments that a person wrote in it are not
 kept, as saasy pin set keeps none. The command is refused from a session,
@@ -138,7 +138,7 @@ func askedFor(key, number string) (laneSetting, int, error) {
 	}
 	if key == repoLanesKey {
 		return laneSetting{}, 0, &cli.CodedError{Code: CodeRepoLanesNotSettable,
-			Err: fmt.Errorf("`saasy lanes set` does not change %s: a repository has one repo Builder lane until saasy has a merge queue, and its number is in the project's charter", repoLanesKey)}
+			Err: fmt.Errorf("`saasy lanes set` does not change %s: a repository has one repo Builder lane until saasy's merge queue can order several pull requests, which it cannot yet, and its number is in the project's charter", repoLanesKey)}
 	}
 	i := slices.IndexFunc(laneSettings, func(s laneSetting) bool { return s.key == key })
 	if i < 0 {

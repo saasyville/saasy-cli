@@ -1260,7 +1260,7 @@ func TestTheWorkspaceTemplatesRenderTheFloorAsJSON(t *testing.T) {
 			}
 		}
 	}
-	if got := strings.Join(workspace, " "); got != "instructions/architect.md.tmpl instructions/builder.md.tmpl rules/defaults.md.tmpl rules/roles.toml rules/safety.md.tmpl workspace/claudecode/settings.json.tmpl workspace/instructions.toml workspace/instructions/1.md workspace/instructions/2.md workspace/instructions/3.md workspace/instructions/4.md" {
+	if got := strings.Join(workspace, " "); got != "instructions/architect.md.tmpl instructions/builder.md.tmpl rules/defaults.md.tmpl rules/roles.toml rules/safety.md.tmpl workspace/claudecode/settings.json.tmpl workspace/instructions.toml workspace/instructions/1.md workspace/instructions/2.md workspace/instructions/3.md workspace/instructions/4.md workspace/instructions/5.md" {
 		t.Errorf("the workspace's templates are %s", got)
 	}
 	data := sample()

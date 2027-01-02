@@ -449,17 +449,22 @@ func (s *Service) TakeJudging(ctx context.Context, clone string, threshold Thres
 // in its words; a refusal for what the branch changes is the take's alone to
 // judge, and its commits are counted here as any others are.
 func (s *Service) Untaken(ctx context.Context, clone string) (int, error) {
+	release, err := s.lock(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	return s.untaken(ctx, clone)
+}
+
+// untaken is Untaken under a lock the caller holds.
+func (s *Service) untaken(ctx context.Context, clone string) (int, error) {
 	if _, err := os.Lstat(filepath.Join(clone, ".git")); errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
 	if s.Repo == nil {
 		return 0, errors.New("the records are not a repository, so nothing is taken into them")
 	}
-	release, err := s.lock(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer release()
 	tip, err := vcs.FolderHead(ctx, clone, s.Repo.Branch)
 	if err != nil {
 		return 0, fmt.Errorf("the Architect's records at %s: %w", clone, err)
@@ -1309,7 +1314,8 @@ var whyOwn = map[string]string{
 	fieldOwed:     "a ticket's gate_again_owed is the run whose commit the daemon is to have judged again, written and settled by the daemon's side alone, and ended by any move out of failed",
 	"last_review": "a ticket's last_review is the daemon's poll's mark, which belongs to the pull request and is cleared by the run that opens one alone",
 	"review_post": "a ticket's review_post is the daemon's post of its request for changes, written by the daemon alone before and after it posts, so that no request is posted twice",
-	"merge_ask":   "a ticket's merge_ask is the daemon's record of whom it asked for their review, or why nobody is asked, once the pull request was said to be ready to merge, written by the daemon alone",
+	"merge_ask":   "a ticket's merge_ask is the daemon's record of whom it asked for their review, or why the pull request waits, once it was said to be ready to merge, written by the daemon alone",
+	"merge":       "a ticket's merge is the daemon's record of the merge it is about to ask the code host for, which the check of that merge goes by, written by the daemon alone",
 	"request":     "a ticket's access request is a Builder's run's, filed through the bridge alone",
 	"author":      "a ticket's author is who filed it",
 }

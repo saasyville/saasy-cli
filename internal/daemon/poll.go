@@ -59,7 +59,12 @@ import (
 // would. After the request, and never on a blocked ticket's answer, the
 // charter's approver is asked for their review where the Architect has said
 // that the pull request is ready to merge, but only on an answer whose reviews
-// were all judged and that nothing came of (onAnswer, mergeask.go).
+// were all judged and that nothing came of (onAnswer, mergeask.go). Once they
+// have approved it, and everything else that a merge is held to holds, the
+// pull request is merged (mergepull.go). That moves no ticket: the ask of the
+// pull request right after it does, or the next one, and a merge that saasy
+// made is checked before its ticket is done, while one that a person made is
+// not (mergecheck.go).
 // Each write is made only while the ticket stands where the poll read it,
 // that run still its latest by its comments, and the whole poll, its writes
 // with it, is held to pollBound. A ticket at changes_requested waits there
@@ -114,12 +119,14 @@ type saidReview struct {
 	at time.Time
 }
 
-// keptHost is an adapter the poll made, and the entry it was made from; and
-// the reviewer App's adapter the entry names, nil where it names none or
-// the App is unused (reviewerAdapter), made, kept, and dropped with it.
+// keptHost is an adapter the poll made, and the entry it was made from; the
+// same adapter as what merges, nil where it cannot; and the reviewer App's
+// adapter the entry names, nil where it names none or the App is unused
+// (reviewerAdapter), made, kept, and dropped with it.
 type keptHost struct {
 	entry    config.Host
 	host     codehost.Host
+	merger   codehost.Merger
 	reviewer codehost.Reviewer
 }
 
@@ -152,13 +159,13 @@ type watch struct {
 }
 
 // pollTick is what one tick's poll asks once and goes by for every pull
-// request: when the tick began, the run's own login on each host, "" when
-// the host did not say, the charter, nil when it did not read, and the hosts
+// request: when the tick began, the run's own login on each host, or why the
+// host did not say, the charter, nil when it did not read, and the hosts
 // that answered with a throttle in this tick, which are asked nothing more
 // in it.
 type pollTick struct {
 	at          time.Time
-	logins      map[string]string
+	logins      map[string]hostLogin
 	charter     *charter.Charter
 	charterRead bool
 	held        map[string]bool
@@ -175,7 +182,7 @@ func (s *server) poll(ctx context.Context) {
 	}
 	// The tick's start, from which a throttle is held to the next tick; now
 	// for a poll asked outside a tick.
-	tick := &pollTick{at: s.now(), logins: map[string]string{}, held: map[string]bool{}}
+	tick := &pollTick{at: s.now(), logins: map[string]hostLogin{}, held: map[string]bool{}}
 	if !s.tickAt.IsZero() && s.tickAt.Before(tick.at) {
 		tick.at = s.tickAt
 	}
@@ -566,22 +573,9 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 		return
 	}
 	w, b, attrs := own.watch, own.b, own.attrs
+	open := openPull{watch: w, repo: repo, number: number, host: p.adapters[repo.Host], tick: tick, attrs: attrs}
 	if pr.State == codehost.PullMerged || pr.State == codehost.PullClosed {
-		delete(p.said, subject)
-		switch goes, why := s.runGoes(w.t.ID); {
-		case goes:
-			delete(p.polled, url)
-			s.pollSay("ticket "+w.t.ID, "the ticket's pull request merged or was closed, and a run of the ticket goes here; it is moved once that run has ended", why, attrs...)
-		case pr.State == codehost.PullMerged:
-			s.pollMerged(ctx, w, pr, attrs)
-		case w.t.GateAgainOwed != "":
-			// The debt is settled first: a close ends no gate-again owed, whose
-			// own run finds its pull request closed.
-		case w.t.Status == ticket.StatusReady && w.t.ReturnedBy == "":
-			// A person made it ready, whatever became of its pull request.
-		default:
-			s.pollClosed(ctx, w, pr, attrs)
-		}
+		s.settled(ctx, open, pr)
 		return
 	}
 	if w.rests {
@@ -625,7 +619,39 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 	if did := s.postRequest(ctx, w, pr, repo, number, tick, attrs); came == answerClear {
 		came = did
 	}
-	s.askApprover(ctx, w, pr, repo, number, host, tick, came, attrs)
+	open.came = came
+	s.askApprover(ctx, open, pr)
+}
+
+// settled moves the ticket of o, which the host answers as merged or closed,
+// by pr: at the poll's own look, and at the one right after saasy asked for a
+// merge. A merge that saasy made is checked first (checkMerge), and one that
+// could not be checked yet leaves the ticket for the next ask.
+func (s *server) settled(ctx context.Context, o openPull, pr codehost.PullState) {
+	p, w, subject := &s.polls, o.watch, "pull request "+o.rec.PRURL
+	goes, why := s.runGoes(w.t.ID)
+	checked := ""
+	if !goes && pr.State == codehost.PullMerged {
+		var ok bool
+		if checked, ok = s.checkMerge(ctx, o, pr); !ok {
+			return
+		}
+	}
+	delete(p.said, subject)
+	switch {
+	case goes:
+		delete(p.polled, w.rec.PRURL)
+		s.pollSay("ticket "+w.t.ID, "the ticket's pull request merged or was closed, and a run of the ticket goes here; it is moved once that run has ended", why, o.attrs...)
+	case pr.State == codehost.PullMerged:
+		s.pollMerged(ctx, w, pr, checked, o.attrs)
+	case w.t.GateAgainOwed != "":
+		// The debt is settled first: a close ends no gate-again owed, whose
+		// own run finds its pull request closed.
+	case w.t.Status == ticket.StatusReady && w.t.ReturnedBy == "":
+		// A person made it ready, whatever became of its pull request.
+	default:
+		s.pollClosed(ctx, w, pr, o.attrs)
+	}
 }
 
 // runGoes reports whether a run of ticket id goes here, one that has not claimed
@@ -684,7 +710,8 @@ func (s *server) adapter(name string, entry config.Host) codehost.Host {
 		return nil
 	}
 	delete(p.said, subject)
-	p.adapters[name] = keptHost{entry: entry, host: host, reviewer: s.reviewerAdapter(name, entry)}
+	merger, _ := host.(codehost.Merger)
+	p.adapters[name] = keptHost{entry: entry, host: host, merger: merger, reviewer: s.reviewerAdapter(name, entry)}
 	return host
 }
 
@@ -759,14 +786,15 @@ func (s *server) pollFailed(err error, name, url, msg string, tick *pollTick, at
 // leaves a failed record with the pull request on it, which the poll watches
 // as any other. Once the move is written, the ticket's copies for the reads,
 // and its shadow's, are removed where its shadow keeps them not
-// (removePulls).
-func (s *server) pollMerged(ctx context.Context, w watch, pr codehost.PullState, attrs []any) {
+// (removePulls). checked is what the check of a merge of saasy's own found, as
+// the comment goes on with it, "" for a person's.
+func (s *server) pollMerged(ctx context.Context, w watch, pr codehost.PullState, checked string, attrs []any) {
 	rec := *w.rec
 	rec.MergedCommit, rec.Failure = pr.MergeCommit, nil
 	if ticket.IsCommit(pr.Head) {
 		rec.MergedHead = pr.Head
 	}
-	comment := fmt.Sprintf("merged as `%s` by `%s` at `%s`", orUnknown(pr.MergeCommit), orUnknown(pr.MergedBy), timeOrUnknown(pr.MergedAt))
+	comment := fmt.Sprintf("merged as `%s` by `%s` at `%s`", orUnknown(pr.MergeCommit), orUnknown(pr.MergedBy), timeOrUnknown(pr.MergedAt)) + checked
 	if s.pollMove(ctx, w, ticket.StatusDone, comment, &rec, attrs) {
 		s.log.Info("the pull request was merged; the ticket is done", append(attrs, "commit", pr.MergeCommit, "by", pr.MergedBy, "at", timeOrUnknown(pr.MergedAt))...)
 		s.removePulls(w.t, attrs)
@@ -1011,25 +1039,36 @@ func reviewSaid(r codehost.Review, attrs []any) []any {
 	return said
 }
 
-// ownLogin is the run's own login on the host of repo, asked once a tick for
-// each host (Identity) and kept no longer, so that the run never sends its
-// own Builder back, whatever the host says it is now;
-// false when the host did not say, which is said, and holds the judgement.
+// ownLogin is loginHere for the judgement of reviews, so that the run never
+// sends its own Builder back, whatever the host says it is now; false when the
+// host did not say, which is said, and holds the judgement.
 func (s *server) ownLogin(ctx context.Context, repo codehost.Repo, host codehost.Host, tick *pollTick, url string, attrs []any) (string, bool) {
-	if login, asked := tick.logins[repo.Host]; asked {
-		return login, login != ""
+	_, asked := tick.logins[repo.Host]
+	login, err := s.loginHere(ctx, repo, host, tick)
+	if err != nil && !asked {
+		s.pollFailed(err, repo.Host, url, "the host did not say who the run is there, so no review on it is judged before the next ask", tick, attrs)
+	}
+	return login, err == nil
+}
+
+// hostLogin is a host's answer to who the run is there.
+type hostLogin struct {
+	login string
+	err   error
+}
+
+// loginHere is the run's own login on the host of repo, asked once a tick for
+// each host (Identity) and kept no longer.
+func (s *server) loginHere(ctx context.Context, repo codehost.Repo, host codehost.Host, tick *pollTick) (string, error) {
+	if said, asked := tick.logins[repo.Host]; asked {
+		return said.login, said.err
 	}
 	id, err := host.Identity(ctx, repo)
 	if err == nil && id.Login == "" {
 		err = errors.New("the host gave no login")
 	}
-	if err != nil {
-		tick.logins[repo.Host] = ""
-		s.pollFailed(err, repo.Host, url, "the host did not say who the run is there, so no review on it is judged before the next ask", tick, attrs)
-		return "", false
-	}
-	tick.logins[repo.Host] = id.Login
-	return id.Login, true
+	tick.logins[repo.Host] = hostLogin{id.Login, err}
+	return id.Login, err
 }
 
 // builderOf is the entry in ch, the tick's charter, of w's Builder, whose

@@ -75,8 +75,10 @@ func TestReadyToMergeFromTheSessionWritesItsClone(t *testing.T) {
 
 // The take passes the session's word, a new one in its place, and one taken
 // back, beside the daemon's ask of the word before, which the session's change
-// leaves as it is. It refuses the session's own change of merge_ask, set,
-// changed, or taken away, and says whose it is.
+// leaves as it is. It refuses the session's own change of merge_ask and of
+// merge, set, changed, or taken away, and says whose it is. A word that
+// crosses with a request for changes filed on the machine is taken beside it,
+// and is told from one that has seen the request.
 func TestTheTakePassesTheWordAndRefusesAChangeOfTheAsk(t *testing.T) {
 	t.Parallel()
 	w := newHoldWorld(t)
@@ -84,7 +86,7 @@ func TestTheTakePassesTheWordAndRefusesAChangeOfTheAsk(t *testing.T) {
 	path := "tickets/" + id + ".json"
 	own := w.daemon.As(config.ActorSaasy, thisRun)
 	rec := claimRecord(own, thisRun, w.ran)
-	rec.VerifiedCommit, rec.PRURL, rec.Gate = strings.Repeat("c", 40), "https://github.com/o/api/pull/7", []GateResult{{Check: "test", Passed: true}}
+	rec.BaseCommit, rec.VerifiedCommit, rec.PRURL, rec.Gate = strings.Repeat("d", 40), strings.Repeat("c", 40), "https://github.com/o/api/pull/7", []GateResult{{Check: "test", Passed: true}}
 	if _, err := own.Transition(ctx, id, []string{StatusClaimed}, StatusInReview, "Run opened its pull request.", rec); err != nil {
 		t.Fatal(err)
 	}
@@ -110,8 +112,10 @@ func TestTheTakePassesTheWordAndRefusesAChangeOfTheAsk(t *testing.T) {
 		refresh(t, w.session)
 		commitInClone(t, clone, map[string]string{path: edited(t, clone, id, change)}, name)
 		w.refuses(t, want)
-		if _, err := w.daemon.TakeFrom(ctx, clone); err == nil || !strings.Contains(err.Error(), "merge_ask is the daemon's record") {
-			t.Errorf("%s: the refusal does not say whose merge_ask is: %v", name, err)
+		_, field, _ := strings.Cut(want, "the ticket's ")
+		field, _, _ = strings.Cut(field, " ")
+		if _, err := w.daemon.TakeFrom(ctx, clone); err == nil || !strings.Contains(err.Error(), field+" is the daemon's record") {
+			t.Errorf("%s: the refusal does not say whose %s is: %v", name, field, err)
 		}
 		testutil.Git(t, clone, "reset", "-q", "--hard", "HEAD~1")
 	}
@@ -130,9 +134,27 @@ func TestTheTakePassesTheWordAndRefusesAChangeOfTheAsk(t *testing.T) {
 	refused("changed by hand", "which changes the ticket's merge_ask from ", func(x *Ticket) { x.MergeAsk.ID = second.ID })
 	refused("taken away by hand", "which takes the ticket's merge_ask ", func(x *Ticket) { x.MergeAsk = nil })
 
+	merge := Merge{Word: second.ID, Head: second.Commit, Base: strings.Repeat("d", 40), Approval: "3001", Login: "mayor"}
+	refused("a merge set by hand", "which sets the ticket's merge to ", func(x *Ticket) { x.Merge = &merge })
+	if _, err := own.WriteMerge(ctx, id, MergeTry{Word: second, Ask: *ask, Merge: merge, Clone: clone, Said: "merges"}); err != nil {
+		t.Fatal(err)
+	}
+	refused("a merge changed by hand", "which changes the ticket's merge from ", func(x *Ticket) { x.Merge.Base = strings.Repeat("e", 40) })
+	refused("a merge taken away by hand", "which takes the ticket's merge ", func(x *Ticket) { x.Merge = nil })
+
 	refresh(t, w.session)
 	if _, word, err := w.session.TakeBackReadyToMerge(ctx, id); err != nil || word != second.ID {
 		t.Fatalf("took back %q, %v", word, err)
 	}
 	taken("", ask)
+
+	filed, err := w.daemon.FileRequest(ctx, id, "Rename it.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crossed := say()
+	taken(crossed.ID, ask)
+	if got, err := w.daemon.Store.ReadTicket(id); err != nil || got.UnseenRequest() == "" || got.UnseenRequest() != filed.ReviewRequest.ID {
+		t.Errorf("a word that crossed with the request %s: %+v beside %+v, %v", filed.ReviewRequest.ID, got.MergeReady, got.ReviewRequest, err)
+	}
 }

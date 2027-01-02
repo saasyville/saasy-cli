@@ -64,8 +64,8 @@ type Summary struct {
 	// lists a bounded number of them.
 	DenialsOrMore bool
 	// Weaker says, in the weaker mode, that the code host did not enforce the
-	// rule that keeps the run's identity from merging; "" when it
-	// held.
+	// rule that keeps the run's identity from merging without a person's
+	// approval; "" when it held.
 	Weaker string
 	// Apple says the Builder's charter turned on Apple's build tools, whose
 	// folders of the user's temp folder the run's gate stages, and its session

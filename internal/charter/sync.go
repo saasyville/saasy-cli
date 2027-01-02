@@ -132,6 +132,11 @@ type Status struct {
 	// Approver is the login the commit's [merge_queue] names, whose approval
 	// of a pull request counts, left out where it names nobody.
 	Approver string `json:"approver,omitempty"`
+	// Merges is, for each repository of the commit's Builders, whether saasy
+	// merges there by that approval; ReviewersWithoutApprover are the Builders
+	// whose reviewers leave the approver out.
+	Merges                   []MergesOn `json:"merges"`
+	ReviewersWithoutApprover []string   `json:"reviewers_without_approver,omitempty"`
 	// Clean is true when the clone checks, its folder is its commit, its
 	// workspace is what the commit gives as far as it could be read, and it
 	// is on the commit origin is on, or has no origin.
@@ -145,7 +150,7 @@ type Status struct {
 // say, is a problem like any other, and what could not be looked at after it
 // is left out.
 func (c Clone) Status(ctx context.Context) Status {
-	st := Status{Project: c.Project, Charter: c.Dir, Remote: c.Remote, Unpushed: []vcs.Unpushed{}, Uncommitted: []string{}, Problems: []string{}, Builders: []string{}, Workspace: []string{}, Unreadable: []string{}, SubagentsUnlisted: []string{}, Unexamined: []string{}, DefaultsLeftOut: []string{}, Accounts: []string{}, BuilderAccounts: []BuilderAccount{}, LeftOut: []LeftOut{}}
+	st := Status{Project: c.Project, Charter: c.Dir, Remote: c.Remote, Unpushed: []vcs.Unpushed{}, Uncommitted: []string{}, Problems: []string{}, Builders: []string{}, Workspace: []string{}, Unreadable: []string{}, SubagentsUnlisted: []string{}, Unexamined: []string{}, DefaultsLeftOut: []string{}, Accounts: []string{}, BuilderAccounts: []BuilderAccount{}, LeftOut: []LeftOut{}, Merges: []MergesOn{}}
 	// The machine's side of the Architect's session, whatever the clone holds:
 	// the folders it is launched with, the grants and the reads and those of
 	// them left out, the user's instructions file the read fence withholds,
@@ -226,6 +231,8 @@ func (c Clone) Status(ctx context.Context) Status {
 			st.BuilderAccounts = append(st.BuilderAccounts, accountsOf(p, held.contents.Builders)...)
 			st.UnseenRequests = held.contents.Reviewer.Warning(c.Project)
 			st.Approver = held.contents.MergeQueue.Approver
+			st.Merges = mergesOf(p, held.contents.MergeQueue, held.contents.Builders)
+			st.ReviewersWithoutApprover = withoutApprover(held.contents.MergeQueue, held.contents.Builders)
 			_, own := held.entries[ArchitectInstructions]
 			standing, err := standingOf(own, held.contents.Architect)
 			if err != nil {

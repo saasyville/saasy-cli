@@ -165,7 +165,13 @@ look at either login. It warns where the commit's [reviewer] sets
 unseen_requests = true, naming what the opt-in allows, as sync and apply do.
 It names the approver of the commit's [merge_queue], the person whose approval
 of a pull request counts, and says nothing of one where the charter names
-nobody.
+nobody. It says for each Builder's repository whether saasy merges a pull
+request there by that approval, by the charter, by whether saasy serves the
+host, and by the host's identity in this machine's config, and else what is
+missing, with the cause where the config or the remote does not read; the
+host's own rule, one on main that asks for an approval, is not looked at here
+but asked for at each merge, which --json says too. It warns of each Builder whose reviewers leave the approver out, since
+their request for changes starts no round of that Builder's tickets.
 
 It says which instructions the Architect's session is given: saasy's
 built-in ones, at this saasy's version, or the charter's own
@@ -327,6 +333,7 @@ func printStatus(w io.Writer, c cli.Palette, st Status) {
 	if st.Approver != "" {
 		fmt.Fprintf(w, "  %s %s %s\n", c.Dim("approver"), c.Bold(st.Approver), c.Dim("(the person whose approval of a pull request counts, asked for their review once the Architect says it is ready to merge)"))
 	}
+	printMerges(w, c, st)
 	fmt.Fprintf(w, "  %s %s\n", c.Dim("launch  "), c.Bold("saasy architect"))
 	fmt.Fprintf(w, "    %s\n", c.Dim(fmt.Sprintf("starts the Architect's session in the workspace with the %d folder(s) it works in, which come from its launch alone (--json lists them), and the charter's model, effort, and mode", len(st.AddDirs))))
 	if in := st.ArchitectInstructions; in != nil {

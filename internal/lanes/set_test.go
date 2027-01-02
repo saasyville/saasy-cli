@@ -236,7 +236,7 @@ func TestEachRefusalOfTheCommandHasItsOwnCodeAndWritesNothing(t *testing.T) {
 	rows := map[string]refusal{
 		"a setting that is not known": {[]string{"max_lanes", "2"}, CodeLaneSettingUnknown, []string{`"max_lanes"`}, []string{machineKey, ciKey}},
 		"an empty setting":            {[]string{"", "2"}, CodeLaneSettingUnknown, []string{`""`}, []string{machineKey, ciKey}},
-		"the repository's":            {[]string{"max_builder_lanes_per_repo", "1"}, CodeRepoLanesNotSettable, []string{"max_builder_lanes_per_repo", "one repo Builder lane until saasy has a merge queue", "in the project's charter"}, nil},
+		"the repository's":            {[]string{"max_builder_lanes_per_repo", "1"}, CodeRepoLanesNotSettable, []string{"max_builder_lanes_per_repo", "one repo Builder lane until saasy's merge queue can order several pull requests, which it cannot yet", "in the project's charter"}, nil},
 		"the repository's below zero": {[]string{"max_builder_lanes_per_repo", "-1"}, CodeRepoLanesNotSettable, []string{"merge queue"}, nil},
 	}
 	for _, key := range []string{machineKey, ciKey} {
@@ -342,7 +342,7 @@ func TestTheHelpOfLanesSetSaysWhatEachNumberCountsAndWhatAChangeDoes(t *testing.
 		"With more than one CI lane the commands of several gates run side by side",
 		"nothing that goes is stopped", "Neither needs a restart",
 		"comments that a person wrote in it are not kept, as saasy pin set keeps none",
-		"refused from a session", config.EnvSession, "max_builder_lanes_per_repo", "merge queue", "charter")
+		"refused from a session", config.EnvSession, "max_builder_lanes_per_repo", "merge queue can order several pull requests, which it cannot yet", "charter")
 }
 
 func TestTheHelpOfLanesNamesTheCommandThatChangesTheMachinesNumbers(t *testing.T) {

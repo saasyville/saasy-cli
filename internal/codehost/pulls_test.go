@@ -283,7 +283,7 @@ func TestTheReviewIsRequestedAgain(t *testing.T) {
 		"HTTP/2.0 503 Service Unavailable\r\n\r\n" + text:                           "asking for a review of pull request 7 of saasyville/example: GitHub answered 503",
 	} {
 		g, h := onHost(t, "tok-123", func(w http.ResponseWriter, _ *http.Request) { replay(t, w, answer) })
-		err := g.RequestReview(t.Context(), hall, 7, "mayor")
+		_, err := g.RequestReview(t.Context(), hall, 7, "mayor")
 		if (err == nil) != (want == "") || (err != nil && (err.Error() != want || strings.Contains(err.Error(), text))) {
 			t.Errorf("answered %q: %v, want %q", answer, err, want)
 		}
@@ -295,7 +295,7 @@ func TestTheReviewIsRequestedAgain(t *testing.T) {
 	}
 	g, h := onHost(t, "tok-123", func(w http.ResponseWriter, _ *http.Request) { replay(t, w, "HTTP/2.0 201 Created\r\n\r\n{}") })
 	for _, login := range []string{"", "may or", "mayor\n" + text, "../mayor", "-mayor", "mayor[bot]x"} {
-		if err := g.RequestReview(t.Context(), hall, 7, login); err == nil || err.Error() != "asking for a review of pull request 7 of saasyville/example: the reviewer's login is not one" {
+		if _, err := g.RequestReview(t.Context(), hall, 7, login); err == nil || err.Error() != "asking for a review of pull request 7 of saasyville/example: the reviewer's login is not one" {
 			t.Errorf("%q: %v", login, err)
 		}
 	}
@@ -319,7 +319,7 @@ func TestARefusedAskForAReviewGivesItsStatusByType(t *testing.T) {
 		"HTTP/2.0 429 Too Many Requests\r\nRetry-After: 60\r\n\r\n{}":  {true, 429},
 	} {
 		g, _ := onHost(t, "tok-123", func(w http.ResponseWriter, _ *http.Request) { replay(t, w, answer) })
-		err := g.RequestReview(t.Context(), hall, 7, "mayor")
+		_, err := g.RequestReview(t.Context(), hall, 7, "mayor")
 		var throttled *ThrottledError
 		var other *AnswerError
 		switch {

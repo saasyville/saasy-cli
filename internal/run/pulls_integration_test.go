@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/saasyville/saasy-cli/internal/codehost"
 	"github.com/saasyville/saasy-cli/internal/config"
@@ -38,7 +39,7 @@ func (h basedHost) OpenPR(ctx context.Context, cred codehost.Credential, pr code
 	return opened, err
 }
 
-func (h basedHost) RequestReview(ctx context.Context, repo codehost.Repo, number int, login string) error {
+func (h basedHost) RequestReview(ctx context.Context, repo codehost.Repo, number int, login string) (time.Time, error) {
 	if h.asked != nil {
 		h.asked()
 	}

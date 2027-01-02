@@ -370,8 +370,8 @@ func TestThePullRequestSaysTheWeakerMode(t *testing.T) {
 	t.Parallel()
 	s := fixtureRun()
 	s.BuilderSummary = strings.Repeat("a long summary line\n", 5000)
-	s.Weaker = "github.com did not enforce, against the run's identity in app mode, a rule that keeps it from merging into main (not held) `x`"
-	if body := Body(s); !strings.Contains(body, "\n- weaker mode: `github.com did not enforce, against the run's identity in app mode, a rule that keeps it from merging into main (not held) 'x'`\n") {
+	s.Weaker = "github.com did not enforce, against the run's identity in app mode, a rule that keeps it from merging into main without a person's approval (not held) `x`"
+	if body := Body(s); !strings.Contains(body, "\n- weaker mode: `github.com did not enforce, against the run's identity in app mode, a rule that keeps it from merging into main without a person's approval (not held) 'x'`\n") {
 		t.Errorf("the body lacks the weaker mode's line, as code:\n%s", body[len(body)-600:])
 	}
 	if body := Body(fixtureRun()); strings.Contains(body, "weaker") {

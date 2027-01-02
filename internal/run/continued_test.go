@@ -90,9 +90,9 @@ func (h *pullHost) Reviews(_ context.Context, _ codehost.Repo, _ int, after stri
 	return h.reviews, h.reviewsErr
 }
 
-func (h *pullHost) RequestReview(_ context.Context, _ codehost.Repo, number int, login string) error {
+func (h *pullHost) RequestReview(_ context.Context, _ codehost.Repo, number int, login string) (time.Time, error) {
 	h.requested = append(h.requested, fmt.Sprintf("%d: %s", number, login))
-	return h.requestErr
+	return time.Time{}, h.requestErr
 }
 
 func (h *pullHost) OpenPR(ctx context.Context, cred codehost.Credential, pr codehost.PullRequest) (codehost.Opened, error) {

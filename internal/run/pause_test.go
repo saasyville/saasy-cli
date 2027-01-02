@@ -92,17 +92,18 @@ func TestPausedHelpGivesBothCommandsToLiftAPause(t *testing.T) {
 	testutil.SaysEach(t, "the help of paused", help, "saasy unpause --project <name>", "saasy unpause <builder>")
 }
 
-// The help of the project's pause and
-// of its lift says what keeps a session from them, the floor and the take,
-// and gives the check of SAASY_SESSION for what it is: a courtesy that names
-// a terminal, not what holds.
+// The help of the project's pause and of its lift says who sets it, the
+// daemon among them, and that only a person lifts it. It says what keeps a
+// session from them, the floor and the take, and gives the check of
+// SAASY_SESSION for what it is: a courtesy that names a terminal, not what
+// holds.
 func TestThePausesHelpSaysWhatHoldsASessionOff(t *testing.T) {
 	t.Parallel()
 	out := &cli.Output{}
 	for name, long := range map[string]string{"pause": newPauseCmd(out).Long, "unpause": newUnpauseCmd(out).Long} {
 		help := strings.Join(strings.Fields(long), " ")
 		for _, want := range []string{
-			"The project's pause is the Chief's, from a terminal.",
+			"Only a person lifts", "from a terminal, ", "saasy's daemon set", "after a merge of its own that is not what it asked for",
 			"The floor closes the machine's records to the Architect's session",
 			"the daemon's take from the session's own clone refuses pause.json",
 			"Started with " + config.EnvSession + " set, the command says so and names a terminal",

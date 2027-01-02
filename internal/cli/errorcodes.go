@@ -31,6 +31,7 @@ var errorCodes = []codeRow{
 	{Code: "lane-setting-unknown"},
 	{Code: "lanes-set-in-session"},
 	{Code: "latest-run-in-doubt"},
+	{Code: "latest-run-unreadable"},
 	{Code: "machine-builder-lanes-not-counted"},
 	{Code: "merge-approver-missing"},
 	{Code: "merge-approver-not-a-persons-login"},

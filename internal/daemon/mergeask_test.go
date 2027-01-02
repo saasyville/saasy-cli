@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,18 +37,31 @@ var (
 // askWorld is the poll's world on a host in app mode, under a charter whose
 // approver is mayor, with one ticket at in_review on pull request 7, open with
 // no review, past its gate, and said to be ready to merge. refuse answers the
-// next asks for a review in place of the host's 201.
+// next asks for a review in place of the host's 201, and merge every ask for a
+// merge. The host's clock stands at noon of the day of reviewJSON's reviews
+// until a test sets it.
 type askWorld struct {
 	*pollWorld
 	id, word string
+	title    string // what an ask made now keeps
 	refuse   func(w http.ResponseWriter)
+	merge    func(w http.ResponseWriter)
+	hostAt   atomic.Pointer[time.Time]
 }
+
+var noon = time.Date(2026, 10, 12, 12, 0, 0, 0, time.UTC)
+
+func (w *askWorld) hostClock(at time.Time) { w.hostAt.Store(&at) }
 
 func newAskWorld(t *testing.T) *askWorld {
 	t.Helper()
 	w := &askWorld{pollWorld: newPollWorld(t)}
+	w.hostClock(noon)
 	w.gh.PipeHost = testutil.NewPipeHost(t, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Date", w.hostAt.Load().Format(http.TimeFormat))
 		switch {
+		case r.Method == http.MethodPut && w.merge != nil:
+			w.merge(rw)
 		case r.Method != http.MethodPost:
 			w.gh.serve(rw, r)
 		case w.refuse != nil:
@@ -104,10 +119,52 @@ func (w *askWorld) unpause() {
 		w.t.Fatal(err)
 	}
 }
+
+// request is a request for changes that the word names.
 func (w *askWorld) request(id string) {
 	w.hand(func(x *ticket.Ticket) {
 		x.ReviewRequest = &ticket.ReviewRequest{ID: id, Text: "Rename it.", Commit: headSHA, Round: 1}
+		x.MergeReady.Request = id
 	})
+}
+
+// unseen is a request for changes that the word does not name.
+func (w *askWorld) unseen(id string) {
+	w.request(id)
+	w.hand(func(x *ticket.Ticket) { x.MergeReady.Request = "" })
+}
+
+// posted writes that the request for changes was posted, and says the word
+// again.
+func (w *askWorld) posted() {
+	w.hand(func(x *ticket.Ticket) {
+		x.ReviewPost = &ticket.ReviewPost{Request: x.ReviewRequest.ID, PostingAt: noon, Review: "9001", PostedAt: noon}
+	})
+	w.say()
+}
+
+// reviewerApp is a request for changes that the word names, and the App that
+// posts it.
+func (w *askWorld) reviewerApp(request string) *fakeReviewer {
+	app := &fakeReviewer{bot: appBot, private: true, atSend: func() *ticket.ReviewPost { return w.ticket(w.id).ReviewPost }}
+	w.writeHosts(appHost + "reviewer_app_client_id = \"" + testReviewer + "\"\n")
+	w.s.o.Secrets.GitHubReviewerKey = "reviewer-key-of-twenty-chars"
+	w.s.o.ReviewerFor = func(string, config.Host) (codehost.Reviewer, error) { return app, nil }
+	w.charter.Reviewer = charter.Reviewer{Login: appBot.Login, UserID: appBot.ID, UnseenRequests: true}
+	w.request(request)
+	return app
+}
+
+// loses has the answer to the post of request lost, and the post found by the
+// next look.
+func (r *fakeReviewer) loses(request string) {
+	r.sendErr = errors.New("no answer was read")
+	r.whole = codehost.WholeReviews{Whole: true, Reviews: []codehost.WholeReview{{ID: 9001, Author: appBot.Login, AuthorID: appBot.ID, Body: ticket.RequestBody(request, "Rename it.")}}}
+}
+
+// youngReview is mayor's review 2001, half a minute old at noon.
+func youngReview(state string) string {
+	return strings.Replace(reviewJSON(2001, "mayor", state, "11:59"), ":00Z", ":30Z", 1)
 }
 
 // asked are the logins the host was asked for a review of, in order.
@@ -142,13 +199,13 @@ func (w *askWorld) said() []string {
 }
 
 // holdsAsk fails the test unless the ticket says that login was asked by its
-// word as it is now.
+// word as it is now, at the time of the host's clock.
 func (w *askWorld) holdsAsk(login string) {
 	w.t.Helper()
 	tk := w.ticket(w.id)
 	said := w.said()
-	want := ticket.MergeAsk{ID: w.word, Commit: tk.MergeReady.Commit, Login: login, AskedAt: w.clk.Now().UTC()}
-	if a := tk.MergeAsk; a == nil || *a != want || len(said) == 0 || !hasAll(said[len(said)-1], "`"+login+"` is asked", want.Commit, "by hand") {
+	want := ticket.MergeAsk{ID: w.word, Commit: tk.MergeReady.Commit, Login: login, AskedAt: *w.hostAt.Load(), Title: w.title}
+	if a := tk.MergeAsk; a == nil || *a != want || len(said) == 0 || !hasAll(said[len(said)-1], "`"+login+"` is asked", want.Commit, "saasy merges it", "a person may merge it by hand") {
 		w.t.Errorf("merge_ask %+v, saying %q; want %+v", a, said, want)
 	}
 }
@@ -175,9 +232,9 @@ var aTime = regexp.MustCompile(`\d\d:\d\d|\d{4}-\d\d`)
 
 // The approver is asked once for a word however often the pull request is
 // polled, again for a new word on the same commit, and where the charter names
-// another, that one. Of a word asked by that stands nothing more is said: not
-// for the same login in other letters, a pause, or a charter that names nobody
-// any more.
+// another, that one. Of a word asked by that stands nothing more is said for
+// the same login in other letters or a pause, and that the charter names nobody
+// any more is said once.
 func TestTheApproverIsAskedOnceForEachWordAndEachApprover(t *testing.T) {
 	t.Parallel()
 	w := newAskWorld(t)
@@ -191,11 +248,16 @@ func TestTheApproverIsAskedOnceForEachWordAndEachApprover(t *testing.T) {
 	w.charter.MergeQueue.Approver = "Mayor"
 	w.pause()
 	w.later(pollEvery)
+	if got := w.asked(); !slices.Equal(got, []string{"mayor"}) || w.ticket(w.id).Version != version {
+		t.Fatalf("three polls of one word asked %q, or wrote the ticket again: %q", got, w.said())
+	}
 	w.unpause()
 	w.charter.MergeQueue = charter.MergeQueue{}
 	w.later(pollEvery)
-	if got := w.asked(); !slices.Equal(got, []string{"mayor"}) || w.ticket(w.id).Version != version {
-		t.Fatalf("four polls of one word asked %q, or wrote the ticket again: %q", got, w.said())
+	w.later(pollEvery)
+	w.saysOnce(2, ticket.WaitNoApprover, "nothing is merged", "no [merge_queue]")
+	if got := w.asked(); !slices.Equal(got, []string{"mayor"}) {
+		t.Fatalf("with nobody named any more: asked %q", got)
 	}
 
 	w.charter.MergeQueue.Approver = "mayor"
@@ -206,7 +268,7 @@ func TestTheApproverIsAskedOnceForEachWordAndEachApprover(t *testing.T) {
 	w.later(pollEvery)
 	w.holdsAsk("octocat")
 	w.later(pollEvery)
-	if got := w.asked(); !slices.Equal(got, []string{"mayor", "mayor", "octocat"}) || len(w.said()) != 3 {
+	if got := w.asked(); !slices.Equal(got, []string{"mayor", "mayor", "octocat"}) || len(w.said()) != 4 {
 		t.Errorf("a new word and a new approver asked %q, saying %q", got, w.said())
 	}
 }
@@ -233,10 +295,10 @@ type stoppedHost struct {
 	stop func()
 }
 
-func (h stoppedHost) RequestReview(ctx context.Context, repo codehost.Repo, number int, login string) error {
-	err := h.Host.RequestReview(ctx, repo, number, login)
+func (h stoppedHost) RequestReview(ctx context.Context, repo codehost.Repo, number int, login string) (time.Time, error) {
+	at, err := h.Host.RequestReview(ctx, repo, number, login)
 	h.stop()
-	return err
+	return at, err
 }
 
 func TestADaemonStoppedBetweenTheAnswerAndItsWriteAsksAgainAndWritesOnce(t *testing.T) {
@@ -297,7 +359,9 @@ func TestAWordThatWaitsSaysWhyOnceAndIsAskedForOnceItMayBe(t *testing.T) {
 		{wait: ticket.WaitAnotherCommit, hold: func(w *askWorld) { w.verified(otherSHA) }, another: func(w *askWorld) { w.verified(thirdSHA) },
 			lift: func(w *askWorld) { w.verified(headSHA) }, facts: []string{"stale", "aaaaaaaaaa", "eeeeeeeeee", "`saasy ticket ready-to-merge "}},
 		{wait: ticket.WaitAnotherHead, hold: func(w *askWorld) { w.head(otherSHA) }, another: func(w *askWorld) { w.head(thirdSHA) },
-			lift: func(w *askWorld) { w.head(headSHA) }, facts: []string{"stale", "no gate passed", "by hand, or the branch goes back to aaaaaaaaaa"}},
+			lift: func(w *askWorld) { w.head(headSHA) }, facts: []string{"stale", "not the commit that the gate of the ticket's latest run passed", "by hand, or the branch goes back to aaaaaaaaaa"}},
+		{wait: ticket.WaitAnotherRequest, hold: func(w *askWorld) { w.unseen("rq-00000000000000a1") }, another: func(w *askWorld) { w.unseen("rq-00000000000000b2") }, lift: (*askWorld).posted,
+			facts: []string{"stale", "rq-00000000000000a1", "does not name it", "`saasy ticket ready-to-merge "}},
 		{wait: ticket.WaitGateNotPassed, hold: gate("lint"), another: gate("build"), lift: func(w *askWorld) { w.edit(pollRunA, gatePassed) },
 			facts: []string{"the gate", "did not pass", "aaaaaaaaaa"}},
 		{wait: ticket.WaitRequestNotPosted, hold: func(w *askWorld) { w.request("rq-00000000000000a1") }, another: func(w *askWorld) { w.request("rq-00000000000000b2") },
@@ -404,6 +468,15 @@ func TestAHostThatRefusesTheAskIsSaidOnceAndAskedAgain(t *testing.T) {
 			}
 		}
 	}
+	// takes is the host's 201 with date as its time.
+	takes := func(date []string) func(w *askWorld) func(http.ResponseWriter) {
+		return func(*askWorld) func(http.ResponseWriter) {
+			return func(rw http.ResponseWriter) {
+				rw.Header()["Date"] = date
+				rw.WriteHeader(http.StatusCreated)
+			}
+		}
+	}
 	for _, c := range []struct {
 		name   string
 		refuse func(w *askWorld) func(http.ResponseWriter)
@@ -425,6 +498,8 @@ func TestAHostThatRefusesTheAskIsSaidOnceAndAskedAgain(t *testing.T) {
 		{"no answer", func(*askWorld) func(http.ResponseWriter) {
 			return func(http.ResponseWriter) { panic(http.ErrAbortHandler) }
 		}, ticket.WaitHostNoAnswer, []string{"no answer", "the daemon's log"}, "EOF"},
+		{"an answer with no time", takes(nil), ticket.WaitHostNoAnswer, []string{"no answer", "the daemon's log"}, "gives no time that reads"},
+		{"an answer whose time does not read", takes([]string{"soon"}), ticket.WaitHostNoAnswer, []string{"no answer", "the daemon's log"}, "gives no time that reads"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -499,12 +574,7 @@ func TestNobodyIsAskedOnAnAnswerNotJudgedWhole(t *testing.T) {
 	}
 	posts := func(posting bool) func(w *askWorld) {
 		return func(w *askWorld) {
-			app := &fakeReviewer{bot: appBot, private: true, atSend: func() *ticket.ReviewPost { return w.ticket(w.id).ReviewPost }}
-			w.writeHosts(appHost + "reviewer_app_client_id = \"" + testReviewer + "\"\n")
-			w.s.o.Secrets.GitHubReviewerKey = "reviewer-key-of-twenty-chars"
-			w.s.o.ReviewerFor = func(string, config.Host) (codehost.Reviewer, error) { return app, nil }
-			w.charter.Reviewer = charter.Reviewer{Login: appBot.Login, UserID: appBot.ID, UnseenRequests: true}
-			w.request(requested)
+			app := w.reviewerApp(requested)
 			if posting {
 				w.hand(func(x *ticket.Ticket) {
 					x.ReviewPost = &ticket.ReviewPost{Request: requested, PostingAt: w.clk.Now().UTC()}
@@ -532,11 +602,11 @@ func TestNobodyIsAskedOnAnAnswerNotJudgedWhole(t *testing.T) {
 		{"the mark not written", answerUnwritten, []func(*askWorld){lists("stranger", "read", "CHANGES_REQUESTED"), markedByAnother}, 1, nil},
 		{"the move not written", answerUnwritten, []func(*askWorld){lists("mayor", "write", "CHANGES_REQUESTED"), markedByAnother}, 1, nil},
 		{"a review under a minute old", answerYoung, []func(*askWorld){func(w *askWorld) {
-			young := strings.Replace(reviewJSON(2001, "mayor", "COMMENTED", "09:00"), "2026-10-12T09:00:00Z", time.Now().UTC().Format(time.RFC3339), 1)
-			w.gh.set(reviews7, "["+young+"]")
+			w.gh.set(reviews7, "["+youngReview("COMMENTED")+"]")
 		}}, 3, noReviews},
 		{"the request for changes posted", answerPosted, []func(*askWorld){posts(false)}, 1, nil},
 		{"the request's post found", answerPosted, []func(*askWorld){posts(true)}, 1, nil},
+		{"the answer to the request's post lost", answerUnknown, []func(*askWorld){func(w *askWorld) { w.reviewerApp(requested).loses(requested) }}, 1, func(w *askWorld) { w.later(pollEvery) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -561,6 +631,108 @@ func TestNobodyIsAskedOnAnAnswerNotJudgedWhole(t *testing.T) {
 			w.holdsAsk("mayor")
 		})
 	}
+}
+
+// A reason that lasts is said on the ticket whatever became of the same
+// answer's reviews.
+func TestALastingReasonIsSaidBesideReviewsThatAreNotJudged(t *testing.T) {
+	t.Parallel()
+	young := func(w *askWorld) { w.gh.set(reviews7, "["+youngReview("COMMENTED")+"]") }
+	unjudged := func(w *askWorld) {
+		w.gh.set(reviews7, "["+reviewJSON(2001, "stranger", "CHANGES_REQUESTED", "09:00")+"]")
+		w.gh.set(permissionPath("stranger"), `{"permission":"write"}`)
+		w.gh.set("/user", `{}`)
+	}
+	for name, reviews := range map[string]func(w *askWorld){"a young review": young, "reviews not judged": unjudged} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newAskWorld(t)
+			reviews(w)
+			w.pause()
+			w.later(pollEvery)
+			w.later(pollEvery)
+			w.saysOnce(1, ticket.WaitProjectPaused, "the project is paused")
+		})
+	}
+}
+
+// What keeps a stale word from being asked by is that it is stale, also under
+// a pause, which a new word would wait for.
+func TestAStaleWordUnderAPauseIsSaidToBeStale(t *testing.T) {
+	t.Parallel()
+	w := newAskWorld(t)
+	w.pause()
+	w.round(2)
+	w.s.poll(t.Context())
+	w.saysOnce(1, ticket.WaitAnotherRound, "stale")
+}
+
+// Where the charter names another approver, a word that was asked by waits
+// for the new one as it did for the first, and they are asked once it may be.
+func TestAWordWaitsAgainForANewApprover(t *testing.T) {
+	t.Parallel()
+	w := newAskWorld(t)
+	w.s.poll(t.Context())
+	w.holdsAsk("mayor")
+	w.charter.MergeQueue.Approver = "octocat"
+	w.pause()
+	w.later(pollEvery)
+	w.later(pollEvery)
+	w.saysOnce(2, ticket.WaitProjectPaused, "nobody is asked")
+	w.unpause()
+	w.later(pollEvery)
+	w.holdsAsk("octocat")
+	if got := w.asked(); !slices.Equal(got, []string{"mayor", "octocat"}) {
+		t.Errorf("asked %q", got)
+	}
+}
+
+// A pause that is there and does not read is a pause, for the ask and for the
+// merge.
+func TestAPauseThatIsNotReadKeepsTheAskAndTheMergeBack(t *testing.T) {
+	t.Parallel()
+	unread := func(w *askWorld) {
+		if err := os.Mkdir(w.svc.Store.PausePath(), 0o755); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	w := newAskWorld(t)
+	unread(w)
+	w.s.poll(t.Context())
+	w.saysOnce(1, ticket.WaitProjectPaused, "nobody is asked")
+	if got := w.asked(); len(got) != 0 {
+		t.Errorf("asked %q", got)
+	}
+	m := newMergeWorld(t)
+	unread(m.askWorld)
+	m.later(pollEvery)
+	m.saysOnce(2, ticket.WaitProjectPaused, "nothing is merged")
+	if got := m.merges(); len(got) != 0 {
+		t.Errorf("asked for %q", got)
+	}
+}
+
+// What the log says once of a word it says of another word too, and again
+// where the word waited for another reason in between.
+func TestTheLogSaysAgainOfAnotherWordAndAfterAnotherReason(t *testing.T) {
+	t.Parallel()
+	w := newAskWorld(t)
+	w.gh.set(reviews7, "["+youngReview("COMMENTED")+"]")
+	said := func(n int) {
+		t.Helper()
+		w.later(pollEvery)
+		w.later(pollEvery)
+		if got := strings.Count(w.logged.String(), fmt.Sprintf("why=%q", string(answerYoung))); got != n {
+			t.Fatalf("said %d times, want %d:\n%s", got, n, w.logged.String())
+		}
+	}
+	said(1)
+	w.say()
+	said(2)
+	w.pause()
+	said(2)
+	w.unpause()
+	said(3)
 }
 
 // Nobody is asked and nothing is said of a word on a ticket that is not at
@@ -600,12 +772,46 @@ func TestAWordOffInReviewAsksNobodyAndSaysNothing(t *testing.T) {
 	}
 }
 
-func TestServesHelpSaysWhenTheApproverIsAsked(t *testing.T) {
+// A ticket that does not read once its reviews are judged keeps the ask back,
+// and the log says why it does not read, and what that leaves open.
+func TestATicketThatDoesNotReadAfterItsReviewsIsSaidWithItsCause(t *testing.T) {
+	t.Parallel()
+	w := newAskWorld(t)
+	path := w.svc.Store.TicketPath(w.id)
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.gh.onAsk(func(key string) {
+		if key == reviews7 {
+			if err := os.WriteFile(path, []byte("{\"schema_version\": \"cut"), 0o644); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	w.s.poll(t.Context())
+	if log := w.logged.String(); len(w.asked()) != 0 || countLines(log, "whether it holds a request for changes to post is not known", "why=", w.id+".json: not JSON") != 1 {
+		t.Errorf("asked %q, the log:\n%s", w.asked(), log)
+	}
+	w.gh.onAsk(nil)
+	if err := os.WriteFile(path, whole, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.later(pollEvery)
+	w.holdsAsk("mayor")
+}
+
+func TestServesHelpSaysWhenTheApproverIsAskedAndWhatIsMerged(t *testing.T) {
 	help := strings.Join(strings.Fields(newServeCmd(nil, "test").Long), " ")
 	for _, fact := range []string{
 		"saasy ticket ready-to-merge", "the charter's [merge_queue], once for each time it is said", "which its gate passed",
 		"where the charter names another", "a host whose identity is app", "once until the kind of the reason changes",
-		"a review under a minute old", "the person merges by hand",
+		"a review under a minute old", "on which it posted no such request, it asks",
+		"Once that person has approved the pull request, it merges it: a squash of its head", "after they were asked by the host's clock", "a rule that asks for an approval",
+		"main must stand at the commit that the gate judged the work against", "checks a merge that is its own before the ticket is done", "pauses the project with the reason",
+		"A person may merge a pull request by hand at any time, and that is never checked",
+		"under the title it had when they were asked", "no review may have come that it has not judged", "What the Architect's session wrote must have been taken",
+		"Where the records' origin does not take it, or cannot be reached", "reads main once more right before", "a merge by any bot", "answers with no time that it can read",
 	} {
 		if !strings.Contains(help, fact) {
 			t.Errorf("serve's help lacks %q:\n%s", fact, help)

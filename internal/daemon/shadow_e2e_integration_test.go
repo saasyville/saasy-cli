@@ -273,8 +273,8 @@ func (h recordedHost) Comment(_ context.Context, _ codehost.Repo, n int, _ strin
 	return h.call("comment %d", n)
 }
 
-func (h recordedHost) RequestReview(_ context.Context, _ codehost.Repo, n int, who string) error {
-	return h.call("review %d %s", n, who)
+func (h recordedHost) RequestReview(_ context.Context, _ codehost.Repo, n int, who string) (time.Time, error) {
+	return time.Time{}, h.call("review %d %s", n, who)
 }
 
 func (h recordedHost) PullRequest(_ context.Context, _ codehost.Repo, n int) (codehost.PullState, error) {

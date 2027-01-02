@@ -123,8 +123,9 @@ shadow's record, whose next start waits as after any other refusal. A charter
 with uncommitted changes,
 or one that has diverged from or is ahead of its origin, holds every run. A run
 whose code host does not hold the rule that keeps the run's identity from
-merging into the base branch, the weaker mode, is refused so unless the
-Builder's entry in the charter says unattended_in_weaker_mode = true.
+merging into the base branch without a person's approval, the weaker mode, is
+refused so unless the Builder's entry in the charter says
+unattended_in_weaker_mode = true.
 
 Every Builder names its account, which this machine's config maps in
 [accounts.<server>.<name>] to a login among the accounts of the server its
@@ -332,21 +333,53 @@ sends and the review after; a post cut short between the two is looked for
 among the pull request's reviews read whole, and, where they cannot be read
 whole, left to a person, never posted twice.
 
-On the same answer, after that post, it asks the person whose approval counts
-for their review, where the Architect has said that the pull request is ready
-to merge (saasy ticket ready-to-merge): the approver of the charter's
-[merge_queue], once for each time it is said, and again where the charter
-names another. It asks only while the ticket is in review, neither the project
-nor its Builder paused, in the round it was said in, on the commit it was said
-of as both the latest run's verified commit, which its gate passed, and the
-pull request's head, with no request for changes on that commit still to be
-posted, on a host whose identity is app in the config. It then says on the
-ticket whom it asked; else the ticket says, once until the kind of the reason
-changes, why nobody is asked. A host that refuses the ask or gives no answer
-is asked again at the next ask of the pull request. Said in the log alone are a
+On an answer that moved no ticket, and on which it posted no such request, it
+asks the person whose approval counts for their review, where the Architect
+has said that the pull request is ready to merge (saasy ticket
+ready-to-merge): the approver of the charter's [merge_queue], once for each
+time it is said, and again where the charter names another. It asks only while
+the ticket is in review, neither the project nor its Builder paused, in the
+round it was said in, on the commit it was said of as both the latest run's
+verified commit, which its gate passed, and the pull request's head, with no
+request for changes on that commit still to be posted or that it was said
+without, on a host whose identity is app in the config. It then says on the
+ticket whom it asked, and keeps the pull request's title as it stood, with no
+secret in it; else the ticket says, once until the kind of the reason
+changes, why nobody is asked. A host that refuses the ask, gives no answer, or
+answers with no time that it can read is asked again at the next ask of the
+pull request. Said in the log alone are a
 pull request or reviews it cannot read or judge, a review under a minute old,
 and a request for changes it has just posted, since the next ask looks again.
-Nothing merges by it: the person merges by hand.
+
+Once that person has approved the pull request, it merges it: a squash of its
+head under the title it had when they were asked, whose message names the
+ticket and its Builder. Their last review that
+approves or asks for changes must approve the commit that the Architect said
+it of, after they were asked by the host's clock, and not be dismissed, and no
+review may have come that it has not judged. All
+that the ask goes by must still hold, with no run of the ticket going here,
+and the pull request be no draft and into main, on which the host holds a rule
+that asks for an approval. And main must stand at the commit that the gate
+judged the work against, since it cannot bring several pull requests up to
+date in order yet. What the Architect's session wrote must have been taken
+into the records too. Else the ticket says, once until the kind of the reason
+changes, why nothing is merged, but not that the approval has not come, nor
+what the next ask looks at again.
+
+It writes what it is about to merge on the ticket first, and pushes that.
+Where the records' origin does not take it, or cannot be reached, or holds
+something that stops the merge, such as a pause, nothing is merged. It reads
+main once more right before it asks the host for the merge. Where the host
+refuses, or gives no answer, the pull request is looked at again at its next
+ask.
+
+It checks a merge that is its own before the ticket is done: the merged commit
+has one parent, main as it was written down, and the files of the head. Where
+it does not, it pauses the project with the reason, or leaves a pause that is
+there, and the ticket says what did not match, whose pause it is, and how it is
+lifted. Where it wrote on the ticket what it was about to merge, a merge by any
+bot, or by nobody that the host names, is checked as its own. A person may
+merge a pull request by hand at any time, and that is never checked.
 
 It takes the secrets a run takes, by name, from its environment, and one the
 environment lacks from the credentials folder's secrets/<NAME>, and is

@@ -120,7 +120,7 @@ type Service struct {
 	Unpaused func() error
 
 	// claimPush is the push of a write pushed expecting origin, an
-	// unattended claim's and a machine's comment (SayAtOrigin); tests
+	// unattended claim's and a machine's own at origin (writeAtOrigin); tests
 	// replace it.
 	claimPush func(ctx context.Context, commit, expect string) error
 	// fetched is a ticket as the clone last fetched it from the records'

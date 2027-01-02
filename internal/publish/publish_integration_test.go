@@ -663,6 +663,19 @@ func TestAMergeNamingItsTicketIsPublishedWithTheTicketsLine(t *testing.T) {
 	}
 }
 
+// A commit that saasy's own merge makes, its second author's trailer beside
+// the ticket's and the trailer's words in its title, is published as its
+// ticket's.
+func TestAMergeThatSaasyMadeIsPublishedWithItsTicketsLine(t *testing.T) {
+	f := newFixture(t)
+	f.task("qa-1a2b3c4", "proj", "api", ticket.PublicLine{Text: "Added a page", Kind: "added"}, nil)
+	f.write("README.md", "the code\n", "")
+	f.merge(ticketMerge(`Say "`+vcs.TicketTrailer+`: qa-0000000" in a title (#7)`, "qa-1a2b3c4") + "\nCo-authored-by: saasy builder <api@example.invalid>")
+	if stdout, stderr, status := f.run("--dry-run"); status != 0 || !strings.Contains(stdout, "Added a page  (added, from ticket qa-1a2b3c4)") {
+		t.Errorf("the dry run: %d %s%s", status, stdout, stderr)
+	}
+}
+
 // The merge's ticket is held to the records and its trailers to one: each
 // refusal names the merge and what was found, exits 2, and starts nothing on
 // the public side, no record written. A ticket whose stored line was edited

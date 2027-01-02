@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -545,11 +546,14 @@ func (s *server) stillItsRuns(ctx context.Context, owed []*ticket.Ticket) []*tic
 // threshold (thresholds). A clone that is refused holds nothing else up:
 // the records are as origin has them, and the refusal is said once, until
 // its words change, and ends with the next take that succeeds or once the
-// clone is gone. A session's ticket is on main and at origin within one tick
-// of its filing, and is picked in this same tick when it can start.
+// clone is gone. But no pull request is merged by an approval in such a tick
+// (architectNotTaken), since the clone may hold what stops it. A session's
+// ticket is on main and at origin within one tick of its filing, and is picked
+// in this same tick when it can start.
 func (s *server) takeArchitectRecords(ctx context.Context) {
+	s.architectNotTaken = false
 	clone := s.o.Paths.ArchitectRecords(s.o.Project)
-	if _, err := os.Lstat(filepath.Join(clone, ".git")); err != nil {
+	if _, err := os.Lstat(filepath.Join(clone, ".git")); errors.Is(err, fs.ErrNotExist) {
 		if s.architectSaid != "" {
 			s.log.Info("the Architect's records clone is gone; nothing of it is taken")
 			s.architectSaid = ""
@@ -557,6 +561,7 @@ func (s *server) takeArchitectRecords(ctx context.Context) {
 		return
 	}
 	res, err := s.svc.TakeJudging(ctx, clone, s.thresholds())
+	s.architectNotTaken = err != nil
 	var refused *ticket.TakeRefusedError
 	switch {
 	case errors.As(err, &refused):
