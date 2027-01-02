@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/vcs"
@@ -80,6 +81,7 @@ type landing int
 const (
 	notLanded landing = iota
 	landed
+	landedBehind // origin advanced again and the pull failed
 	landingUnknown
 )
 
@@ -113,6 +115,7 @@ const commentOn = "comment on ticket"
 type originWrite struct {
 	what, nothing string
 	message       string
+	merge         *Merge
 	change        func(ctx context.Context, t *Ticket) (bool, error)
 }
 
@@ -157,8 +160,8 @@ func (s *Service) SayAtOrigin(ctx context.Context, id string, version int, text 
 // committed or not. Each of these is an unlandedError. A failed write before
 // its commit is put back. An index row that cannot be put back leaves the
 // index to be rebuilt at the next read (Index.Forget). A change that has
-// nothing to write commits nothing, and what the records hold here past origin
-// is pushed the same way, so that what w.change read is at origin too. A
+// nothing to write still commits a merge left in the file alone. Commits
+// ahead of origin are pushed the same way, including that merge. A
 // records repo with no remote commits it; one with no repository writes it
 // alone.
 func (s *Service) writeAtOrigin(ctx context.Context, id string, w originWrite) (*Ticket, error) {
@@ -170,7 +173,8 @@ func (s *Service) writeAtOrigin(ctx context.Context, id string, w originWrite) (
 	taken := time.Now()
 	settle, cancelSettle := context.WithDeadline(context.WithoutCancel(ctx), taken.Add(saySettle))
 	defer cancelSettle()
-	ctx, cancel := context.WithDeadline(ctx, taken.Add(sayWrite))
+	bound := fmt.Errorf("its write reached its bound of %s under the records lock", sayWrite)
+	ctx, cancel := context.WithDeadlineCause(ctx, taken.Add(sayWrite), bound)
 	defer cancel()
 	remote, expect := false, ""
 	if s.Repo != nil {
@@ -202,8 +206,28 @@ func (s *Service) writeAtOrigin(ctx context.Context, id string, w originWrite) (
 	if err != nil {
 		return nil, &RefusedError{Err: err}
 	}
-	// land pushes commit, and is where it is then at origin, with why where
-	// that is not there.
+	before, err := s.headResult(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the records' commit could not be read before the write: %w", err)
+	}
+	path := s.Store.TicketPath(t.ID)
+	// A stop may have left both the file and the index ahead of the commit.
+	// Finish that write without adding its comment or raising its version again.
+	var prior *Ticket
+	if !writes && s.Repo != nil && before != "" {
+		raw, err := s.Repo.FileAt(ctx, before, filepath.ToSlash(s.Store.Rel(path)), maxRecord)
+		if err != nil {
+			return nil, fmt.Errorf("reading ticket %s at the records' commit: %w", t.ID, err)
+		}
+		if raw != nil {
+			prior, err = ValidateTicketJSON(raw)
+			if err != nil {
+				return nil, fmt.Errorf("reading ticket %s at the records' commit: %w", t.ID, err)
+			}
+		}
+	}
+	// A landed write can still have a reason to stop a merge if the
+	// records could not be brought up to date. Never undo it in that case.
 	land := func(commit string) (landing, string) {
 		push := s.claimPush
 		if push == nil {
@@ -214,30 +238,26 @@ func (s *Service) writeAtOrigin(ctx context.Context, id string, w originWrite) (
 			return landed, ""
 		}
 		where, why := s.whereLanded(settle, commit, expect, err)
-		if where == landed {
+		if where == landed || where == landedBehind {
 			s.warn(fmt.Sprintf("the %s %s landed at origin, though the push reported: %v", w.what, t.ID, err))
 		}
 		return where, why
 	}
-	if !writes {
-		if !remote {
+	if !writes && (s.Repo == nil || prior != nil && prior.HoldsMerge(w.merge)) {
+		if !remote || before == expect {
 			return t, nil
 		}
-		head, known := s.head(ctx)
-		if !known {
-			return nil, errors.New("the records' commit could not be read")
-		}
-		if head == expect {
-			return t, nil
-		}
-		if where, why := land(head); where != landed {
+		if where, why := land(before); where == landedBehind {
+			return nil, errors.New(why)
+		} else if where != landed {
 			return nil, fmt.Errorf("the records here hold the %s %s and are not known to be at origin: %s", w.what, t.ID, why)
 		}
 		return t, nil
 	}
-	t.Version++
-	t.UpdatedAt = s.now()
-	path := s.Store.TicketPath(t.ID)
+	if writes {
+		t.Version++
+		t.UpdatedAt = s.now()
+	}
 	old, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -263,15 +283,19 @@ func (s *Service) writeAtOrigin(ctx context.Context, id string, w originWrite) (
 	uncommitted := func(err error) error {
 		return s.putBack(err, written, "ticket "+t.ID+" is as it was", func() error { return errors.Join(restore(), rowBack()) })
 	}
-	before, known := s.head(ctx)
-	if !known {
-		return nil, uncommitted(errors.New("the records' commit could not be read before the write's"))
-	}
 	_, cerr := s.Repo.Commit(ctx, s.message(fmt.Sprintf("ticket %s: %s", t.ID, w.message)), s.rel([]string{path})...)
-	commit, known := s.head(ctx)
+	commit, herr := s.headResult(ctx)
+	if herr != nil || commit == "" && (cerr == nil || before != "") {
+		why := "git gave no commit ID"
+		if herr != nil {
+			why = herr.Error()
+		}
+		if cerr != nil {
+			why = fmt.Sprintf("its commit failed (%v), and whether it was made could not be found out: %s", s.lockLeft(cerr), why)
+		}
+		return nil, &unlandedError{what: w.what, id: t.ID, kept: true, why: fmt.Sprintf("the records' commit could not be read after the write: %s. Run `git status` in %s", why, s.Store.Dir)}
+	}
 	switch {
-	case cerr != nil && !known:
-		return nil, &unlandedError{what: w.what, id: t.ID, kept: true, why: fmt.Sprintf("its commit failed (%v), and whether it was made could not be found out: run `git status` in %s", s.lockLeft(cerr), s.Store.Dir)}
 	case cerr != nil && commit == before:
 		return nil, uncommitted(s.lockLeft(cerr))
 	case cerr != nil:
@@ -294,20 +318,26 @@ func (s *Service) writeAtOrigin(ctx context.Context, id string, w originWrite) (
 			kept.why = fmt.Sprintf("%s; and the undo failed: %v", why, err)
 			return kept
 		}
+		if !writes && prior != nil {
+			e.Ticket = prior
+		}
 		if err := rowBack(); err != nil {
 			s.warn(fmt.Sprintf("ticket %s's index row was not put back after %s was undone (%v); the next read rebuilds the index", t.ID, written, err))
 		}
 		return nil
 	}
 	if ctx.Err() != nil {
-		why := fmt.Sprintf("its write reached its bound of %s under the records lock before its push", sayWrite)
+		why := fmt.Sprintf("the write ended before its push: %v", context.Cause(ctx))
 		if err := undo(why); err != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("%s was not pushed and was undone: %s", written, why)
 	}
 	where, why := land(commit)
-	if where == landed {
+	if where == landed || where == landedBehind {
+		if where == landedBehind && w.merge != nil {
+			return nil, errors.New(why)
+		}
 		return t, nil
 	}
 	if err := undo(why); err != nil {
@@ -332,6 +362,8 @@ func (s *Service) whereLanded(ctx context.Context, commit, expect string, pushEr
 	if err != nil {
 		if ferr := s.Repo.Fetch(ctx); ferr == nil {
 			at, err = s.Repo.OriginHead(ctx)
+		} else {
+			err = errors.Join(err, ferr)
 		}
 	}
 	switch {
@@ -353,8 +385,14 @@ func (s *Service) whereLanded(ctx context.Context, commit, expect string, pushEr
 	case err != nil:
 		return landingUnknown, fmt.Sprintf("the push did not report (%v), and whether the write is in origin's history could not be found out (%v)", pushErr, err)
 	case in:
-		if err := s.pullLocked(ctx); err != nil {
-			s.warn("the records were not brought up to origin after the write: " + err.Error())
+		pulled, err := s.pull(ctx)
+		if err == nil {
+			err = pulled.RequireFetch()
+		}
+		if err != nil {
+			why := "the records were not brought up to origin after the write: " + err.Error()
+			s.warn(why)
+			return landedBehind, why
 		}
 		return landed, ""
 	}

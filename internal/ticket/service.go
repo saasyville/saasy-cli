@@ -1806,13 +1806,17 @@ const headWait = 15 * time.Second
 // "" for a repository with no commit yet, or for no repository. known is
 // false when git gave no answer.
 func (s *Service) head(ctx context.Context) (commit string, known bool) {
+	h, err := s.headResult(ctx)
+	return h, err == nil
+}
+
+func (s *Service) headResult(ctx context.Context) (string, error) {
 	if s.Repo == nil {
-		return "", true
+		return "", nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), headWait)
 	defer cancel()
-	h, err := readHead(s.Repo, ctx)
-	return h, err == nil
+	return readHead(s.Repo, ctx)
 }
 
 // Claimable reports why a ticket cannot be claimed, or nil: it is a ready
@@ -2264,6 +2268,16 @@ func (s *Service) transition(ctx context.Context, id string, from []string, to, 
 // file. A ticket that moved on since the poll read it is refused with a
 // MovedOnError and left as it is.
 func (s *Service) TransitionLatest(ctx context.Context, id, from, to, comment string, rec *RunRecord) (*Ticket, error) {
+	return s.transitionLatest(ctx, id, from, to, comment, rec, nil)
+}
+
+// TransitionMerged guards the check and the move with the same merge
+// record, including a check that found no record.
+func (s *Service) TransitionMerged(ctx context.Context, checked *Ticket, comment string, rec *RunRecord) (*Ticket, error) {
+	return s.transitionLatest(ctx, checked.ID, checked.Status, StatusDone, comment, rec, checked)
+}
+
+func (s *Service) transitionLatest(ctx context.Context, id, from, to, comment string, rec *RunRecord, checked *Ticket) (*Ticket, error) {
 	if rec == nil || rec.Ticket != id {
 		return nil, fmt.Errorf("a transition of ticket %s is written with the record of a run of that ticket", id)
 	}
@@ -2278,6 +2292,9 @@ func (s *Service) TransitionLatest(ctx context.Context, id, from, to, comment st
 	}
 	if err := movedOn(t, from, rec.RunID); err != nil {
 		return nil, err
+	}
+	if checked != nil && !t.HoldsMerge(checked.Merge) {
+		return nil, &MovedOnError{ID: id, Why: "its merge record changed after the check"}
 	}
 	return s.transitionLocked(ctx, id, []string{from}, to, comment, rec, false, "", move{})
 }

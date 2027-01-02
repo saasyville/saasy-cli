@@ -449,6 +449,9 @@ func (s *Service) TakeJudging(ctx context.Context, clone string, threshold Thres
 // in its words; a refusal for what the branch changes is the take's alone to
 // judge, and its commits are counted here as any others are.
 func (s *Service) Untaken(ctx context.Context, clone string) (int, error) {
+	if _, err := os.Lstat(filepath.Join(clone, ".git")); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
 	release, err := s.lock(ctx)
 	if err != nil {
 		return 0, err

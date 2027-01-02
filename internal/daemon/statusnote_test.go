@@ -385,7 +385,7 @@ func TestEveryKindThatTheDaemonWritesPassesUnchangedAndHasItsOwnWords(t *testing
 	for _, kind := range []string{startTurn, startGateAgain, startShadow} {
 		all = append(all, said{"a start", kind, startSaid(entries.StartKind(kind))})
 	}
-	for _, kind := range []string{problemStale, problemRecords, problemCharter, problemArchitect} {
+	for _, kind := range []string{problemStale, problemRecords, problemCharter, problemArchitect, problemMerge} {
 		all = append(all, said{"a problem", kind, problemWords(kind)})
 	}
 	for _, of := range []entries.CheckOf{entries.CheckOfNobody, entries.CheckOfThisProject, entries.CheckOfAnotherProject, entries.CheckOfUnknown} {

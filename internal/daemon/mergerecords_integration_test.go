@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +19,99 @@ import (
 	"github.com/saasyville/saasy-cli/internal/ticket"
 	"github.com/saasyville/saasy-cli/internal/vcs"
 )
+
+func TestAFileAloneNeverVouchesForTheMergeAtOrigin(t *testing.T) {
+	t.Parallel()
+	for _, push := range []bool{true, false} {
+		t.Run(map[bool]string{true: "pushed", false: "refused"}[push], func(t *testing.T) {
+			t.Parallel()
+			w := newOriginMergeWorld(t)
+			w.hand(func(x *ticket.Ticket) { x.LastReview = "3001" })
+			tk, m := w.ticket(w.id), w.aboutToMerge()
+			tk.Merge = &m
+			tk.Version++
+			c := tk.Comments[len(tk.Comments)-1]
+			c.Text = "about to squash"
+			tk.Comments = append(tk.Comments, c)
+			if err := w.svc.Store.WriteTicket(tk); err != nil {
+				t.Fatal(err)
+			}
+			w.svc.Repo.NoPush = !push
+			check := func() {
+				if err := w.other.Refresh(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				got, err := w.other.Store.ReadTicket(w.id)
+				if err != nil || got.Merge == nil || *got.Merge != m || len(got.Comments) != len(tk.Comments) {
+					t.Fatalf("at origin before merge: %+v, %v", got, err)
+				}
+			}
+			w.before = check
+			w.merge = func(rw http.ResponseWriter) { rw.WriteHeader(http.StatusConflict) }
+			w.later(pollEvery)
+			if !push {
+				if len(w.merges()) != 0 || w.ticket(w.id).Merge != nil {
+					t.Fatalf("the push failed: %v\n%s", w.merges(), w.logged.String())
+				}
+				return
+			}
+			w.before = func() {}
+			before := testutil.GitOut(t, w.remote, "rev-parse", "main")
+			w.later(pollEvery)
+			if len(w.merges()) != 2 || testutil.GitOut(t, w.remote, "rev-parse", "main") != before || len(w.ticket(w.id).Comments) != len(tk.Comments)+1 {
+				t.Fatalf("the same record again: %v\n%s", w.merges(), w.logged.String())
+			}
+		})
+	}
+}
+
+func TestTheMergeGoesByWhatSettlingALostPushBrought(t *testing.T) {
+	for _, pause := range []bool{true, false} {
+		t.Run(map[bool]string{true: "pause", false: "another ticket"}[pause], func(t *testing.T) {
+			w := newOriginMergeWorld(t)
+			lost := false
+			w.s.mergeWrite = func(s *ticket.Service, ctx context.Context, id string, try ticket.MergeTry) (*ticket.Ticket, error) {
+				write, cancel := context.WithCancel(ctx)
+				defer cancel()
+				was := vcs.Observe
+				defer func() { vcs.Observe = was }()
+				vcs.Observe = func(cmd *exec.Cmd) {
+					if !slices.Contains(cmd.Args, "update-ref") || !strings.Contains(strings.Join(cmd.Args, " "), "refs/remotes/origin/main") {
+						return
+					}
+					// The push landed. Cut its local acknowledgement alone.
+					vcs.Observe = was
+					lost = true
+					cancel()
+					if err := w.other.Refresh(ctx); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					if pause {
+						_, err = w.other.Pause(ctx, "look first")
+					} else {
+						_, err = w.other.Create(ctx, ticket.Ticket{Title: "another", To: "b"})
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				return s.WriteMerge(write, id, try)
+			}
+			w.later(pollEvery)
+			if !lost || w.ticket(w.id).Merge == nil || countLines(w.logged.String(), "landed at origin") == 0 {
+				t.Fatalf("did not settle a lost push: %s", w.logged.String())
+			}
+			if !pause {
+				w.isMerged(1)
+			} else if w.paused() == nil || len(w.merges()) != 0 {
+				t.Fatalf("merged past the pause: %s", w.logged.String())
+			} else {
+				w.saysOnce(3, ticket.WaitProjectPaused, "project is paused")
+			}
+		})
+	}
+}
 
 // originMergeWorld is mergeWorld with its records at an origin, and another
 // machine's service and the Architect's session's over clones of them.
@@ -89,6 +185,140 @@ func (w *originMergeWorld) tick() {
 	w.clk.Advance(pollEvery)
 	w.s.takeArchitectRecords(w.t.Context())
 	w.s.poll(w.t.Context())
+}
+
+func TestTheMergeHoldStopsThePickGateAgainsAndShadows(t *testing.T) {
+	d := newDispatcherOn(t, []string{"b", "c", "e", "f"}, map[string]string{"b": onApi["b"], "c": onApi["b"], "e": onApi["e"], "f": "git@example.invalid:o/f.git"}, 4)
+	d.clock.Advance(inBatch.Add(time.Hour).Sub(d.clock.Now()))
+	marked := d.markedClaimed("b", "c", realRun, inBatch)
+	shadow := marked.ID + "-shadow"
+	owed := d.file("e", "gate again", false, ticket.PriorityNormal)
+	d.failedRun(owed, pollRunB, "Run failed at pull-request.")
+	ready := d.file("f", "ready", false, ticket.PriorityNormal)
+	for _, id := range []string{ready.ID, owed.ID, shadow} {
+		d.mode(id, "claim")
+	}
+	d.opts.serverSet = func(s *server) {
+		d.server = s
+		s.polls.mergeHolds = map[string]*mergeHold{marked.ID: {run: realRun, reason: "merge record unknown"}}
+	}
+	d.start()
+	defer func() { must(t, d.stop()) }()
+	d.clock.Advance(Tick)
+	d.tick()
+	if d.started(ready.ID) || d.started(owed.ID) || d.started(shadow) || d.server.children.Count() != 0 || !slices.Equal(d.server.owedTickets(), []string{owed.ID}) {
+		t.Fatalf("under the hold: %s", d.logged.String())
+	}
+	clear(d.server.polls.mergeHolds)
+	d.tick()
+	d.await("all three starts after the hold", func() bool {
+		return d.started(ready.ID) && d.started(owed.ID) && d.started(shadow)
+	})
+}
+
+func TestTheMergeCheckLeavesTimeForAPauseWhenOriginNeverAnswers(t *testing.T) {
+	pull, bound := pullAtTick, pollBound
+	t.Cleanup(func() { pullAtTick, pollBound = pull, bound })
+	pollBound = 4 * time.Second
+	w := newOriginMergeWorld(t)
+	w.hand(func(x *ticket.Ticket) {
+		m := w.aboutToMerge()
+		x.Merge = &m
+	})
+	w.takes(discard{})
+	w.commit(mergeSHA, otherTree, baseSHA)
+	blocked := false
+	pullAtTick = func(_ *ticket.Service, ctx context.Context) (ticket.RecordsPull, error) {
+		blocked = true
+		<-ctx.Done()
+		return ticket.RecordsPull{FetchErr: ctx.Err()}, ctx.Err()
+	}
+	w.later(pollEvery)
+	if !blocked || w.paused() == nil {
+		t.Fatalf("pull stalled %v, pause %+v\n%s", blocked, w.paused(), w.logged.String())
+	}
+	w.endedUnlike("its files")
+}
+
+func TestTheCheckUsesThePulledRecordAndOnlyConcludesAbsenceOnline(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"record arrives", "no record", "offline missing", "offline mismatch", "offline match", "person"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			w := newOriginMergeWorld(t)
+			m := w.aboutToMerge()
+			if row == "record arrives" || row == "person" {
+				if _, err := w.other.Update(t.Context(), w.id, "merge", func(x *ticket.Ticket) error { x.Merge = &m; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row == "offline mismatch" || row == "offline match" {
+				w.hand(func(x *ticket.Ticket) { x.Merge = &m })
+			}
+			if strings.HasPrefix(row, "offline") {
+				if err := os.Rename(w.remote, w.remote+".away"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row == "offline mismatch" {
+				w.commit(mergeSHA, otherTree, baseSHA)
+			}
+			w.takes(discard{})
+			if row == "person" {
+				w.gh.set(pulls7, mergedPR("mayor"))
+			}
+			w.later(pollEvery)
+			got := w.ticket(w.id)
+			switch row {
+			case "record arrives", "offline match":
+				if got.Status != ticket.StatusDone || !got.HoldsMerge(&m) || w.paused() != nil || !strings.Contains(got.Comments[len(got.Comments)-1].Text, "as saasy was about to ask") {
+					t.Fatalf("record %+v, pause %+v\n%s", got.Merge, w.paused(), w.logged.String())
+				}
+			case "offline missing":
+				if got.Status != ticket.StatusInReview || w.paused() != nil || len(w.s.problemsNow()) != 1 {
+					t.Fatalf("offline: %s, pause %+v\n%s", got.Status, w.paused(), w.logged.String())
+				}
+				if err := os.Rename(w.remote+".away", w.remote); err != nil {
+					t.Fatal(err)
+				}
+				w.later(pollEvery)
+				w.endedUnlike("no record")
+			case "no record":
+				w.endedUnlike("no record")
+			case "offline mismatch":
+				w.endedUnlike("its files")
+				if w.paused() == nil {
+					t.Fatal("no local pause")
+				}
+			case "person":
+				if got.Status != ticket.StatusDone || got.Merge != nil || w.paused() != nil {
+					t.Fatalf("person's merge: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestACloneCommitAfterTheWriteStopsBeforeTheLastAskOfMain(t *testing.T) {
+	t.Parallel()
+	w := newOriginMergeWorld(t)
+	asked := 0
+	w.s.mergeWrite = func(s *ticket.Service, ctx context.Context, id string, try ticket.MergeTry) (*ticket.Ticket, error) {
+		tk, err := s.WriteMerge(ctx, id, try)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.session.FileRequest(ctx, id, "Rename it."); err != nil {
+			t.Fatal(err)
+		}
+		asked = len(w.gh.Asked())
+		return tk, nil
+	}
+	w.tick()
+	got := w.ticket(w.id)
+	if got.Merge == nil || *got.Merge != w.aboutToMerge() || got.MergeAsk.Waits != "" || len(w.said()) != 2 || asked == 0 || len(w.gh.Asked()) != asked || countLines(w.logged.String(), "not taken yet") != 1 {
+		t.Fatalf("asks after the push %q, ticket says %q\n%s", w.gh.paths(asked), w.said(), w.logged.String())
+	}
 }
 
 // What was written since the tick's own pull and take, on another machine or

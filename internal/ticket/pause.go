@@ -17,8 +17,8 @@ import (
 // The project's pause: pause.json at the root of the records repo, beside
 // tickets/ and runs/. While the file is there no daemon of the project picks
 // a ticket, on any machine; what it holds only says who paused it, where,
-// when, and why. It is written from a terminal, or by the daemon after a merge
-// of its own that is not what it asked for, and lifted from a terminal alone,
+// when, and why. It is written from a terminal, or by the daemon after a
+// failed merge check, and lifted from a terminal alone,
 // through the one write path the records have (lock, file, commit, push),
 // never from a session: the daemon's take from the Architect's clone refuses any path
 // outside the three folders, this one with them (take.go). The store's scan

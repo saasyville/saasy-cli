@@ -8,14 +8,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/saasyville/saasy-cli/internal/charter"
+	"github.com/saasyville/saasy-cli/internal/cli"
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/ticket"
 )
 
 // endedUnlike fails the test unless the ticket is done and its last comment
-// says that saasy's merge is not what it asked for, with facts.
+// says how the merge differs from the one on the ticket.
 func (w *mergeWorld) endedUnlike(facts ...string) {
 	w.t.Helper()
 	w.endedUnlikeBy(saasysBot, facts...)
@@ -26,7 +28,7 @@ func (w *mergeWorld) endedUnlikeBy(by string, facts ...string) {
 	w.t.Helper()
 	tk := w.ticket(w.id)
 	last := tk.Comments[len(tk.Comments)-1].Text
-	if tk.Status != ticket.StatusDone || !hasAll(last, append(facts, "merged as `"+mergeSHA+"` by `"+by+"`", "not what saasy asked for", "`"+ticket.UnpauseCommand("p")+"` lifts the pause")...) {
+	if tk.Status != ticket.StatusDone || !hasAll(last, append(facts, "merged as `"+mergeSHA+"` by `"+by+"`", "not what saasy was about to ask for", "`"+ticket.UnpauseCommand("p")+"` lifts the pause")...) {
 		w.t.Fatalf("at %s, its last comment %q; want it with %q\n%s", tk.Status, last, facts, w.logged.String())
 	}
 }
@@ -46,7 +48,7 @@ func TestAMergeOfSaasysThatIsNotWhatItAskedForPausesTheProject(t *testing.T) {
 		{"two parents", func(w *mergeWorld) { w.commit(mergeSHA, headTree, baseSHA, headSHA) }, 1, []string{"2 parents"}},
 		{"other files", func(w *mergeWorld) { w.commit(mergeSHA, otherTree, baseSHA) }, 1, []string{"its files are not those of aaaaaaaaaa"}},
 		{"another parent and other files", func(w *mergeWorld) { w.commit(mergeSHA, otherTree, otherSHA) }, 1, []string{"its parent is eeeeeeeeee", "its files are not those of aaaaaaaaaa"}},
-		{"no record of it on the ticket", func(w *mergeWorld) { w.takes(discard{}) }, 0, []string{"no record of a merge that saasy asked for"}},
+		{"no record of it on the ticket", func(w *mergeWorld) { w.takes(discard{}) }, 0, []string{"no record of a merge that saasy was about to ask for"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,7 +60,7 @@ func TestAMergeOfSaasysThatIsNotWhatItAskedForPausesTheProject(t *testing.T) {
 			if p == nil || p.By != config.ActorSaasy || !hasAll(p.Reason, append(c.facts, w.id)...) {
 				t.Errorf("the project's pause: %+v; want it with %q", p, c.facts)
 			}
-			if len(w.merges()) != c.asks || logLine(w.logged.String(), "level=ERROR", "not what it asked for", "the project is paused") == "" {
+			if len(w.merges()) != c.asks || logLine(w.logged.String(), "level=ERROR", saasysBot, "not what saasy was about to ask for", "the project is paused") == "" {
 				t.Errorf("asked for %d merges, the log:\n%s", len(w.merges()), w.logged.String())
 			}
 		})
@@ -96,6 +98,9 @@ func TestAPauseThatIsThereIsKeptAsItIsByAMergeThatDoesNotMatch(t *testing.T) {
 // look pauses the project and ends the ticket.
 func TestAPauseThatCannotBeWrittenLeavesTheTicketForTheNextLook(t *testing.T) {
 	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes in a read-only directory")
+	}
 	w := newMergeWorld(t)
 	w.commit(mergeSHA, otherTree, baseSHA)
 	records := w.svc.Store.Dir
@@ -202,7 +207,7 @@ func TestABotsMergeThatTheTicketDoesNotHoldWaitsForSaasysOwnLogin(t *testing.T) 
 	}
 	w.gh.set("/user", `{"login":"saasy-app"}`)
 	w.later(pollEvery)
-	w.endedUnlike("no record of a merge that saasy asked for")
+	w.endedUnlike("no record of a merge that saasy was about to ask for")
 }
 
 // A merge by anyone but saasy ends its ticket at any time as it does where no
@@ -269,10 +274,251 @@ func TestAMergeThatNoPersonMadeIsCheckedWhereTheTicketHoldsOne(t *testing.T) {
 				from := len(w.gh.Asked())
 				w.later(pollEvery)
 				w.endedUnlikeBy(orUnknown(by), "its files are not those of", "the project is paused for it")
+				if p := w.paused(); p == nil || !hasAll(p.Reason, orUnknown(by), "not what saasy was about to ask for") || logLine(w.logged.String(), "level=ERROR", orUnknown(by), "not what saasy was about to ask for", "its files") == "" {
+					t.Errorf("pause %+v, log %s", p, w.logged.String())
+				}
 				if asked := w.gh.paths(from); slices.Contains(asked, "/user") {
 					t.Errorf("the host was asked %q", asked)
 				}
 			})
 		}
+	}
+}
+
+func TestDoneRequiresTheRecordThatWasChecked(t *testing.T) {
+	t.Parallel()
+	w := newMergeWorld(t)
+	w.gh.onAsk(func(key string) {
+		if key == commitsPath+headSHA {
+			w.hand(func(x *ticket.Ticket) { x.Merge.Base = otherSHA })
+		}
+	})
+	w.later(pollEvery)
+	tk := w.ticket(w.id)
+	if tk.Status != ticket.StatusInReview || tk.Merge.Base != otherSHA || w.paused() != nil {
+		t.Fatalf("changed during check: %+v\n%s", tk, w.logged.String())
+	}
+	w.gh.onAsk(nil)
+	w.later(pollEvery)
+	w.endedUnlike("its parent", "the project is paused")
+}
+
+// A folder in place of the lock makes a pause fail even as root.
+func (w *mergeWorld) failPause() func() {
+	path := w.svc.Store.Dir + ".lock"
+	w.commit(mergeSHA, otherTree, baseSHA)
+	w.gh.onAsk(func(key string) {
+		if key == commitsPath+headSHA {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				w.t.Error(err)
+			}
+			if err := os.Mkdir(path, 0o755); err != nil {
+				w.t.Error(err)
+			}
+		}
+	})
+	return func() {
+		w.gh.onAsk(nil)
+		if err := os.Remove(path); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+func TestAFailedCheckStopsOtherApprovalsAndMergesUntilThePauseStands(t *testing.T) {
+	t.Parallel()
+	for _, approved := range []bool{false, true} {
+		t.Run(map[bool]string{true: "merge", false: "ask"}[approved], func(t *testing.T) {
+			t.Parallel()
+			w := newMergeWorld(t)
+			// Poll in ID order. Whichever ticket sorts first has already merged.
+			id := w.inReview("also ready", pollRunB, pollPR8).ID
+			w.edit(pollRunB, func(r *ticket.RunRecord) { gatePassed(r); r.BaseCommit = baseSHA })
+			if _, err := w.svc.SayReadyToMerge(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			first, second, merged, open, url := w.id, id, pulls7, pulls8, pollPR8
+			number := func(s string) string { return strings.Replace(s, `"number":7`, `"number":8`, 1) }
+			if id < w.id {
+				first, second, merged, open, url = id, w.id, pulls8, pulls7, pollPR
+			}
+			for _, key := range []string{first, second} {
+				_, err := w.svc.Update(t.Context(), key, "prepare", func(x *ticket.Ticket) error {
+					if key == first {
+						m := w.aboutToMerge()
+						m.Word = x.MergeReady.ID
+						x.Merge = &m
+					} else if approved {
+						x.MergeAsk = &ticket.MergeAsk{ID: x.MergeReady.ID, Commit: headSHA, Login: "mayor", AskedAt: noon}
+					} else {
+						x.MergeAsk = nil
+					}
+					return nil
+				})
+				must(t, err)
+			}
+			for path, body := range map[string]string{merged: mergedPR(saasysBot), open: openPR(headSHA, "main", false)} {
+				if path == pulls8 {
+					body = number(body)
+				}
+				w.gh.set(path, body)
+			}
+			w.gh.set(open+"/reviews?per_page=100", "["+approval+"]")
+			w.gh.set(open+"/comments?per_page=100", "[]")
+			free := w.failPause()
+			// All writes for the next ticket must be possible.
+			w.s.log = slog.New(stopAt{w.s.log.Handler(), "could not be paused for it", free})
+			for _, d := range []time.Duration{pollEvery, Tick} {
+				delete(w.s.polls.polled, url)
+				from := len(w.gh.Asked())
+				w.later(d)
+				asked := w.gh.paths(from)
+				if !slices.Contains(asked, open) || slices.Contains(asked, open+"/merge") || slices.Contains(asked, open+"/requested_reviewers") {
+					t.Fatalf("host asked %q\n%s", asked, w.logged.String())
+				}
+				if tk := w.ticket(second); tk.Merge != nil || tk.MergeAsk != nil && tk.MergeAsk.Waits != "" {
+					t.Fatalf("second ticket changed: %+v", tk)
+				}
+			}
+			if w.paused() == nil {
+				t.Fatal("no retry of the pause")
+			}
+		})
+	}
+}
+
+func TestTheMergeHoldStopsAfterHoursWork(t *testing.T) {
+	w := newNightWorld(t)
+	w.holdsBack(nightHold{func(w *nightWorld) {
+		w.s.polls.mergeHolds = map[string]*mergeHold{"ex-1000001": {reason: "the merge differs"}}
+	}, holdMergeCheck, 0})
+	clear(w.s.polls.mergeHolds)
+	w.starts()
+}
+
+func TestALocalMergeRecordCannotSettleAFailedRecordsRead(t *testing.T) {
+	t.Parallel()
+	w := newMergeWorld(t)
+	w.s.mergeWrite = func(s *ticket.Service, ctx context.Context, id string, try ticket.MergeTry) (*ticket.Ticket, error) {
+		tk, err := s.WriteMerge(ctx, id, try)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := w.svc.Store.Conflicts()
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		must(t, os.WriteFile(path, nil, 0o644))
+		return tk, nil
+	}
+	w.later(pollEvery)
+	if len(w.merges()) != 0 || w.ticket(w.id).Merge == nil || !strings.Contains(w.logged.String(), "not a directory") {
+		t.Fatalf("an unreadable conflict path: %s", w.logged.String())
+	}
+}
+
+func TestAFailedPauseIsRetriedEachTickAndReportedAsAProjectProblem(t *testing.T) {
+	t.Parallel()
+	w := newMergeWorld(t)
+	free := w.failPause()
+	w.later(pollEvery)
+	since := w.clk.Now()
+	asked := len(w.gh.Asked())
+	w.later(Tick)
+	w.s.sayView()
+	h, err := ReadHolds(w.p, "p")
+	if err != nil || len(h.Problems) != 1 {
+		t.Fatalf("holds %+v, %v\n%s", h, err, w.logged.String())
+	}
+	p := h.Problems[0]
+	if !p.Since.Equal(since) || !p.Found.Equal(w.clk.Now()) || countLines(w.logged.String(), p.Said) != 1 {
+		t.Errorf("problem %+v\n%s", p, w.logged.String())
+	}
+	var terminal, session strings.Builder
+	printPassedOver(&terminal, cli.Palette{}, ServeStatus{Problems: h.Problems, HoldsInForce: true})
+	st := holdsOfNote(&StatusNote{Work: w.s.workNow(t.Context())})
+	printPassedOver(&session, cli.Palette{}, st)
+	if !hasAll(terminal.String(), "merge_check", w.id, "its files", "last found") || !hasAll(session.String(), "merge_check", p.Said) || strings.Contains(session.String(), w.id) || strings.Contains(session.String(), "its files") {
+		t.Errorf("terminal %q, session %q", terminal.String(), session.String())
+	}
+	free()
+	w.later(Tick)
+	if len(w.gh.Asked()) != asked || w.paused() == nil || len(w.s.problemsNow()) != 0 {
+		t.Fatalf("the next tick: asks %q, pause %+v\n%s", w.gh.paths(asked), w.paused(), w.logged.String())
+	}
+}
+
+func TestAStalledPollLeavesTimeToRetryAFailedPause(t *testing.T) {
+	t.Parallel()
+	w := newMergeWorld(t)
+	free := w.failPause()
+	w.later(pollEvery)
+	free()
+	if w.paused() != nil || len(w.s.problemsNow()) != 1 {
+		t.Fatal(w.logged.String())
+	}
+	stalled := false
+	w.s.charterOf = func(ctx context.Context) (*charter.Charter, error) {
+		<-ctx.Done()
+		stalled = true
+		return nil, ctx.Err()
+	}
+	w.clk.Advance(pollEvery)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	w.s.poll(ctx)
+	if !stalled || w.paused() == nil || len(w.s.problemsNow()) != 0 {
+		t.Fatalf("the stall prevented a retry: %s", w.logged.String())
+	}
+}
+
+func TestTheMergeHoldEndsAtAPauseAGoodCheckOrAnUnwatchedTicketAndReturnsOnRestart(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"person paused", "good check", "moved", "restart"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			w := newMergeWorld(t)
+			free := w.failPause()
+			w.later(pollEvery)
+			free()
+			if len(w.s.problemsNow()) != 1 || w.paused() != nil {
+				t.Fatal(w.logged.String())
+			}
+			switch end {
+			case "person paused":
+				if _, err := w.svc.Pause(t.Context(), "look first"); err != nil {
+					t.Fatal(err)
+				}
+				w.later(Tick)
+				if p := w.paused(); p == nil || p.Reason != "look first" {
+					t.Fatal(p)
+				}
+			case "good check":
+				w.commit(mergeSHA, headTree, baseSHA)
+				w.later(pollEvery)
+				w.isMerged(1)
+			case "moved":
+				w.hand(func(x *ticket.Ticket) { x.Status, x.HoldsLane = ticket.StatusFailed, false })
+				w.later(Tick)
+				if w.paused() != nil {
+					t.Fatal(w.paused())
+				}
+			case "restart":
+				w.anotherDaemon()
+				if len(w.s.problemsNow()) != 0 {
+					t.Fatal("the hold survived a restart")
+				}
+				again := w.failPause()
+				w.later(Tick)
+				again()
+				if len(w.s.problemsNow()) != 1 {
+					t.Fatal("the check did not hold the new daemon")
+				}
+				w.later(Tick)
+			}
+			if len(w.s.problemsNow()) != 0 {
+				t.Fatal(w.s.problemsNow())
+			}
+		})
 	}
 }

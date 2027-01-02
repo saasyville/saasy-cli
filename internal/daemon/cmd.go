@@ -352,8 +352,8 @@ pull request or reviews it cannot read or judge, a review under a minute old,
 and a request for changes it has just posted, since the next ask looks again.
 
 Once that person has approved the pull request, it merges it: a squash of its
-head under the title it had when they were asked, whose message names the
-ticket and its Builder. Their last review that
+head under the title it had when they were asked, or the ticket ID if the
+ask kept no title. The message names the ticket and its Builder. Their last review that
 approves or asks for changes must approve the commit that the Architect said
 it of, after they were asked by the host's clock, and not be dismissed, and no
 review may have come that it has not judged. All
@@ -368,7 +368,8 @@ what the next ask looks at again.
 
 It writes what it is about to merge on the ticket first, and pushes that.
 Where the records' origin does not take it, or cannot be reached, or holds
-something that stops the merge, such as a pause, nothing is merged. It reads
+something that stops the merge, such as a pause, nothing is merged. After
+the push it checks the records and this machine again. It reads
 main once more right before it asks the host for the merge. Where the host
 refuses, or gives no answer, the pull request is looked at again at its next
 ask.
@@ -378,8 +379,14 @@ has one parent, main as it was written down, and the files of the head. Where
 it does not, it pauses the project with the reason, or leaves a pause that is
 there, and the ticket says what did not match, whose pause it is, and how it is
 lifted. Where it wrote on the ticket what it was about to merge, a merge by any
-bot, or by nobody that the host names, is checked as its own. A person may
+bot, or by nobody that the host names, gets the same check. A person may
 merge a pull request by hand at any time, and that is never checked.
+
+It pulls the records before that check. A missing record for its own
+merge pauses the project only once origin has answered. While a failed
+check still needs a pause, or a missing record cannot be confirmed,
+this daemon requests no approvals, merges nothing and starts no work.
+It retries a failed pause each tick. See saasy serve status for the reason.
 
 It takes the secrets a run takes, by name, from its environment, and one the
 environment lacks from the credentials folder's secrets/<NAME>, and is
@@ -734,7 +741,8 @@ a line of its own, with the refusal's code, or refused_start where it has none,
 the words of its comment, and that it is tried again by itself;
 and each problem of the whole project while it stands (the program
 file changed, the records not brought up to date or read, a charter that
-holds dispatch, the Architect's records not taken), since when, when it was
+holds dispatch, the Architect's records not taken, an unresolved merge
+check), since when, when it was
 last found, and why. In the Architect's session, to which the file that the
 daemon writes these to is closed, they come from the status note that the
 daemon keeps in this machine's records and never pushes: each by its kind, in

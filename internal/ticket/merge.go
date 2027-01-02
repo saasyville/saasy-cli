@@ -5,7 +5,9 @@ package ticket
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 
 	"github.com/saasyville/saasy-cli/internal/config"
 )
@@ -21,6 +23,16 @@ type Merge struct {
 	Base     string `json:"base"`
 	Approval string `json:"approval"`
 	Login    string `json:"login"`
+}
+
+// A missing record is itself a fact the move to done must preserve.
+func (t *Ticket) HoldsMerge(m *Merge) bool {
+	return t.Merge == m || t.Merge != nil && m != nil && *t.Merge == *m
+}
+
+func (a MergeAsk) SameRequest(b MergeAsk) bool {
+	a.Waits, b.Waits = "", ""
+	return sameAsk(&a, &b)
 }
 
 func (t *Ticket) checkMerge() error {
@@ -57,20 +69,19 @@ func (e *UntakenError) Error() string {
 }
 
 // WriteMerge is the daemon's write of try's merge, at origin or not at all
-// (writeAtOrigin). It is the last look at the records before the merge: what
-// it returns is the ticket as it was looked at, and a merge goes by that
-// alone. Where the ticket holds the same merge already, as much is looked at
-// and nothing written, so that a merge asked for again is said once.
+// (writeAtOrigin). Its answer predates the push and anything pulled to
+// settle it. LookBeforeMerge must still pass before asking the host.
 func (s *Service) WriteMerge(ctx context.Context, id string, try MergeTry) (*Ticket, error) {
 	return s.writeAtOrigin(ctx, id, originWrite{
 		what:    "merge about to be asked for on ticket",
 		nothing: "nothing was written of a merge on ticket",
 		message: "merge by " + try.Word.ID + " of the pull request of run " + s.Run,
+		merge:   &try.Merge,
 		change: func(ctx context.Context, t *Ticket) (bool, error) {
-			if err := s.mergeStands(ctx, t, try); err != nil {
+			if _, err := s.mergeStands(ctx, t, try); err != nil {
 				return false, err
 			}
-			if t.Merge != nil && *t.Merge == try.Merge {
+			if t.HoldsMerge(&try.Merge) {
 				return false, nil
 			}
 			t.Merge = &try.Merge
@@ -80,22 +91,62 @@ func (s *Service) WriteMerge(ctx context.Context, id string, try MergeTry) (*Tic
 	})
 }
 
-// mergeStands holds t, its latest run, and the project's pause to try, as the
-// records have them now: a MovedOnError where one no longer stands so, and an
-// UntakenError while the Architect's clone may say otherwise.
-func (s *Service) mergeStands(ctx context.Context, t *Ticket, try MergeTry) error {
+type MergeView struct {
+	Ticket *Ticket
+	Run    *RunRecord
+	Paused bool
+}
+
+// LookBeforeMerge reads only this machine, under the records lock. A view
+// beside an error lets the caller say what holds the same word back. Only
+// a nil error permits a merge.
+func (s *Service) LookBeforeMerge(ctx context.Context, id string, try MergeTry) (*MergeView, error) {
+	release, err := s.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	e, err := s.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(s.Store.ConflictPath(id)); e.Conflict || err == nil {
+		return nil, fmt.Errorf("ticket %s is in conflict", id)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("checking ticket %s for a conflict: %w", id, err)
+	}
+	t, err := s.Store.ReadTicket(id)
+	if err != nil {
+		return nil, err
+	}
+	if !t.HoldsMerge(&try.Merge) {
+		return nil, &MovedOnError{ID: id, Why: "its merge record changed"}
+	}
+	return s.mergeStands(ctx, t, try)
+}
+
+func (s *Service) mergeStands(ctx context.Context, t *Ticket, try MergeTry) (*MergeView, error) {
+	// A new reason to wait does not change when the approval had to come.
+	try.Ask.Waits = t.AskOfWord().Waits
 	if err := wordStands(t, s.Run, try.Word, &try.Ask); err != nil {
-		return err
+		return nil, err
 	}
 	pause, err := s.Store.ReadPause()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	m, rec, why := try.Merge, s.Store.LatestRun(t.ID), ""
+	if rec == nil || rec.RunID != s.Run {
+		if _, err := s.Store.ReadRun(s.Run); err != nil {
+			return nil, fmt.Errorf("the latest run's record cannot be read: %w", err)
+		}
+		return nil, &MovedOnError{ID: t.ID, Why: "the newest run is no longer " + s.Run}
+	}
+	view := &MergeView{Ticket: t, Run: rec, Paused: pause != nil}
 	switch {
 	case pause != nil:
 		why = "the project is paused now"
-	case rec == nil || rec.RunID != s.Run || !rec.GatePassed() || rec.VerifiedCommit != m.Head || rec.BaseCommit != m.Base:
+	case !rec.GatePassed() || rec.VerifiedCommit != m.Head || rec.BaseCommit != m.Base:
 		why = fmt.Sprintf("the record of its latest run is no longer one of run %s whose gate passed %s on %s", s.Run, short(m.Head), short(m.Base))
 	case try.Word.Round != t.Round() || try.Word.Commit != m.Head:
 		why = fmt.Sprintf("its word is of commit %s in round %d, and the ticket is at round %d", short(try.Word.Commit), try.Word.Round, t.Round())
@@ -105,11 +156,11 @@ func (s *Service) mergeStands(ctx context.Context, t *Ticket, try MergeTry) erro
 		why = "the request for changes " + t.UnpostedRequest(m.Head) + " is not posted"
 	}
 	if why != "" {
-		return &MovedOnError{ID: t.ID, Why: why}
+		return view, &MovedOnError{ID: t.ID, Why: why}
 	}
 	n, err := s.untaken(ctx, try.Clone)
 	if err == nil && n > 0 {
 		err = &UntakenError{Commits: n}
 	}
-	return err
+	return view, err
 }

@@ -795,8 +795,7 @@ var wakeDaemon = servelock.Wake
 // session from the pause is the floor, which closes the machine's records to
 // it, and the daemon's take from the session's own clone, which refuses
 // pause.json. The pause holds every daemon of the project. A person sets it
-// from a terminal, and the daemon after a merge of its own that is not what it
-// asked for; only a person lifts it.
+// from a terminal, and the daemon after a failed merge check. Only a person lifts it.
 func refuseFromSession(command, project string) error {
 	if config.InSession() {
 		name := "<name>"
@@ -848,8 +847,9 @@ project that is paused already stays as it was. saasy unpause --project <name>
 lifts it.
 
 A person sets the project's pause, from a terminal, and saasy's daemon sets it
-too, after a merge of its own that is not what it asked for, with that as the
-reason. Only a person lifts it. The floor closes the
+too, after a failed merge check. The reason names who merged and how the
+merge differs from what saasy was about to ask for, or says the record is
+missing. Only a person lifts it. The floor closes the
 machine's records to the Architect's session, and the daemon's take from the
 session's own clone refuses pause.json, so no session can write the pause or
 lift it. Started with SAASY_SESSION set, the command says so and names a
@@ -915,8 +915,9 @@ removed from the project's records, the removal committed and pushed, and the
 daemons dispatch again.
 
 Only a person lifts the project's pause, from a terminal, also one that
-saasy's daemon set after a merge of its own that is not what it asked for: look
-at main first, as the pause's reason says. The floor closes the
+saasy's daemon set after a failed merge check. Look at main first. The reason
+names who merged and how the merge differs from what saasy was about to ask
+for, or says the record is missing. The floor closes the
 machine's records to the Architect's session, and the daemon's take from the
 session's own clone refuses pause.json, so no session can lift the pause or
 write it. Started with SAASY_SESSION set, the command says so and names a

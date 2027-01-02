@@ -6,12 +6,140 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/saasyville/saasy-cli/internal/config"
 	"github.com/saasyville/saasy-cli/internal/testutil"
+	"github.com/saasyville/saasy-cli/internal/vcs"
 )
+
+func TestAWriteAtOriginSaysWhyTheCommitIsUnknownOrTheWriteEnded(t *testing.T) {
+	read := readHead
+	for _, when := range []string{"before", "after", "after a stop", "after the poll", "settling"} {
+		t.Run(when, func(t *testing.T) {
+			w := newOriginWorld(t)
+			ctx, stop := context.WithCancelCause(t.Context())
+			defer stop(nil)
+			before := head(t, w.here.Store.Dir)
+			pushed, reads := false, 0
+			t.Cleanup(func() { readHead = read })
+			readHead = func(repo *vcs.Repo, ctx context.Context) (string, error) {
+				reads++
+				if when == "before" && reads == 1 || when == "after" && reads == 2 {
+					return "", errors.New("git could not open a ref")
+				}
+				if reads == 2 {
+					switch when {
+					case "after a stop":
+						stop(context.Canceled)
+					case "after the poll":
+						stop(context.DeadlineExceeded)
+					}
+				}
+				return read(repo, ctx)
+			}
+			w.own.claimPush = func(context.Context, string, string) error {
+				pushed = true
+				if when == "settling" {
+					t.Cleanup(w.away(t))
+				}
+				return errors.New("lost the answer")
+			}
+			_, err := w.own.WriteMerge(ctx, w.id, w.try)
+			if err == nil || pushed != (when == "settling") {
+				t.Fatalf("pushed %v, error %v", pushed, err)
+			}
+			switch when {
+			case "before", "after":
+				testutil.SaysEach(t, when, err.Error(), "records", "git could not open a ref")
+				if when == "after" {
+					testutil.SaysEach(t, when, err.Error(), "stays in the records here")
+					if head(t, w.here.Store.Dir) == before || strings.Contains(err.Error(), "undo failed") {
+						t.Fatalf("unknown commit not kept intact: %v", err)
+					}
+				}
+			case "settling":
+				testutil.SaysEach(t, when, err.Error(), "lost the answer", "git fetch", "origin could not be asked")
+			default:
+				testutil.SaysEach(t, when, err.Error(), context.Cause(ctx).Error(), "undone")
+				if strings.Contains(err.Error(), sayWrite.String()) || head(t, w.here.Store.Dir) != before {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestUntakenNeedsNoRecordsLockWithoutAClone(t *testing.T) {
+	t.Parallel()
+	s := newTestService(t, "p")
+	unlock, err := s.lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if n, err := s.Untaken(ctx, t.TempDir()); err != nil || n != 0 || ctx.Err() != nil {
+		t.Fatalf("no clone with records held: %d, %v", n, err)
+	}
+}
+
+func TestAnUnreadableRunStopsTheMergeWithItsCause(t *testing.T) {
+	t.Parallel()
+	w := newOriginWorld(t)
+	path := w.here.Store.RunPath(requestRun)
+	if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, cause := w.here.Store.ReadRun(requestRun)
+	_, err := w.own.WriteMerge(t.Context(), w.id, w.try)
+	var moved *MovedOnError
+	if cause == nil || err == nil || errors.As(err, &moved) || !strings.Contains(err.Error(), cause.Error()) {
+		t.Fatalf("write: %v, want read error %v", err, cause)
+	}
+}
+
+func TestALandedMergeIsKeptButNotUsedIfTheSettlingPullFails(t *testing.T) {
+	w := newOriginWorld(t)
+	was := vcs.Observe
+	t.Cleanup(func() { vcs.Observe = was })
+	var pushed string
+	var back func()
+	w.own.claimPush = func(ctx context.Context, commit, expect string) error {
+		if err := w.here.Repo.PushCommitExpecting(ctx, commit, expect); err != nil {
+			t.Fatal(err)
+		}
+		pushed = commit
+		refresh(t, w.other)
+		if _, err := w.other.Pause(ctx, "look first"); err != nil {
+			t.Fatal(err)
+		}
+		fetches := 0
+		vcs.Observe = func(cmd *exec.Cmd) {
+			if slices.Contains(cmd.Args, "fetch") {
+				fetches++
+				if fetches == 2 {
+					back = w.away(t)
+				}
+			}
+		}
+		return errors.New("answer lost")
+	}
+	got, err := w.own.WriteMerge(t.Context(), w.id, w.try)
+	if back == nil || got != nil || err == nil || !strings.Contains(err.Error(), "git fetch") || head(t, w.here.Store.Dir) != pushed {
+		t.Fatalf("settling a landed write: %v, %v", got, err)
+	}
+	back()
+	vcs.Observe = was
+	if !atOrigin(t, w.other, w.id).HoldsMerge(&w.try.Merge) {
+		t.Fatal("record lost")
+	}
+}
 
 // originWorld is a ticket that stands for mergeA on this machine, at origin,
 // and on another machine, with the daemon's service here.

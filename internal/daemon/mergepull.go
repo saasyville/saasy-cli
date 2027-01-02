@@ -23,13 +23,29 @@ import (
 // author.
 const coAuthorTrailer = "Co-authored-by"
 
+const notNow = "nothing is merged on this answer of a pull request that is said to be ready to merge; the next ask of it looks again"
+
+// A failed take is a local fact about an existing ask. A failed host
+// read can neither establish an approval nor hide that fact.
+func (s *server) sayFailedTake(ctx context.Context, o openPull) {
+	if !s.architectNotTaken || len(s.polls.mergeHolds) != 0 || o.host.entry.Identity != config.IdentityApp {
+		return
+	}
+	if _, ok := s.readWord(&o); !ok {
+		return
+	}
+	ask := o.t.AskOfWord()
+	if o.tick.charter.MergeQueue.IsApprover(ask.Login) {
+		s.waitMerge(ctx, o, ask, ticket.WaitNotTaken, waitWords{merging: true})
+	}
+}
+
 // mergeApproved merges o, whose word stands and was asked by, as ask says,
 // where everything that a merge is held to holds, and else says why not. The
 // approval is looked for among all the reviews, since the poll's mark may have
 // passed it, and everything else is asked after it was seen, so that nothing
 // older than the approval is gone by.
 func (s *server) mergeApproved(ctx context.Context, o openPull, ask ticket.MergeAsk) {
-	const notNow = "nothing is merged on this answer of a pull request that is said to be ready to merge; the next ask of it looks again"
 	queue, words := o.tick.charter.MergeQueue, waitWords{merging: true}
 	switch {
 	case queue.Approver == "":
@@ -37,6 +53,9 @@ func (s *server) mergeApproved(ctx context.Context, o openPull, ask ticket.Merge
 		return
 	case o.host.entry.Identity != config.IdentityApp:
 		s.waitMerge(ctx, o, ask, ticket.WaitTokenMode, words)
+		return
+	case s.architectNotTaken:
+		s.waitMerge(ctx, o, ask, ticket.WaitNotTaken, words)
 		return
 	case o.host.merger == nil:
 		s.logOfWord(o, notNow, "saasy has no way to merge on the host")
@@ -50,26 +69,10 @@ func (s *server) mergeApproved(ctx context.Context, o openPull, ask ticket.Merge
 		s.lookFailed(o, err)
 		return
 	}
-	approval, wait := approvalOf(list.Reviews, queue, o.t.MergeReady.Commit, ask.AskedAt)
-	words.approval = approval
-	switch {
-	case list.ForAPerson:
-		s.logOfWord(o, notNow, "the host holds more reviews of it than saasy reads, so which is the approver's last is not known")
-		return
-	case wait == ticket.MayMerge:
-	// A young review may be the approver's next.
-	case list.Young:
-		s.logOfWord(o, notNow, string(answerYoung))
-		return
-	case wait == "":
-		s.waitsNoMore(ctx, o, ask)
-		return
-	default:
-		s.waitMerge(ctx, o, ask, wait, words)
-		return
-	}
 	passes := ""
 	switch {
+	case list.ForAPerson:
+		passes = "the host holds more reviews of it than saasy reads, so which is the approver's last is not known"
 	case o.came != answerClear:
 		passes = string(o.came)
 	case list.Young:
@@ -77,7 +80,30 @@ func (s *server) mergeApproved(ctx context.Context, o openPull, ask ticket.Merge
 	case unjudged(list.Reviews, o.t.LastReview):
 		passes = string(answerLate)
 	}
-
+	word, mark := *o.t.MergeReady, o.t.LastReview
+	if passes != "" {
+		paused, ok := s.readWord(&o)
+		if !ok || *o.t.MergeReady != word || !ask.SameRequest(o.t.AskOfWord()) {
+			return
+		}
+		if held := s.heldWait(o.watch, paused); held != "" && !o.postsNow(held) {
+			s.waitMerge(ctx, o, o.t.AskOfWord(), held, words)
+			return
+		}
+		s.logOfWord(o, notNow, passes)
+		return
+	}
+	approval, wait := approvalOf(list.Reviews, queue, word.Commit, ask.AskedAt)
+	words.approval = approval
+	switch {
+	case wait == ticket.MayMerge:
+	case wait == "":
+		s.waitsNoMore(ctx, o, ask)
+		return
+	default:
+		s.waitMerge(ctx, o, ask, wait, words)
+		return
+	}
 	pr, wait, err := s.hostWait(ctx, o, &words)
 	switch {
 	case err != nil:
@@ -88,40 +114,25 @@ func (s *server) mergeApproved(ctx context.Context, o openPull, ask ticket.Merge
 		return
 	}
 	paused, ok := s.readWord(&o)
-	if !ok {
+	if !ok || *o.t.MergeReady != word || !ask.SameRequest(o.t.AskOfWord()) || o.t.LastReview != mark {
 		return
 	}
 	ask = o.t.AskOfWord()
-	// Every kind but these two is a reason to wait, and is said as it is.
-	//exhaustive:ignore
-	switch here := s.mergeWait(o.watch, ask, pr.Head, o.repo.Host, queue, paused); here {
-	case ticket.AskedAlready:
-		if held := s.heldWait(o.watch, paused); held != "" && !o.postsNow(held) {
-			wait = held
-		}
-	case ticket.MayAsk:
-		// Another word was said meanwhile, which nobody is asked by yet.
-		return
-	default:
+	if here := s.localMergeWait(o.watch, pr.Head, paused); here != "" {
 		wait = here
 	}
-	if wait == ticket.MayMerge && s.architectNotTaken {
-		wait = ticket.WaitNotTaken
-	}
-	if goes, why := s.runGoes(o.t.ID); goes && passes == "" {
-		passes = "a run of the ticket goes here: " + why
-	}
-	switch {
-	case wait != ticket.MayMerge:
+	if wait != ticket.MayMerge {
 		s.waitMerge(ctx, o, ask, wait, words)
 		return
-	case passes != "":
-		s.logOfWord(o, notNow, passes)
+	}
+	if goes, why := s.runGoes(o.t.ID); goes {
+		s.logOfWord(o, notNow, "a run of the ticket goes here: "+why)
 		return
 	}
 	merge := ticket.Merge{Word: ask.ID, Head: ask.Commit, Base: words.main, Approval: approval.ID, Login: approval.Author}
-	if s.writeMerge(ctx, &o, ask, merge, approval) {
-		s.mergeNow(ctx, o, pr, words)
+	try := ticket.MergeTry{Word: word, Ask: ask, Merge: merge, Clone: s.o.Paths.ArchitectRecords(s.o.Project)}
+	if s.writeMerge(ctx, o, try, approval) && s.finalMergeLook(ctx, &o, try, words) {
+		s.mergeNow(ctx, o, words)
 	}
 }
 
@@ -214,29 +225,58 @@ func squashOf(o openPull, title string) codehost.Squash {
 
 // writeMerge writes what is about to be asked for, before the ask, so that a
 // daemon that stops in between still knows what the merge is checked against.
-// It leaves o's ticket as the records had it under their lock, at origin, and
-// nothing is merged where it is not written.
-func (s *server) writeMerge(ctx context.Context, o *openPull, ask ticket.MergeAsk, m ticket.Merge, approval codehost.Review) bool {
+func (s *server) writeMerge(ctx context.Context, o openPull, try ticket.MergeTry, approval codehost.Review) bool {
+	m := try.Merge
 	said := fmt.Sprintf("saasy is about to ask the host to squash `%s` onto `%s` at `%s`: `%s` approved it in review `%s` at `%s`", m.Head, run.BaseBranch, m.Base, m.Login, m.Approval, timeOrUnknown(approval.SubmittedAt))
-	try := ticket.MergeTry{Word: *o.t.MergeReady, Ask: ask, Merge: m, Clone: s.o.Paths.ArchitectRecords(s.o.Project), Said: s.o.Secrets.Redact(said)}
+	try.Said = s.o.Secrets.Redact(said)
 	write := s.mergeWrite
 	if write == nil {
 		write = (*ticket.Service).WriteMerge
 	}
 	return s.pollWrite(ctx, o.watch, "what saasy was about to merge was not written at origin, so nothing is merged; the next ask looks again", o.attrs, func(ctx context.Context) error {
-		t, err := write(s.svc.As(config.ActorSaasy, o.rec.RunID), ctx, o.t.ID, try)
-		if err == nil {
-			o.t = t
-		}
+		_, err := write(s.svc.As(config.ActorSaasy, o.rec.RunID), ctx, o.t.ID, try)
 		return err
 	})
+}
+
+func (s *server) localMergeWait(w watch, head string, paused bool) ticket.MergeWait {
+	if wait := staleWait(w, head); wait != "" {
+		return wait
+	}
+	return s.heldWait(w, paused)
+}
+
+// The push can take long enough for any local fact to change. No host is
+// asked here, even when a lost answer brought other commits with it.
+func (s *server) finalMergeLook(ctx context.Context, o *openPull, try ticket.MergeTry, words waitWords) bool {
+	view, err := s.svc.As(config.ActorSaasy, o.rec.RunID).LookBeforeMerge(ctx, o.t.ID, try)
+	if view != nil {
+		if view.Ticket.LastReview != o.t.LastReview || view.Run.PRURL != o.rec.PRURL || view.Run.Builder != o.rec.Builder || view.Run.Branch != o.rec.Branch {
+			s.logOfWord(*o, notNow, "the pull request's record or the last review judged changed")
+			return false
+		}
+		o.t, o.rec = view.Ticket, view.Run
+		if wait := s.localMergeWait(o.watch, try.Merge.Head, view.Paused); wait != "" {
+			s.waitMerge(ctx, *o, o.t.AskOfWord(), wait, words)
+			return false
+		}
+	}
+	if err != nil {
+		s.logOfWord(*o, notNow, err.Error())
+		return false
+	}
+	if goes, why := s.runGoes(o.t.ID); goes {
+		s.logOfWord(*o, notNow, "a run of the ticket goes here: "+why)
+		return false
+	}
+	return ctx.Err() == nil
 }
 
 // mergeNow looks at main once more, asks for the merge, and then for the pull
 // request whatever the answer was: a lost answer may have merged, and a
 // refusal may be of a pull request that a person merged meanwhile. Only a rate
 // limit ends the asks.
-func (s *server) mergeNow(ctx context.Context, o openPull, pr codehost.PullState, words waitWords) {
+func (s *server) mergeNow(ctx context.Context, o openPull, words waitWords) {
 	ask := o.t.AskOfWord()
 	var err error
 	if words.main, err = o.host.merger.BranchHead(ctx, o.repo, run.BaseBranch); err != nil {
@@ -249,7 +289,7 @@ func (s *server) mergeNow(ctx context.Context, o openPull, pr codehost.PullState
 	}
 	title := ask.Title
 	if title == "" {
-		title = s.titleOf(pr)
+		title = o.t.ID
 	}
 	squash := squashOf(o, title)
 	err = o.host.merger.Merge(ctx, o.repo, o.number, squash)

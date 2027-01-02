@@ -812,6 +812,7 @@ func TestServesHelpSaysWhenTheApproverIsAskedAndWhatIsMerged(t *testing.T) {
 		"A person may merge a pull request by hand at any time, and that is never checked",
 		"under the title it had when they were asked", "no review may have come that it has not judged", "What the Architect's session wrote must have been taken",
 		"Where the records' origin does not take it, or cannot be reached", "reads main once more right before", "a merge by any bot", "answers with no time that it can read",
+		"ticket ID if the ask kept no title", "checks the records and this machine again", "saasy serve status", "starts no work",
 	} {
 		if !strings.Contains(help, fact) {
 			t.Errorf("serve's help lacks %q:\n%s", fact, help)

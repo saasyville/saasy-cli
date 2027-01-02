@@ -100,6 +100,7 @@ const (
 	holdStopping    afterHoursHold = "the daemon stops"
 	holdPause       afterHoursHold = "after hours is paused on this machine"
 	holdProject     afterHoursHold = "the project is paused"
+	holdMergeCheck  afterHoursHold = "a merge check holds the project's starts"
 	holdStale       afterHoursHold = "saasy's program file changed"
 	holdLease       afterHoursHold = "the lease does not let the daemon start anything"
 	holdUnpulled    afterHoursHold = "the records could not be brought up to date with their origin, or read"
@@ -265,6 +266,8 @@ func (s *server) heldHere(ctx context.Context) (night config.Night, held afterHo
 		return night, holdProjectUnread
 	case paused != nil:
 		return night, holdProject
+	case len(s.polls.mergeHolds) != 0:
+		return night, holdMergeCheck
 	case s.staleSaid:
 		return night, holdStale
 	case !s.lease.Dispatching():

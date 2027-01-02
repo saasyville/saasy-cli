@@ -245,7 +245,7 @@ func (w *mergeWorld) isMerged(asks int) {
 		want.Login = tk.Merge.Login
 	}
 	if tk.Status != ticket.StatusDone || tk.Merge == nil || *tk.Merge != want ||
-		!hasAll(last, "merged as `"+mergeSHA+"` by `"+saasysBot+"`", "as saasy asked", baseSHA, headSHA) {
+		!hasAll(last, "merged as `"+mergeSHA+"` by `"+saasysBot+"`", "as saasy was about to ask", baseSHA, headSHA) {
 		w.t.Fatalf("at %s with merge %+v, want %+v, its last comment %q\n%s", tk.Status, tk.Merge, want, last, w.logged.String())
 	}
 	if n := strings.Count(strings.Join(said, "\n"), about); n != 1 || !hasAll(said[wrote], headSHA, baseSHA, "review `3001`") {
@@ -543,9 +543,7 @@ func TestAMergeThatIsNotWrittenIsNotAskedFor(t *testing.T) {
 	}
 }
 
-// The squash has the title that the approver was asked under, and the title as
-// it is now only where the ask kept none. Either is one line, bounded, with its
-// secrets taken out before it is cut.
+// The title is the one kept at the ask, with secrets removed before the cut.
 func TestTheSquashHasTheTitleOfTheAsk(t *testing.T) {
 	t.Parallel()
 	const secret, gone = "app-key-of-twenty-chars", "[the GitHub App's key (SAASY_GITHUB_APP_KEY) removed]"
@@ -555,9 +553,10 @@ func TestTheSquashHasTheTitleOfTheAsk(t *testing.T) {
 		keptNone               bool
 	}{
 		{name: "edited after the ask", asked: "Add a page", now: "Add a back door", want: "Add a page"},
-		{name: "an ask that kept none", asked: "Add a page", now: "Add two pages", want: "Add two pages", keptNone: true},
+		{name: "an ask that kept none", asked: "Add a page", now: "Add two pages", keptNone: true},
+		{name: "nothing visible at the ask", asked: " \t\n", now: "Added later"},
 		{name: "two lines and a secret", asked: "Add\n a page with " + secret, now: "Add", want: "Add a page with " + gone},
-		{name: "two lines and a secret, now", now: "Add\n a page with " + secret, want: "Add a page with " + gone, keptNone: true},
+		{name: "two lines and a secret, now", now: "Add\n a page with " + secret, keptNone: true},
 		{name: "a secret where the title is cut", asked: long + secret, now: "Add", want: long + gone[:7] + "..."},
 		{name: "longer than is kept", asked: long + strings.Repeat("b", 20), now: "Add", want: long + "bbbbbbb..."},
 	} {
@@ -577,10 +576,233 @@ func TestTheSquashHasTheTitleOfTheAsk(t *testing.T) {
 			w.reviews(approval)
 			w.later(pollEvery)
 			w.isMerged(1)
+			if c.want == "" {
+				c.want = w.id
+			}
 			if got := w.merges()[0]["commit_title"]; got != c.want+" (#7)" {
 				t.Errorf("the squash has the title %q, want %q", got, c.want+" (#7)")
 			}
 		})
+	}
+}
+
+func TestTheApprovalStaysWithItsAskThroughTheWrite(t *testing.T) {
+	t.Parallel()
+	for _, at := range []string{"after verdicts", "under lock", "after push"} {
+		for _, changed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/new ask %t", at, changed), func(t *testing.T) {
+				t.Parallel()
+				w := newMergeWorld(t)
+				change := func() {
+					w.hand(func(tk *ticket.Ticket) {
+						if changed {
+							tk.MergeAsk.AskedAt = noon.Add(time.Hour)
+						} else {
+							tk.MergeAsk.Waits = ticket.WaitDraft
+						}
+					})
+				}
+				if at == "after verdicts" {
+					w.gh.onAsk(func(key string) {
+						if key == rulesPath {
+							change()
+						}
+					})
+				} else {
+					w.s.mergeWrite = func(s *ticket.Service, ctx context.Context, id string, try ticket.MergeTry) (*ticket.Ticket, error) {
+						if at == "under lock" {
+							change()
+						} else {
+							defer change()
+						}
+						return s.WriteMerge(ctx, id, try)
+					}
+				}
+				w.later(pollEvery)
+				if !changed {
+					w.isMerged(1)
+					return
+				}
+				tk := w.ticket(w.id)
+				if len(w.merges()) != 0 || (tk.Merge != nil) != (at == "after push") || tk.MergeAsk.Waits != "" {
+					t.Fatalf("asked for %v, merge %+v, ask %+v", w.merges(), tk.Merge, tk.MergeAsk)
+				}
+				w.later(pollEvery)
+				if w.ticket(w.id).MergeAsk.Waits != ticket.WaitEarlyApproval || len(w.merges()) != 0 {
+					t.Fatalf("approval not timed again: %s", w.logged.String())
+				}
+			})
+		}
+	}
+}
+
+func TestAnUnjudgedReviewCannotGiveOrClearAWait(t *testing.T) {
+	t.Parallel()
+	for _, wait := range []ticket.MergeWait{"", ticket.WaitDraft} {
+		t.Run(string(wait), func(t *testing.T) {
+			t.Parallel()
+			w := newMergeWorld(t)
+			earlier := reviewOf(3001, "mayor", "APPROVED", noon.Add(20*time.Minute), otherSHA)
+			w.reviews(earlier)
+			w.hand(func(tk *ticket.Ticket) { tk.MergeAsk.Waits = wait })
+			w.gh.onAsk(func(key string) {
+				if key == permissionPath("mayor") {
+					state := "COMMENTED"
+					if wait != "" {
+						state = "DISMISSED"
+					}
+					w.reviews(earlier, reviewOf(3002, "mayor", state, noon.Add(30*time.Minute), headSHA))
+				}
+			})
+			w.later(pollEvery)
+			if len(w.merges()) != 0 || len(w.said()) != 1 || w.ticket(w.id).MergeAsk.Waits != wait || countLines(w.logged.String(), string(answerLate)) != 1 {
+				t.Fatalf("an unjudged review changed the wait: %q\n%s", w.said(), w.logged.String())
+			}
+		})
+	}
+}
+
+func TestAFailedTakeIsSaidEvenWhenMainCannotBeRead(t *testing.T) {
+	t.Parallel()
+	w := newMergeWorld(t)
+	w.architectsClone(true)
+	w.gh.set(mainPath, "{}")
+	w.later(pollEvery)
+	w.saysOnce(2, ticket.WaitNotTaken, "could not take")
+	if len(w.merges()) > 0 {
+		t.Fatal(w.merges())
+	}
+}
+
+func TestAFailedTakeIsSaidWhenThePollCannotReadThePullRequestOrItsReviews(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{pulls7, reviews7} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			w := newMergeWorld(t)
+			w.architectsClone(true)
+			w.gh.set(path, "{")
+			from := len(w.gh.Asked())
+			w.later(pollEvery)
+			w.later(pollEvery)
+			w.saysOnce(2, ticket.WaitNotTaken, "could not take")
+			if !slices.Contains(w.gh.paths(from), path) || len(w.merges()) != 0 || w.ticket(w.id).LastReview != "" {
+				t.Fatalf("asked %q, log %s", w.gh.paths(from), w.logged.String())
+			}
+		})
+	}
+}
+
+func TestAPauseStillHoldsTheMergeBesideAYoungReview(t *testing.T) {
+	t.Parallel()
+	w := newMergeWorld(t)
+	w.pause()
+	w.reviews(approval, reviewOf(3002, "stranger", "COMMENTED", noon.Add(time.Hour-30*time.Second), headSHA))
+	w.later(pollEvery)
+	w.saysOnce(2, ticket.WaitProjectPaused, "project is paused")
+	if len(w.merges()) > 0 {
+		t.Fatal(w.merges())
+	}
+}
+
+func TestTheFinalLocalLookPrecedesMainAndStopsTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		change func(*mergeWorld)
+		wait   ticket.MergeWait
+		log    string
+	}{
+		{"project pause", func(w *mergeWorld) { w.pause() }, ticket.WaitProjectPaused, ""},
+		{"Builder pause", func(w *mergeWorld) {
+			if err := run.SetPause(w.p, "p", run.Pause{Builder: "b", By: "tester", At: noon}); err != nil {
+				w.t.Fatal(err)
+			}
+		}, ticket.WaitBuilderPaused, ""},
+		{"run", func(w *mergeWorld) { w.s.children.add(&child{Builder: "b", Ticket: w.id}) }, "", "a run of the ticket goes here"},
+		{"request", func(w *mergeWorld) { w.unseen("rq-" + strings.Repeat("a", 16)) }, ticket.WaitAnotherRequest, ""},
+		{"word taken back", func(w *mergeWorld) {
+			if _, _, err := w.svc.TakeBackReadyToMerge(w.t.Context(), w.id); err != nil {
+				w.t.Fatal(err)
+			}
+		}, "", "its word"},
+		{"unreadable clone", func(w *mergeWorld) {
+			clone := w.p.ArchitectRecords("p")
+			if err := os.MkdirAll(filepath.Dir(clone), 0o755); err != nil {
+				w.t.Fatal(err)
+			}
+			if err := os.WriteFile(clone, nil, 0o644); err != nil {
+				w.t.Fatal(err)
+			}
+		}, "", "not a repository"},
+		{"gate no longer passed", func(w *mergeWorld) {
+			w.edit(pollRunA, func(r *ticket.RunRecord) { r.Gate[0].Passed = false })
+		}, ticket.WaitGateNotPassed, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newMergeWorld(t)
+			asked := 0
+			w.s.mergeWrite = func(s *ticket.Service, ctx context.Context, id string, try ticket.MergeTry) (*ticket.Ticket, error) {
+				tk, err := s.WriteMerge(ctx, id, try)
+				c.change(w)
+				asked = len(w.gh.Asked())
+				return tk, err
+			}
+			w.later(pollEvery)
+			tk := w.ticket(w.id)
+			if asked == 0 || len(w.gh.Asked()) != asked || tk.Merge == nil || *tk.Merge != w.aboutToMerge() || tk.MergeAsk.Waits != c.wait {
+				t.Fatalf("asks after write %v, record %+v, ask %+v\n%s", w.gh.paths(asked), tk.Merge, tk.MergeAsk, w.logged.String())
+			}
+			if c.wait == "" && (len(w.said()) != 2 || countLines(w.logged.String(), c.log) != 1) {
+				t.Errorf("want only the log to say %q: %q\n%s", c.log, w.said(), w.logged.String())
+			}
+		})
+	}
+}
+
+func TestThePollNamesWhatCutShortTheMergeWrite(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []bool{true, false} {
+		t.Run(map[bool]string{true: "stop", false: "deadline"}[stop], func(t *testing.T) {
+			t.Parallel()
+			w := newMergeWorld(t)
+			want, other := "at its bound", "at a stop"
+			if stop {
+				want, other = other, want
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			w.s.mergeWrite = func(_ *ticket.Service, ctx context.Context, _ string, _ ticket.MergeTry) (*ticket.Ticket, error) {
+				if stop {
+					cancel()
+				}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			w.clk.Advance(pollEvery)
+			w.s.poll(ctx)
+			line := logLine(w.logged.String(), "the poll ended", w.id)
+			if !strings.Contains(line, want) || strings.Contains(line, other) || len(w.merges()) != 0 {
+				t.Fatalf("cut write: %q, want %q", line, want)
+			}
+		})
+	}
+}
+
+func TestTheFinalLocalLookWaitsForTheRecordsWithinThePoll(t *testing.T) {
+	w := newMergeWorld(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	w.s.mergeWrite = func(s *ticket.Service, ctx context.Context, id string, try ticket.MergeTry) (*ticket.Ticket, error) {
+		tk, err := s.WriteMerge(ctx, id, try)
+		holdRecords(t, s)
+		return tk, err
+	}
+	w.clk.Advance(pollEvery)
+	w.s.poll(ctx)
+	if ctx.Err() == nil || len(w.merges()) > 0 || w.ticket(w.id).Merge == nil || countLines(w.logged.String(), "waiting for the records") == 0 {
+		t.Fatalf("final look with the lock held: %s", w.logged.String())
 	}
 }
 

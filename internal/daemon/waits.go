@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/saasyville/saasy-cli/internal/config"
@@ -510,12 +511,14 @@ type Problem struct {
 
 // The problems of the whole project: the daemon's program file not the one it
 // started from, the records that cannot be brought up to date or read, a
-// charter that holds dispatch, and the Architect's records not taken.
+// charter that holds dispatch, the Architect's records not taken, and a
+// merge check that still holds starts.
 const (
 	problemStale     = "stale_program"
 	problemRecords   = "records_unread"
 	problemCharter   = "charter_holds_dispatch"
 	problemArchitect = "architect_records"
+	problemMerge     = "merge_check"
 )
 
 // problemWords are what a problem of kind is and what it keeps from going.
@@ -529,6 +532,8 @@ func problemWords(kind string) string {
 		return "the charter holds every dispatch until it is mended"
 	case problemArchitect:
 		return "the Architect's records are not taken: the tickets and changes of its sessions wait in its clone, and nothing else waits on them"
+	case problemMerge:
+		return "a merge check is unresolved. This daemon requests no approvals, merges nothing and starts no work"
 	}
 	return "a problem of kind " + kind
 }
@@ -621,6 +626,13 @@ func (s *server) problemsNow() []Problem {
 	}
 	if s.architectSaid != "" {
 		stand = append(stand, Problem{Kind: problemArchitect, Why: s.architectSaid})
+	}
+	if holds := s.polls.mergeHolds; len(holds) != 0 {
+		var reasons []string
+		for _, id := range slices.Sorted(maps.Keys(holds)) {
+			reasons = append(reasons, holds[id].reason)
+		}
+		stand = append(stand, Problem{Kind: problemMerge, Why: s.writable(strings.Join(reasons, ". "))})
 	}
 	kinds := map[string]bool{}
 	for i := range stand {

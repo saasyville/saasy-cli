@@ -68,6 +68,9 @@ var errUntimed = errors.New("the host's answer gives no time that reads, so an a
 // became of the answer, and one that the next ask ends by itself in the log
 // alone.
 func (s *server) askApprover(ctx context.Context, o openPull, pr codehost.PullState) {
+	if len(s.polls.mergeHolds) != 0 {
+		return
+	}
 	paused, ok := s.readWord(&o)
 	if !ok {
 		return

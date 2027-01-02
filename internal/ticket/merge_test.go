@@ -24,7 +24,7 @@ func aboutToMerge(t *testing.T, svc *Service) (string, MergeTry) {
 	return id, try
 }
 
-// The daemon's write of the merge is its last look at the records: it is made,
+// The daemon's write of the merge is made,
 // with its comment, only while everything that the daemon went by stands and
 // nothing pauses the project. The same merge again is held to as much and
 // writes nothing.

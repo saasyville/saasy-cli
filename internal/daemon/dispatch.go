@@ -118,7 +118,7 @@ func (s *server) dispatchRuns(ctx context.Context) (current bool) {
 	// Before anything that may hold the starts back, since this starts nothing
 	// and the ticket promises a gate-again until it is done.
 	owed = s.stillItsRuns(ctx, owed)
-	if paused {
+	if paused || len(s.polls.mergeHolds) != 0 {
 		return fetched
 	}
 	// A piece of the fail-to-pass check's work holds every start as the pause
@@ -621,6 +621,7 @@ func (s *server) projectPaused() bool {
 		s.pauseSaid = said
 		s.log.Warn("the project is paused. Nothing is dispatched until `"+ticket.UnpauseCommand(s.o.Project)+"` lifts it, and the runs going finish", "by", pause.By, "machine", pause.Machine, "at", pause.At.Format(time.RFC3339), "reason", pause.Reason)
 	}
+	clear(s.polls.mergeHolds)
 	return true
 }
 

@@ -63,8 +63,7 @@ import (
 // have approved it, and everything else that a merge is held to holds, the
 // pull request is merged (mergepull.go). That moves no ticket: the ask of the
 // pull request right after it does, or the next one, and a merge that saasy
-// made is checked before its ticket is done, while one that a person made is
-// not (mergecheck.go).
+// may have made is checked before its ticket is done (mergecheck.go).
 // Each write is made only while the ticket stands where the poll read it,
 // that run still its latest by its comments, and the whole poll, its writes
 // with it, is held to pollBound. A ticket at changes_requested waits there
@@ -86,6 +85,8 @@ var pollBound = 2 * time.Minute
 // poller is the poll's memory, this daemon's alone, which the tick's
 // goroutine alone reads and writes.
 type poller struct {
+	// Each failed check holds starts and approvals until it is settled.
+	mergeHolds map[string]*mergeHold
 	// hosts is the hosts table the poll goes by: the last read from the
 	// config, or the start's.
 	hosts map[string]config.Host
@@ -188,10 +189,22 @@ func (s *server) poll(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, pollBound)
 	defer cancel()
+	pauseCtx := ctx
+	for _, h := range p.mergeHolds {
+		if h.pause {
+			ctx, cancel = reserveForPause(pauseCtx)
+			defer cancel()
+			break
+		}
+	}
 	hosts := s.readHosts()
 	watched, live, ok := s.watched(ctx, tick)
 	if !ok {
 		return
+	}
+	if len(p.mergeHolds) != 0 {
+		retry := s.pendingPauses()
+		defer s.retryMergePauses(pauseCtx, retry)
 	}
 	// What is remembered of a pull request no ticket waits on any more goes;
 	// what is remembered of one whose ticket is not asked for in this tick
@@ -421,6 +434,8 @@ func (s *server) watched(ctx context.Context, tick *pollTick) (out []watch, live
 			delete(p.said, "head of ticket "+id)
 			delete(p.said, requestOf+id)
 			delete(p.said, mergeAskOf+id)
+			delete(p.said, "merge pause of "+id)
+			delete(p.said, "merge record of "+id)
 			delete(p.waiting, id)
 		}
 	}
@@ -551,6 +566,9 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 	pr, err := host.PullRequest(ctx, repo, number)
 	if err != nil {
 		s.pollFailed(err, repo.Host, url, "the pull request could not be read; it is asked again in five minutes", tick, attrs)
+		for _, a := range asking {
+			s.sayFailedTake(ctx, openPull{watch: a.watch, host: p.adapters[repo.Host], tick: tick, attrs: a.attrs})
+		}
 		return
 	}
 	// The head is the host's fact against every writer of the records: an
@@ -595,6 +613,7 @@ func (s *server) pollOne(ctx context.Context, group []watch, hosts map[string]co
 	list, err := host.Reviews(ctx, repo, number, w.t.LastReview)
 	if err != nil {
 		s.pollFailed(err, repo.Host, url, "the reviews on the pull request could not be read; they are asked again in five minutes", tick, attrs)
+		s.sayFailedTake(ctx, open)
 		return
 	}
 	if list.MarkGone {
@@ -633,9 +652,11 @@ func (s *server) settled(ctx context.Context, o openPull, pr codehost.PullState)
 	checked := ""
 	if !goes && pr.State == codehost.PullMerged {
 		var ok bool
-		if checked, ok = s.checkMerge(ctx, o, pr); !ok {
+		if checked, ok = s.checkMerge(ctx, &o, pr); !ok {
 			return
 		}
+		w = o.watch
+		delete(p.mergeHolds, w.t.ID)
 	}
 	delete(p.said, subject)
 	switch {
@@ -795,7 +816,7 @@ func (s *server) pollMerged(ctx context.Context, w watch, pr codehost.PullState,
 		rec.MergedHead = pr.Head
 	}
 	comment := fmt.Sprintf("merged as `%s` by `%s` at `%s`", orUnknown(pr.MergeCommit), orUnknown(pr.MergedBy), timeOrUnknown(pr.MergedAt)) + checked
-	if s.pollMove(ctx, w, ticket.StatusDone, comment, &rec, attrs) {
+	if s.pollMove(ctx, w, ticket.StatusDone, comment, &rec, attrs, !config.IsPersonsLogin(pr.MergedBy)) {
 		s.log.Info("the pull request was merged; the ticket is done", append(attrs, "commit", pr.MergeCommit, "by", pr.MergedBy, "at", timeOrUnknown(pr.MergedAt))...)
 		s.removePulls(w.t, attrs)
 	}
@@ -813,7 +834,7 @@ func (s *server) pollClosed(ctx context.Context, w watch, pr codehost.PullState,
 	}
 	rec.Failure = &ticket.RunFailure{Stage: run.StageReview, Reason: s.o.Secrets.Redact(reason)}
 	comment := fmt.Sprintf("Run %s failed at %s on %s: %s; the Chief returns the ticket by hand", rec.RunID, run.StageReview, rec.Machine, reason)
-	if s.pollMove(ctx, w, ticket.StatusFailed, comment, &rec, attrs) {
+	if s.pollMove(ctx, w, ticket.StatusFailed, comment, &rec, attrs, false) {
 		s.log.Warn("the pull request was closed without merging; the ticket is failed and waits for the Chief", append(attrs, "stage", run.StageReview, "by", pr.ClosedBy)...)
 	}
 }
@@ -822,9 +843,15 @@ func (s *server) pollClosed(ctx context.Context, w watch, pr codehost.PullState,
 // behalf of the run, with rec, in one commit, while that run is still the
 // ticket's latest by its comments (ticket.Service.TransitionLatest), within
 // the poll's bound (pollWrite).
-func (s *server) pollMove(ctx context.Context, w watch, to, comment string, rec *ticket.RunRecord, attrs []any) bool {
+func (s *server) pollMove(ctx context.Context, w watch, to, comment string, rec *ticket.RunRecord, attrs []any, guardMerge bool) bool {
 	return s.pollWrite(ctx, w, "the ticket could not be moved by what its pull request says; it is tried again at the next ask", attrs, func(ctx context.Context) error {
-		_, err := s.svc.As(config.ActorSaasy, rec.RunID).TransitionLatest(ctx, w.t.ID, w.t.Status, to, s.o.Secrets.Redact(comment), rec)
+		svc := s.svc.As(config.ActorSaasy, rec.RunID)
+		said := s.o.Secrets.Redact(comment)
+		if guardMerge {
+			_, err := svc.TransitionMerged(ctx, w.t, said, rec)
+			return err
+		}
+		_, err := svc.TransitionLatest(ctx, w.t.ID, w.t.Status, to, said, rec)
 		return err
 	})
 }
@@ -851,7 +878,11 @@ func (s *server) pollWrite(ctx context.Context, w watch, failed string, attrs []
 		s.pollSay(subject, "the ticket moved on since its pull request was read, and is left as it stands", moved.Error(), attrs...)
 	case ctx.Err() != nil:
 		delete(s.polls.polled, w.rec.PRURL)
-		s.pollSay(subject, "the poll ended, at its bound or at a stop, before what the ticket's pull request says was written; it is asked again and written at the next tick", err.Error(), append(attrs, "bound", pollBound.String())...)
+		end := "at a stop"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			end = "at its bound"
+		}
+		s.pollSay(subject, "the poll ended "+end+" before what the ticket's pull request says was written. It is asked again and written at the next tick", err.Error(), append(attrs, "bound", pollBound.String())...)
 	default:
 		s.pollSay(subject, failed, err.Error(), attrs...)
 	}

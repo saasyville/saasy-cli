@@ -196,7 +196,9 @@ What merges is yours to decide. You may merge a pull request by hand at any time
 
 The Architect then says when a pull request is ready. Saasyville asks you for your review, and once you have approved it, squashes it onto `main` within minutes, while `saasy serve` runs. Only an approval that you gave after you were asked, of the very commit that the gate passed, merges anything. The ticket says why a pull request waits, in `saasy ticket get`.
 
-Saasyville merges a pull request only while `main` stands where the gate judged the work. It cannot bring several pull requests up to date in order yet, so you merge any other by hand. After each merge it made, it checks that the commit on `main` is what it asked for, and where it is not, it pauses the project and says so on the ticket.
+Saasyville merges a pull request only while `main` stands where the gate judged the work. It cannot bring several pull requests up to date in order yet, so you merge any other by hand. Before merging, it records the approved head and base, then checks the records, this machine and `main` again.
+
+If the merged commit fails its check, Saasyville pauses the project and explains why on the ticket. If the daemon cannot write the pause or confirm whether a merge record is missing, it holds approvals, merges and new work on this machine. Run `saasy serve status` to see why.
 
 ### The weaker mode
 

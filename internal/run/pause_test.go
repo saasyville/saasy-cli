@@ -103,7 +103,8 @@ func TestThePausesHelpSaysWhatHoldsASessionOff(t *testing.T) {
 	for name, long := range map[string]string{"pause": newPauseCmd(out).Long, "unpause": newUnpauseCmd(out).Long} {
 		help := strings.Join(strings.Fields(long), " ")
 		for _, want := range []string{
-			"Only a person lifts", "from a terminal, ", "saasy's daemon set", "after a merge of its own that is not what it asked for",
+			"Only a person lifts", "from a terminal, ", "saasy's daemon set", "after a failed merge check",
+			"who merged", "how the merge differs from what saasy was about to ask for", "record is missing",
 			"The floor closes the machine's records to the Architect's session",
 			"the daemon's take from the session's own clone refuses pause.json",
 			"Started with " + config.EnvSession + " set, the command says so and names a terminal",
